@@ -68,8 +68,8 @@ fn plot(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Ses
             let kept = |salt: usize, fresh: Vec<f32>| spectrum::smoothed(ui, id.with(salt), fresh);
             let (voice, carrier, out) = (kept(0, heights(&view.voice, 1.0)), kept(1, heights(&view.carrier, carrier_at)), kept(2, heights(&view.out, 1.0)));
             let y = |h: f32| rect.bottom() - h * (rect.height() - 8.0);
-            for k in 0..n {
-                let bar = Rect::from_x_y_ranges(span(k), y(out[k])..=rect.bottom()).shrink2(vec2(1.0, 0.0));
+            for (k, out) in out.iter().enumerate() {
+                let bar = Rect::from_x_y_ranges(span(k), y(*out)..=rect.bottom()).shrink2(vec2(1.0, 0.0));
                 painter.rect_filled(bar, 0.0, theme::accent().lerp_to_gamma(noise_color(), view.noise[k]).gamma_multiply(0.75));
             }
             let steps = |heights: &[f32]| -> Vec<Pos2> { heights.iter().enumerate().flat_map(|(k, h)| [pos2(*span(k).start(), y(*h)), pos2(*span(k).end(), y(*h))]).collect() };

@@ -410,9 +410,9 @@ impl Bands {
         // How loud each of the carrier's is, both sides together, and all of them on average.
         let settle = share(CARRIER_OVER, dt);
         let mut carrying = [0.0; MOST];
-        for k in 0..n {
+        for (k, carrying) in carrying[..n].iter_mut().enumerate() {
             self.carrying[k] += (self.carried[k] * 0.25 * each - self.carrying[k]) * settle;
-            carrying[k] = self.carrying[k].max(self.reached[k] * 0.25 / CREST);
+            *carrying = self.carrying[k].max(self.reached[k] * 0.25 / CREST);
         }
         let average = (carrying[..n].iter().sum::<f64>() / n as f64).sqrt();
         self.loudest = average.max(self.loudest * (1.0 - share(LOUD_OVER, dt))).max(LEAST_LOUD);
@@ -430,10 +430,10 @@ impl Bands {
         let bands = n as f64;
         self.asked = 0.0;
         let level = |at: f64| if (0.0..bands).contains(&at) { self.levels[at as usize].powi(2) } else { 0.0 };
-        for k in 0..n {
+        for (k, carrying) in carrying[..n].iter().enumerate() {
             let (below, between) = (self.from[k].floor(), self.from[k] - self.from[k].floor());
             let given = (level(below) * (1.0 - between) + level(below + 1.0) * between).sqrt();
-            let over = average / carrying[k].sqrt().max(least);
+            let over = average / carrying.sqrt().max(least);
             let evened = if s.flatten >= 1.0 { over } else { over.powf(s.flatten) };
             let noise = s.sibilance * self.hiss * self.takes[k];
             self.asked += (given * now).powi(2);

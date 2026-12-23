@@ -101,7 +101,8 @@ impl Wow {
     /// gives for each sample have it.
     pub fn run(&mut self, ctx: &Context, at: impl Fn(usize) -> [Motion; 2], sound: &mut [[f64; SLICE]; 2], n: usize) {
         let (rate, mask) = (ctx.sample_rate as f64, self.line.len() - 1);
-        for i in 0..n {
+        let [l, r] = sound;
+        for (i, (l, r)) in l.iter_mut().zip(r).enumerate().take(n) {
             let mut late = 0.0;
             for (pair, motion) in self.pairs.iter_mut().zip(at(i)) {
                 // Still, they only keep up with the song.
@@ -115,11 +116,11 @@ impl Wow {
             let late = (LATENCY as f64 + late * rate).min((self.line.len() - 65) as f64);
             let speed = (1.0 - (late - self.was)).abs();
             self.was = late;
-            self.line[self.write] = [sound[0][i], sound[1][i]];
+            self.line[self.write] = [*l, *r];
             let read = self.write as f64 - late + self.line.len() as f64;
             let line = &self.line;
             // Faster than it came the read would reach further, past what there is yet.
-            [sound[0][i], sound[1][i]] = super::stretch::sinc(read, speed.min(late / LATENCY as f64), |k| line[k as usize & mask]);
+            [*l, *r] = super::stretch::sinc(read, speed.min(late / LATENCY as f64), |k| line[k as usize & mask]);
             self.write = (self.write + 1) & mask;
         }
     }

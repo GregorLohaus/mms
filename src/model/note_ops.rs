@@ -181,6 +181,24 @@ impl Direction {
             d => d.label(),
         }
     }
+
+    /// Whether a strum goes from the highest note down: always, or over the chords `turned`.
+    pub fn down(self, turned: bool) -> bool {
+        self == Direction::Down || self == Direction::UpDown && turned
+    }
+
+    /// Puts a chord's `notes`, given from the lowest up, in the order a strum plays them; `random` is
+    /// from 0 to 1, for no order.
+    pub fn strike<T>(self, notes: &mut [T], turned: bool, mut random: impl FnMut() -> f64) {
+        if self.down(turned) {
+            notes.reverse();
+        }
+        if self == Direction::Random {
+            for j in (1..notes.len()).rev() {
+                notes.swap(j, (random() * (j + 1) as f64) as usize % (j + 1));
+            }
+        }
+    }
 }
 
 /// Arpeggiates chords in the settings' direction over its number of octaves, each step sounding for
@@ -278,21 +296,8 @@ pub fn strum_with(notes: &mut [Note], selected: &BTreeSet<u32>, settings: &Layer
     chords.sort_by(|a, b| notes[a[0]].start.total_cmp(&notes[b[0]].start));
     for (k, mut chord) in chords.into_iter().enumerate() {
         chord.sort_by_key(|i| notes[*i].pitch);
-        match settings.direction {
-            Direction::Up => {}
-            Direction::Down => chord.reverse(),
-            Direction::UpDown => {
-                if k % 2 == 1 {
-                    chord.reverse();
-                }
-            }
-            Direction::Random => {
-                let mut seed = Seed::new(notes[chord[0]].start, 0, 0);
-                for j in (1..chord.len()).rev() {
-                    chord.swap(j, (seed.next() * (j + 1) as f64) as usize % (j + 1));
-                }
-            }
-        }
+        let mut seed = Seed::new(notes[chord[0]].start, 0, 0);
+        settings.direction.strike(&mut chord, k % 2 == 1, || seed.next());
         let last = (chord.len() - 1) as f64;
         for (step, &i) in chord.iter().enumerate() {
             let delay = step as f64 * settings.spread;

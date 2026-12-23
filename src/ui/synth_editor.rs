@@ -634,7 +634,7 @@ pub(super) fn mpe(table: &mut Table<'_>, track: &mut Track, device: Uid, session
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && (matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Chord" | "Humanize" | "Glow" | "Vocoder" | "Mask") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
+    device.plugin.is_none() && (matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Chord" | "Humanize" | "Strum" | "Glow" | "Vocoder" | "Mask") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
 }
 
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
@@ -688,6 +688,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Chord" => super::chord_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),
                         "Pitch Correct" => super::pitch_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),
                         "Humanize" => super::humanize_editor::body(table, track, device, session, tempo),
+                        "Strum" => super::strum_editor::body(table, track, device, session, tempo),
                         "Kick Synth" => super::kick_editor::body(table, track, device, session, media),
                         "Drum Synth" => super::drum_editor::body(table, track, device, session),
                         "String Synth" => super::string_editor::body(table, track, device, session),

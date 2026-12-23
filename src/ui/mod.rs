@@ -29,6 +29,7 @@ pub mod inspector;
 pub mod layout;
 pub mod drum_editor;
 pub mod string_editor;
+mod strum_editor;
 pub mod wind_editor;
 pub mod drum_machine_editor;
 pub mod kick_editor;

@@ -334,10 +334,9 @@ fn follow_graph(table: &mut Table<'_>, follow: &mut Follow, (device, id): (Uid, 
         let line = part.iter().filter_map(|(i, t)| t.map(|(_, value)| pos2(x(*i), rect.bottom() - 2.0 - value * (rect.height() - 4.0)))).collect();
         painter.add(egui::Shape::line(line, Stroke::new(1.5_f32, tint)));
     }
-    let handles = [
-        widgets::Handle::new(follow::THRESHOLD, "Threshold", pos2(rect.left() + rect.width() / 3.0, y(threshold)), tint),
-        widgets::Handle::new(follow::RANGE, "Range", pos2(rect.left() + rect.width() * 2.0 / 3.0, y(top)), tint),
-    ];
+    // Whole at the edges too.
+    let dot = |part: f32, db: f32| pos2(rect.left() + rect.width() * part, y(db).clamp(rect.top() + 6.0, rect.bottom() - 6.0));
+    let handles = [widgets::Handle::new(follow::THRESHOLD, "Threshold", dot(1.0 / 3.0, threshold), tint), widgets::Handle::new(follow::RANGE, "Range", dot(2.0 / 3.0, top), tint)];
     if let Some((sets, to)) = widgets::handles(&painter, &graph, &handles).dragged() {
         let db = (1.0 - (rect.bottom() - to.y) / rect.height()) * HEARD_FLOOR;
         follow.set(sets, if sets == follow::THRESHOLD { db } else { db - threshold });
@@ -409,7 +408,9 @@ mod tests {
                 track.devices[0].modulators[m].source = *source;
             }
             let mut height = 0.0;
-            let _ = egui::Context::default().run(Default::default(), |ctx| {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let _ = ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                     ui.set_width(COLUMN_W);
                     height = widgets::table(ui, |table| {

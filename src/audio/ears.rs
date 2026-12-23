@@ -192,7 +192,7 @@ impl Following {
         let settings = Settings {
             low: value(follow::LOW),
             high: value(follow::HIGH),
-            hits: from.value(follow::BY) >= 0.5,
+            hits: from.value(follow::BY).round() == follow::HITS,
             gain: value(follow::GAIN),
             threshold: value(follow::THRESHOLD),
             range: value(follow::RANGE),

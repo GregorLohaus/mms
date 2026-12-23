@@ -4,7 +4,7 @@
 use eframe::egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 
 use super::devices::sound_picker;
-use super::synth_editor::{choice, knobs, toggle};
+use super::synth_editor::{choice, knobs};
 use super::theme;
 use super::widgets::{self, Table};
 use crate::audio::heard::Heard;
@@ -12,7 +12,8 @@ use crate::compositor;
 use crate::model::{FRAME_ASPECT, ParamTarget, Sidechain, Track, Uid, visualizer as v};
 use crate::session::Session;
 
-const WIDTH: f32 = 720.0;
+/// Wide enough for a spectrum's knobs in one row.
+const WIDTH: f32 = 770.0;
 const PICTURE_H: f32 = 240.0;
 
 /// What its knobs go by, in their order.
@@ -91,10 +92,13 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     });
     table.heading_with("Picture under it", |ui| {
         choice(ui, track, device, v::PICTURE, &v::PICTURES, color);
-        if v::used(mode, v::MIRROR) {
-            toggle(ui, track, device, v::MIRROR, "Mirror", color);
-        }
     });
+    if v::used(mode, v::MIRROR) {
+        table.heading_with("Mirror", |ui| {
+            choice(ui, track, device, v::MIRROR, &["Off", "On"], color);
+            widgets::note_cell(ui, if mode == v::CIRCLE { "up both sides from the foot" } else { "both ways from the middle" });
+        });
+    }
     let used: Vec<(usize, &str)> = KNOBS.into_iter().filter(|(param, _)| v::used(mode, *param)).collect();
     knobs(table, track, device, session, color, &used);
     table.note("Drag the dot to move it, the ring to size it. On a track without a picture it makes one of its own");

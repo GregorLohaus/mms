@@ -150,10 +150,15 @@ Warping §11.3.4 (p. 460) assumes a pitch detector drives the warp.
   - It is summed over a window 1.5 times the longest period, weighted by a Hann.
   - The square-window, one-period version read a ±30-cent vibrato at 80 Hz 5.3–5.7 cents off;
     the weighted, longer window reads it within 3.8.
-- The first dip of the cumulative-mean-normalised difference under 0.15 is taken as the period
-  (else the lowest dip), refined by a parabola.
-- Voicing: a pitch starts where the dip is under 0.25 and goes on while it is under 0.35. Under
-  −60 dBFS (mean square) is silence.
+- The period is the first dip of the cumulative-mean-normalised difference about as deep as any up
+  to four times as long, refined by a parabola.
+  - "About": at most 1.8 times as deep plus 0.04; plus 0.08 near the period before; plus 0.02 for a
+    leap of an octave up.
+  - It was the first dip under 0.15, else the lowest anywhere. A second harmonic on the first
+    formant dips under 0.15 at half the period, and a breathy high voice dips deepest at some
+    multiple of it.
+- Voicing: a pitch starts where the dip is under 0.25 and goes on while it is under 0.35, or 0.5
+  within 15% of the period before. Under −60 dBFS (mean square) is silence.
 
 Accuracy, worst over a 1.5 s note, in cents:
 - Sources: a band-limited sawtooth, and the same through three formants (700, 1220 and 2600 Hz;
@@ -181,16 +186,30 @@ The correction follows DPW's Algorithms 1–3 (p. 17:9).
   - The paper's notes are evenly spaced, so eq. 2 gives the bend in closed form. A scale's notes
     are not evenly spaced, so the bend that takes the pitch onto the note is found by bisection
     (the curve rises with c everywhere).
-- **Trigger.** The paper's detection interval *I* and critical time *Tc* are the **Tolerance**
-  and **Humanize** parameters. Its transition time *Tt* is **Speed**.
+- **Trigger.** The paper's detection interval *I* is the **Tolerance**. Its critical time *Tc* is
+  a third of the **Humanize** time for the pitch as it is sung, and all of it for the pitch's
+  average, which is what a pitch with a vibrato holds. Its transition time *Tt* is **Speed**.
+  - A third of Natural's 300 ms is longer than a ±30-cent vibrato stays within 15 cents of where it
+    turns (76 ms at 5.5 Hz), so a turn isn't taken for a note.
 - **Release.** As in the paper, reaching the next scale note lets the correction go where the
   curve is straight, and the nearest note is aimed at afresh.
+- **Aim.** A pitch that comes to rest nearer another note than the one it was on (by 10 cents, so
+  one right between two doesn't flicker) is aimed at that one. Without this a step up sung a little
+  flat never reaches the next note and is held to the one before it.
 - **The one change from the paper.** The paper warps the pitch itself: at its settings a vibrato
   moves faster than *AVc* and is never corrected, which suits a performer steering a controller
   (p. 17:8).
   - A singer's vibrato around a flat centre should still be centred. So here the curve moves the
-    pitch's average over the Humanize time (a triangle window, which lets 4% of a 5.5 Hz vibrato
-    through at 300 ms), and the pitch moves with it.
+    pitch's average over the Humanize time, and the pitch moves with it.
+  - Two averages are taken. Whether it holds is told by one under a triangle, which lets 4% of a
+    5.5 Hz vibrato through at 300 ms. What is moved is one that forgets by e in a third of the
+    Humanize time. What is left of a vibrato about that is never more than was sung; about the
+    triangle's, which lags it by half the time, it was 1.15 times as deep at a Humanize of 80 ms
+    (and would be 1.46 times at 120).
+  - The second stays within the Tolerance of the first. Else a step to another note was held back by
+    the way it had gone until the first showed it: 85 cents off over a legato note's first 0.1 s and
+    37 over the next, where it is 65 and 20 (55 and 13 as sung).
+  - Both start where the pitch came to rest, so a scoop or the note before is no part of them.
   - Motion faster than Humanize (vibrato, scoops) is kept as sung, around a centre put on the
     note.
   - The paper notes the same behaviour once a correction is triggered before a vibrato (p. 17:12).
@@ -202,7 +221,7 @@ Measured:
   - Natural (Speed 60 ms, Humanize 300 ms) comes out +0.01 on average, 2.03 at worst, from about
     360 ms in.
 - **A3 sung 25 cents flat with a ±30-cent, 5.5 Hz vibrato (depth 29.56 cents):**
-  - Speed 120, Humanize 300: centred +0.18 cents, vibrato 28.81 cents deep (97%).
+  - Speed 120, Humanize 300: centred within a cent, vibrato 95% as deep.
   - Hard Tune: 1.48 cents of vibrato left, centred −0.01.
 
 ### Moving the pitch: TD-PSOLA on the voice's pulses
@@ -212,15 +231,20 @@ The engine is not from either paper.
   - Two-period Hann grains are taken at analysis marks a period apart and laid down a corrected
     period apart.
   - The output is divided by the sum of the windows.
-  - Reads between samples are cubic.
+  - Reads between samples go through a 16-tap windowed sinc.
 - Warping's frequency warping (p. 442–452) was considered and not used. It moves formants with
   the partials, so a voice changes size, and its short-time Laguerre transform costs O(N²) a frame.
 - PSOLA keeps formants as long as each grain holds one pulse of the voice.
   - Marks first sat a period apart from wherever the voice began. A grain then held two
     half-pulses, which laid down a corrected period apart make a comb in the spectrum. Moved ±4
     semitones, a vowel's harmonics were 2.6–5.1 dB off its formants.
-  - Each mark is now moved to where the sound is loudest (over a quarter period) within a quarter
-    period of where it would be.
+  - Then each mark was moved to where the sound is loudest (over a quarter period) within a quarter
+    period of where it would be. That is a whole sample, and where two moments of a period are about
+    as loud it goes from one to the other, which is heard as a click.
+  - Now two things are kept apart. A mark is where the waveform is most like it was at the last one
+    (their correlation over a period, within 10% of the period found), between samples, so grains go
+    together without a seam. The grain is centred on the pulse: where it is loudest plus a tenth of
+    a period, following it by at most a tenth of a period a period.
 
 | Vowel | moved | formants off (marks a period apart) | formants off (marks on pulses) | a resampler |
 | --- | --- | --- | --- | --- |
@@ -229,13 +253,18 @@ The engine is not from either paper.
 | 220 Hz | −4 st | 3.52 dB | 1.38 dB | 8.73 dB |
 | 220 Hz | +4 st | 2.59 dB | 1.59 dB | 7.91 dB |
 
-"Formants off" is the mean distance, from 300 Hz to 3.5 kHz, between the level of each harmonic
-and the vowel's own response at that frequency. Both are taken against their means. The input
-measures under 0.5 dB on itself.
+These are from before marks followed the waveform; what it is now is under "Measured with a sung
+voice". "Formants off" is the mean distance, from 300 Hz to 3.5 kHz, between the level of each
+harmonic and the vowel's own response at that frequency. Both are taken against their means. The
+input measures under 0.5 dB on itself.
 - Unvoiced stretches get marks every 5 ms, laid down where they were taken.
-- When the correction is under 0.005 semitone, grains are laid on the marks and drift back to
-  where they were taken. The input then comes back exactly (`it_is_as_late_as_it_says`: a vowel
-  at Amount 0 and noise both within 1e-6, to the sample).
+- When the correction is under 0.005 semitone, grains are laid as far apart as they were taken. The
+  input then comes back exactly (`it_is_as_late_as_it_says`: a vowel at Amount 0 and noise both
+  within 1e-6, to the sample).
+- After a correction the voice is up to half a period out of step with where it was taken. That is
+  kept while it goes on, and dropped at once, over 5 ms, three grains into what has no pitch. It
+  was drifted back a hundredth of a grain at a time: 17 cents off in a voice, and a comb over the
+  first 200–300 ms of a sibilant.
 
 ### Latency
 
@@ -243,18 +272,46 @@ It is 2 × 686 + 172 + 4 = **1548 samples at 48 kHz** (32.25 ms), always the sam
 - the YIN frame's reach past the middle it finds a pitch for, and a grain's reach past that (two
   periods of 70 Hz);
 - a quarter period to look for the pulse in;
-- the cubic's four samples.
+- four samples for reading between them.
 
 It is what `builtin_latency` reports (the test checks both). The dry signal for Mix is held back
 as long. Every parameter can be automated (none changes the latency).
 
-CPU: 10 s of a 223 Hz tone took 0.15 s (test profile), about 1.5% of a core.
+CPU: 10 s of a 223 Hz tone took 0.15 s (test profile), about 1.5% of a core. The difference function
+now takes two transforms instead of four, which pays for following the waveform: 1.1 to 1.2% where it was 1.25 to 1.4%, measured together.
+
+### Measured with a sung voice
+
+A scratch probe (removed before committing) sang phrases of 16 notes: glottal pulses with jitter and
+shimmer and breath through five moving formants, sibilants, breaths, stops and nasals between the
+notes or none, scoops up to 80 cents, vibrato of ±30, each note up to 35 cents off. Three voices
+(plain, breathy, pressed) from a bass to a soprano. "Before" is the device as first made.
+
+| | sung | before | now |
+| --- | --- | --- | --- |
+| Hard Tune, 0.2–0.3 s into a note: off it by | 16–18 ct | 28 ct (54 legato) | 1.5 ct |
+| Hard Tune: share of the time on a wrong note | 0.7% | 12% (20% legato) | 0.4% |
+| Natural, 0.2–0.3 s into a note: off it by | 16–18 ct | 18–21 ct | 8–9 ct |
+| Natural: share of the time on a wrong note | 0.7% | 4–7% | 1.5–1.7% |
+| Of the voiced: another octave or note found | | 3.4% | 1.1% |
+| Of the voiced: no pitch found | | 1.4% | 0.9% |
+| Roughest tenth: periodic over noise, a period on | 17 dB | 11–12 dB | 17.5 dB |
+
+A clean vowel, moved:
+
+| | before | now |
+| --- | --- | --- |
+| Between its harmonics, moved 0.35 st, 75–660 Hz | −29 to −48 dB | −63 to −81 dB |
+| Harmonics off the same voice singing there, ±1 st | 2.4 dB, 18 at worst | 1.6 dB, 3.7 at worst |
+| the same, ±4 st | 3.2 dB, 18 at worst | 2.6 dB, 6.4 at worst |
+| At Amount 0, 70–90 Hz | off by up to 0.87 of full scale | the input |
 
 ### Not done
 
 - A MIDI target: in mms an audio effect is given no notes. The scale comes from the song's meter
   at that point (Scale: Song), or a scale and root picked on the device.
-- A note that starts with a scoop, or whose vibrato grows, is corrected only once its average has
-  settled within the Tolerance and then held for the Humanize time. With Natural, a C sung 22
-  cents sharp after a 50-cent scoop, its vibrato growing over 0.4 s, was first corrected about
-  0.65 s into the note. A steady note is corrected after 0.36 s.
+- A breathy soprano is still taken an octave or more down for 3 to 4% of the time, where her first
+  formant is under the note and noise is most of what is left.
+- Hard Tune puts a note sung more than half way to the next one on that one, as any such device does.
+- A voice that glides from a note is corrected as it was until its average has moved on: with
+  Natural, a step up starts up to the last correction off the pitch sung.

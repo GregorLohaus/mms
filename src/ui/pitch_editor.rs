@@ -50,7 +50,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     plot(table, device, session, pc::mask(scale, root, song));
     knobs(table, track, device, session, theme::accent(), &[(pc::SPEED, "Speed"), (pc::HUMANIZE, "Humanize"), (pc::TOLERANCE, "Tolerance"), (pc::AMOUNT, "Amount"), (pc::MIX, "Mix")]);
     table.note(
-        "The band under the lines is the note each pitch is pulled to. A held note is pulled onto the nearest note of the scale once it has stayed within the Tolerance for the Humanize time, over the Speed; vibrato and slides faster than that are kept around it. Song follows the song's scale where it is set (all twelve notes where it isn't). Speed and Humanize at 0 snap every pitch to its note",
+        "The band under the lines is the note each pitch is pulled to. A held note is pulled onto the nearest note of the scale over the Speed, once it has stayed within the Tolerance for a third of the Humanize time, or on average for all of it (one with a vibrato); vibrato and slides faster than that are kept around it. Song follows the song's scale where it is set (all twelve notes where it isn't). Speed and Humanize at 0 snap every pitch to its note",
     );
 }
 

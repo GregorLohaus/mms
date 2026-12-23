@@ -1887,7 +1887,7 @@ impl Device {
                     Param::choice("Root", &pitch_correct::roots(), 0),
                     Param::with_curve("Speed", 0.0, 500.0, 60.0, "ms", Curve::Square),
                     Param::with_curve("Humanize", 0.0, 1000.0, 300.0, "ms", Curve::Square),
-                    Param::new("Tolerance", 1.0, 50.0, 10.0, "ct"),
+                    Param::new("Tolerance", 1.0, 50.0, 15.0, "ct"),
                     Param::new("Amount", 0.0, 100.0, 100.0, "%"),
                     Param::new("Mix", 0.0, 100.0, 100.0, "%"),
                 ],

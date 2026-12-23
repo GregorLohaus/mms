@@ -4,7 +4,7 @@
 
 use eframe::egui_wgpu::wgpu;
 
-use super::other::Other;
+use super::other::{Other, covered};
 use super::passes::{Depth, Fragment, Frame, Passes};
 use super::{Camera, Compositor, Picture};
 use crate::model::mask::Point;
@@ -101,12 +101,14 @@ fn flattened(points: &[([f32; 2], f32)]) -> Vec<([f32; 2], usize)> {
             [a, [a[0] + ways[i][0] * out, a[1] + ways[i][1] * out], [b[0] - ways[j][0] * back, b[1] - ways[j][1] * back], b]
         })
         .collect();
-    // Enough lines for each to keep near its curve, all of them within what there is room for.
-    let bend = |c: &[[f32; 2]; 4]| {
-        let at = |i: usize| len([c[i][0] - 2.0 * c[i + 1][0] + c[i + 2][0], c[i][1] - 2.0 * c[i + 1][1] + c[i + 2][1]]);
-        at(0).max(at(1))
+    // Enough lines for each to keep near its curve, all of them within what there is room for. A
+    // side between two corners is one.
+    let bend = |i: usize| {
+        let (c, straight) = (&curves[i], points[i].1 <= 0.0 && points[(i + 1) % n].1 <= 0.0);
+        let at = |k: usize| len([c[k][0] - 2.0 * c[k + 1][0] + c[k + 2][0], c[k][1] - 2.0 * c[k + 1][1] + c[k + 2][1]]);
+        if straight { 0.0 } else { at(0).max(at(1)) }
     };
-    let steps = |flat: f32| curves.iter().map(|c| (0.75 * bend(c) / flat).sqrt().ceil().max(1.0) as usize).collect::<Vec<_>>();
+    let steps = |flat: f32| (0..n).map(|i| (0.75 * bend(i) / flat).sqrt().ceil().max(1.0) as usize).collect::<Vec<_>>();
     let mut flat = FLAT;
     let mut counts = steps(flat);
     while counts.iter().sum::<usize>() > LINES {
@@ -115,8 +117,6 @@ fn flattened(points: &[([f32; 2], f32)]) -> Vec<([f32; 2], usize)> {
     }
     let mut out = Vec::new();
     for (i, (c, count)) in curves.iter().zip(counts).enumerate() {
-        // A straight side is one line, whatever its handles.
-        let count = if points[i].1 <= 0.0 && points[(i + 1) % n].1 <= 0.0 { 1 } else { count };
         for k in 0..count {
             let t = k as f32 / count as f32;
             let r = 1.0 - t;
@@ -140,7 +140,9 @@ impl Mask {
     pub fn half(&self, aspect: f32, lines: f32) -> [f32; 2] {
         let size = match &self.shape {
             Shape::Ellipse | Shape::Rectangle(_) => self.size,
-            _ => [1.0, 1.0],
+            // The whole of the canvas the other track is on.
+            Shape::Track(_) => covered(aspect, crate::model::FRAME_ASPECT).map(|c| 1.0 / c),
+            Shape::Line | Shape::Path(_) => [1.0, 1.0],
         };
         [size[0] * self.scale * lines * aspect * 0.5, size[1] * self.scale * lines * 0.5]
     }

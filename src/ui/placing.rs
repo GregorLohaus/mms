@@ -120,7 +120,7 @@ fn side(path: &[([f32; 2], usize)], after: usize) -> Option<([f32; 2], [f32; 2])
     let along = [b[0] - a[0], b[1] - a[1]];
     let length = along[0].hypot(along[1]).max(1e-6) * if area < 0.0 { -1.0 } else { 1.0 };
     // An even count of legs meets in the side's middle, an odd one has it halfway along one.
-    let at = if legs.len() % 2 == 0 { a } else { [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5] };
+    let at = if legs.len().is_multiple_of(2) { a } else { [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5] };
     Some((at, [along[1] / length, -along[0] / length]))
 }
 

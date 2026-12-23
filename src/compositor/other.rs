@@ -41,13 +41,16 @@ impl Other {
         self.matte.iter().flat_map(|m| &m.layers).filter(|l| l.shows())
     }
 
-    /// How much of its canvas, across and down, a picture `aspect` times as wide as high covers at
-    /// rest: that lies over the canvas's middle.
+    /// How much of its canvas a picture `aspect` times as wide as high covers.
     pub fn covered(&self, aspect: f32) -> [f32; 2] {
         let [w, h] = self.canvas().map(|v| v as f32);
-        let wide = w / h;
-        [(aspect / wide).min(1.0), (wide / aspect).min(1.0)]
+        covered(aspect, w / h)
     }
+}
+
+/// How much of a canvas a picture covers at rest, across and down, by how wide each is.
+pub fn covered(picture: f32, canvas: f32) -> [f32; 2] {
+    [(picture / canvas).min(1.0), (canvas / picture).min(1.0)]
 }
 
 impl Effect {

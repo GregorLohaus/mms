@@ -4,8 +4,8 @@
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
-use super::devices::sidechain_picker;
-use super::fx_editor::{PLOT_H, SIDE_W, WIDTH, latest, set};
+use super::devices::sidechain_row;
+use super::fx_editor::{PLOT_H, SIDE_W, latest, set};
 use super::response::Response;
 use super::spectrum::{self, log_x, x_hz};
 use super::synth_editor::{choice, knob, value};
@@ -459,7 +459,6 @@ fn levels(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 const THRESHOLDS: [&str; d::BANDS] = ["Threshold of Band 1", "Threshold of Band 2", "Threshold of Band 3", "Threshold of Band 4", "Threshold of Band 5", "Threshold of Band 6"];
 
 pub(super) fn dynamic_eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[(Sidechain, String)]) {
-    table.set_width(WIDTH);
     let playhead = session.transport.playhead;
     let params: Vec<f32> = (0..=d::LISTEN).map(|i| value(track, device, i, playhead)).collect();
     let sets = Moving::read(&params);
@@ -509,10 +508,6 @@ pub(super) fn dynamic_eq(table: &mut Table<'_>, track: &mut Track, device: Uid, 
         list.extend([(d::FREQ, "Freq"), (d::GAIN, "Gain"), (d::Q, "Q"), (d::RANGE, "Range"), (d::THRESHOLD, "Threshold"), (d::ATTACK, "Attack"), (d::RELEASE, "Release")].map(|(f, name)| (d::band(i, f), name, color)));
     }
     list.push((d::OUTPUT, "Output", theme::text_dim()));
-    table.heading_with("Sidechain", |ui| {
-        if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
-            sidechain_picker(ui, d, keys);
-        }
-    });
+    sidechain_row(table, track, device, keys, |_| {});
     table.grid(list.len(), |ui, k| knob(ui, track, device, list[k].0, list[k].1, list[k].2, session));
 }

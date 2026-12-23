@@ -6,7 +6,7 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use super::dsp::{Block, Context, Glides, Instrument, NoteOn, SLICE, blep, db_to_gain, midi_hz, param};
+use super::dsp::{Block, Context, DcBlock, Glides, Instrument, NoteOn, SLICE, blep, db_to_gain, midi_hz, param};
 use super::filter::{Ladder, warped};
 use super::note_fx::snap_to_scale;
 use super::oversample::{self, Decimator};
@@ -87,8 +87,7 @@ pub struct AcidSynth {
     ladder: Ladder,
     /// Brings the oscillator, ladder and drive down from the rate they run at.
     down: Decimator,
-    /// The last sample in and out of the output's DC blocker.
-    dc: [f64; 2],
+    dc: DcBlock,
     glides: Glides,
     /// The project's scale where it plays, as the notes in it.
     scale: u16,
@@ -115,7 +114,7 @@ impl AcidSynth {
             punch: 0.0,
             ladder: Ladder::default(),
             down: Decimator::default(),
-            dc: [0.0; 2],
+            dc: DcBlock::default(),
             glides: Glides::new(),
             scale: 0,
         }
@@ -350,10 +349,9 @@ impl Instrument for AcidSynth {
         self.down.run_mono(&fast[..ctx.len * f], &mut voice[..ctx.len]);
         // With the resonance up, the ladder's soft limit leaves an offset that would thump in and out
         // with every note; below 10 Hz goes, as a 303's output is coupled.
-        let pole = 1.0 - TAU * 10.0 / rate;
+        let keep = DcBlock::keep(10.0, rate);
         for (i, y) in voice[..ctx.len].iter().enumerate() {
-            let centred = y - self.dc[0] + pole * self.dc[1];
-            self.dc = [*y, centred];
+            let centred = self.dc.run(*y, keep);
             out.l[i] += centred as f32;
             out.r[i] += centred as f32;
         }

@@ -17,13 +17,18 @@ impl Response {
     /// sound is untouched at standing out.
     pub(super) fn new(painter: &egui::Painter, rect: Rect, range: [f32; 2]) -> Self {
         frequency_grid(painter, rect);
-        let plot = Self { rect, range };
+        let plot = Self::bare(rect, range);
         let lines = (range[0] / 12.0).floor() as i32 + 1..(range[1] / 12.0).ceil() as i32;
         for db in lines.map(|k| k as f32 * 12.0) {
             let y = plot.db_y(db);
             painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0_f32, if db == 0.0 { theme::grid_bar() } else { theme::grid_sub() }));
         }
         plot
+    }
+
+    /// One without its grid, for where there is no room for it.
+    pub(super) fn bare(rect: Rect, range: [f32; 2]) -> Self {
+        Self { rect, range }
     }
 
     pub(super) fn db_y(&self, db: f32) -> f32 {

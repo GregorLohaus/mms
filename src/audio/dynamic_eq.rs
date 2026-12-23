@@ -11,7 +11,7 @@
 
 use super::bands::Between;
 use super::dsp::{Block, Context, Effect, STRETCH, param, peak};
-use super::dynamics::{HOLD, PeakHold, Smooth, Times, reduction_db};
+use super::dynamics::{HOLD, PeakHold, Smooth, Times, hold_above, reduction_db};
 use super::eq::{Ease, EqBand, GLIDE, Output, SWITCH, Slot, crossed};
 use crate::model::{dynamic_eq as d, eq};
 
@@ -81,7 +81,7 @@ impl Moving {
         let (freq, half) = (self.band.freq as f64, 0.5 / self.band.q as f64);
         let lowest = match self.band.kind {
             eq::LOW_SHELF => return HOLD,
-            eq::HIGH_SHELF => 0.5 * freq,
+            eq::HIGH_SHELF => return hold_above(freq),
             _ => freq * ((1.0 + half * half).sqrt() - half),
         };
         (0.5 / lowest).min(HOLD)

@@ -9,6 +9,8 @@
 
 use std::f64::consts::{PI, SQRT_2};
 
+use super::dsp::Eased;
+
 /// A state-variable filter's two states for each side (Zavalishin's, trapezoidal), which hold what
 /// passes through it whatever it is set to, so moving it leaves nothing in it that was meant for
 /// another frequency.
@@ -71,17 +73,14 @@ const FOLLOW: f64 = 0.005;
 /// asked to be.
 pub(super) struct Crossovers {
     rate: f64,
-    follow: f64,
     freqs: [f64; 2],
-    to: [f64; 2],
-    lag: [f64; 2],
-    at: [f64; 2],
+    at: Eased<2>,
     tunings: [Tuning; 2],
 }
 
 impl Crossovers {
     pub(super) fn new(rate: f64) -> Self {
-        Self { rate, follow: 1.0 - (-1.0 / (FOLLOW * rate)).exp(), freqs: [f64::NAN; 2], to: [0.0; 2], lag: [0.0; 2], at: [0.0; 2], tunings: Default::default() }
+        Self { rate, freqs: [f64::NAN; 2], at: Eased::new(FOLLOW, rate), tunings: Default::default() }
     }
 
     /// Asks for them at `freqs`. They start where they are first asked for and from then on glide.
@@ -89,27 +88,21 @@ impl Crossovers {
         if freqs == self.freqs {
             return;
         }
-        self.to = freqs.map(|f| (PI * f.clamp(10.0, self.rate * 0.45) / self.rate).tan());
-        if self.freqs[0].is_nan() {
-            (self.lag, self.at) = (self.to, self.to);
-            self.tunings = self.at.map(|g| Tuning::new(g, SQRT_2));
+        if self.at.ask(freqs.map(|f| (PI * f.clamp(10.0, self.rate * 0.45) / self.rate).tan())) {
+            self.tune();
         }
         self.freqs = freqs;
     }
 
     /// Moves them a sample on.
     pub(super) fn step(&mut self) {
-        if self.at == self.to {
-            return;
+        if self.at.step() {
+            self.tune();
         }
-        for (((at, lag), to), tuning) in self.at.iter_mut().zip(&mut self.lag).zip(self.to).zip(&mut self.tunings) {
-            *lag += (to - *lag) * self.follow;
-            *at += (*lag - *at) * self.follow;
-            if (to - *at).abs().max((to - *lag).abs()) < to * 1e-9 {
-                (*lag, *at) = (to, to);
-            }
-            *tuning = Tuning::new(*at, SQRT_2);
-        }
+    }
+
+    fn tune(&mut self) {
+        self.tunings = self.at.at().map(|g| Tuning::new(g, SQRT_2));
     }
 }
 
@@ -191,10 +184,10 @@ pub(super) struct Ears {
 impl Ears {
     /// Tunes the edges to where the crossovers are now.
     pub(super) fn follow(&mut self, crossovers: &Crossovers) {
-        if self.at == crossovers.at {
+        if self.at == crossovers.at.at() {
             return;
         }
-        self.at = crossovers.at;
+        self.at = crossovers.at.at();
         let [lower, upper] = self.at;
         self.low.tune(lower * REACH);
         self.mid[0].tune(lower / REACH);

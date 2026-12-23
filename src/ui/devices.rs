@@ -120,8 +120,8 @@ fn extras_editor(table: &mut Table<'_>, device: &mut Device) -> bool {
     changed
 }
 
-fn input_pickers(table: &mut Table<'_>, device: &mut Device, sources: &[(Uid, String)]) {
-    let id = device.id;
+pub(super) fn input_pickers(table: &mut Table<'_>, device: &mut Device, sources: &[(Uid, String)]) {
+    let (id, own) = (device.id, device.is_mask());
     for (slot, input) in device.inputs.iter_mut().enumerate().filter(|(_, i)| !i.main) {
         let label = if input.mask && !input.label.to_lowercase().contains("mask") { format!("{} (mask)", input.label) } else { input.label.clone() };
         table.row(&label, |ui| {
@@ -129,7 +129,9 @@ fn input_pickers(table: &mut Table<'_>, device: &mut Device, sources: &[(Uid, St
             let choices = std::iter::once((None, none.to_string())).chain(sources.iter().map(|(t, n)| (Some(*t), n.clone())));
             widgets::Dropdown::new(("video_input", id, slot))
                 .show_value(ui, &mut input.source, choices)
-                .on_hover_text(if input.mask {
+                .on_hover_text(if own {
+                    "The picture of the chosen track, with its own effects, is the mask, as it lies on the canvas. Mute the track to use it only as one."
+                } else if input.mask {
                     "The chosen track's picture drives this mask: its alpha, or its brightness when the picture has no transparency. Mute the track to use it only as a mask."
                 } else {
                     "The chosen track's picture is fed into this input. Mute the track to use it only as an input."
@@ -202,17 +204,20 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::vocoder;
         return vec![vocoder::CARRIER, vocoder::NOTE, vocoder::BANDS, vocoder::RELEASE, vocoder::FORMANT, vocoder::SIBILANCE, vocoder::FREEZE, vocoder::MIX];
     }
-    (0..device.params.len()).filter(|p| in_use(device, *p)).collect()
+    // A path's points are moved in the picture, or one at a time in the editor.
+    let own = if device.is_mask() { crate::model::mask::POINT_BASE } else { device.params.len() };
+    (0..own).filter(|p| in_use(device, *p)).collect()
 }
 
 /// Whether a parameter does anything in the device's state: a Band Split's crossovers above its
 /// bands, or a layer device's levels and pans past its layers, do not.
 fn in_use(device: &Device, param: usize) -> bool {
-    use crate::model::{layer, split};
+    use crate::model::{layer, mask, split};
     match device.name.as_str() {
         _ if device.plugin.is_some() => true,
         "Band Split" => param == split::BANDS || param < split::crossover(device.bands() - 1),
         _ if device.is_layer() => param < layer::level(device.layers()),
+        "Mask" => mask::in_use(device.choice(mask::SHAPE), device.choice(mask::POINTS) + mask::LEAST, param),
         _ => true,
     }
 }
@@ -286,6 +291,19 @@ fn key_picker(ui: &mut Ui, device: &Device, session: &mut Session) {
     }
     let [r, g, b] = device.key_color();
     widgets::caption_cell_of(ui, Color32::from_rgb(r, g, b), "Screen");
+}
+
+/// The button that puts a Mask's or a Transform's handles over the picture in the Preview.
+fn placing_segment(ui: &mut Ui, device: Uid, session: &mut Session) {
+    let on = session.placing == Some(device);
+    if widgets::segment(ui, on, "Handles").on_hover_text("Move it by hand in the Preview").clicked() {
+        session.placing = if on { None } else { Some(device) };
+    }
+}
+
+/// The tracks whose pictures a device on `track` can take in.
+pub(super) fn video_sources(project: &Project, track: Uid) -> Vec<(Uid, String)> {
+    project.tracks.iter().filter(|t| t.id != track).map(|t| (t.id, t.name.clone())).collect()
 }
 
 /// Each OFX device has its own process; says when it is not loaded or has crashed.
@@ -663,7 +681,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
         return;
     };
     let mut action = None;
-    let sources: Vec<(Uid, String)> = project.tracks.iter().filter(|t| t.id != track_id).map(|t| (t.id, t.name.clone())).collect();
+    let sources = video_sources(project, track_id);
     let keys = project.key_sources(track_id);
     let (time, beats_per_bar) = (super::axis::SongTime::of(project), project.beats_per_bar);
     // Escape leaves mapping modulators first, and only then lets the devices go.
@@ -951,6 +969,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         if name == "Chroma Key" {
                                             key_picker(ui, &track.devices[index], session);
                                         }
+                                        if track.devices[index].is_placed() {
+                                            placing_segment(ui, id, session);
+                                        }
                                         if super::synth_editor::has_editor(&track.devices[index]) {
                                             let open = session.synth_editors.contains(&id);
                                             let tip = if keyed { "Live view of the sidechain and the result" } else { "Open the editor window" };
@@ -974,6 +995,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     if name == "Ducker" {
                                         let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.hearing(id));
                                         duck_graph(table, track, id, accent, live, 48.0);
+                                    }
+                                    if track.devices[index].is_mask() && track.devices[index].choice(crate::model::mask::SHAPE) == crate::model::mask::TRACK {
+                                        input_pickers(table, &mut track.devices[index], &sources);
                                     }
                                     controls(table, track, index, accent, session, flow, bars);
                                 }))
@@ -1096,6 +1120,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
         Some(Action::Add(name, slot)) => {
             let id = project.new_id();
             if let (Some(device), Some(t)) = (Device::create(name, id), project.track_mut(track_id)) {
+                if device.is_placed() {
+                    session.placing = Some(id);
+                }
                 t.insert_in_chain(device, slot.0, slot.1);
             }
         }

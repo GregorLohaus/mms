@@ -396,6 +396,7 @@ impl App {
         lines.extend(session.mapping.map(|m| format!("clicks on parameters map {}", modulator(m))));
         lines.extend(session.modulator.map(|m| format!("modulator used last: {}", modulator(m))));
         lines.extend(session.key_pick.map(|id| format!("a click in the preview picks the colour of {}", words.device(id))));
+        lines.extend(session.placing.map(|id| format!("the preview has the handles of {}", words.device(id))));
         lines.extend(session.slices.as_ref().map(|(clip, slices)| format!("slices picked of {}: {slices:?}", words.clip(*clip))));
         lines.push(format!("selected:\n{}", words.selection(&session.selection)));
         lines.join("\n")

@@ -681,6 +681,8 @@ pub struct Session {
     pub brush: Brush,
     /// The Chroma Key whose screen colour the next click in the preview picks.
     pub key_pick: Option<Uid>,
+    /// The Mask or Transform whose handles are in the preview.
+    pub placing: Option<Uid>,
     /// A screen colour picked in the preview, for the app to give its Chroma Key.
     pub picked_key: Option<(Uid, [u8; 3])>,
     pub render_cancel: bool,
@@ -823,6 +825,7 @@ impl Session {
         self.auto_stretch.clear();
         self.duplicate_tracks.clear();
         self.action_label = None;
+        self.placing = None;
         ProjectView {
             selection: std::mem::take(&mut self.selection),
             transport,
@@ -887,6 +890,7 @@ impl Default for Session {
             mapping: None,
             modulator: None,
             key_pick: None,
+            placing: None,
             brush: Brush::default(),
             picked_key: None,
             render_cancel: false,

@@ -1,4 +1,3 @@
-use std::f32::consts::FRAC_PI_4;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -84,7 +83,7 @@ pub struct Renderer {
     /// Where the Scope devices' sound goes for the Scope panel.
     scopes: super::scope::Tap,
     probes: Option<Producer<(Uid, super::Probe)>>,
-    taps: Option<Producer<(Uid, f32, f32)>>,
+    taps: Option<Producer<(Uid, [f32; 2], [f32; 2])>>,
     /// Where watched instruments' grains go, for their oscillators' pictures.
     grains: Option<Producer<(Uid, usize, super::synth::GrainView)>>,
     tap_input: Block,
@@ -287,12 +286,7 @@ fn fader(track: &mut TrackSnapshot, ctx: &Context, beat: f64) {
     let gain = if db <= -59.9 || !track.audible { 0.0 } else { dsp::db_to_gain(db as f64) as f32 };
     // Inverting ramps through silence over a block, as the gain does, so it doesn't click.
     let gain = if track.invert { -gain } else { gain };
-    let pan = (track.pan.at(beat, expression) / 100.0).clamp(-1.0, 1.0);
-    let angle = (pan + 1.0) * FRAC_PI_4;
-    let target = [
-        gain * angle.cos() * std::f32::consts::SQRT_2,
-        gain * angle.sin() * std::f32::consts::SQRT_2,
-    ];
+    let target = super::stereo::pan(track.pan.at(beat, expression) as f64 / 100.0).map(|side| gain * side as f32);
     let state = &mut track.state;
     let n = ctx.len.max(1) as f32;
     for (ch, target) in target.into_iter().enumerate() {
@@ -352,7 +346,7 @@ const HEARING: f32 = 0.5;
 /// What an effect needs of the renderer besides its slot: where its sound and probe are copied
 /// out, and the block's notes and controls for a plugin.
 struct Effects<'a> {
-    taps: &'a mut Option<Producer<(Uid, f32, f32)>>,
+    taps: &'a mut Option<Producer<(Uid, [f32; 2], [f32; 2])>>,
     grains: &'a mut Option<Producer<(Uid, usize, super::synth::GrainView)>>,
     /// Where an instrument renders the stretches between its notes, one block an output.
     scratch: &'a mut [Block],
@@ -405,9 +399,9 @@ impl Effects<'_> {
                 slot.hearing = if heard.max(dsp::peak(block, len)) > SILENT { (ctx.sample_rate * HEARING) as u32 } else { slot.hearing.saturating_sub(len as u32) };
                 let live = self.playing || slot.hearing > 0;
                 if watched && live && let Some(tx) = self.taps.as_mut() {
-                    let mono = |b: &Block, i: usize| (b.l[i] + b.r[i]) * 0.5;
+                    let frame = |b: &Block, i: usize| [b.l[i], b.r[i]];
                     for i in 0..len {
-                        if tx.push((slot.id, mono(self.tap_input, i), mono(block, i))).is_err() {
+                        if tx.push((slot.id, frame(self.tap_input, i), frame(block, i))).is_err() {
                             break;
                         }
                     }
@@ -780,7 +774,7 @@ impl Renderer {
         self.grains = Some(grains);
     }
 
-    pub fn connect_taps(&mut self, taps: Producer<(Uid, f32, f32)>) {
+    pub fn connect_taps(&mut self, taps: Producer<(Uid, [f32; 2], [f32; 2])>) {
         self.taps = Some(taps);
     }
 

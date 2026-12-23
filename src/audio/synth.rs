@@ -12,6 +12,7 @@ use rustfft::num_complex::Complex;
 
 use super::dsp::{Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, Route, SLICE, midi_hz, param};
 use super::oversample::{self, Decimator, hermite};
+use super::stereo;
 use crate::audio_data::AudioBuffer;
 use crate::model::poly::{self, Target};
 use crate::model::{Cycle, ParamScale};
@@ -986,7 +987,7 @@ impl Granulator {
             let unison = if spread > 1 { (random(seed) * spread as f64) as usize % spread } else { 0 };
             let place = if spread > 1 { unison as f64 / (spread - 1) as f64 * 2.0 - 1.0 } else { 0.0 };
             let cents = (random(seed) * 2.0 - 1.0) * settings.jitter + place * detune * 100.0;
-            let (left, right) = pan_gains(place * 0.7);
+            let [left, right] = stereo::pan(place * 0.7);
             self.grains[self.next] = Grain {
                 at: start * (frames - 1) as f64,
                 step: ratio * 2f64.powf(cents / 1200.0) * buffer.rate as f64 / sr,
@@ -1916,7 +1917,7 @@ impl Polysynth {
                 // Pan places the whole voice, oscillators and their unison spread together.
                 let sensitivity = value(poly::VELOCITY, 70.0) / 100.0;
                 let gain = 0.3 * 10f64.powf(value(poly::VOLUME, 0.0) / 20.0) * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt() * tremolo;
-                let (pan_l, pan_r) = pan_gains(v.expressed[3]);
+                let [pan_l, pan_r] = stereo::pan(v.expressed[3]);
                 v.gains[0].aim(gain * pan_l, glide);
                 v.gains[1].aim(gain * pan_r, glide);
                 let resonances = [(value(poly::RESONANCE, 20.0) / 100.0).clamp(0.0, 1.0), (value(poly::RESONANCE2, 0.0) / 100.0).clamp(0.0, 1.0)];
@@ -1987,7 +1988,7 @@ impl Polysynth {
                     let norm = 1.0 / (0..osc.unison).map(|u| weight(u) * weight(u)).sum::<f64>().sqrt().max(1e-6);
                     for (u, (pitch, place)) in spread.iter().enumerate() {
                         let freq = midi_hz(note + pitch * osc.detune) * raise;
-                        let (l, r) = pan_gains(osc.pan + place * osc.width);
+                        let [l, r] = stereo::pan(osc.pan + place * osc.width);
                         // One switched off runs unheard, for the oscillators it modulates.
                         let level = if osc.on { osc.level * weight(u) * norm } else { 0.0 };
                         let voice = &mut v.unison[o][u];
@@ -2099,7 +2100,7 @@ impl Polysynth {
                             poly::GRANULAR => {
                                 let Some(Some(buffer)) = samples.get(o) else { continue };
                                 let ratio = centers[o] / midi_hz(osc.root);
-                                let (gl, gr) = pan_gains(osc.pan);
+                                let [gl, gr] = stereo::pan(osc.pan);
                                 let (sl, sr2) = v.grains[o].next(buffer, halvings[o].as_deref(), osc.grain, ratio, position, osc.unison, osc.detune, fast, &mut v.noise);
                                 first = (sl + sr2) * 0.5;
                                 let level = if osc.on { osc.level } else { 0.0 };
@@ -2313,11 +2314,6 @@ impl Chorus {
             self.at = (self.at + 1) % CHORUS_LINE;
         }
     }
-}
-
-fn pan_gains(pan: f64) -> (f64, f64) {
-    let a = (pan.clamp(-1.0, 1.0) + 1.0) * PI / 4.0;
-    (a.cos() * std::f64::consts::SQRT_2, a.sin() * std::f64::consts::SQRT_2)
 }
 
 fn ms(ms: f64, sample_rate: f64) -> f64 {
@@ -3398,7 +3394,7 @@ mod quality_tests {
         // an oscillator has.
         for (count, voices) in SPREADS.iter().enumerate().skip(3) {
             let side = |right: bool| {
-                let power = |pan: f64| if right { pan_gains(pan * 0.7).1.powi(2) } else { pan_gains(pan * 0.7).0.powi(2) };
+                let power = |pan: f64| stereo::pan(pan * 0.7)[right as usize].powi(2);
                 voices.iter().map(|(pitch, pan)| pitch * power(*pan)).sum::<f64>() / voices.iter().map(|(_, pan)| power(*pan)).sum::<f64>()
             };
             assert!((side(true) - side(false)).abs() * 15.0 < 1.5, "{} voices: {} and {}", count + 1, side(false), side(true));

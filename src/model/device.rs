@@ -683,6 +683,46 @@ pub mod delay {
     }
 }
 
+/// The Utility: how loud a sound is, where it is panned and how wide, and what of its two sides is
+/// heard. In the order it does them: the offset taken off, a side turned over, what is heard of the
+/// sides, how far apart, the lows in the middle, then the gain and the pan.
+pub mod utility {
+    use super::{Curve, Param};
+
+    /// At its lowest silent, as a track's volume is.
+    pub const GAIN: usize = 0;
+    pub const PAN: usize = 1;
+    pub const WIDTH: usize = 2;
+    /// What is below it plays in the middle; at `ALL_WIDE` nothing does.
+    pub const MONO_BELOW: usize = 3;
+    pub const CHANNELS: usize = 4;
+    /// Each side turned over.
+    pub const INVERT_LEFT: usize = 5;
+    pub const INVERT_RIGHT: usize = 6;
+    pub const DC_FILTER: usize = 7;
+    pub const ALL_WIDE: f32 = 20.0;
+    pub const MODES: [&str; 7] = ["Stereo", "Left", "Right", "Swap", "Mono", "Mid", "Side"];
+    pub const LEFT: usize = 1;
+    pub const RIGHT: usize = 2;
+    pub const SWAP: usize = 3;
+    pub const MONO: usize = 4;
+    pub const MID: usize = 5;
+    pub const SIDE: usize = 6;
+
+    pub(super) fn params() -> Vec<Param> {
+        vec![
+            Param::new("Gain", -60.0, 24.0, 0.0, "dB"),
+            Param::new("Pan", -100.0, 100.0, 0.0, "%"),
+            Param::new("Width", 0.0, 200.0, 100.0, "%"),
+            Param::with_curve("Mono Below", ALL_WIDE, 500.0, ALL_WIDE, "Hz", Curve::Log),
+            Param::choice("Channels", &MODES, 0),
+            Param::choice("Invert Left", &["Off", "On"], 0),
+            Param::choice("Invert Right", &["Off", "On"], 0),
+            Param::choice("DC Filter", &["Off", "On"], 0),
+        ]
+    }
+}
+
 /// The Distortion: how it shapes, how hard it is driven into that, an offset that makes it lopsided,
 /// a low cut before and a tone after.
 pub mod distortion {
@@ -1724,7 +1764,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -1837,6 +1877,7 @@ impl Device {
             ),
             "Multiband" => (DeviceKind::AudioFx, multiband_params()),
             "Scope" => (DeviceKind::AudioFx, Vec::new()),
+            "Utility" => (DeviceKind::AudioFx, utility::params()),
             "Transient Shaper" => (
                 DeviceKind::AudioFx,
                 vec![

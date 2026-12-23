@@ -379,6 +379,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),
         "Transient Shaper" => Processor::Effect(Box::new(super::transient::TransientShaper::new(sample_rate as f64))),
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
+        "Utility" => Processor::Effect(Box::new(super::utility::Utility::new(sample_rate as f64))),
         "Ducker" => Processor::Effect(Box::new(super::dynamics::Ducker::default())),
         "Chorus" => Processor::Effect(Box::new(super::chorus::Chorus::new(sample_rate as f64))),
         "Delay" => Processor::Effect(Box::new(super::delay::Delay::new(sample_rate as f64))),
@@ -494,6 +495,84 @@ impl Glide<'_> {
     /// Whether any of `indices` moves in this block.
     pub(super) fn moved(&self, indices: impl IntoIterator<Item = usize>) -> bool {
         indices.into_iter().any(|i| self.to.get(i).is_some_and(|to| i < MOST_PARAMS && *to as f64 != self.from[i]))
+    }
+}
+
+/// Values on their way to where they are asked to be, through two one-pole stages: what is set in
+/// steps (a dragged knob moves sixty times a second, a switch at once) moves without a corner that
+/// would buzz or tick. They start where they are first asked to be, and arrive there exactly.
+#[derive(Clone, Copy)]
+pub(super) struct Eased<const N: usize> {
+    /// How much of the way each stage goes in a sample.
+    follow: f64,
+    /// Where they are, the stage before that, and where they are going (NaN before they are asked).
+    at: [f64; N],
+    lag: [f64; N],
+    to: [f64; N],
+}
+
+impl<const N: usize> Eased<N> {
+    /// Each stage goes 63% of the way in `seconds`.
+    pub(super) fn new(seconds: f64, sample_rate: f64) -> Self {
+        Self { follow: 1.0 - (-1.0 / (seconds * sample_rate)).exp(), at: [f64::NAN; N], lag: [f64::NAN; N], to: [f64::NAN; N] }
+    }
+
+    /// Asks for them at `to`; whether that is the first they are asked for, where they start.
+    pub(super) fn ask(&mut self, to: [f64; N]) -> bool {
+        self.to = to;
+        let starts = self.at[0].is_nan();
+        if starts {
+            (self.lag, self.at) = (to, to);
+        }
+        starts
+    }
+
+    /// Moves them a sample on; whether they moved.
+    #[inline]
+    pub(super) fn step(&mut self) -> bool {
+        if self.at == self.to {
+            return false;
+        }
+        for ((at, lag), to) in self.at.iter_mut().zip(&mut self.lag).zip(self.to) {
+            *lag += (to - *lag) * self.follow;
+            *at += (*lag - *at) * self.follow;
+            if (to - *at).abs().max((to - *lag).abs()) < to.abs().max(1e-3) * 1e-9 {
+                (*lag, *at) = (to, to);
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub(super) fn at(&self) -> [f64; N] {
+        self.at
+    }
+
+    /// Whether they are at `values` and stay there.
+    pub(super) fn rests_at(&self, values: [f64; N]) -> bool {
+        self.at == values && self.to == values
+    }
+}
+
+/// Takes a constant offset off a sound, and with it what is slower than anything to be heard: a
+/// first-order highpass.
+#[derive(Default, Clone, Copy)]
+pub(super) struct DcBlock {
+    /// The last sample in, and out.
+    last: [f64; 2],
+}
+
+impl DcBlock {
+    /// What it keeps of its last sample for each to come, for `run`, to cut below `freq`.
+    pub(super) fn keep(freq: f64, sample_rate: f64) -> f64 {
+        1.0 - TAU * freq / sample_rate
+    }
+
+    #[inline]
+    pub(super) fn run(&mut self, x: f64, keep: f64) -> f64 {
+        let y = x - self.last[0] + keep * self.last[1];
+        self.last = [x, y];
+        y
     }
 }
 

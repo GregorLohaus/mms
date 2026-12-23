@@ -1435,6 +1435,37 @@ fn layered(project: &mut Project, instrument: &str, edits: &[(usize, f32)], pitc
 }
 
 #[test]
+fn a_utility_turns_a_track_down_and_pans_it_as_its_own_fader_does() {
+    use crate::model::utility;
+    let demo = |by_device: bool| {
+        let mut project = Project::demo();
+        for id in project.tracks.iter().filter(|t| !t.group).map(|t| t.id).collect::<Vec<_>>() {
+            let device = project.new_id();
+            let track = project.track_mut(id).unwrap();
+            track.automation.clear();
+            let (db, pan) = (track.volume.normalize(-9.0), track.pan.normalize(-35.0));
+            (track.volume.value, track.pan.value) = (track.volume.normalize(0.0), track.pan.normalize(0.0));
+            if by_device {
+                let mut device = Device::create("Utility", device).unwrap();
+                for (i, v) in [(utility::GAIN, -9.0), (utility::PAN, -35.0)] {
+                    device.params[i].value = device.params[i].normalize(v);
+                }
+                track.insert_device(device);
+            } else {
+                (track.volume.value, track.pan.value) = (db, pan);
+            }
+        }
+        let mut rig = Rig::new();
+        rig.sync(&project, false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        capture(&mut rig, 3.0)
+    };
+    let (fader, device) = (demo(false), demo(true));
+    let most = fader.iter().zip(&device).skip((0.05 * SR) as usize).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+    assert!(rms(&fader) > 0.01 && most < 1e-5, "{most} apart under {}", rms(&fader));
+}
+
+#[test]
 fn a_duplicated_track_inverted_cancels_the_original() {
     use crate::model::{drum, kick, poly};
     let cases: [(&str, Vec<(usize, f32)>, u8); 4] = [

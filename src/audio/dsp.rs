@@ -974,11 +974,14 @@ impl Effect for Ducker {
 
 /// Turns down what goes over its threshold, feeding forward: its level (the highest of the last
 /// `HOLD`, so a fast release lets go after a low tone's cycle rather than within it, which would bend
-/// its waveform) goes through the curve, and what the curve asks for, in dB, is smoothed (see `Smooth`).
+/// its waveform) goes through the curve, and what the curve asks for, in dB, is smoothed (see `Smooth`),
+/// coming down only as fast as the peaks asking for it last (see `LASTING`).
 pub struct Compressor {
-    /// Each side's level, held, and its mean square in RMS; how far each is turned down.
+    /// Each side's power, held, and its mean square in RMS; its mean square just now, against which
+    /// a peak held is known to have been a short one; how far each is turned down.
     holds: [PeakHold; 2],
     rms: [f64; 2],
+    now: [f64; 2],
     smooth: [Smooth; 2],
     key_cut: Biquad,
     glides: Glides,
@@ -993,6 +996,7 @@ impl Compressor {
         Self {
             holds: std::array::from_fn(|_| PeakHold::new(sample_rate)),
             rms: [0.0; 2],
+            now: [0.0; 2],
             smooth: Default::default(),
             key_cut: Biquad::default(),
             glides: Glides::new(),
@@ -1007,6 +1011,15 @@ impl Compressor {
 /// how long (its time constant, in seconds) compressing takes to slow it.
 const AUTO_SLOWER: f64 = 10.0;
 const AUTO_CHARGE: f64 = 0.5;
+
+/// How many times as long as it lasts a peak counts for the Compressor's attack. A peak is held for
+/// `HOLD`, and the attack would go on coming down for it all the while: a click of one sample turned
+/// the sound down as far as 10 ms of noise did. So the attack goes at its pace while the mean square
+/// of the last `NOW` (a quarter of the attack, at most so many seconds) is within so many times of
+/// the power held, as it is for a tone (half of it) and for noise (a tenth or so), and slower by as
+/// much as it is under. It changes when the reduction is reached, not how far it goes.
+const LASTING: f64 = 8.0;
+const NOW: f64 = 0.002;
 
 /// A compressor's attack and release as one-pole coefficients, each reaching 1 − 1/e of a step in its
 /// time: `exp(-1 / (time · rate))`.
@@ -1033,9 +1046,9 @@ impl Times {
 /// however far it is turned down, starts turning down the moment the level crosses the threshold, and
 /// eases off as the knee does. A release stage takes each rise at once and lets go at the release's
 /// pace; an attack stage follows it at the attack's, so the gain never turns sharply. With Auto
-/// Release a slow stage fills while it keeps compressing (as the SSL's second capacitor does) and
-/// lets go ten times slower than the release: after a hit the gain comes back at the release's pace,
-/// after long compression slower.
+/// Release a slow stage fills with what it is turned down by while it keeps compressing (as the SSL's
+/// second capacitor does) and lets go ten times slower than the release: after a hit the gain comes
+/// back at the release's pace, after long compression slower.
 #[derive(Default, Clone, Copy)]
 struct Smooth {
     release: f64,
@@ -1047,15 +1060,31 @@ impl Smooth {
     /// Takes how many dB the curve asks to turn down (0 or more) and gives how many to.
     fn next(&mut self, asked: f64, times: &Times) -> f64 {
         self.release = asked.max(times.release * self.release + (1.0 - times.release) * asked);
+        self.attack(1.0, times)
+    }
+
+    /// As `next`, coming down slower for a peak too short to count in full (`lasting`, 0 to 1), and
+    /// letting go from where it has come to once nothing asks for more: what a short peak asked for
+    /// and didn't get is over with it, and doesn't go on turning down what comes after.
+    fn next_lasting(&mut self, asked: f64, lasting: f64, times: &Times) -> f64 {
+        let reached = self.release.min(self.out);
+        self.release = asked.max(times.release * reached + (1.0 - times.release) * asked);
+        self.attack(lasting, times)
+    }
+
+    /// The attack stage (with the slow one's release) after the release stage: on its way down it goes
+    /// `pace` (0 to 1) as fast as the attack.
+    fn attack(&mut self, pace: f64, times: &Times) -> f64 {
         let held = match times.auto {
             Some((charge, slow)) => {
-                let coef = if self.release > self.slow { charge } else { slow };
-                self.slow = coef * self.slow + (1.0 - coef) * self.release;
+                let (coef, to) = if self.release > self.slow { (charge, self.release.min(self.out).max(self.slow)) } else { (slow, self.release) };
+                self.slow = coef * self.slow + (1.0 - coef) * to;
                 self.release.max(self.slow)
             }
             None => self.release,
         };
-        self.out = times.attack * self.out + (1.0 - times.attack) * held;
+        let step = (1.0 - times.attack) * (held - self.out);
+        self.out += if step > 0.0 { step * pace } else { step };
         // Silence leaves the stages dying away for ever: below this, nothing is turned down.
         if self.out < 1e-9 {
             *self = Self::default();
@@ -1145,7 +1174,9 @@ impl Effect for Compressor {
         let input = peak(buf, ctx.len);
         let mut least = 1f64;
         let auto = param(params, c::AUTO_RELEASE, 0.0).round() as usize == 1;
-        let times = Times::new(param(params, c::ATTACK, 10.0), param(params, c::RELEASE, 100.0), auto, sr);
+        let attack = param(params, c::ATTACK, 10.0);
+        let times = Times::new(attack, param(params, c::RELEASE, 100.0), auto, sr);
+        let now_c = 1.0 - (-1.0 / ((attack / 4000.0).min(NOW) * sr)).exp();
         let rms = param(params, c::DETECT, 0.0).round() as usize == c::RMS;
         let rms_c = 1.0 - (-1.0 / (RMS_WINDOW * sr)).exp();
         let cut = param(params, c::KEY_CUT, 20.0);
@@ -1162,6 +1193,10 @@ impl Effect for Compressor {
             let moved = glide.moved([c::THRESHOLD, c::RATIO, c::ATTACK, c::RELEASE, c::LOOKAHEAD, c::KNEE, c::DETECT, c::KEY_CUT, c::LINK, c::AUTO_RELEASE]);
             self.makeup.settings(moved, ctx.len);
         }
+        // The power last heard on each side and what the curve asked for it, which bends while its
+        // settings move.
+        let mut heard = [(f64::NAN, 0.0); 2];
+        let bending = glide.moved([c::THRESHOLD, c::RATIO, c::KNEE]);
         for i in 0..ctx.len {
             let mut keys = match key {
                 Some(k) => [k.l[i] as f64, k.r[i] as f64],
@@ -1170,31 +1205,37 @@ impl Effect for Compressor {
             if cut > 21.0 {
                 keys = [self.key_cut.run(keys[0], 0), self.key_cut.run(keys[1], 1)];
             }
-            // Each side's peaks, or its RMS (whose mean square rises and falls with a low tone's
-            // cycles, so it is held as the peaks are).
-            let levels: [f64; 2] = std::array::from_fn(|side| {
-                let level = if rms {
-                    self.rms[side] += (keys[side] * keys[side] - self.rms[side]) * rms_c;
-                    if self.rms[side] < 1e-20 {
-                        self.rms[side] = 0.0;
-                    }
-                    self.rms[side].sqrt()
-                } else {
-                    keys[side].abs()
-                };
-                self.holds[side].next(level, window)
-            });
-            let louder = levels[0].max(levels[1]);
             let link = (glide.at(c::LINK, i, 100.0) / 100.0).clamp(0.0, 1.0);
             let (threshold, ratio, makeup, knee) = (glide.at(c::THRESHOLD, i, -12.0), glide.at(c::RATIO, i, 4.0).max(1.0), glide.at(c::MAKEUP, i, 0.0), glide.at(c::KNEE, i, 0.0));
+            // How far each side's level asks to be turned down, and how far it lasts: its peaks', or
+            // its RMS's (whose mean square rises and falls with a low tone's cycles, so it is held as
+            // the peaks are).
+            let sides: [(f64, f64); 2] = std::array::from_fn(|side| {
+                let power = keys[side] * keys[side];
+                let follow = |mean: &mut f64, c: f64| {
+                    *mean += (power - *mean) * c;
+                    if *mean < 1e-20 {
+                        *mean = 0.0;
+                    }
+                    *mean
+                };
+                let now = follow(&mut self.now[side], now_c);
+                let held = self.holds[side].next(if rms { follow(&mut self.rms[side], rms_c) } else { power }, window);
+                // A level held stays for many samples, and what it asks for with it.
+                if held != heard[side].0 || bending {
+                    heard[side] = (held, -reduction_db(10.0 * held.max(1e-12).log10() - threshold, ratio, knee));
+                }
+                (heard[side].1, (LASTING * now / held.max(1e-12)).min(1.0))
+            });
+            let louder = if sides[1].0 > sides[0].0 { sides[1] } else { sides[0] };
             let mix = (glide.at(c::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
             let frame = self.ahead.pass([buf.l[i] as f64, buf.r[i] as f64]);
             let mut wet = [0f64; 2];
             for side in 0..2 {
-                // Each side by its own level, and by the louder as far as linked.
-                let level = levels[side] + (louder - levels[side]) * link;
-                let asked = -reduction_db(20.0 * level.max(1e-6).log10() - threshold, ratio, knee);
-                let reduction = db_to_gain(-self.smooth[side].next(asked, &times));
+                // Each side by its own level, and by the louder's as far as linked: half linked, half
+                // the way there in dB.
+                let (asked, lasting) = (sides[side].0 + (louder.0 - sides[side].0) * link, sides[side].1 + (louder.1 - sides[side].1) * link);
+                let reduction = db_to_gain(-self.smooth[side].next_lasting(asked, lasting, &times));
                 least = least.min(reduction);
                 wet[side] = frame[side] * reduction;
             }
@@ -2227,6 +2268,48 @@ mod dynamics_tests {
         }
     }
 
+    /// The deepest the Compressor turns a quiet tone down for `hit` on top of it from half a second
+    /// on, in dB, its attack and release `attack` and `release` ms.
+    fn dip(hit: &[f64], attack: f32, release: f32) -> f64 {
+        let params = values("Compressor", &[(c::THRESHOLD, -20.0), (c::RATIO, 4.0), (c::ATTACK, attack), (c::RELEASE, release)]);
+        let mut input = tone(220.0, 0.01, 1.5);
+        for (x, h) in input[24000..].iter_mut().zip(hit) {
+            *x = *h as f32;
+        }
+        let out = run(&mut Compressor::new(RATE), &params, &input);
+        // Where the tone is near nothing its gain can't be told.
+        out.iter().zip(&input).filter(|(_, i)| i.abs() > 1e-3).map(|(o, i)| 20.0 * (*o as f64 / *i as f64).log10()).fold(0.0, f64::min)
+    }
+
+    #[test]
+    fn a_hit_shorter_than_the_attack_turns_the_sound_down_only_as_far_as_it_lasts() {
+        // Hits at 0 dBFS, 15 dB of reduction asked for, attack 30 ms, release 200 ms: one sample, then
+        // noise of 1, 3, 10 and 100 ms. Held for 25 ms and then let go slowly, each went on turning
+        // down what came after it: by 11.8, 11.9, 12.0, 12.4 and 14.8 dB. Now by 0.1, 1.9, 3.3, 5.9
+        // and 14.5 dB.
+        let burst = |ms: f64| {
+            let mut state = 3u32;
+            (0..(ms / 1000.0 * RATE) as usize).map(|_| { let w = white(&mut state); w.signum() * (0.5 + 0.5 * w.abs()) }).collect::<Vec<f64>>()
+        };
+        let dips: Vec<f64> = [vec![1.0], burst(1.0), burst(3.0), burst(10.0), burst(100.0)].iter().map(|hit| dip(hit, 30.0, 200.0)).collect();
+        for (dip, (least, most)) in dips.iter().zip([(-0.5, 0.0), (-3.0, -0.5), (-5.0, -2.0), (-8.0, -4.0), (-15.1, -14.0)]) {
+            assert!((least..=most).contains(dip), "{dips:.2?}: {dip:.2} dB outside {least} to {most}");
+        }
+        // The fastest attack still catches a hit of a fifth of a millisecond.
+        assert!(dip(&burst(0.2), 0.1, 200.0) < -13.0, "{:.2} dB", dip(&burst(0.2), 0.1, 200.0));
+    }
+
+    #[test]
+    fn how_long_peaks_last_sets_how_soon_they_are_turned_down_not_how_far() {
+        // Peaks a fiftieth of their cycle long, 100 a second: 17 dB over their RMS, they are turned
+        // down as far as a tone as loud, if later.
+        let params = values("Compressor", &[(c::THRESHOLD, -20.0), (c::RATIO, 4.0), (c::ATTACK, 30.0), (c::RELEASE, 200.0)]);
+        let input: Vec<f32> = (0..96000).map(|i| if i % 480 < 10 { 1.0 } else { 0.0 }).collect();
+        let out = run(&mut Compressor::new(RATE), &params, &input);
+        let down = 20.0 * (out[95040] as f64).log10();
+        assert!((down + 15.0).abs() < 0.1, "turned down {down:.2} dB");
+    }
+
     #[test]
     fn auto_release_lets_go_quickly_after_a_hit_and_slowly_after_long_compression() {
         let back = |auto: f32, seconds: f64| {
@@ -2267,7 +2350,12 @@ mod dynamics_tests {
         };
         assert!(quiet(0.0).abs() < 0.01, "unlinked, the quiet side passes: {:.2} dB", quiet(0.0));
         assert!(quiet(100.0) < -15.0, "linked, it is held down with the loud one: {:.2} dB", quiet(100.0));
-        assert!(quiet(50.0) < quiet(0.0) - 3.0 && quiet(50.0) > quiet(100.0) + 3.0, "half linked, between: {:.2} dB", quiet(50.0));
+        // Partly linked, as far of the way in dB: a quarter linked went 44% of the way, half linked
+        // 71%, when it was the levels, not the reductions, that were linked.
+        for link in [25.0, 50.0, 75.0] {
+            let way = quiet(link) / quiet(100.0);
+            assert!((way - link as f64 / 100.0).abs() < 0.01, "{link}% linked goes {:.0}% of the way", way * 100.0);
+        }
     }
 
     /// A fresh `name`, as the engine makes it.
@@ -2446,6 +2534,31 @@ mod dynamics_tests {
         let input = pink(-6.0, 6.0, 3);
         let out = run(&mut *effect("Compressor"), &manual, &input);
         assert!(loudness(&out[48000..]) < loudness(&input[48000..]) - 10.0, "in Manual it comes out quieter");
+    }
+
+    #[test]
+    fn the_drum_presets_do_what_they_say_at_the_level_they_got() {
+        // A drum loop at −3 dBFS through each: how much louder it is, how much louder the last 150 ms
+        // of each beat are against that, and how much further the peaks stand over the loudness.
+        // Drum Bus was barely compressing (its body came up 1.7 dB); now 6.7 dB. Drum Snap: 4.6 dB.
+        let through = |params: &[f32]| {
+            let input = drums(-3.0, 8.0);
+            let out = run(&mut Compressor::new(RATE), params, &input);
+            let (from, beat) = (2 * RATE as usize, (0.5 * RATE) as usize);
+            let between = |x: &[f32]| 10.0 * (x[from..].iter().enumerate().filter(|(i, _)| i % beat > beat * 7 / 10).map(|(_, v)| (*v as f64).powi(2)).sum::<f64>()).log10();
+            let most = |x: &[f32]| 20.0 * (x[from..].iter().fold(0f32, |m, v| m.max(v.abs())) as f64).log10();
+            let louder = loudness(&out[from..]) - loudness(&input[from..]);
+            (louder, between(&out) - between(&input) - louder, most(&out) - most(&input) - louder)
+        };
+        let preset = |name: &str| {
+            let mut device = Device::create("Compressor", Uid(1)).unwrap();
+            crate::presets::built_in_named("Compressor", name).unwrap().apply(&mut device);
+            device.params.iter().map(|p| p.denormalize(p.value)).collect::<Vec<f32>>()
+        };
+        let (louder, between, _) = through(&preset("Drum Bus"));
+        assert!(louder.abs() < 1.5 && between > 3.0, "Drum Bus: {louder:.1} LU louder, {between:.1} dB more between the hits");
+        let (louder, _, crack) = through(&preset("Drum Snap"));
+        assert!(louder.abs() < 1.5 && crack > 2.0, "Drum Snap: {louder:.1} LU louder, its peaks {crack:.1} dB further out");
     }
 
     #[test]

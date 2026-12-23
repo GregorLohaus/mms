@@ -691,12 +691,19 @@ pub mod chorus {
     pub const FEEL: usize = 12;
     pub const COUNTS: [&str; 4] = ["1", "2", "3", "4"];
     pub const MOST: usize = 4;
-    pub const SHAPES: [&str; 2] = ["Sine", "Triangle"];
-    pub const TRIANGLE: usize = 1;
+    pub const SHAPES: [&str; 3] = ["Sine", "Ensemble", "Triangle"];
+    pub const ENSEMBLE: usize = 1;
+    pub const TRIANGLE: usize = 2;
     /// The least a copy is late, in milliseconds, however deep the wave swings below the Delay.
-    pub const SOONEST_MS: f64 = 1.0;
-    /// The latest a copy can be, in milliseconds: the longest Delay and the deepest swing.
-    pub const LATEST_MS: f64 = 52.0;
+    pub const SOONEST_MS: f64 = 0.5;
+    /// The latest a copy can be, in milliseconds: the longest Delay, the copy furthest after it
+    /// and the deepest swing.
+    pub const LATEST_MS: f64 = 58.0;
+    /// How much later than the Delay each copy is in the middle of its swing, as a share of it.
+    /// Equally late, copies would sound as one louder one wherever the wave brings them together,
+    /// and all along with little Depth. No two are as far apart as another two, so they don't
+    /// ring together at one pitch either.
+    pub const APART: [f64; MOST] = [0.0, -0.2, 2.0 / 15.0, -4.0 / 15.0];
 
     /// Where voice `voice` of `voices` on `side` (0 left, 1 right) is round the wave, from 0 to 1,
     /// with the wave's own at `phase`. `voices` can be between two counts, as the chorus goes from
@@ -712,16 +719,24 @@ pub mod chorus {
         (voices - voice as f64).clamp(0.0, 1.0)
     }
 
-    /// The wave at `phase` (0 to 1), from -1 to 1: a sine, or a triangle rising and falling
-    /// steadily, which bends the pitch up and down evenly.
+    /// The wave at `phase` (0 to 1), from -1 to 1: a sine; a slow sine with a fast one on it, as a
+    /// string machine's ensemble moves its copies; or a triangle rising and falling steadily, which
+    /// bends the pitch up and down evenly. The ensemble's fast sine goes round 11 times for the
+    /// slow one's once, so two, three or four copies are as evenly spread round it as round the slow.
     pub fn wave(phase: f64, shape: usize) -> f64 {
-        if shape == TRIANGLE { 1.0 - 4.0 * ((phase + 0.25).rem_euclid(1.0) - 0.5).abs() } else { (std::f64::consts::TAU * phase).sin() }
+        let sine = |turns: f64| (std::f64::consts::TAU * turns).sin();
+        match shape {
+            ENSEMBLE => (sine(phase) + sine(phase * 11.0) * 0.12) / 1.12,
+            TRIANGLE => 1.0 - 4.0 * ((phase + 0.25).rem_euclid(1.0) - 0.5).abs(),
+            _ => sine(phase),
+        }
     }
 
-    /// How late a copy is, in milliseconds, at a `delay` and `depth` (both in milliseconds) with the
-    /// wave at `wave`.
-    pub fn late(delay: f64, depth: f64, wave: f64) -> f64 {
-        (delay + depth * wave).clamp(SOONEST_MS, LATEST_MS)
+    /// How late copy `voice` is, in milliseconds, at a `delay` and `depth` (both in milliseconds)
+    /// with the wave at `wave`. Where the depth would bring it nearer than the soonest, its whole
+    /// swing sits later: held there instead, it would stand still for part of every turn.
+    pub fn late(delay: f64, depth: f64, voice: usize, wave: f64) -> f64 {
+        ((delay * (1.0 + APART[voice])).max(SOONEST_MS + depth) + depth * wave).clamp(SOONEST_MS, LATEST_MS)
     }
 }
 

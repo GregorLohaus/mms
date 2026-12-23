@@ -4,9 +4,9 @@
 use eframe::egui::{Align2, Color32, FontId, Rect, Sense, Shape, Stroke, pos2, vec2};
 
 use super::devices::sidechain_row;
-use super::fx_editor::{PLOT_H, SIDE_W, latest, set, wave_phase};
+use super::fx_editor::{SIDE_W, before_after, latest, set, wave_phase};
 use super::lfo_editor::waves;
-use super::spectrum::{self, frequency_grid, log_x, x_hz};
+use super::spectrum::{frequency_grid, log_x, x_hz};
 use super::synth_editor::{choice, knobs, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles};
@@ -43,15 +43,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             partials(table, track, device, session, &values, [color, right]);
         });
     });
-    table.title("Spectrum", "before, and after in colour");
-    let (painter, response) = table.graph("Spectrum", PLOT_H * 0.75, Sense::hover());
-    let rect = response.rect;
-    frequency_grid(&painter, rect);
-    spectrum::paint(table.ui(), &painter, rect, device, session, [color; 3], [rect.right(); 2]);
-    if let Some(p) = latest(session, device) {
-        let db = |v: f32| 20.0 * v.max(1e-5).log10();
-        painter.text(rect.right_top() + vec2(-8.0, 6.0), Align2::RIGHT_TOP, format!("in {:.1} dB  out {:.1} dB", db(p.input), db(p.output)), FontId::monospace(10.0), theme::text_dim());
-    }
+    before_after(table, device, session, color);
     let mut picks = |table: &mut Table<'_>, track: &mut Track, heading: &str, index: usize, labels: &[&str], about: &str| {
         table.heading_with(heading, |ui| {
             if choice(ui, track, device, index, labels, color) {

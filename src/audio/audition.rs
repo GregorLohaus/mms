@@ -125,7 +125,7 @@ fn audition() {
         let mut device = Device::create(&preset.device, Uid(1)).unwrap();
         preset.apply(&mut device);
         let takes: Vec<(String, Vec<(f32, NoteOn)>, f32, f32)> = match device.name.as_str() {
-            "Polysynth" => vec![
+            "Polysynth" | "FM Synth" => vec![
                 ("note".into(), vec![(0.0, NoteOn::held(48, 0.9))], 1.5, 3.0),
                 ("chord".into(), [48u8, 55, 60, 64].iter().map(|p| (0.0, NoteOn::held(*p, 0.9))).collect(), 1.5, 3.0),
             ],
@@ -136,7 +136,7 @@ fn audition() {
             let (l, r) = play(&device, &notes, release, seconds);
             let name = format!("{} {} ({take})", device.name, preset.name);
             let mono: Vec<f32> = l.iter().zip(&r).map(|(a, b)| (a + b) / 2.0).collect();
-            let extra = if device.name == "Polysynth" && take == "note" {
+            let extra = if matches!(device.name.as_str(), "Polysynth" | "FM Synth") && take == "note" {
                 let h = harmonics(&mono[(0.1 * RATE) as usize..(0.4 * RATE) as usize], super::dsp::midi_hz(48.0) as f32, 6);
                 format!("harmonics {}", h.iter().map(|v| format!("{v:.0}")).collect::<Vec<_>>().join(" "))
             } else {

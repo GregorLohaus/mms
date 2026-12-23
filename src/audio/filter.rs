@@ -27,14 +27,15 @@ pub(super) fn warped(hz: f64, rate: f64) -> f64 {
     (PI * hz / rate).tan()
 }
 
-/// What a state-variable stage computes with, from its warped cutoff `g` and its damping `k`.
+/// What a state-variable stage computes with, from its warped cutoff `g` and its damping `k`. A bank of
+/// them (`filter_bank`) keeps each number of all its stages together, to run them side by side.
 #[derive(Clone, Copy)]
 pub(super) struct Stage {
     g: f64,
-    k: f64,
-    a1: f64,
-    a2: f64,
-    a3: f64,
+    pub(super) k: f64,
+    pub(super) a1: f64,
+    pub(super) a2: f64,
+    pub(super) a3: f64,
 }
 
 impl Stage {
@@ -75,9 +76,10 @@ impl Svf {
 pub(super) struct Pole(f64);
 
 impl Pole {
-    /// How much of the way to what comes in one with its corner at `hz` goes in a sample.
+    /// How much of the way to what comes in one with its corner at `hz` goes in a sample. On an output so
+    /// slow that it has nothing up there (a headset's), the corner is at its top.
     pub(super) fn part(hz: f64, rate: f64) -> f64 {
-        let g = warped(hz, rate);
+        let g = warped(hz.min(rate * 0.49), rate);
         g / (1.0 + g)
     }
 

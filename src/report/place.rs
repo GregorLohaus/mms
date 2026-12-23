@@ -45,6 +45,7 @@ impl Words<'_> {
         let name = self.0.track(track).map_or(String::new(), |t| t.param_label(target));
         match target {
             ParamTarget::Device { device, param } => format!("parameter {param} \"{name}\" of device {}", device.0),
+            ParamTarget::Send(to) => format!("the send of {} to {}", self.track(track), self.track(to)),
             _ => format!("the {} of {}", name.to_lowercase(), self.track(track)),
         }
     }

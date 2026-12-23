@@ -241,14 +241,16 @@ fn octaves(reach: f32) -> Vec<f32> {
     /// How much more each level has than the one before it, half as wide.
     const WIDER: f32 = 1.4;
     /// The reach, in texels, with the frame itself the widest level that is whole.
-    const FIRST: f32 = 2.35;
+    const FIRST: f32 = 2.19;
     // A level comes in over two octaves of the reach, so the blur widens evenly as it is turned up.
     let part = |k: i32| {
         let x = (((reach.max(1e-3) / FIRST).log2() - k as f32) / 2.0 + 1.0).clamp(0.0, 1.0);
-        x * x * (3.0 - 2.0 * x)
+        WIDER.powi(k) * x * x * (3.0 - 2.0 * x)
     };
-    let mut amounts = vec![part(0).max(1e-3)];
-    amounts.extend((1..16).map(|k| WIDER.powi(k) * part(k)).take_while(|a| *a > 0.0));
+    // What levels finer than the frame would have is its own: the same picture spreads the same
+    // however many texels it has.
+    let mut amounts = vec![(-24..=0).map(part).sum::<f32>()];
+    amounts.extend((1..16).map(part).take_while(|a| *a > 0.0));
     let sum: f32 = amounts.iter().sum();
     amounts.iter().map(|a| a / sum).collect()
 }

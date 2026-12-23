@@ -1,4 +1,5 @@
-//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Limiter, Gate, Distortion, Saturator, Chorus, Delay and Reverb. Each
+//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Limiter, Gate, Distortion, Saturator, Chorus, Delay and Reverb (the
+//! Auto Filter's, the Phaser's and the Rotary's have files of their own). Each
 //! shows what the effect does (a response or transfer curve, copies, echoes, a room) with handles for its main
 //! settings, plus a live view of its input and output while the song plays: levels, and for the EQ
 //! and Multiband the spectrum before and after.
@@ -928,9 +929,9 @@ pub(super) fn turning<T: Clone + Default + Send + Sync + 'static>(ui: &Ui, sessi
     }
 }
 
-/// Where an effect's wave is as it plays.
+/// Where an effect's wave is as it plays, in turns of it.
 pub(super) fn wave_phase(ui: &Ui, session: &Session, device: Uid) -> f64 {
-    turning(ui, session, device, |p| p.phase as f64)
+    turning(ui, session, device, |p| p.turn as f64 + p.phase as f64)
 }
 
 /// The Chorus's wave as a loop, further out where it makes a copy later, with each copy where it is
@@ -1103,7 +1104,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 13] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Saturator", "Chorus", "Rotary", "Phaser", "Delay", "Reverb"];
+pub const EFFECTS: [&str; 14] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb"];
 
 #[allow(clippy::too_many_arguments)]
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[(Sidechain, String)]) {
@@ -1119,6 +1120,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Reverb" => reverb(table, track, device, session, media),
         "Distortion" => distortion(table, track, device, session),
         "Saturator" => saturator(table, track, device, session),
+        "Auto Filter" => super::auto_filter_editor::body(table, track, device, session, keys),
         "Chorus" => chorus(table, track, device, session),
         "Rotary" => super::rotary_editor::body(table, track, device, session),
         "Phaser" => super::phaser_editor::body(table, track, device, session),

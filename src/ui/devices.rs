@@ -3,7 +3,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Response, Sc
 use super::theme;
 use super::widgets::{self, Handle, List, Pick, Table};
 use crate::keymap;
-use crate::model::{Branch, Device, DeviceBoard, DeviceKind, ParamTarget, Project, Sidechain, Track, Uid};
+use crate::model::{Branch, Device, DeviceBoard, DeviceKind, Param, ParamTarget, Project, Sidechain, Track, Uid};
 use crate::multiplayer::On;
 use crate::plugin::{PluginHost, PluginInfo};
 use crate::session::{Focus, Selection, Session};
@@ -29,26 +29,25 @@ pub fn param_knob(
 }
 
 pub fn param_knob_labeled(ui: &mut Ui, track: &mut Track, target: ParamTarget, color: Color32, session: &mut Session, label: &str) {
-    param_control(ui, track, target, session, 180.0, |ui, param, automated, mods, editable| widgets::knob_labeled(ui, param, automated, color, label, mods, editable));
+    // A drum machine pad's sound, edited on a stand-in track, has nothing to automate or modulate.
+    if track.id == crate::model::drum_machine::STAND_IN {
+        if let Some(param) = track.param_mut(target) {
+            widgets::knob_labeled(ui, param, None, color, label, &[], true).on_hover_text(param.name.clone());
+        }
+        return;
+    }
+    param_control(ui, track, target, session, |ui, param, automated, mods, editable| widgets::knob_labeled(ui, param, automated, color, label, mods, editable));
 }
 
 /// An organ's drawbar for `target` in `rect`, `label` over it.
 pub fn param_drawbar(ui: &mut Ui, rect: Rect, track: &mut Track, target: ParamTarget, color: Color32, session: &mut Session, label: &str) {
-    param_control(ui, track, target, session, rect.height(), |ui, param, automated, mods, editable| widgets::drawbar(ui, rect, param, automated, color, label, mods, editable));
+    param_control(ui, track, target, session, |ui, param, automated, mods, editable| widgets::drawbar(ui, rect, param, automated, color, label, mods, editable));
 }
 
-/// The control `draw` puts in `ui` for `target`, which shows where automation and modulators have it
-/// and how far those reach, gives way to mapping them, and has the parameter's menu. It is given the
-/// parameter, where that is now if something moves it, each modulator's reach, and whether to take
-/// drags itself; `pixels` is how far one goes for the whole range.
-fn param_control(ui: &mut Ui, track: &mut Track, target: ParamTarget, session: &mut Session, pixels: f32, draw: impl FnOnce(&mut Ui, &mut crate::model::Param, Option<f32>, &[(f32, Color32)], bool) -> Response) {
-    // A drum machine pad's sound, edited on a stand-in track, has nothing to automate or modulate.
-    if track.id == crate::model::drum_machine::STAND_IN {
-        if let Some(param) = track.param_mut(target) {
-            draw(ui, param, None, &[], true).on_hover_text(param.name.clone());
-        }
-        return;
-    }
+/// A knob for `target` as `draw` draws it, given where automation and modulators have the parameter,
+/// how far each modulator moves it and whether it may be changed: with its menu, and what else goes
+/// with every knob.
+pub fn param_control(ui: &mut Ui, track: &mut Track, target: ParamTarget, session: &mut Session, draw: impl FnOnce(&mut Ui, &mut Param, Option<f32>, &[(f32, Color32)], bool) -> Response) {
     let automated = track.live_value(target, session.transport.playhead);
     let mods = super::modulators::ranges(track, target);
     let modulating = super::modulators::takes_over(ui, track, session);
@@ -59,7 +58,7 @@ fn param_control(ui: &mut Ui, track: &mut Track, target: ParamTarget, session: &
     if !modulating {
         response = response.on_hover_text(param.name.clone());
     }
-    if super::modulators::interact(ui, &response, track, target, session, pixels) {
+    if super::modulators::interact(ui, &response, track, target, session, 180.0) {
         response.mark_changed();
     }
     param_menu(response, track, target, session);
@@ -212,6 +211,10 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::chord;
         return vec![chord::CHORD, chord::SCALE, chord::INVERSION, chord::VOICING, chord::LEADING, chord::BASS];
     }
+    if device.plugin.is_none() && device.name == "Vocoder" {
+        use crate::model::vocoder;
+        return vec![vocoder::CARRIER, vocoder::NOTE, vocoder::BANDS, vocoder::RELEASE, vocoder::FORMANT, vocoder::SIBILANCE, vocoder::FREEZE, vocoder::MIX];
+    }
     (0..device.params.len()).filter(|p| in_use(device, *p)).collect()
 }
 
@@ -246,6 +249,13 @@ fn param_menu(response: Response, track: &mut Track, target: ParamTarget, sessio
             if let Some(p) = track.param_mut(target) {
                 p.value = p.default;
             }
+            ui.close();
+        }
+        if let ParamTarget::Send(to) = target
+            && let Some(send) = track.send_mut(to)
+            && crate::ui::widgets::menu_choice(ui, send.pre, "Before the Fader").clicked()
+        {
+            send.pre = !send.pre;
             ui.close();
         }
         for device in &mut track.devices {
@@ -641,6 +651,7 @@ fn insert_point(ui: &Ui, track: &Track, slot: Slot, response: &Response, draggin
             }
             let hint = match (track.chain_kind(chain), places.get(at).map(|i| track.devices[*i].kind)) {
                 (ChainKind::Instruments, _) => "Add an instrument or audio effect to this layer",
+                (ChainKind::Effects, _) if chain.is_none() => "Add an audio effect for what is sent here",
                 (ChainKind::Effects, _) => "Add an audio effect to this output's chain",
                 (_, Some(DeviceKind::Instrument)) => "Add a note effect or instrument here",
                 (_, None) => "Add a device at the end",
@@ -723,6 +734,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 table.heading("Track");
                                 let targets = [ParamTarget::Volume, ParamTarget::Pan];
                                 table.grid(targets.len(), |ui, k| param_knob(ui, track, targets[k], theme::accent(), session));
+                                if !track.sends.is_empty() {
+                                    table.heading("Sends");
+                                    let sends: Vec<Uid> = track.sends.iter().map(|s| s.to).collect();
+                                    flow.list(("sends", track.id), f32::INFINITY).show(table, |table| super::sends::rows(table, track, &sends, session));
+                                }
                             })).0)
                         }
                         Item::Gap(slot) => {

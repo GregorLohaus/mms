@@ -349,7 +349,7 @@ impl Effect for Phaser {
             buf.r[i] = (x[1] * dry + current[1] * wet) as f32;
         }
         let centre = self.settings.map_or(0.0, |s| s.centre);
-        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, phase: self.lfo.phase(), swept: self.swept.map(|octaves| 2f64.powf(centre + octaves) as f32), ..Default::default() });
+        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, phase: self.lfo.phase(), turn: self.lfo.turn(), swept: self.swept.map(|octaves| 2f64.powf(centre + octaves) as f32), ..Default::default() });
     }
 
     fn probe(&self) -> Option<super::Probe> {

@@ -327,6 +327,10 @@ pub trait Effect: Send {
     fn probe(&self) -> Option<super::Probe> {
         None
     }
+    /// What its bands are doing, for the picture of one with many: a vocoder.
+    fn bands(&self) -> Option<super::vocoder::BandView> {
+        None
+    }
     /// Splits `input` into its outputs, for the parallel chains on them; an effect with one output
     /// gives the first what it makes of it.
     fn split(&mut self, ctx: &Context, params: &[f32], input: &Block, outs: &mut [Block]) {
@@ -471,6 +475,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
         "Utility" => Processor::Effect(Box::new(super::utility::Utility::new(sample_rate as f64))),
         "Ducker" => Processor::Effect(Box::new(super::dynamics::Ducker::default())),
+        "Auto Filter" => Processor::Effect(Box::new(super::auto_filter::AutoFilter::new(sample_rate as f64))),
         "Chorus" => Processor::Effect(Box::new(super::chorus::Chorus::new(sample_rate as f64))),
         "Phaser" => Processor::Effect(Box::new(super::phaser::Phaser::new(sample_rate as f64))),
         "Delay" => Processor::Effect(Box::new(super::delay::Delay::new(sample_rate as f64))),
@@ -479,6 +484,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
         "Beat Repeat" => Processor::Effect(Box::new(super::beat_repeat::BeatRepeat::new(sample_rate as f64))),
         "Pitch Correct" => Processor::Effect(Box::new(super::pitch_correct::PitchCorrect::new(sample_rate as f64))),
+        "Vocoder" => Processor::Effect(Box::new(super::vocoder::Vocoder::new(sample_rate as f64))),
         "Multiband" => Processor::Effect(Box::new(super::dynamics::Multiband::new(sample_rate as f64))),
         "Band Split" => Processor::Effect(Box::new(super::split::BandSplit::new(sample_rate as f64))),
         _ => return None,

@@ -21,7 +21,7 @@ pub struct Target {
 
 pub fn targets(project: &Project, selection: &Selection) -> Vec<Target> {
     let mut out = Vec::new();
-    for track in project.tracks.iter().filter(|t| !t.group) {
+    for track in project.tracks.iter().filter(|t| t.takes_clips()) {
         for c in track.clips.iter().filter(|c| c.kind() == ClipKind::Midi) {
             let (start, end) = match selection.time {
                 Some(t) if selection.time_tracks.contains(&track.id) => (t.start.max(c.start), t.end.min(c.end())),
@@ -50,6 +50,7 @@ pub fn source(project: &Project, target: &Target) -> Project {
         track.parent = None;
         track.mute = false;
         track.solo = false;
+        track.sends.clear();
         track.clips.retain(|c| c.id == target.clip);
         track.devices.retain(|d| matches!(d.kind, DeviceKind::NoteFx | DeviceKind::Instrument));
         let kept: HashSet<Uid> = track.devices.iter().map(|d| d.id).collect();

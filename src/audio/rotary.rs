@@ -517,8 +517,10 @@ mod tests {
         let [b, _] = play(RATE, 0.0, 2.0, &[24, 8, 32], speed, input);
         let off: Vec<f32> = a.iter().zip(&b).map(|(a, b)| a - b).collect();
         assert!(rms(&off) < rms(&a) * 1e-3, "other blocks are {:.1} dB off", 2.0 * db(rms(&off) / rms(&a)));
-        let [loud, slow, fast] = [48000.0, 44100.0, 96000.0].map(|rate| rms(&play(rate, 0.0, 3.0, &[SLICE], set(&[]), input)[0]));
+        // A headset's too, slower than the horn goes up.
+        let [loud, slow, fast, headset] = [48000.0, 44100.0, 96000.0, 16000.0].map(|rate| rms(&play(rate, 0.0, 3.0, &[SLICE], set(&[]), input)[0]));
         assert!((slow / loud - 1.0).abs() < 0.02 && (fast / loud - 1.0).abs() < 0.02, "{slow} at 44.1 and {fast} at 96 for {loud}");
+        assert!((headset / loud - 1.0).abs() < 0.1, "{headset} at 16 for {loud}");
     }
 
     /// A noise with as much in each octave.

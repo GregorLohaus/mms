@@ -12,7 +12,7 @@ use crate::model::{Track, Uid, rotary as r};
 use crate::session::Session;
 
 /// How tall the picture of it is.
-pub const PICTURE_H: f32 = 210.0;
+pub const PICTURE_H: f32 = 212.0;
 /// How far the microphones can stand, in cm, and half their widest spread, in degrees.
 const NEAR: f32 = 5.0;
 const FAR: f32 = 300.0;

@@ -131,8 +131,10 @@ impl Wheel {
         Self { hz, loud: db_to_gain(db) * UNIT, second: 0.008, third }
     }
 
-    /// Its wave from `phase` on (in turns), `step` a sample, into `out`.
+    /// Its wave from `phase` on (in turns), `step` a sample, into `out`: as much of it as an output that
+    /// slow holds, so nothing folds back from over it (a headset's may end at 8 kHz).
     fn sing(&self, phase: f64, step: f64, out: &mut [f64]) {
+        let [loud, second, third] = [(1.0, self.loud), (2.0, self.second), (3.0, self.third)].map(|(times, much)| if step * times < 0.5 { much } else { 0.0 });
         // Eight at a time, each going round by eight steps: they can be worked out side by side.
         const LANES: usize = 8;
         let (mut cos, mut sin) = ([0.0; LANES], [0.0; LANES]);
@@ -146,7 +148,7 @@ impl Wheel {
         for out in out.chunks_mut(LANES) {
             for (k, x) in out.iter_mut().enumerate() {
                 let (c, s) = (cos[k], sin[k]);
-                *x = (s + 2.0 * self.second * s * c + self.third * s * (3.0 - 4.0 * s * s)) * self.loud;
+                *x = (s + 2.0 * second * s * c + third * s * (3.0 - 4.0 * s * s)) * loud;
             }
             for k in 0..LANES {
                 (cos[k], sin[k]) = (cos[k] * far_cos - sin[k] * far_sin, sin[k] * far_cos + cos[k] * far_sin);
@@ -911,6 +913,12 @@ mod tests {
         for rate in [44100.0, 96000.0] {
             for (a, b) in heard(rate).iter().zip(own) {
                 assert!(gain(a / b).abs() < 0.8, "at {rate} a harmonic is {:.1} dB off", gain(a / b));
+            }
+        }
+        // A headset's, slower than its filters and its horn go up.
+        for rate in [16000.0, 24000.0] {
+            for (a, b) in heard(rate).iter().zip(own) {
+                assert!(gain(a / b).abs() < 3.0, "at {rate} a harmonic is {:.1} dB off", gain(a / b));
             }
         }
     }

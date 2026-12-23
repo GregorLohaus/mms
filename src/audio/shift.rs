@@ -808,6 +808,26 @@ mod tests {
         }
     }
 
+    /// A voice comes in without a step wherever in its period it starts, however late its pitch is
+    /// known: it bends no more there than further on, where its pulses may have silence between them.
+    #[test]
+    fn a_voice_starts_without_a_step() {
+        let bend = |x: &[f64]| x.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f64::max);
+        let ease = |x: f64| x * x * (3.0 - 2.0 * x);
+        for hz in [75.0, 110.0, 200.0, 310.0, 640.0] {
+            for silence in [0.0, 4000.0, 4037.0, 4111.0, 4190.0] {
+                // Eased in over 5 ms.
+                let x: Vec<f64> = (0..24000).map(|i| i as f64).map(|i| ease(((i - silence) / 240.0).clamp(0.0, 1.0)) * (TAU * hz * i / 48000.0).sin()).collect();
+                for (pitch, formant) in [(3.0, 0.0), (-8.0, 0.0), (5.0, 5.0), (0.0, -5.0)] {
+                    let y = by(Way::Voice, &x, pitch, formant);
+                    // Not to where it is cut off.
+                    let (start, later) = (bend(&y[..12000]), bend(&y[12000..20000]));
+                    assert!(start < 1.5 * later + 0.001, "{hz} Hz from {silence} moved {pitch}, its formants {formant}: bent by {start:.5} as it starts, by {later:.5} further on");
+                }
+            }
+        }
+    }
+
     /// A hit still starts where it did: what is before it is far under it, though a frame of the
     /// Tonal way is longer than the hit.
     #[test]

@@ -27,6 +27,7 @@ pub mod note_fx;
 pub mod offline;
 pub mod oversample;
 pub mod pitch_correct;
+pub mod pitch_shifter;
 pub mod psola;
 pub mod reverb;
 mod render;
@@ -45,6 +46,7 @@ pub mod transient;
 pub use snapshot::Snapshot;
 pub mod stft;
 pub mod stretch;
+mod tape;
 #[cfg(test)]
 mod audition;
 #[cfg(test)]

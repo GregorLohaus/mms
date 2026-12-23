@@ -370,6 +370,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
         "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
+        "Saturator" => Processor::Effect(Box::new(super::saturator::Saturator::new(sample_rate as f64))),
         "Transpose" => Processor::NoteEffect(Box::new(super::note_fx::Transpose)),
         "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
         "Quantize" => Processor::NoteEffect(Box::new(super::note_fx::Quantize::new())),
@@ -395,7 +396,12 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
 /// falls in the song and its pitch, so every copy of an instrument plays it the same, whatever it
 /// played before, and a render as it played live. Never 0, which xorshift would keep.
 pub fn note_seed(note: &NoteOn) -> u32 {
-    let mut h = note.beat.to_bits() ^ ((note.pitch as u64) << 56) ^ 0x9E37_79B9_7F4A_7C15;
+    scrambled(note.beat.to_bits() ^ ((note.pitch as u64) << 56))
+}
+
+/// A random number that is `h`'s alone, never 0.
+pub fn scrambled(h: u64) -> u32 {
+    let mut h = h ^ 0x9E37_79B9_7F4A_7C15;
     h ^= h >> 33;
     h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
     h ^= h >> 33;

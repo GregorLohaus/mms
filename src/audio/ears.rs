@@ -328,12 +328,13 @@ mod tests {
         let mut low = with(&[]);
         low.set_band(1);
         for (hz, least, most) in [(50.0, 0.98, 1.0), (1000.0, 0.0, 0.01), (6000.0, 0.0, 0.01)] {
-            let way = run(&low, 48000.0, 64, 0.6, tone(hz, 0.0));
-            assert!((least..=most).contains(&way[599]), "{hz} Hz in the low band: {:.3}", way[599]);
+            // Past the click of its start, which is in every band.
+            let way = run(&low, 48000.0, 64, 1.5, tone(hz, 0.0));
+            assert!((least..=most).contains(&way[1499]), "{hz} Hz in the low band: {:.3}", way[1499]);
         }
         let mut high = with(&[]);
         high.set_band(3);
-        assert!(run(&high, 48000.0, 64, 0.6, tone(200.0, 0.0))[599] < 0.01);
+        assert!(run(&high, 48000.0, 64, 1.5, tone(200.0, 0.0))[1499] < 0.01);
         assert!(run(&high, 48000.0, 64, 0.6, tone(9000.0, 0.0))[599] > 0.98);
     }
 

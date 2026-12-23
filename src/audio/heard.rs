@@ -81,10 +81,6 @@ impl Heard {
         self.rate
     }
 
-    pub fn now(&self) -> u64 {
-        self.now
-    }
-
     /// Takes in what a modulator was at, in the order it came.
     pub fn level(&mut self, level: Level) {
         self.levels.entry((level.device, level.modulator)).or_default().push_back(level);

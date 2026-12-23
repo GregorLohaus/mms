@@ -18,7 +18,7 @@ use crate::session::{Session, Snap};
 pub const COLUMN_W: f32 = 232.0;
 const EDIT_H: f32 = 60.0;
 /// An Audio modulator's settings, as they follow one another from the sound to how far it is, by row.
-const FOLLOW_ROWS: [&[usize]; 5] = [&[follow::LOW, follow::HIGH], &[follow::GAIN], &[follow::THRESHOLD, follow::RANGE], &[follow::ATTACK, follow::HOLD], &[follow::RELEASE, follow::SMOOTH]];
+const FOLLOW_ROWS: [&[usize]; 5] = [&[follow::LOW, follow::HIGH], &[follow::BY, follow::GAIN], &[follow::THRESHOLD, follow::RANGE], &[follow::ATTACK, follow::HOLD], &[follow::RELEASE, follow::SMOOTH]];
 /// How much of what an Audio modulator heard its picture shows, in seconds, and the quietest of it, in dB.
 const HEARD_SECS: f64 = 3.0;
 const HEARD_FLOOR: f32 = -80.0;
@@ -280,18 +280,8 @@ fn follow_editor(table: &mut Table<'_>, modulator: &mut Modulator, (device, m): 
     let follow = &mut modulator.follow;
     let before = follow.params.clone();
     table.line(|ui| {
-        let by = &follow.params[follow::BY];
-        let (current, labels) = (by.denormalize(by.value).round() as usize, by.labels.clone());
         let band = follow.band();
-        widgets::columns(ui, labels.len() + follow::BANDS.len(), |ui, k| {
-            if let Some(label) = labels.get(k) {
-                let tip = if k == 0 { "It is as far as the sound is loud" } else { "Each hit in the sound sends it all the way, however loud it is" };
-                if widgets::fill_segment_in(ui, k == current, label.clone(), tint).on_hover_text(tip).clicked() {
-                    follow.set(follow::BY, k as f32);
-                }
-                return;
-            }
-            let k = k - labels.len();
+        widgets::columns(ui, follow::BANDS.len(), |ui, k| {
             let (name, low, high) = follow::BANDS[k];
             let tip = format!("Hear {low:.0} to {high:.0} Hz of it; Low Cut and High Cut set limits of its own");
             if widgets::fill_segment_in(ui, band == Some(k), name, tint).on_hover_text(tip).clicked() {
@@ -304,7 +294,10 @@ fn follow_editor(table: &mut Table<'_>, modulator: &mut Modulator, (device, m): 
         table.line(|ui| {
             widgets::columns(ui, row.len(), |ui, k| {
                 let param = &mut follow.params[row[k]];
-                let _ = widgets::param_cell(ui, param, None, tint, &[], true);
+                let cell = widgets::param_cell(ui, param, None, tint, &[], true);
+                if row[k] == follow::BY {
+                    cell.on_hover_text("Level has it as far as the sound is loud; Hits has each hit in the sound send it there and let it go");
+                }
             });
         });
     }
@@ -410,6 +403,7 @@ mod tests {
         for sources in [&[ModSource::Cycle][..], &[ModSource::Audio], &[ModSource::Pressure, ModSource::Cycle, ModSource::Audio, ModSource::Pitch]] {
             let mut track = Track::new(Uid(1), "Lead", Color32::WHITE);
             track.devices.push(Device::create("Polysynth", Uid(2)).unwrap());
+            track.devices[0].modulators.clear();
             for source in sources {
                 let m = track.devices[0].add_modulator(Modulator::new(4.0));
                 track.devices[0].modulators[m].source = *source;

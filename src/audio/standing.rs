@@ -123,7 +123,7 @@ impl Listening {
 }
 
 /// What plays before `beat` of `project` on the tracks `needed` as it is heard when the song gets
-/// there, for a thread to work out. Plugins are left out: an instrument's track is silent, an effect
+/// there by what listens to them, for a thread to work out. Plugins are left out: an instrument's track is silent, an effect
 /// passes on what goes in.
 fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, silent: &snapshot::Silent, media: &mut MediaCache) -> impl FnOnce() -> Heard + Send + 'static {
     let from = (beat - project.seconds_to_beats(LEAD)).max(0.0);
@@ -132,8 +132,11 @@ fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, sile
         if needed.contains(&track.id) {
             track.clips.retain(|c| c.start < beat && c.end() > from);
         } else {
+            // One that only listens is there without a sound of its own.
             track.clips.clear();
-            track.devices.clear();
+            if track.devices.iter().all(|d| d.follows().next().is_none()) {
+                track.devices.clear();
+            }
         }
     }
     let snapshot = snapshot::build(&part, false, silent.clone(), rate, &mut HashSet::new(), None, Some(media), &mut HashSet::new());
@@ -218,7 +221,7 @@ mod tests {
     fn a_muted_kick_turns_another_track_down_on_each_beat() {
         let (project, _, _, id) = pumped(false, [false; 2]);
         let mut way = Vec::new();
-        let out = rendered(&project, 96_000, 480, |_, heard| way.push(heard.followed().at(id, 0)));
+        let out = rendered(&project, 96_000, 480, |_, heard| way.push(heard.followed().at(id, 1)));
         for beat in [24_000, 48_000, 72_000] {
             let (under, over) = (rms(&out[beat + 1_000..beat + 3_000]), rms(&out[beat - 4_000..beat]));
             assert!(under < over * 0.2, "{under:.4} under the kick, {over:.4} before it");
@@ -234,7 +237,7 @@ mod tests {
             let (mut moved, mut drawn) = (None, None);
             let out = rendered(&project, 36_000, 24, |i, heard| {
                 if i > 12_000 {
-                    moved = moved.or((heard.followed().at(id, 0) > 0.5).then_some(i));
+                    moved = moved.or((heard.followed().at(id, 1) > 0.5).then_some(i));
                     drawn = drawn.or(heard.last(id, 24, 0).is_some_and(|s| s.iter().any(|x| x.abs() > 0.1)).then_some(i));
                 }
             });
@@ -249,7 +252,7 @@ mod tests {
     fn played_live_in_any_buffers_it_is_what_an_export_has() {
         let (project, _, _, id) = pumped(true, [false, true]);
         let mut exported = Vec::new();
-        rendered(&project, 48_000, 1_600, |_, heard| exported.push((heard.followed().at(id, 0), heard.last(id, 64, 0))));
+        rendered(&project, 48_000, 64, |_, heard| exported.push((heard.followed().at(id, 1), heard.last(id, 64, 1))));
         for buffer in [128, 1_000] {
             let snapshot = snapshot::build(&project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
             let latency = snapshot.latency as usize;
@@ -260,7 +263,7 @@ mod tests {
             let mut heard = Heard::new(48000.0);
             let mut out = vec![0.0; buffer * 2];
             let (mut played, mut next) = (0, 0);
-            while next < exported.len() {
+            while next < exported.len() - 1 {
                 engine.play(&mut out);
                 played += buffer;
                 while let Ok(level) = levels.pop() {
@@ -269,12 +272,19 @@ mod tests {
                 while let Ok(sound) = sounds.pop() {
                     heard.sound(&sound);
                 }
-                while next < exported.len() && latency + next * 1_600 <= played {
-                    heard.look((latency + next * 1_600) as u64);
+                while next < exported.len() - 1 && latency + next * 64 <= played {
+                    heard.look((latency + next * 64) as u64);
                     let (value, sound) = &exported[next];
-                    let live = heard.followed().at(id, 0);
-                    assert!((live - value).abs() < 0.01, "in {buffer}s, picture {next}: {live:.3}, exported at {value:.3}");
-                    assert_eq!(heard.last(id, 64, 0).map(|s| s.iter().map(|x| (x * 1e4).round()).collect::<Vec<_>>()), sound.as_ref().map(|s| s.iter().map(|x| (x * 1e4).round()).collect::<Vec<_>>()), "in {buffer}s, picture {next}");
+                    let live = heard.followed().at(id, 1);
+                    // Each block tells where it ends, and those fall elsewhere: as of a block sooner or later.
+                    let near = exported[next.saturating_sub(1)..=next + 1].iter().fold((1f32, 0f32), |m, (v, _)| (m.0.min(*v), m.1.max(*v)));
+                    assert!(live > near.0 - 0.01 && live < near.1 + 0.01, "in {buffer}s, at {next}: {live:.3}, exported at {value:.3}");
+                    // A note may start a sample sooner or later with where the blocks fall.
+                    let same = |ago: u64| match (heard.last(id, 64, ago), sound) {
+                        (Some(a), Some(b)) => a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3),
+                        (a, b) => a.is_none() && b.is_none(),
+                    };
+                    assert!((0..=2).any(same), "in {buffer}s, at {next}: {:?}, exported as {sound:?}", heard.last(id, 64, 1));
                     next += 1;
                 }
             }
@@ -285,13 +295,13 @@ mod tests {
     fn where_the_song_stands_is_as_it_is_when_it_plays_there() {
         let (project, _, _, id) = pumped(true, [true, false]);
         let mut exported = Vec::new();
-        rendered(&project, 96_000, 2_400, |_, heard| exported.push((heard.followed().at(id, 0), heard.spectrum(id, &[60.0, 1000.0], 0.3))));
+        rendered(&project, 96_000, 2_400, |_, heard| exported.push((heard.followed().at(id, 1), heard.spectrum(id, &[60.0, 1000.0], 0.3))));
         let mut media = MediaCache::new(std::sync::Arc::new(|| {}));
         let needed = project.heard_tracks(|_| true);
         for picture in [0, 1, 11, 21, 33, 39] {
             let stood = heard_at(&project, &needed, picture as f64 * 0.1, 48000.0, &None, &mut media)();
             let (value, spectrum) = &exported[picture];
-            assert!((stood.followed().at(id, 0) - value).abs() < 0.02, "picture {picture}: {:.3}, played {value:.3}", stood.followed().at(id, 0));
+            assert!((stood.followed().at(id, 1) - value).abs() < 0.02, "picture {picture}: {:.3}, played {value:.3}", stood.followed().at(id, 1));
             let drawn = stood.spectrum(id, &[60.0, 1000.0], 0.3);
             for (a, b) in drawn.iter().flatten().zip(spectrum.iter().flatten()) {
                 assert!((a - b).abs() < 0.02, "picture {picture} draws {drawn:?}, played {spectrum:?}");

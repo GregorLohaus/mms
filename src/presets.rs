@@ -563,7 +563,7 @@ mod tests {
         if d.takes_expression() {
             d.modulators = vec![Modulator::expression(ModSource::Timbre, vec![Modulation { target: ParamTarget::Device { device: d.id, param: 3 }, amount: -0.37 }])];
         }
-        for (k, band) in [1, 3].into_iter().enumerate() {
+        for (k, band) in [1, 3].into_iter().enumerate().take(d.params.len()) {
             let mut m = Modulator::audio(None, vec![Modulation { target: ParamTarget::Device { device: d.id, param: k }, amount: 0.21 - 0.5 * k as f32 }]);
             m.follow.set_band(band);
             m.follow.params[crate::model::follow::RELEASE].value = 0.313;
@@ -598,7 +598,7 @@ mod tests {
                 assert_eq!(a.targets, b.targets, "{name}");
                 assert!(a.follow.params.iter().zip(&b.follow.params).all(|(p, q)| p.same(p.value, q.value)), "{name} follows {b:?}, not {a:?}");
             }
-            assert_eq!(followers(&other).len(), 2, "{name}");
+            assert_eq!(followers(&other).len(), d.params.len().min(2), "{name}");
             assert_eq!(d.kit.as_ref().map(|k| &k.patterns), other.kit.as_ref().map(|k| &k.patterns));
             for (a, b) in d.kit.iter().flat_map(|k| &k.pads).zip(other.kit.iter().flat_map(|k| &k.pads)) {
                 assert_eq!((&a.name, a.note, a.source, a.choke, &a.preset), (&b.name, b.note, b.source, b.choke, &b.preset));

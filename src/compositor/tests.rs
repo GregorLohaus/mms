@@ -491,3 +491,21 @@ fn a_pulse_is_as_big_as_its_sound_is_loud() {
     let sizes = [wide(-24.0), wide(-12.0), wide(0.0)];
     assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2] && sizes[2].abs_diff(90) <= 2, "{sizes:?}");
 }
+
+#[test]
+fn effects_draw_into_the_textures_of_the_frame_before() {
+    let Some(mut c) = compositor() else { return };
+    let effects = vec![Effect::Blur(20.0), Effect::Key(Key { shrink: 2.0, soften: 3.0, ..Default::default() }), Effect::Grade(Grade { hue: 40.0, ..Default::default() })];
+    let picture = Layer { effects, ..layer(image(1, [90, 60, 200, 255], [64, 36])) };
+    c.read(&scene([64, 36], vec![picture.clone()])).unwrap();
+    let kept = c.passes.pooled();
+    assert!((1..=3).contains(&kept), "an effect's picture and two textures in turn do for any number of passes: {kept}");
+    for _ in 0..5 {
+        c.render(&scene([64, 36], vec![picture.clone()]));
+    }
+    assert_eq!(c.passes.pooled(), kept, "and for every frame after");
+    for _ in 0..100 {
+        c.render(&scene([64, 36], vec![layer(image(1, [90, 60, 200, 255], [64, 36]))]));
+    }
+    assert_eq!(c.passes.pooled(), 0, "with no effect left they go");
+}

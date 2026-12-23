@@ -1,30 +1,42 @@
+use super::super::other::Matte;
 use super::*;
 use crate::model::{Device, Track, Uid};
 
 /// A Displace set so, by its parameters' names in their own units, as it is at `beat`.
-fn set_at(set: &[(&str, f32)], beat: f64) -> Effect {
+pub fn set_at(set: &[(&str, f32)], beat: f64) -> Effect {
     let mut d = Device::create("Displace", Uid(1)).unwrap();
     for (name, v) in set {
         let p = d.params.iter_mut().find(|p| p.name == *name).unwrap_or_else(|| panic!("no {name}"));
         p.value = p.normalize(*v);
     }
+    d.inputs[0].source = Some(Uid(9));
     let mut track = Track::new(Uid(2), "Displace", eframe::egui::Color32::WHITE);
     track.devices.push(d);
-    look(&track, beat).effects[0]
+    look(&track, beat).effects[0].clone()
+}
+
+/// One moved by a track that shows `picture` on a canvas `size` big.
+pub fn by_track(set: &[(&str, f32)], picture: &Image, size: [u32; 2]) -> Effect {
+    let mut effects = [set_at(&[&[("Source", 4.0)][..], set].concat(), 0.0)];
+    let shown = Layer { aspect: picture.size[0] as f32 / picture.size[1] as f32, image: Image { slot: 7, ..picture.clone() }, ..layer(picture.clone()) };
+    look::give_mattes(&mut effects, |track| (track == Uid(9)).then(|| Matte { layers: vec![shown.clone()], canvas: size }));
+    let [effect] = effects;
+    effect
 }
 
 /// How far the shader moves each pixel of a picture `size` big, right and down in pixels of a
 /// 1080-line one.
 fn movement(c: &Compositor, effect: Effect, size: [u32; 2]) -> Vec<[f32; 2]> {
-    let Effect::Displace(displace) = effect else { panic!("{effect:?}") };
+    let Effect::Displace(displace) = &effect else { panic!("{effect:?}") };
     let picture = {
         let frame = c.passes.frame(size, Depth::Picture);
         Picture { a: frame.clone(), b: frame, mix: 0.0, size, aspect: size[0] as f32 / size[1] as f32, premultiplied: true }
     };
     let shader = c.passes.shader("moved", concat!(include_str!("../displace.wgsl"), "\n@fragment fn fs_moved(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> { return vec4<f32>(moved(at.xy * displace.picture.xy / displace.picture.zw), 0.0, 1.0); }"));
-    let moved = c.passes.fragment(&shader, "fs_moved", 1, Depth::Light);
+    let moved = c.passes.fragment(&shader, "fs_moved", 2, Depth::Light);
     let mut encoder = c.gpu.device.create_command_encoder(&Default::default());
-    let frame = c.passes.run(&mut encoder, &moved, &displace.numbers(&picture), &[&picture.a], size);
+    let map = c.moves(&mut encoder, &picture, displace, &Camera::default()).unwrap_or_else(|| picture.a.clone());
+    let frame = c.passes.run(&mut encoder, &moved, &displace.numbers(&picture), &[&picture.a, &map], size);
     c.passes.submit(encoder);
     super::super::passes::tests::texels(&c.passes, &frame).iter().map(|t| [t[0], t[1]]).collect()
 }
@@ -63,7 +75,7 @@ fn what_isnt_moved_is_untouched() {
     ] {
         // A third into an eighth.
         let effect = set_at(rest, 8.0 + 0.5 / 3.0);
-        assert!(matches!(effect, Effect::Displace(d) if !d.moves()), "{rest:?}");
+        assert!(matches!(&effect, Effect::Displace(d) if !d.moves()), "{rest:?}");
         assert!(through(&mut c, &picture, effect) == **before, "{rest:?}");
     }
     // Beyond a twist's reach, too, to the bit.
@@ -133,10 +145,7 @@ fn blocks_jump_on_their_note_value_and_stay_as_long_as_they_are_held() {
     let size = [160, 90];
     let at = |beat: f64, hold: f32| {
         let effect = set_at(&[("Source", 3.0), ("Division", 6.0), ("Hold", hold)], beat);
-        match effect {
-            Effect::Displace(d) if d.moves() => movement(&c, effect, size),
-            _ => vec![[0.0; 2]; 160 * 90],
-        }
+        if matches!(&effect, Effect::Displace(d) if d.moves()) { movement(&c, effect, size) } else { vec![[0.0; 2]; 160 * 90] }
     };
     // An eighth from beat 4: the same all through it, whichever way the beat was counted to.
     let first = at(4.0, 100.0);
@@ -158,21 +167,28 @@ fn a_picture_twice_the_size_is_moved_the_same() {
         &[("Source", 3.0), ("Amount X", 200.0), ("Edges", 2.0)],
     ] {
         let effect = set_at(set, 2.6);
-        let small = through(&mut c, &varied(30), effect);
-        let large = through(&mut c, &varied(60), effect);
-        let mut off = 0.0;
-        for y in 0..270usize {
-            for x in 0..480usize {
-                for channel in 0..4 {
-                    let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| large[((2 * y + j) * 960 + 2 * x + i) * 4 + channel] as f32).iter().sum::<f32>() / 4.0;
-                    off += (small[(y * 480 + x) * 4 + channel] as f32 - four).abs();
-                }
-            }
-        }
-        off /= (480 * 270 * 4) as f32;
-        println!("{set:?}: {off}");
-        assert!(off < 2.0, "{set:?}: {off} of 255 apart");
+        same_at_twice_the_size(&mut c, &format!("{set:?}"), [effect.clone(), effect]);
     }
+    // By another track, whose picture and canvas are as much larger.
+    for set in [&[("Amount X", 90.0), ("Soften", 0.0)][..], &[("Amount X", 200.0), ("Soften", 60.0), ("Map", 1.0)], &[("Amount X", 150.0), ("Soften", 30.0), ("Map", 2.0)]] {
+        let effects = [30, 60].map(|n| by_track(set, &varied(n), [16 * n, 9 * n]));
+        same_at_twice_the_size(&mut c, &format!("{set:?} by a track"), effects);
+    }
+}
+
+/// A picture through `effects`, one for it and one for the same twice as large, looks the same.
+fn same_at_twice_the_size(c: &mut Compositor, what: &str, [small, large]: [Effect; 2]) {
+    let small = through(c, &varied(30), small);
+    let large = through(c, &varied(60), large);
+    let mut off = 0.0;
+    for (i, v) in small.iter().enumerate() {
+        let (x, y, channel) = (i / 4 % 480, i / 4 / 480, i % 4);
+        let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| large[((2 * y + b) * 960 + 2 * x + a) * 4 + channel] as f32);
+        off += (*v as f32 - four.iter().sum::<f32>() / 4.0).abs();
+    }
+    off /= small.len() as f32;
+    println!("{what}: {off}");
+    assert!(off < 2.0, "{what}: {off} of 255 apart");
 }
 
 /// A white picture through waves whose crest is all over it: it is moved right by `amount`.
@@ -198,6 +214,68 @@ fn past_the_edges_is_what_is_chosen() {
     near(row(&mut c, 1.0), [[0, 255], [0, 255], stays[0], stays[1]]);
     near(row(&mut c, 2.0), [[162, 255], [191, 255], stays[0], stays[1]]);
     near(row(&mut c, 3.0), [[29, 255], [0, 255], stays[0], stays[1]]);
+}
+
+#[test]
+fn another_tracks_picture_moves_it_by_what_it_shows() {
+    let Some(mut c) = compositor() else { return };
+    let (w, h) = (192u32, 108u32);
+    let ramp = Image::raw(1, Arc::new((0..w * h).flat_map(|i| [(i % w) as u8, 0, 0, 255]).collect()), [w, h]);
+    // From the left white, mid grey, black, and nothing.
+    let bands = [[255, 255, 255, 255], [128, 128, 128, 255], [0, 0, 0, 255], [0, 0, 0, 0]];
+    let bands = Image::raw(7, Arc::new((0..w * h).flat_map(|i| bands[(i % w / 48) as usize]).collect()), [w, h]);
+    let row = |c: &mut Compositor, effect: Effect| {
+        let made = through(c, &ramp, effect);
+        [36, 72, 120, 168].map(|x: usize| made[(54 * 192 + x) * 4])
+    };
+    let near = |got: [u8; 4], want: [u8; 4]| assert!(got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 1), "{got:?}, not {want:?}");
+    let still = [36, 72, 120, 168];
+    // A tenth of the picture's height to the right where it is bright, as far left where it is dark.
+    near(row(&mut c, by_track(&[("Amount X", 100.0), ("Amount Y", 0.0), ("Soften", 0.0)], &bands, [w, h])), [26, 72, 130, 168]);
+    // Its red across and its green up, softened a little.
+    near(row(&mut c, by_track(&[("Amount X", 100.0), ("Amount Y", 100.0), ("Map", 1.0), ("Soften", 10.0)], &bands, [w, h])), [26, 72, 130, 168]);
+    // By its slopes only where there are any.
+    near(row(&mut c, by_track(&[("Amount X", 100.0), ("Map", 2.0), ("Soften", 10.0)], &bands, [w, h])), still);
+    // Where that track shows nothing, nothing moves.
+    let Effect::Displace(nothing) = set_at(&[("Source", 4.0)], 0.0) else { unreachable!() };
+    assert!(!nothing.moves());
+    near(row(&mut c, Effect::Displace(nothing)), still);
+    // Softened, what it moves tears nowhere, however hard its edges are.
+    through(&mut c, &ramp, by_track(&[], &bands, [w, h]));
+    for (map, soften, most) in [(0.0, 60.0, 0.2), (0.0, 200.0, 0.08), (2.0, 60.0, 0.2)] {
+        let moved = movement(&c, by_track(&[("Amount X", 100.0), ("Map", map), ("Soften", soften)], &bands, [w, h]), [w, h]);
+        let row = &moved[54 * 192..55 * 192];
+        let step = row.windows(2).map(|m| (m[1][0] - m[0][0]).abs()).fold(0.0, f32::max) / 100.0;
+        println!("map {map}, softened by {soften}: {step} at most from one pixel to the next, {:?}", far(row));
+        assert!(step < most, "map {map}, softened by {soften}: {step} from one pixel to the next");
+        assert!(far(row)[1] > 15.0);
+    }
+}
+
+#[test]
+fn a_picture_not_as_wide_as_the_canvas_is_moved_by_what_lies_over_it() {
+    let Some(mut c) = compositor() else { return };
+    let n = 108u32;
+    let ramp = Image::raw(1, Arc::new((0..n * n).flat_map(|i| [(i % n) as u8, 0, 0, 255]).collect()), [n, n]);
+    // White over the canvas's left half, which is a square picture's left half too.
+    let half = Image::raw(7, Arc::new((0..192 * n).flat_map(|i| if i % 192 < 96 { [255; 4] } else { [0; 4] }).collect()), [192, n]);
+    let made = through(&mut c, &ramp, by_track(&[("Amount X", 100.0), ("Soften", 0.0)], &half, [192, n]));
+    let at = |x: usize| made[(54 * 108 + x) * 4];
+    assert!(at(48).abs_diff(38) <= 1 && at(60).abs_diff(60) <= 1, "{} {}", at(48), at(60));
+}
+
+#[test]
+fn playing_through_it_makes_no_textures() {
+    let Some(mut c) = compositor() else { return };
+    let picture = varied(20);
+    let play = |c: &mut Compositor| {
+        for effect in [set_at(&[("Fringe", 20.0)], 1.0), by_track(&[("Soften", 80.0)], &picture, [320, 180])] {
+            through(c, &picture, effect);
+        }
+        c.passes.pooled()
+    };
+    let first = play(&mut c);
+    assert_eq!((0..8).map(|_| play(&mut c)).max(), Some(first));
 }
 
 #[test]
@@ -240,21 +318,21 @@ fn what_drifts_keeps_its_look_and_what_shrinks_doesnt_flicker() {
     }
 }
 
-mod probe {
+pub mod probe {
     use super::*;
 
     fn out(name: &str) -> std::path::PathBuf {
         std::path::PathBuf::from("/Users/gregir/Dev/mms-suite/scratch/displacement/out").join(name)
     }
 
-    fn save(name: &str, rgba: &[u8], size: [u32; 2]) {
+    pub fn save(name: &str, rgba: &[u8], size: [u32; 2]) {
         let mut e = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(out(name)).unwrap()), size[0], size[1]);
         e.set_color(png::ColorType::Rgba);
         e.set_depth(png::BitDepth::Eight);
         e.write_header().unwrap().write_image_data(rgba).unwrap();
     }
 
-    fn photo() -> Image {
+    pub fn photo() -> Image {
         Image::raw(1, Arc::new(std::fs::read("/Users/gregir/Dev/mms-suite/scratch/displacement/pics/photo.rgba").unwrap()), [1920, 1080])
     }
 
@@ -269,6 +347,10 @@ mod probe {
             })
             .collect();
         Image::raw(1, Arc::new(px), [w, h])
+    }
+
+    pub fn disc() -> Image {
+            Image::raw(9, Arc::new((0..960 * 540u32).flat_map(|i| { let r = (i % 960) as f32 - 480.0; let y = (i / 960) as f32 - 270.0; let v = ((180.0 - r.hypot(y)).clamp(0.0, 1.0) * 255.0) as u8; [v, v, v, 255] }).collect()), [960, 540])
     }
 
     #[test]
@@ -287,10 +369,13 @@ mod probe {
             ("rows", vec![("Source", 3.0), ("Cut", 0.0), ("Amount X", 200.0), ("Amount Y", 0.0), ("Fringe", 30.0)]),
             ("tiles", vec![("Source", 3.0), ("Cut", 1.0), ("Amount X", 200.0)]),
             ("both", vec![("Source", 3.0), ("Amount X", 200.0), ("Size", 150.0), ("Fringe", 50.0)]),
+            ("track", vec![("Source", 4.0), ("Amount X", 100.0), ("Amount Y", 0.0)]),
+            ("track-slope", vec![("Source", 4.0), ("Amount X", 100.0), ("Amount Y", 100.0), ("Map", 2.0), ("Soften", 40.0)]),
         ];
+        let disc = disc();
         for (what, picture) in [("grid", grid()), ("photo", photo())] {
             for (name, set) in &sets {
-                let l = Layer { effects: vec![set_at(set, 3.3)], ..layer(picture.clone()) };
+                let l = Layer { effects: vec![if name.starts_with("track") { by_track(&set[1..], &disc, [960, 540]) } else { set_at(set, 3.3) }], ..layer(picture.clone()) };
                 save(&format!("{what}-{name}.png"), &c.read(&scene([960, 540], vec![l])).unwrap(), [960, 540]);
             }
         }
@@ -328,6 +413,17 @@ mod probe {
             ("blocks, fringe", vec![("Source", 3.0), ("Fringe", 50.0)]),
         ] {
             println!("{name}: {:.3} ms more", time(vec![set_at(&set, 3.3)]) - none);
+        }
+        println!("track: {:.3} ms more", time(vec![by_track(&[], &varied(120), size)]) - none);
+        {
+            let mut track = Track::new(Uid(2), "Displace", eframe::egui::Color32::WHITE);
+            track.devices.push(Device::create("Displace", Uid(1)).unwrap());
+            let target = crate::model::ParamTarget::Device { device: Uid(1), param: crate::model::displace::SPEED };
+            let lane = track.ensure_lane(target);
+            track.automation[lane].points = (0..200).map(|k| crate::model::AutomationPoint::new(k as f64 * 10.0, (k % 7) as f32 / 7.0)).collect();
+            let from = std::time::Instant::now();
+            let far: f64 = (0..20).map(|k| track.summed(target, 2000.0 + k as f64)).sum();
+            println!("summed over 2000 beats: {:.3} ms ({far})", from.elapsed().as_secs_f64() * 50.0);
         }
         println!("blur 20: {:.3} ms more", time(vec![Effect::Blur(20.0)]) - none);
         println!("key: {:.3} ms more", time(vec![Effect::Key(Key { soften: 5.0, ..Default::default() })]) - none);

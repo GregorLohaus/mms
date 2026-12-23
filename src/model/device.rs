@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{ParamTarget, Uid, filter};
+use super::{ParamTarget, Uid, filter, mask};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum DeviceKind {
@@ -529,6 +529,14 @@ pub struct VideoInput {
     pub source: Option<super::Uid>,
 }
 
+impl VideoInput {
+    /// The track whose picture a built-in effect takes in, chosen as a plugin's inputs are; `mask`
+    /// is whether it masks by it.
+    fn of_track(clip: &str, label: &str, mask: bool) -> Vec<Self> {
+        vec![Self { clip: clip.into(), label: label.into(), mask, optional: true, main: false, source: None }]
+    }
+}
+
 impl Device {
     /// Whether it plays: it is on, and it isn't standing in for a plugin that plays itself.
     pub fn on(&self) -> bool {
@@ -541,7 +549,7 @@ impl Device {
     }
 
     pub fn generator(&self) -> bool {
-        !self.inputs.is_empty() && self.inputs.iter().find(|i| i.main).is_none_or(|i| i.optional)
+        self.plugin.is_some() && !self.inputs.is_empty() && self.inputs.iter().find(|i| i.main).is_none_or(|i| i.optional)
     }
 
     pub fn main_input(&self) -> Option<&str> {
@@ -1732,6 +1740,25 @@ impl Device {
         }
     }
 
+    pub fn is_mask(&self) -> bool {
+        self.name == "Mask" && self.plugin.is_none()
+    }
+
+    /// Whether it is an effect of the app's own that is set to take in another track's picture.
+    pub fn takes_track(&self) -> bool {
+        self.is_mask() && self.choice(mask::SHAPE) == mask::TRACK || self.name == "Displace" && self.plugin.is_none() && self.choice(super::displace::SOURCE) == super::displace::TRACK
+    }
+
+    /// Whether it puts something somewhere in the picture, which handles in the preview move.
+    pub fn is_placed(&self) -> bool {
+        self.is_mask() || self.name == "Transform" && self.plugin.is_none()
+    }
+
+    /// The setting of one of its choices, as it is in itself.
+    pub fn choice(&self, param: usize) -> usize {
+        self.params.get(param).map_or(0, |p| p.denormalize(p.value).round().max(0.0) as usize)
+    }
+
     /// A Chroma Key's screen colour.
     pub fn key_color(&self) -> [u8; 3] {
         [key::RED, key::GREEN, key::BLUE].map(|i| self.params.get(i).map_or(0, |p| p.denormalize(p.value).round() as u8))
@@ -1742,7 +1769,7 @@ impl Device {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
-            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key", "Displace"],
+            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key", "Mask", "Displace"],
         }
     }
 
@@ -1966,6 +1993,7 @@ impl Device {
                 vec![Param::new("Radius", 0.0, 100.0, 0.0, "px")],
             ),
             "Chroma Key" => (DeviceKind::VideoFx, key_params()),
+            "Mask" => (DeviceKind::VideoFx, mask::params()),
             "Displace" => (DeviceKind::VideoFx, super::displace::params()),
             _ => return None,
         };
@@ -1982,7 +2010,11 @@ impl Device {
                 _ => Vec::new(),
             },
             sidechain: None,
-            inputs: Vec::new(),
+            inputs: match name {
+                "Mask" => VideoInput::of_track("Matte", "Mask from", true),
+                "Displace" => VideoInput::of_track("Map", "Moved by", false),
+                _ => Vec::new(),
+            },
             extras: Vec::new(),
             // What each note's pressure and timbre do, as an MPE controller is played.
             modulators: {

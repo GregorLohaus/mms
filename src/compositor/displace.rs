@@ -3,8 +3,9 @@
 
 use eframe::egui_wgpu::wgpu;
 
-use super::Picture;
-use super::passes::{Depth, Fragment, Passes};
+use super::other::Other;
+use super::passes::{Depth, Fragment, Frame, Passes};
+use super::{Camera, Compositor, Picture};
 use crate::model::{displace as d, lfo};
 
 /// How many noises of ever half the size the Detail can put on one another.
@@ -14,7 +15,7 @@ const ROUND: f64 = 64.0;
 
 /// The Displace device at a moment. Lengths are in pixels of a 1080-line picture, and shares are 1
 /// for 100%.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Displace {
     pub source: Source,
     /// How far at most, right and up.
@@ -26,7 +27,7 @@ pub struct Displace {
 }
 
 /// What a picture is moved by.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     /// Swirls of a size with finer ones on them, `turned` as many times into others and gone along
     /// `angle` (radians, clockwise from the right) by `drift` of their size a turn.
@@ -40,12 +41,15 @@ pub enum Source {
     Twist { angle: f32, bulge: f32, middle: [f32; 2], reach: f32 },
     /// Blocks up to a height, `chance` of them moved to where step `step` has them.
     Blocks { cut: usize, size: f32, chance: f32, step: u32, pattern: u32 },
+    /// What another track shows, by `map` of `model::displace::MAPS`, softened by a length.
+    Track { other: Other, map: usize, soften: f32 },
 }
 
 impl Displace {
     /// As a Displace device with these parameters has it at `beat`, by their places in
-    /// `model::displace`; `turned` is how far its Speed has brought it by then.
-    pub fn new(value: impl Fn(usize) -> f32, turned: f64, beat: f64) -> Self {
+    /// `model::displace`; `turned` is how far its Speed has brought it by then, and `other` the track
+    /// chosen for it. None for one moved by a track that isn't chosen.
+    pub fn new(value: impl Fn(usize) -> f32, other: Option<Other>, turned: f64, beat: f64) -> Option<Self> {
         let choice = |index: usize| value(index).round().max(0.0) as usize;
         let share = |index: usize| value(index) / 100.0;
         let (size, reach, angle, pattern) = (value(d::SIZE), value(d::REACH), value(d::ANGLE).to_radians(), choice(d::PATTERN) as u32);
@@ -61,9 +65,18 @@ impl Displace {
                 let held = steps - step < share(d::HOLD) as f64 || value(d::HOLD) >= 100.0;
                 Source::Blocks { cut: choice(d::CUT), size, chance: if held { share(d::CHANCE) } else { 0.0 }, step: step.rem_euclid((1u32 << 24) as f64) as u32, pattern }
             }
+            d::TRACK => Source::Track { other: other?, map: choice(d::MAP), soften: value(d::SOFTEN) },
             _ => Source::Noise { size, detail: share(d::DETAIL), turned, drift: share(d::DRIFT), angle, pattern },
         };
-        Self { source, amount: [value(d::AMOUNT_X), value(d::AMOUNT_Y)], fringe: share(d::FRINGE), edges: choice(d::EDGES) }
+        Some(Self { source, amount: [value(d::AMOUNT_X), value(d::AMOUNT_Y)], fringe: share(d::FRINGE), edges: choice(d::EDGES) })
+    }
+
+    pub(super) fn other(&self) -> Option<&Other> {
+        if let Source::Track { other, .. } = &self.source { Some(other) } else { None }
+    }
+
+    pub(super) fn other_mut(&mut self) -> Option<&mut Other> {
+        if let Source::Track { other, .. } = &mut self.source { Some(other) } else { None }
     }
 
     /// Whether it moves anything.
@@ -72,6 +85,7 @@ impl Displace {
         match self.source {
             Source::Twist { angle, bulge, .. } => angle != 0.0 || bulge != 0.0,
             Source::Blocks { chance, .. } => far && chance > 0.0,
+            Source::Track { ref other, .. } => far && other.layers().next().is_some(),
             _ => far,
         }
     }
@@ -84,6 +98,7 @@ impl Displace {
         let mut form = 0.0;
         let (mut middle, mut shape, mut run, mut pattern) = ([0.0; 2], [1.0, 1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0; 2]);
         let mut octaves = [[0.0; 8]; OCTAVES];
+        let mut map = [1.0, 1.0, 0.0, 0.0];
         let number = match self.source {
             Source::Noise { size, detail, turned, drift, angle, pattern: which } => {
                 pattern[0] = which as f32;
@@ -114,6 +129,13 @@ impl Displace {
                 pattern = [which as f32, step as f32];
                 d::BLOCKS
             }
+            Source::Track { ref other, map: which, soften } => {
+                form = which as f32;
+                let ([across, down], (size, _)) = (other.covered(picture.aspect), softened(picture.size, soften));
+                map = [across, down, size[0] as f32, size[1] as f32];
+                shape[0] = soften.max(SHORTEST);
+                d::TRACK
+            }
         };
         let mut numbers = vec![number as f32, form, self.edges as f32, self.fringe];
         numbers.extend([self.amount[0], -self.amount[1], middle[0], middle[1]]);
@@ -121,7 +143,7 @@ impl Displace {
         numbers.extend(run);
         numbers.extend([lines[0], lines[1], picture.size[0] as f32, picture.size[1] as f32]);
         numbers.extend([pattern[0], pattern[1], picture.mix, if picture.premultiplied { 1.0 } else { 0.0 }]);
-        numbers.extend([1.0, 1.0, 0.0, 0.0]);
+        numbers.extend(map);
         numbers.extend(octaves.as_flattened());
         numbers
     }
@@ -164,21 +186,52 @@ fn wrapped(cell: f64) -> f32 {
     cell.rem_euclid((1u32 << 20) as f64) as f32
 }
 
+/// Over how much of the picture, in lines, a slope of the map is taken at least.
+const SHORTEST: f32 = 4.0;
+/// The furthest a map is softened, in its own pixels: past that it is made smaller.
+const FURTHEST: f32 = 10.0;
+
+/// How big what moves a picture `size` pixels big is made that is softened by `soften` lines, and
+/// how far it is softened in its own pixels: nothing fine is left in a far softened one.
+fn softened(size: [u32; 2], soften: f32) -> ([u32; 2], f32) {
+    let far = soften * size[1] as f32 / 1080.0;
+    let smaller = (far / FURTHEST).max(1.0);
+    (size.map(|s| ((s as f32 / smaller).round() as u32).max(1)), far / smaller)
+}
+
 /// The Displace's passes.
-pub(super) struct Shader {
+pub(super) struct Fragments {
     whole: Fragment,
+    map: Fragment,
     moved: Fragment,
 }
 
-impl Shader {
+impl Fragments {
     pub fn new(passes: &Passes) -> Self {
         let shader = passes.shader("displace", include_str!("displace.wgsl"));
-        Self { whole: passes.fragment(&shader, "fs_whole", 2, Depth::Picture), moved: passes.fragment(&shader, "fs_move", 1, Depth::Picture) }
+        Self { whole: passes.fragment(&shader, "fs_whole", 2, Depth::Picture), map: passes.fragment(&shader, "fs_map", 1, Depth::Light), moved: passes.fragment(&shader, "fs_move", 2, Depth::Picture) }
+    }
+}
+
+impl Compositor {
+    /// A picture with its pixels moved.
+    pub(super) fn displace(&self, encoder: &mut wgpu::CommandEncoder, picture: &Picture, displace: &Displace, camera: &Camera) -> Picture {
+        let numbers = displace.numbers(picture);
+        let whole = self.passes.run_shrinking(encoder, &self.displaces.whole, &numbers, &[&picture.a, &picture.b], picture.size);
+        let map = self.moves(encoder, picture, displace, camera).unwrap_or_else(|| whole.clone());
+        picture.made(self.passes.run(encoder, &self.displaces.moved, &numbers, &[&whole, &map], picture.size))
     }
 
-    pub fn run(&self, passes: &Passes, encoder: &mut wgpu::CommandEncoder, picture: &Picture, displace: &Displace) -> Picture {
-        let numbers = displace.numbers(picture);
-        let whole = passes.run_shrinking(encoder, &self.whole, &numbers, &[&picture.a, &picture.b], picture.size);
-        picture.made(passes.run(encoder, &self.moved, &numbers, &[&whole], picture.size))
+    /// How far each part of a picture is moved by what another track shows, of 1 at most, right and
+    /// up: none for one that is moved by something else.
+    pub(super) fn moves(&self, encoder: &mut wgpu::CommandEncoder, picture: &Picture, displace: &Displace, camera: &Camera) -> Option<Frame> {
+        let Source::Track { other, soften, .. } = &displace.source else { return None };
+        let frame = self.other(encoder, other, camera);
+        // As it is, with smaller copies of it.
+        let shown = Picture { a: frame.clone(), b: frame.clone(), mix: 0.0, size: frame.size, aspect: 1.0, premultiplied: true };
+        let whole = self.passes.run_shrinking(encoder, &self.displaces.whole, &displace.numbers(&shown), &[&shown.a, &shown.b], frame.size);
+        let (size, far) = softened(picture.size, *soften);
+        let map = self.passes.run(encoder, &self.displaces.map, &displace.numbers(picture), &[&whole], size);
+        Some(if far > 0.0 { self.passes.spread(encoder, &map, far) } else { map })
     }
 }

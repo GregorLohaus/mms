@@ -24,7 +24,8 @@ struct Displace {
     picture: vec4<f32>,
     // which pattern, which step, mix toward image b, comes premultiplied
     pattern: vec4<f32>,
-    // how much of the canvas the picture covers at rest, across and down; unused
+    // how much of the other track's canvas the picture covers, across and down, and how big what
+    // moves it is, in texels
     map: vec4<f32>,
     octaves: array<Octave, 5>,
 };
@@ -32,6 +33,9 @@ struct Displace {
 @group(0) @binding(0) var<uniform> displace: Displace;
 @group(0) @binding(1) var image_a: texture_2d<f32>;
 @group(0) @binding(2) var image_b: texture_2d<f32>;
+
+// What moves the picture where that is another track's.
+@group(0) @binding(2) var map: texture_2d<f32>;
 
 const TURN: f32 = 6.2831853;
 
@@ -43,8 +47,8 @@ fn fs_whole(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 // Three even random numbers for three whole ones (Jarzynski and Olano's pcg3d).
-fn drawn(of: vec3<u32>) -> vec3<u32> {
-    var v = of * 1664525u + 1013904223u;
+fn drawn(seed: vec3<u32>) -> vec3<u32> {
+    var v = seed * 1664525u + 1013904223u;
     v.x += v.y * v.z;
     v.y += v.z * v.x;
     v.z += v.x * v.y;
@@ -62,9 +66,9 @@ fn share(v: vec3<u32>) -> vec3<f32> {
 // Which way a corner of the noise slopes: each turns at a pace of its own, half as fast to half as
 // fast again as the noise, one way or the other. So it is as lively at every moment, and comes round
 // to where it was after 64 turns, which is why it is as smooth late in a song as at its start.
-fn sloped(of: u32, turned: f32) -> vec2<f32> {
-    let pace = f32(32u + (of >> 8u & 63u)) * select(-1.0, 1.0, (of & 1u) == 1u);
-    let angle = fract(f32(of >> 16u) / 65536.0 + pace * turned) * TURN;
+fn sloped(random: u32, turned: f32) -> vec2<f32> {
+    let pace = f32(32u + ((random >> 8u) & 63u)) * select(-1.0, 1.0, (random & 1u) == 1u);
+    let angle = fract(f32(random >> 16u) / 65536.0 + pace * turned) * TURN;
     return vec2<f32>(cos(angle), sin(angle));
 }
 
@@ -118,8 +122,8 @@ fn twisted(q: vec2<f32>) -> vec2<f32> {
     let angle = -displace.shape.z * much;
     let c = cos(angle);
     let s = sin(angle);
-    let from = vec2<f32>(c * off.x - s * off.y, s * off.x + c * off.y) * (1.0 - displace.shape.w * much);
-    return off - from;
+    let start = vec2<f32>(c * off.x - s * off.y, s * off.x + c * off.y) * (1.0 - displace.shape.w * much);
+    return off - start;
 }
 
 // How far the block at `q` is moved, among tiles or rows across the whole picture. Each is cut in
@@ -144,6 +148,38 @@ fn block(q: vec2<f32>, tiles: bool) -> vec2<f32> {
     return select(vec2<f32>(0.0), moves.xy * 2.0 - 1.0, moves.z < displace.run.w);
 }
 
+// The other track's picture `off` texels of what moves the picture away from its texel `at`, as
+// large as those are.
+fn shown(at: vec2<f32>, off: vec2<f32>) -> vec4<f32> {
+    let one = displace.map.xy / displace.map.zw;
+    let uv = 0.5 + ((at + off) / displace.map.zw - 0.5) * displace.map.xy;
+    let inside = all(uv == clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)));
+    return textureSampleGrad(image_a, shrunk_clamp, uv, vec2<f32>(one.x, 0.0), vec2<f32>(0.0, one.y)) * select(0.0, 1.0, inside);
+}
+
+fn brightness(c: vec4<f32>) -> f32 {
+    return dot(c.rgb, LUMA);
+}
+
+// How far the other track's picture moves this one, right and up, at most by 1: what is grey, or
+// clear, moves nothing. Every texel has a 1 in alpha, which tells how much of the map is around one
+// once it is softened.
+@fragment
+fn fs_map(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    var by = vec2<f32>(0.0);
+    if displace.what.y == 2.0 {
+        // Up its slopes, by how much brighter it gets over the length it is softened by.
+        let x = vec2<f32>(1.0, 0.0);
+        let y = vec2<f32>(0.0, 1.0);
+        let slope = vec2<f32>(brightness(shown(at.xy, x)) - brightness(shown(at.xy, -x)), brightness(shown(at.xy, y)) - brightness(shown(at.xy, -y)));
+        by = vec2<f32>(slope.x, -slope.y) * 0.5 * displace.shape.x * displace.map.w / displace.picture.y;
+    } else {
+        let c = shown(at.xy, vec2<f32>(0.0));
+        by = select(c.rg, vec2<f32>(brightness(c)), displace.what.y == 0.0) * 2.0 - c.a;
+    }
+    return vec4<f32>(by, 0.0, 1.0);
+}
+
 fn moved(q: vec2<f32>) -> vec2<f32> {
     let source = i32(displace.what.x);
     if source == 0 {
@@ -154,6 +190,10 @@ fn moved(q: vec2<f32>) -> vec2<f32> {
     }
     if source == 2 {
         return twisted(q);
+    }
+    if source == 4 {
+        let by = at_smooth(map, q / displace.picture.xy * displace.map.zw);
+        return by.xy / max(by.w, 1e-3) * displace.amount.xy;
     }
     var by = vec2<f32>(0.0);
     if displace.what.y != 1.0 {

@@ -13,6 +13,7 @@ mod input;
 mod join;
 mod launcher;
 pub mod lfo;
+pub mod mask;
 mod meter;
 mod modulator;
 pub mod pattern;

@@ -1654,7 +1654,7 @@ impl Panels<'_> {
             View::Editor => self.editor.show(view_ui, self.project, self.session, self.video, &mut self.arranger.axis),
             View::Devices => crate::ui::devices::show(view_ui, self.project, self.session, &mut self.audio.plugins),
             View::Automation => crate::ui::automation::view(view_ui, self.project, self.session, self.arranger),
-            View::Preview => crate::ui::preview::panel(view_ui, self.heard.unwrap_or(self.project), self.session, self.video),
+            View::Preview => crate::ui::preview::panel(view_ui, self.project, self.heard, self.session, self.video),
             View::Browser => self.browser_actions.extend(self.browser.show(view_ui, self.session)),
             View::History => crate::ui::history_panel::show(view_ui, self.session, self.history),
             View::Paint => crate::ui::paint::show(view_ui, self.project, self.session, self.video),

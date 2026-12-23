@@ -3,7 +3,7 @@
 //! its expression coming to it), envelopes, each note's own LFO and drift, the voices of a unison, and
 //! values that glide from one stretch of samples to the next.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 
 use super::dsp::{Expression, ExpressionKind, NoteOn};
 pub(super) use super::dsp::Ramp;
@@ -518,10 +518,9 @@ pub fn random(seed: &mut u32) -> f64 {
     *seed as f64 / u32::MAX as f64
 }
 
-/// Each side's gain at `pan` (-1 to 1), as loud wherever it is, 1 in the middle.
+/// The left's and the right's gain at `pan` (-1 to 1): `stereo::pan`, as everything is panned.
 pub fn pan_gains(pan: f64) -> (f64, f64) {
-    let a = (pan.clamp(-1.0, 1.0) + 1.0) * PI / 4.0;
-    (a.cos() * std::f64::consts::SQRT_2, a.sin() * std::f64::consts::SQRT_2)
+    super::stereo::pan(pan).into()
 }
 
 /// `ms` milliseconds in samples, at least one.

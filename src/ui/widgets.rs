@@ -2793,9 +2793,11 @@ pub fn band_waveform(painter: &egui::Painter, rect: Rect, columns: &std::collect
     painter.line_segment([pos2(rect.left(), mid + 0.5), pos2(rect.right(), mid + 0.5)], Stroke::new(1.0_f32, theme::grid_beat()));
 }
 
-pub fn correlation(samples: &std::collections::VecDeque<[f32; 2]>) -> Option<f32> {
+/// How alike the two sides of `samples` are, from -1 (opposite) through 0 (unrelated) to 1 (the
+/// same); none for silence, or with one side silent.
+pub fn correlation<'a>(samples: impl IntoIterator<Item = &'a [f32; 2]>) -> Option<f32> {
     let (mut lr, mut ll, mut rr) = (0f64, 0f64, 0f64);
-    for [l, r] in samples.iter().copied() {
+    for [l, r] in samples.into_iter().copied() {
         lr += (l * r) as f64;
         ll += (l * l) as f64;
         rr += (r * r) as f64;
@@ -2804,7 +2806,34 @@ pub fn correlation(samples: &std::collections::VecDeque<[f32; 2]>) -> Option<f32
     (energy > 1e-9).then(|| (lr / energy) as f32)
 }
 
-pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDeque<[f32; 2]>) {
+/// Where a goniometer's picture is, for what is drawn over it.
+#[derive(Clone, Copy)]
+pub struct StereoField {
+    pub centre: Pos2,
+    /// How far from the middle its edge is.
+    pub half: f32,
+}
+
+impl StereoField {
+    /// Where a sample is in it: what the sides share up, what sets them apart across, the left
+    /// louder toward the left. A sound on one side alone lies half way between.
+    pub fn at(&self, [l, r]: [f32; 2]) -> Pos2 {
+        let (mid, side) = ((l + r) * std::f32::consts::FRAC_1_SQRT_2, (r - l) * std::f32::consts::FRAC_1_SQRT_2);
+        self.centre + vec2(side.clamp(-1.0, 1.0), -mid.clamp(-1.0, 1.0)) * self.half
+    }
+
+    fn dots<'a>(&self, painter: &egui::Painter, samples: impl IntoIterator<Item = &'a [f32; 2]> + Clone, color: Color32) {
+        let peak = samples.clone().into_iter().map(|s| s[0].abs().max(s[1].abs())).fold(0f32, f32::max);
+        let gain = if peak > 1e-4 { (0.9 / peak).min(8.0) } else { 1.0 };
+        for sample in samples.into_iter().step_by(2) {
+            painter.rect_filled(Rect::from_center_size(self.at(sample.map(|x| x * gain)), vec2(1.5, 1.5)), 0.0, color);
+        }
+    }
+}
+
+/// A goniometer of the latest `samples` of a sound, over those `before` what a device did to it
+/// (dim; none elsewhere), each enlarged to fill it, and how alike its sides are as a bar under it.
+pub fn stereo_scope<'a>(ui: &Ui, rect: Rect, before: impl IntoIterator<Item = &'a [f32; 2]> + Clone, samples: impl IntoIterator<Item = &'a [f32; 2]> + Clone) -> StereoField {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::separator());
     let field = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 14.0));
@@ -2818,15 +2847,9 @@ pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDequ
     painter.text(pos2(c.x, field.top() + 2.0), Align2::CENTER_TOP, "M", FontId::proportional(8.5), theme::text_dim());
     painter.text(pos2(field.left() + 3.0, c.y), Align2::LEFT_CENTER, "L", FontId::proportional(8.5), theme::text_dim());
     painter.text(pos2(field.right() - 3.0, c.y), Align2::RIGHT_CENTER, "R", FontId::proportional(8.5), theme::text_dim());
-    let peak = samples.iter().map(|s| s[0].abs().max(s[1].abs())).fold(0f32, f32::max);
-    let gain = if peak > 1e-4 { (0.9 / peak).min(8.0) } else { 1.0 };
-    let dot = theme::accent().gamma_multiply(0.55);
-    for [l, r] in samples.iter().copied().step_by(2) {
-        let side = (r - l) * std::f32::consts::FRAC_1_SQRT_2 * gain;
-        let mid = (l + r) * std::f32::consts::FRAC_1_SQRT_2 * gain;
-        let p = c + vec2(side.clamp(-1.0, 1.0) * half, -mid.clamp(-1.0, 1.0) * half);
-        painter.rect_filled(Rect::from_center_size(p, vec2(1.5, 1.5)), 0.0, dot);
-    }
+    let scope = StereoField { centre: c, half };
+    scope.dots(&painter, before, theme::text_dim().gamma_multiply(0.4));
+    scope.dots(&painter, samples.clone(), theme::accent().gamma_multiply(0.55));
     let bar = Rect::from_min_max(pos2(rect.left() + 14.0, rect.bottom() - 10.0), pos2(rect.right() - 14.0, rect.bottom() - 4.0));
     painter.rect_filled(bar, 0.0, theme::panel());
     painter.line_segment([pos2(bar.center().x, bar.top() - 1.0), pos2(bar.center().x, bar.bottom() + 1.0)], Stroke::new(1.0_f32, theme::text_dim()));
@@ -2839,6 +2862,7 @@ pub fn stereo_scope(ui: &mut Ui, rect: Rect, samples: &std::collections::VecDequ
         let to = bar.center().x.max(x);
         painter.rect_filled(Rect::from_min_max(pos2(from, bar.top()), pos2(to.max(from + 2.0), bar.bottom())), 1.0, color);
     }
+    scope
 }
 
 /// How big a cell of a `CellGrid` is (a slot of the Clip Launcher), with the lines it shares with
@@ -3263,6 +3287,21 @@ mod tests {
         let wide: std::collections::VecDeque<[f32; 2]> = (0..2048).map(|i| [(i as f32 * 0.1).sin(), (i as f32 * 0.173).cos()]).collect();
         assert!(correlation(&wide).unwrap().abs() < 0.2);
         assert!(correlation(&std::collections::VecDeque::new()).is_none());
+    }
+
+    #[test]
+    fn a_sound_lies_in_the_stereo_field_where_it_is_panned() {
+        let field = StereoField { centre: pos2(100.0, 100.0), half: 50.0 };
+        // How far a sound panned to `at` points from up, in the way from one side alone to the other.
+        let turn = |at: f64| {
+            let to = field.at(crate::audio::stereo::pan(at).map(|side| side as f32 * 0.5)) - field.centre;
+            to.x.atan2(-to.y) / std::f32::consts::FRAC_PI_4
+        };
+        for at in [-1.0, -0.4, 0.0, 0.25, 1.0] {
+            assert!((turn(at) - at as f32).abs() < 1e-3, "panned to {at} it points to {}", turn(at));
+        }
+        assert_eq!(field.at([0.0; 2]), field.centre);
+        assert!((field.at([0.5, -0.5]).y - 100.0).abs() < 1e-4, "what the sides don't share at all lies flat");
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! What comes out otherwise than there: every note has an LFO of its own, which comes in evenly over
 //! its delay; and its steps, in level and in time, are gone.
 
-use super::device::{Device, poly};
+use super::device::Device;
 use super::fm::{self, OPS};
 use super::lfo::Wave;
 
@@ -174,7 +174,7 @@ fn points(level: u8) -> f64 {
 /// scaling `sooner`: from 0.28 dB a second to 16 000.
 fn speed(rate: u8, sooner: u8) -> f64 {
     // An octave up is four steps of the thirteen a middle C is over the lowest key that counts.
-    let step = ((rate as u32 * 41 >> 6) + (sooner as u32 * 13 >> 3)).min(63);
+    let step = (((rate as u32 * 41) >> 6) + ((sooner as u32 * 13) >> 3)).min(63);
     (4 + step % 4) as f64 * 2f64.powi(2 + (step / 4) as i32) / 2f64.powi(24) * RATE * 8.0
 }
 
@@ -195,7 +195,7 @@ fn rise(from: f64, to: f64) -> f64 {
 
 /// How fast its LFO turns at `speed`: evenly faster up to 10 Hz, and from there ever more, to 49.
 fn lfo_hz(speed: u8) -> f64 {
-    let step = (165 * speed as u32 >> 6).max(1);
+    let step = ((165 * speed as u32) >> 6).max(1);
     0.06254 * step as f64 * if step < 160 { 1.0 } else { 1.0 + ((step - 160) / 4) as f64 / 11.0 }
 }
 
@@ -230,6 +230,7 @@ fn pitch_speed(rate: f64) -> f64 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::model::poly;
     use crate::model::Uid;
 
     /// A voice with everything at `fill` but what `edits` set, by where they are among the 155.

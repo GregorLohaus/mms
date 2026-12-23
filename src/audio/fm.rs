@@ -401,7 +401,8 @@ pub struct FmSynth {
 impl FmSynth {
     pub fn new(sample_rate: f64) -> Self {
         // Made here, not while playing.
-        (tables(), own_waves());
+        tables();
+        own_waves();
         let stepped = crate::model::Device::create("FM Synth", crate::model::Uid(0)).map_or_else(Vec::new, |d| d.params.iter().map(|p| p.stepped()).collect());
         let mut middle = Biquad::default();
         middle.highpass(LOWEST, sample_rate);
@@ -545,9 +546,10 @@ impl Instrument for FmSynth {
         let [left, right] = &mut mix;
         let n = ctx.len * os;
         self.decimator.run([&self.fast[0][..n], &self.fast[1][..n]], [&mut left[..ctx.len], &mut right[..ctx.len]]);
-        for i in 0..ctx.len {
-            out.l[i] += self.middle.run(mix[0][i], 0) as f32;
-            out.r[i] += self.middle.run(mix[1][i], 1) as f32;
+        for (channel, (out, mix)) in [&mut out.l, &mut out.r].into_iter().zip(&mix).enumerate() {
+            for (out, x) in out.iter_mut().zip(&mix[..ctx.len]) {
+                *out += self.middle.run(*x, channel) as f32;
+            }
         }
     }
 }

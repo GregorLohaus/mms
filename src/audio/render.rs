@@ -6,12 +6,12 @@ use cpal::{FromSample, SizedSample};
 use rtrb::{Consumer, Producer};
 
 use super::dsp::{self, Block, Context, NoteBuffer, NoteOn, Processor, SLICE};
-use super::snapshot::{DeviceSlot, Snapshot, TrackSnapshot};
+use super::snapshot::{DeviceSlot, SendSlot, Snapshot, TrackSnapshot};
 use super::{Command, LiveEvent, Meter, Played, Shared, Tapped};
 use super::input::{MOST_CHANNELS, Reader};
 use super::recording::Piece;
 use crate::audio_data::AudioBuffer;
-use crate::model::Uid;
+use crate::model::{Param, Uid};
 
 /// A file being previewed, looping, at the output's rate.
 struct PreviewLoop {
@@ -88,6 +88,8 @@ pub struct Renderer {
     taps: Option<Producer<Tapped>>,
     /// Where watched instruments' grains go, for their oscillators' pictures.
     grains: Option<Producer<(Uid, usize, super::synth::GrainView)>>,
+    /// Where watched effects' bands go, for their editors' pictures.
+    bands: Option<Producer<(Uid, super::vocoder::BandView)>>,
     tap_input: Block,
     click: Click,
     /// The metronome's slice, which goes through the snapshot's `click` delay to the master.
@@ -214,10 +216,18 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
     if let Some(state) = state {
         std::mem::swap(&mut new.state, state);
     }
-    if let Some(old) = old.tracks.iter_mut().find(|t| t.id == new.id)
-        && old.delay.len() == new.delay.len()
-    {
-        std::mem::swap(&mut new.delay, &mut old.delay);
+    if let Some(old) = old.tracks.iter_mut().find(|t| t.id == new.id) {
+        if old.delay.len() == new.delay.len() {
+            std::mem::swap(&mut new.delay, &mut old.delay);
+        }
+        for send in &mut new.sends {
+            let Some(old) = old.sends.iter_mut().find(|s| s.to == send.to) else { continue };
+            send.gains = old.gains;
+            if old.delay.len() == send.delay.len() {
+                std::mem::swap(&mut send.delay, &mut old.delay);
+                send.held = old.held;
+            }
+        }
     }
 }
 
@@ -304,28 +314,66 @@ fn update_values(track: &mut TrackSnapshot, beat: f64) {
     }
 }
 
+/// The gain a level of `db` is: none from where it is off.
+fn level(db: f32) -> f32 {
+    if db <= Param::OFF + 0.1 { 0.0 } else { dsp::db_to_gain(db as f64) as f32 }
+}
+
+/// The gain at each sample of a slice, going evenly from one to another so a change makes no noise.
+fn ramp(from: f32, to: f32, len: usize) -> impl Fn(usize) -> f32 {
+    let step = (to - from) / len.max(1) as f32;
+    move |i| from + step * (i + 1) as f32
+}
+
+fn mix(into: &mut Block, block: &Block, len: usize) {
+    for i in 0..len {
+        into.l[i] += block.l[i];
+        into.r[i] += block.r[i];
+    }
+}
+
+/// Puts into `into` what a track sends to a return, `out` being what its devices play and `fader`
+/// the gains of its fader. Says whether there is anything.
+fn send(slot: &mut SendSlot, out: &Block, fader: [f32; 2], expression: [f32; 3], ctx: &Context, beat: f64, into: &mut Block) -> bool {
+    let amount = if slot.heard { level(slot.amount.at(beat, expression)) } else { 0.0 };
+    let target = if slot.pre { [amount; 2] } else { fader.map(|gain| gain * amount) };
+    let from = std::mem::replace(&mut slot.gains, target);
+    if from == [0.0; 2] && target == [0.0; 2] && slot.held == 0 {
+        return false;
+    }
+    slot.held = if target == [0.0; 2] && from == target { slot.held.saturating_sub(ctx.len) } else { slot.delay.len() };
+    for (ch, (out, into)) in [(&out.l, &mut into.l), (&out.r, &mut into.r)].into_iter().enumerate() {
+        let gain = ramp(from[ch], target[ch], ctx.len);
+        for (i, (x, y)) in out.iter().zip(into).take(ctx.len).enumerate() {
+            *y = x * gain(i);
+        }
+    }
+    slot.delay.process(into, ctx.len);
+    true
+}
+
 /// Applies a track's volume and pan, as automated at `beat`, and inverts it when it is set to.
-fn fader(track: &mut TrackSnapshot, ctx: &Context, beat: f64) {
+/// Gives the gains it goes to, which are those of what is heard of it elsewhere too.
+fn fader(track: &mut TrackSnapshot, ctx: &Context, beat: f64) -> [f32; 2] {
     let expression = track.state.expression;
-    let db = track.volume.at(beat, expression);
-    let gain = if db <= -59.9 || !track.audible { 0.0 } else { dsp::db_to_gain(db as f64) as f32 };
+    let gain = level(track.volume.at(beat, expression));
     // Inverting ramps through silence over a block, as the gain does, so it doesn't click.
     let gain = if track.invert { -gain } else { gain };
-    let target = super::stereo::pan(track.pan.at(beat, expression) as f64 / 100.0).map(|side| gain * side as f32);
+    let gains = super::stereo::pan(track.pan.at(beat, expression) as f64 / 100.0).map(|side| gain * side as f32);
     let state = &mut track.state;
-    let n = ctx.len.max(1) as f32;
-    for (ch, target) in target.into_iter().enumerate() {
-        let start = state.gains[ch];
-        let step = (target - start) / n;
+    for (ch, gain) in gains.into_iter().enumerate() {
+        let target = if track.audible { gain } else { 0.0 };
+        let gain = ramp(state.gains[ch], target, ctx.len);
         let data = if ch == 0 { &mut state.block.l } else { &mut state.block.r };
         let mut peak = state.peak[ch];
         for (i, x) in data.iter_mut().take(ctx.len).enumerate() {
-            *x *= start + step * (i + 1) as f32;
+            *x *= gain(i);
             peak = peak.max(x.abs());
         }
         state.peak[ch] = peak;
         state.gains[ch] = target;
     }
+    gains
 }
 
 /// Sends a slice of a track's sound to the Meters panel, as much of it as there is room for.
@@ -341,15 +389,16 @@ fn send_metered(to: &mut Option<Producer<[f32; 2]>>, block: &Block, len: usize) 
     }
 }
 
-fn effects(track: &mut TrackSnapshot, ctx: &Context, scopes: &mut super::scope::Tap) {
+fn effects(track: &mut TrackSnapshot, ctx: &Context, bars: &crate::model::Bars, scopes: &mut super::scope::Tap) {
     let TrackSnapshot { devices, state, .. } = track;
     for slot in devices.iter_mut().filter(|s| s.enabled) {
         match &mut slot.processor {
             Some(Processor::Effect(fx)) => {
-                if let Some(cycle) = &slot.cycle {
-                    fx.follow(cycle, slot.late);
-                }
                 fx.comes_late(slot.late);
+                fx.follow_bars(bars);
+                if let Some(cycle) = &slot.cycle {
+                    fx.follow(cycle);
+                }
                 fx.process(ctx, &slot.values, &mut state.block);
                 if let Some(gather) = &mut slot.gather {
                     scopes.feed(slot.id, gather, &state.block, ctx);
@@ -374,6 +423,7 @@ const HEARING: f32 = 0.5;
 struct Effects<'a> {
     taps: &'a mut Option<Producer<Tapped>>,
     grains: &'a mut Option<Producer<(Uid, usize, super::synth::GrainView)>>,
+    bands: &'a mut Option<Producer<(Uid, super::vocoder::BandView)>>,
     /// Where an instrument renders the stretches between its notes, one block an output.
     scratch: &'a mut [Block],
     scopes: &'a mut super::scope::Tap,
@@ -383,6 +433,7 @@ struct Effects<'a> {
     notes: &'a NoteBuffer,
     expressions: &'a dsp::ExpressionBuffer,
     controls: &'a [[u8; 3]],
+    bars: &'a crate::model::Bars,
     playing: bool,
 }
 
@@ -414,11 +465,12 @@ impl Effects<'_> {
                     self.tap_input.r[..len].copy_from_slice(&block.r[..len]);
                 }
                 let heard = dsp::peak(block, len);
-                if let Some(cycle) = &slot.cycle {
-                    fx.follow(cycle, slot.late);
-                }
                 fx.comes_late(slot.late);
                 fx.hear(ctx, self.notes.as_slice());
+                fx.follow_bars(self.bars);
+                if let Some(cycle) = &slot.cycle {
+                    fx.follow(cycle);
+                }
                 fx.process_with(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key), &slot.samples);
                 if let Some(gather) = &mut slot.gather {
                     self.scopes.feed(slot.id, gather, block, ctx);
@@ -438,6 +490,14 @@ impl Effects<'_> {
                     && let (Some(p), Some(tx)) = (fx.probe(), self.probes.as_mut())
                 {
                     let _ = tx.push((slot.id, p));
+                }
+                // As the grains, every fourth block.
+                if watched
+                    && live
+                    && (ctx.frame / dsp::SLICE as u64).is_multiple_of(4)
+                    && let (Some(view), Some(tx)) = (fx.bands(), self.bands.as_mut())
+                {
+                    let _ = tx.push((slot.id, view));
                 }
             }
             Some(Processor::Plugin(plugin)) => {
@@ -546,7 +606,7 @@ impl Effects<'_> {
 
 /// Adds a track's input to its sound when it is heard: `playing` while the song plays or counts in.
 fn monitor(inputs: &Inputs, track: &mut TrackSnapshot, len: usize, playing: bool) {
-    if track.group || !track.monitor.hears(track.armed, playing, inputs.recording) {
+    if !track.monitor.hears(track.armed, playing, inputs.recording) {
         return;
     }
     let Some((l, r)) = inputs.pick(track.input) else { return };
@@ -597,6 +657,7 @@ impl Renderer {
             probes: None,
             taps: None,
             grains: None,
+            bands: None,
             tap_input: Block::default(),
             click: Click { t: 1.0, freq: 1000.0, active: false },
             clicks: Block::default(),
@@ -800,6 +861,10 @@ impl Renderer {
 
     pub fn connect_grains(&mut self, grains: Producer<(Uid, usize, super::synth::GrainView)>) {
         self.grains = Some(grains);
+    }
+
+    pub fn connect_bands(&mut self, bands: Producer<(Uid, super::vocoder::BandView)>) {
+        self.bands = Some(bands);
     }
 
     pub fn connect_taps(&mut self, taps: Producer<Tapped>) {
@@ -1111,7 +1176,7 @@ impl Renderer {
         let wrap = (self.snapshot.looping && loop_end > loop_start && ctx.beat < loop_end).then_some((loop_start, loop_end));
         let from = if playing { self.wrap_from.take().unwrap_or(ctx.beat) } else { ctx.beat };
         let chase = playing && self.count_in.is_none() && std::mem::take(&mut self.chase);
-        for t in self.snapshot.tracks.iter_mut().filter(|t| t.group) {
+        for t in self.snapshot.tracks.iter_mut().filter(|t| t.fed) {
             t.state.bus.clear();
         }
         self.scopes.begin(f64::from_bits(self.shared.scope_window.load(Ordering::Relaxed)), self.shared.scope_buckets.load(Ordering::Relaxed) as usize);
@@ -1132,7 +1197,7 @@ impl Renderer {
             }
             let Some(track) = self.snapshot.tracks.get_mut(ti) else { continue };
             update_values(track, written);
-            if track.group {
+            if track.fed {
                 track.state.block = track.state.bus.clone();
             } else {
                 track.state.block.clear();
@@ -1285,6 +1350,7 @@ impl Renderer {
             let mut effects = Effects {
                 taps: &mut self.taps,
                 grains: &mut self.grains,
+                bands: &mut self.bands,
                 scratch: &mut self.between[..],
                 scopes: &mut self.scopes,
                 tap_input: &mut self.tap_input,
@@ -1293,6 +1359,7 @@ impl Renderer {
                 notes: &self.notes_a,
                 expressions: &self.expressions,
                 controls,
+                bars: &self.snapshot.bars,
                 playing,
             };
             for j in 0..devices.len() {
@@ -1345,27 +1412,31 @@ impl Renderer {
                 slot.outputs = blocks;
             }
             track.state.out = track.state.block.clone();
-            fader(track, &ctx, written);
+            let gains = fader(track, &ctx, written);
             track.delay.process(&mut track.state.block, len);
             if self.shared.metered(track.id) {
                 send_metered(&mut self.metered, &track.state.block, len);
             }
-            let dest = track.dest.filter(|d| *d != ti);
-            let out = track.state.block.clone();
-            let target = match dest.and_then(|d| self.snapshot.tracks.get_mut(d)) {
-                Some(group) => &mut group.state.bus,
-                None => &mut self.master,
-            };
-            for i in 0..len {
-                target.l[i] += out.l[i];
-                target.r[i] += out.r[i];
+            let (dest, out) = (track.dest, track.state.block.clone());
+            match dest.and_then(|d| self.snapshot.tracks.get_mut(d)) {
+                Some(group) => mix(&mut group.state.bus, &out, len),
+                None => mix(&mut self.master, &out, len),
+            }
+            for k in 0..self.snapshot.tracks[ti].sends.len() {
+                let TrackSnapshot { sends, state, .. } = &mut self.snapshot.tracks[ti];
+                let slot = &mut sends[k];
+                if send(slot, &state.out, gains, state.expression, &ctx, written, &mut self.scratch)
+                    && let Some(to) = slot.dest.and_then(|d| self.snapshot.tracks.get_mut(d))
+                {
+                    mix(&mut to.state.bus, &self.scratch, len);
+                }
             }
         }
         self.snapshot.order = order;
         let master = &mut self.snapshot.master;
         update_values(master, written);
         master.state.block = self.master.clone();
-        effects(master, &ctx, &mut self.scopes);
+        effects(master, &ctx, &self.snapshot.bars, &mut self.scopes);
         self.scopes.finish(&ctx);
         fader(master, &ctx, written);
         if self.shared.metered(master.id) {

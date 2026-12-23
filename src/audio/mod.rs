@@ -39,6 +39,7 @@ pub mod scope;
 pub mod shift;
 mod snapshot;
 mod split;
+pub mod stereo;
 pub mod strings;
 pub mod voices;
 mod wind_body;
@@ -47,6 +48,7 @@ pub mod synth;
 mod thiran;
 pub mod time;
 pub mod transient;
+pub mod utility;
 pub mod velocity;
 pub use snapshot::Snapshot;
 pub mod stft;
@@ -195,11 +197,14 @@ pub struct Probe {
 /// How many devices can have their sound or notes copied out at once, for their editors.
 pub const TAPS: usize = 8;
 
-/// A device's recent input and output, mixed to mono, while it hears anything.
+/// A sample of what a device takes in and one of what it gives out, both sides of each.
+pub type Tapped = (Uid, [f32; 2], [f32; 2]);
+
+/// A device's recent input and output, both sides of each, while it hears anything.
 #[derive(Default)]
 pub struct Tap {
-    pub input: std::collections::VecDeque<f32>,
-    pub output: std::collections::VecDeque<f32>,
+    pub input: std::collections::VecDeque<[f32; 2]>,
+    pub output: std::collections::VecDeque<[f32; 2]>,
     /// When it last got any.
     pub heard: Option<std::time::Instant>,
 }
@@ -337,7 +342,7 @@ struct Running {
     scopes: rtrb::Consumer<scope::Point>,
     metered: rtrb::Consumer<[f32; 2]>,
     probes: rtrb::Consumer<(Uid, Probe)>,
-    taps: rtrb::Consumer<(Uid, f32, f32)>,
+    taps: rtrb::Consumer<Tapped>,
     grains: rtrb::Consumer<(Uid, usize, synth::GrainView)>,
     flows: rtrb::Consumer<(Uid, note_fx::Seen)>,
     sample_rate: f32,

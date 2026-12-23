@@ -59,6 +59,7 @@ pub mod clip_editor;
 pub mod takes_lane;
 pub mod track_input;
 pub mod transport;
+pub mod utility_editor;
 pub mod waveform;
 pub mod wavetable;
 pub mod widgets;

@@ -1,6 +1,7 @@
 pub mod acid;
 pub mod auto_filter;
 mod bands;
+pub mod beat_repeat;
 mod body;
 mod chord;
 mod chorus;
@@ -13,6 +14,7 @@ pub mod dsp;
 pub mod dynamics;
 pub mod eq;
 pub mod filter;
+pub mod filter_bank;
 mod follower;
 pub mod humanize;
 pub mod lfo;
@@ -46,10 +48,12 @@ pub mod voices;
 mod wind_body;
 pub mod winds;
 pub mod synth;
+mod tape;
 mod thiran;
 pub mod time;
 pub mod transient;
 pub mod utility;
+pub mod vocoder;
 pub use snapshot::Snapshot;
 pub mod stft;
 pub mod stretch;
@@ -194,6 +198,10 @@ pub struct Probe {
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],
+    /// Where in the song, as written, what comes out of a Beat Repeat is, and what it is repeating was
+    /// caught; none while it repeats nothing.
+    pub beat: f64,
+    pub caught: Option<f64>,
     /// The keys down on a note effect and the pitches they sound, a bit for each.
     pub notes: [u128; 2],
 }
@@ -348,6 +356,7 @@ struct Running {
     probes: rtrb::Consumer<(Uid, Probe)>,
     taps: rtrb::Consumer<Tapped>,
     grains: rtrb::Consumer<(Uid, usize, synth::GrainView)>,
+    bands: rtrb::Consumer<(Uid, vocoder::BandView)>,
     sample_rate: f32,
     /// Writes what is recorded to files.
     writer: recording::Writer,
@@ -593,6 +602,8 @@ impl AudioEngine {
         renderer.connect_taps(taps_tx);
         let (grains_tx, grains_rx) = rtrb::RingBuffer::new(256);
         renderer.connect_grains(grains_tx);
+        let (bands_tx, bands_rx) = rtrb::RingBuffer::new(128);
+        renderer.connect_bands(bands_tx);
         // Three seconds of sixteen channels in, for the writer to keep up with.
         let (samples_tx, samples_rx) = rtrb::RingBuffer::new(16 * config.sample_rate as usize * 3);
         let (pieces_tx, pieces_rx) = rtrb::RingBuffer::new(1 << 15);
@@ -631,6 +642,7 @@ impl AudioEngine {
             probes: probes_rx,
             taps: taps_rx,
             grains: grains_rx,
+            bands: bands_rx,
             sample_rate: config.sample_rate as f32,
             writer: recording::Writer::start(samples_rx, pieces_rx),
             readers: readers_rx,
@@ -798,6 +810,15 @@ impl AudioEngine {
         if let Some(running) = &mut self.running {
             while let Ok((id, osc, view)) = running.grains.pop() {
                 out.insert((id, osc), (view, std::time::Instant::now()));
+            }
+        }
+    }
+
+    /// The watched effects' bands since last asked, each one's latest into `out` with when it came.
+    pub fn take_bands(&mut self, out: &mut HashMap<Uid, (vocoder::BandView, std::time::Instant)>) {
+        if let Some(running) = &mut self.running {
+            while let Ok((id, view)) = running.bands.pop() {
+                out.insert(id, (view, std::time::Instant::now()));
             }
         }
     }

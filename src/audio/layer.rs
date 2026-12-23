@@ -2,9 +2,8 @@
 //! at its level and pan. The Audio Layer gives every layer its input; the Instrument Layer renders
 //! nothing itself, its chains' instruments playing the track's notes.
 
-use std::f64::consts::{FRAC_PI_4, SQRT_2};
-
 use super::dsp::{Block, Context, Effect, Instrument, NoteOn, db_to_gain, param};
+use super::stereo;
 use crate::audio_data::AudioBuffer;
 use crate::model::layer::{self, MOST};
 
@@ -31,9 +30,7 @@ impl Mix {
         if k >= Self::count(params) || db <= -59.9 {
             return [0.0; 2];
         }
-        let angle = ((param(params, layer::pan(k), 0.0) / 100.0).clamp(-1.0, 1.0) + 1.0) * FRAC_PI_4;
-        let gain = db_to_gain(db) * SQRT_2;
-        [gain * angle.cos(), gain * angle.sin()]
+        stereo::pan(param(params, layer::pan(k), 0.0) / 100.0).map(|side| side * db_to_gain(db))
     }
 
     /// Adds `input` at layer `k`'s gain to `out`.

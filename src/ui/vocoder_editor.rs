@@ -2,7 +2,7 @@
 //! comes out of it, with the range they lie over to drag; then the carrier, the bands and the voice, a
 //! block each.
 
-use eframe::egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::devices::sidechain_picker;
 use super::spectrum::{self, frequency_grid, log_x, x_hz};
@@ -55,7 +55,9 @@ fn plot(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Ses
         let x = edge(k as f64);
         painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
     }
-    let view: Option<BandView> = session.bands.get(&device).map(|(view, _)| *view).filter(|view| session.hearing(device) && view.bands == layout.bands);
+    // Between words it goes quiet; stopped, there is nothing to wait for.
+    let heard = |view: &BandView| session.transport.playing || view.voice.iter().chain(&view.out).any(|l| height(*l) > 0.0);
+    let view: Option<BandView> = session.bands.get(&device).map(|(view, _)| *view).filter(|view| session.hearing(device) && view.bands == layout.bands && heard(view));
     match view {
         Some(view) => {
             let ui = table.ui();
@@ -86,32 +88,26 @@ fn plot(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Ses
         set(track, device, param, x_hz(rect, pos.x));
         session.action_label = Some("Vocoder Range".into());
     }
-    painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{} bands  {:.0} Hz to {:.0} Hz", layout.bands, layout.low, layout.high), FontId::monospace(10.0), theme::text_dim());
 }
 
 /// The built-in carrier's own settings.
 fn synth(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, color: Color32) {
     let playhead = session.transport.playhead;
     let chosen = |track: &Track, index: usize| value(track, device, index, playhead).round().max(0.0) as usize;
-    table.row("Wave", |ui| {
-        if choice(ui, track, device, v::WAVE, &v::WAVES, color) {
-            session.action_label = Some("Vocoder Wave".into());
-        }
-    });
+    // Noise has no pitch, and the Note is where the carrier is only while nothing else says so.
     let wave = chosen(track, v::WAVE);
-    if wave == v::NOISE {
-        return;
-    }
-    table.row("Pitch", |ui| {
-        if choice(ui, track, device, v::PITCH, &v::PITCHES, color) {
-            session.action_label = Some("Vocoder Pitch".into());
-        }
-    });
-    let lists: &[(usize, &str)] = if chosen(track, v::PITCH) == v::NOTE_SET { &[(v::NOTE, "Note"), (v::CHORD, "Chord")] } else { &[(v::CHORD, "Chord")] };
+    let lists: &[(usize, &str)] = match (wave, chosen(track, v::PITCH)) {
+        (v::NOISE, _) => &[(v::WAVE, "Wave")],
+        (_, v::NOTE_SET) => &[(v::WAVE, "Wave"), (v::PITCH, "Pitch"), (v::NOTE, "Note"), (v::CHORD, "Chord")],
+        _ => &[(v::WAVE, "Wave"), (v::PITCH, "Pitch"), (v::CHORD, "Chord")],
+    };
     for (param, name) in lists {
         if table.row(name, |ui| combo(ui, track, device, *param)) {
             session.action_label = Some(format!("Vocoder {name}"));
         }
+    }
+    if wave == v::NOISE {
+        return;
     }
     let mut list = vec![(v::TUNE, "Tune"), (v::DETUNE, "Detune"), (v::GLIDE, "Glide")];
     if wave == v::PULSE {
@@ -126,7 +122,10 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let get = |track: &Track, index: usize| value(track, device, index, playhead);
     let color = theme::accent();
     let layout = Layout { bands: get(track, v::BANDS).round().max(1.0) as usize, low: get(track, v::LOW) as f64, high: get(track, v::HIGH) as f64, width: 1.0 };
-    table.heading_with("Bands", |ui| widgets::at_end(ui, legend));
+    table.heading_with("Bands", |ui| {
+        widgets::readout_cell(ui, format!("{} from {:.0} Hz to {:.1} kHz", layout.bands, layout.low, layout.high / 1000.0));
+        widgets::at_end(ui, legend);
+    });
     plot(table, track, device, session, layout);
     let carrier = get(track, v::CARRIER).round() as usize;
     table.heading_with("Carrier", |ui| {
@@ -152,11 +151,10 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                     _ => "The input is heard, saying what the sidechain says",
                 });
             }
-            knobs(table, track, device, session, color, &[(v::FLATTEN, "Flatten")]);
         });
         row.block(|table| {
             table.heading("Filters");
-            knobs(table, track, device, session, color, &[(v::BANDS, "Bands"), (v::BANDWIDTH, "Width"), (v::LOW, "Low"), (v::HIGH, "High")]);
+            knobs(table, track, device, session, color, &[(v::BANDS, "Bands"), (v::BANDWIDTH, "Width"), (v::LOW, "Low"), (v::HIGH, "High"), (v::FLATTEN, "Flatten")]);
         });
         row.block(|table| {
             table.heading("Voice");

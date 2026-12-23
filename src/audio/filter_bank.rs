@@ -92,6 +92,8 @@ impl Design {
         self.bands = layout.bands.min(MOST);
         for k in 0..self.bands {
             let [low, high] = layout.edges(k).map(|hz| hz.min(rate * 0.46));
+            // A band over what the rate holds is silent (its noise is weighed against 1, not nothing).
+            let there = layout.middle(k) < rate * 0.46;
             let [from, to] = [low.min(high * 0.98), high].map(|hz| warped(hz, rate));
             let (middle, width) = ((from * to).sqrt(), to - from);
             // The low-pass's poles turned into the band's: s becomes (s² + middle²) / (width s). The
@@ -121,9 +123,9 @@ impl Design {
                 let x = 1.0 / place;
                 gain *= ((1.0 - x * x).powi(2) + (damping * x).powi(2)).sqrt() / x;
             }
-            self.gain[k] = gain;
+            self.gain[k] = if there { gain } else { 0.0 };
             // A Butterworth filter of the 3rd order lets as much noise by as a square one π/3 as wide.
-            self.noise[k] = (2.0 * (high - low) / rate * PI / 3.0).sqrt();
+            self.noise[k] = if there { (2.0 * (high - low) / rate * PI / 3.0).sqrt() } else { 1.0 };
         }
     }
 }
@@ -237,6 +239,18 @@ mod tests {
             let all: f64 = passes(&layout, 48000.0, hz).iter().map(|l| 10f64.powf(l / 10.0)).sum();
             assert!((10.0 * all.log10()).abs() < 1.0, "{hz} Hz: {:.2} dB over all bands", 10.0 * all.log10());
         }
+    }
+
+    /// At a rate that doesn't hold the whole range the bands over it are silent, the others as they were.
+    #[test]
+    fn bands_over_the_rate_are_silent() {
+        let layout = Layout { bands: 20, low: 100.0, high: 12000.0, width: 1.0 };
+        let loud = passes(&layout, 16000.0, 7000.0);
+        for (k, level) in loud.iter().enumerate() {
+            assert!(level.is_finite() && *level < 1.0, "band {k}: {level:.1} dB");
+            assert!(layout.middle(k) < 7360.0 || *level < -200.0, "band {k}, over the rate, has {level:.1} dB");
+        }
+        assert!(passes(&layout, 16000.0, layout.middle(5))[5].abs() < 0.3);
     }
 
     /// White noise is as loud in each band as `noise` says.

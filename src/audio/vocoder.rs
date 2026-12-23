@@ -850,6 +850,19 @@ mod tests {
         assert!(rms(&held(72000)[96000..]) < 1e-4);
     }
 
+    /// Where the output runs slower than the bands go up (a headset's 16 kHz), those over it are silent
+    /// and the rest say what they do elsewhere, an S and a vowel alike.
+    #[test]
+    fn a_slow_output_leaves_out_what_it_cannot_hold() {
+        let rate = 16000.0;
+        for x in [vowel(rate, 130.0, &AH, 3.0), through(|f| f.highpass_q(4000.0, 0.7, rate), &hiss(1.0))] {
+            let out: Vec<f64> = run_as(rate, &x, None, |_| params(&[(v::SIBILANCE, 100.0)]), &[64], 0).into_iter().map(|[l, _]| l).collect();
+            assert!(out.iter().all(|v| v.is_finite()));
+            let level = db(rms(&out[16000..]) / rms(&x[16000..]));
+            assert!(level.abs() < 2.0, "{level:+.1} dB");
+        }
+    }
+
     /// The same however the blocks fall, and at every rate.
     #[test]
     fn blocks_and_rates_change_nothing() {

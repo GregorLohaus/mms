@@ -2,12 +2,12 @@
 //! or so many semitones from it (see `audio::harmonizer`).
 
 use super::Param;
-use super::device::{Curve, pitch_correct};
-use super::steps_from;
+use super::device::Curve;
+use super::{NOTE_NAMES, scale, steps_from};
 
 /// Whether it hears one line, whose note it follows, or a chord, which has none.
 pub const MODE: usize = 0;
-/// The scale steps are counted in, as Pitch Correct's, and its root when it isn't the song's.
+/// The scale steps are counted in, one of `scale::choices`, and the root of one of its own.
 pub const SCALE: usize = 1;
 pub const ROOT: usize = 2;
 /// How long a voice takes from one interval to the next.
@@ -58,8 +58,8 @@ pub fn params() -> Vec<Param> {
     let level = |name: &str, default| Param::new(name, SILENT as f32, 6.0, default, "dB");
     let mut params = vec![
         Param::choice("Mode", &MODES, LINE),
-        Param::choice("Scale", &pitch_correct::scales(), 0),
-        Param::choice("Root", &pitch_correct::roots(), 0),
+        Param::choice("Scale", &scale::choices(), 0),
+        Param::choice("Root", &NOTE_NAMES, 0),
         Param::with_curve("Glide", 0.0, 500.0, 40.0, "ms", Curve::Square),
         Param::new("Breath", 0.0, 100.0, 100.0, "%"),
         Param::new("Spread", 0.0, 100.0, 100.0, "%"),
@@ -84,6 +84,13 @@ pub fn params() -> Vec<Param> {
         ]);
     }
     params
+}
+
+/// The notes of the scale its steps are counted in, a bit for each of the twelve, with those of the
+/// song's in `song`; none for a chord, which is on no note to count from.
+pub fn mask(params: &[f32], song: u16) -> u16 {
+    let picked = |index: usize| params.get(index).map_or(0, |v| v.round().max(0.0) as usize);
+    if picked(MODE) == CHORDS { 0 } else { scale::mask(picked(SCALE), picked(ROOT), song) }
 }
 
 /// How far from the line voice `k` is while the line is on `note`, in semitones, with the scale's

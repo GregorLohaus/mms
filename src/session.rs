@@ -670,6 +670,8 @@ pub struct Session {
     pub pattern_play: Option<(Uid, usize)>,
     /// Since when that pattern has played from its first step.
     pub pattern_play_since: Option<std::time::Instant>,
+    /// The key the mouse holds down on the keyboard in a device's editor: the device and the pitch.
+    pub key_play: Option<(Uid, u8)>,
     /// The modulator (its device, and its place there) mapping parameters: clicking one maps or
     /// unmaps it.
     pub mapping: Option<(Uid, usize)>,
@@ -879,6 +881,7 @@ impl Default for Session {
             open_outputs: Default::default(),
             pattern_play: None,
             pattern_play_since: None,
+            key_play: None,
             mapping: None,
             modulator: None,
             key_pick: None,

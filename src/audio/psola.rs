@@ -249,10 +249,6 @@ pub struct Voice {
     found: VecDeque<Found>,
     /// The last period there was.
     lag: f64,
-    /// The voice's periods, one after the other, as far as they are followed, and how many times
-    /// they were started on afresh.
-    marks: VecDeque<Mark>,
-    started: u64,
 }
 
 impl Voice {
@@ -272,8 +268,6 @@ impl Voice {
             yin,
             found: VecDeque::with_capacity(KEPT + 1),
             lag: 0.0,
-            marks: VecDeque::with_capacity(MARKS),
-            started: 0,
         }
     }
 
@@ -282,7 +276,6 @@ impl Voice {
         self.input.iter_mut().for_each(|x| x.fill(0.0));
         (self.n, self.since, self.lag) = (0, 0, 0.0);
         self.found.clear();
-        self.marks.clear();
     }
 
     fn slot(&self, i: i64) -> usize {
@@ -322,10 +315,6 @@ impl Voice {
         if self.since >= self.hop && self.n >= self.frame.len() as i64 {
             self.since = 0;
             self.find(make);
-        }
-        let m = self.now();
-        while self.marks.len() > 1 && self.marks[0].at < m as f64 - 4.0 * self.yin.longest as f64 {
-            self.marks.pop_front();
         }
     }
 
@@ -427,23 +416,61 @@ impl Voice {
         if best.0 <= lo || best.0 >= hi || bend >= 0.0 { period } else { best.0 as f64 + (0.5 * (about.0 - about.1) / bend).clamp(-0.5, 0.5) }
     }
 
+    /// The newest sample a grain may be centred on and be read from, but for its own reach.
+    fn newest(&self) -> f64 {
+        self.n as f64 - (TAPS / 2) as f64 - 2.0
+    }
+}
+
+/// The voice's periods, one after the other, as far as they are followed. Each that lays grains has
+/// its own: how a period is followed hangs on when it is asked for, the pitch there being known the
+/// better the later.
+struct Periods {
+    marks: VecDeque<Mark>,
+    /// Whether they were started on since the last grain that had a pitch.
+    begun: bool,
+}
+
+impl Periods {
+    fn new() -> Self {
+        Self { marks: VecDeque::with_capacity(MARKS), begun: false }
+    }
+
+    fn clear(&mut self) {
+        self.marks.clear();
+        self.begun = false;
+    }
+
+    fn go_on_from(&mut self, other: &Self) {
+        self.marks.clear();
+        self.marks.extend(&other.marks);
+        self.begun = other.begun;
+    }
+
+    /// Lets go of those so long before sample `m` that no grain is taken there any more.
+    fn forget(&mut self, voice: &Voice, m: i64) {
+        while self.marks.len() > 1 && self.marks[0].at < m as f64 - 4.0 * voice.yin.longest as f64 {
+            self.marks.pop_front();
+        }
+    }
+
     /// Follows the voice's periods up to the first at `t` or later, as far as a grain on them can
     /// be read.
-    fn follow(&mut self, t: f64) {
+    fn follow(&mut self, voice: &Voice, t: f64) {
         while let Some(last) = self.marks.back().copied().filter(|m| m.at < t) {
-            let period = self.period(last.at + last.period);
-            let newest = self.newest();
+            let period = voice.period(last.at + last.period);
+            let newest = voice.newest();
             if period <= 0.0 || last.at + (1.5 + SEARCH) * period > newest {
                 break;
             }
-            let at = last.at + self.next(last.at, period);
+            let at = last.at + voice.next(last.at, period);
             // The pulse is where it was, and moves no faster than a tenth of a period a period as
             // the voice's sound changes; past half a period it is the next one's.
             let there = at + last.pulse;
             if there + period > newest {
                 break;
             }
-            let moved = self.pulse(there, 0.25 * period, period) - there;
+            let moved = voice.pulse(there, 0.25 * period, period) - there;
             let mut pulse = last.pulse + moved.clamp(-0.1 * period, (0.1 * period).min(newest - there - period));
             if pulse.abs() > 0.5 * period {
                 pulse -= period * pulse.signum();
@@ -453,7 +480,7 @@ impl Voice {
     }
 
     /// The period nearest `t`.
-    fn nearest_mark(&self, t: f64) -> Option<Mark> {
+    fn nearest(&self, t: f64) -> Option<Mark> {
         let i = self.marks.partition_point(|m| m.at < t);
         let after = self.marks.get(i).copied();
         let before = i.checked_sub(1).map(|j| self.marks[j]);
@@ -463,17 +490,12 @@ impl Voice {
         }
     }
 
-    /// The newest sample a grain may be centred on and be read from, but for its own reach.
-    fn newest(&self) -> f64 {
-        self.n as f64 - (TAPS / 2) as f64 - 2.0
-    }
-
     /// Starts on the voice's periods afresh, from its pulse near `t`.
-    fn start(&mut self, t: f64, period: f64) {
-        let from = self.pulse(t, 0.5 * period.min(self.unvoiced), period).min(self.newest() - period);
+    fn start(&mut self, voice: &Voice, t: f64, period: f64) {
+        let from = voice.pulse(t, 0.5 * period.min(voice.unvoiced), period).min(voice.newest() - period);
         self.marks.clear();
         self.marks.push_back(Mark { at: from, pulse: 0.0, period });
-        self.started += 1;
+        self.begun = true;
     }
 }
 
@@ -506,14 +528,13 @@ pub struct Grains {
     /// The grain laid down last, and the sample the next one is due at.
     laid: Laid,
     due: i64,
-    /// Which start of the voice's periods it is on.
-    started: u64,
+    periods: Periods,
 }
 
 impl Grains {
     pub fn new(rate: f64, sides: std::ops::Range<usize>, even: bool) -> Self {
         let ring = (8 * longest(rate) + 1024).next_power_of_two();
-        Self { sides, even, least: 0.0, sum: [vec![0.0; ring], vec![0.0; ring], vec![0.0; ring]], laid: Laid::default(), due: 0, started: 0 }
+        Self { sides, even, least: 0.0, sum: [vec![0.0; ring], vec![0.0; ring], vec![0.0; ring]], laid: Laid::default(), due: 0, periods: Periods::new() }
     }
 
     /// Goes on from where `other` is.
@@ -521,22 +542,25 @@ impl Grains {
         for (to, from) in self.sum.iter_mut().zip(&other.sum) {
             to.copy_from_slice(from);
         }
-        (self.least, self.laid, self.due, self.started) = (other.least, other.laid, other.due, other.started);
+        self.periods.go_on_from(&other.periods);
+        (self.least, self.laid, self.due) = (other.least, other.laid, other.due);
     }
 
     /// Forgets what it laid down.
     pub fn clear(&mut self) {
         self.sum.iter_mut().for_each(|x| x.fill(0.0));
-        (self.laid, self.due, self.started) = (Laid::default(), 0, u64::MAX);
+        self.periods.clear();
+        (self.laid, self.due) = (Laid::default(), 0);
     }
 
     /// The sample heard now of the voice moved, `shift` giving how far at each moment (in samples
     /// taken in). To be asked for once after each taken in.
-    pub fn next(&mut self, voice: &mut Voice, shift: impl Fn(&Voice, f64) -> Shift) -> [f64; 2] {
+    pub fn next(&mut self, voice: &Voice, shift: impl Fn(&Voice, f64) -> Shift) -> [f64; 2] {
         let m = voice.now();
         if m < 0 {
             return [0.0; 2];
         }
+        self.periods.forget(voice, m);
         while m >= self.due && self.lay(voice, m, &shift) {}
         let s = voice.slot(m);
         let weight = self.sum[2][s];
@@ -556,9 +580,10 @@ impl Grains {
         let step = reach.map(|half| std::f64::consts::PI / half);
         let window = |k: i64| 0.5 + 0.5 * ((k as f64 - at) * step[(k as f64 >= at) as usize]).cos();
         if pace != 1.0 {
+            let cut = if pace > 1.0 { pace * super::shift::UNDER } else { pace };
             for k in lo..=hi {
                 let (w, s) = (window(k), voice.slot(k));
-                let v = super::stretch::near(at - late + (k as f64 - at) * pace, pace, |i| [voice.input[0][voice.slot(i)], voice.input[1][voice.slot(i)]]);
+                let v = super::stretch::near(at - late + (k as f64 - at) * pace, cut, |i| [voice.input[0][voice.slot(i)], voice.input[1][voice.slot(i)]]);
                 for c in self.sides.clone() {
                     self.sum[c][s] += v[c] * w * gain;
                 }
@@ -593,8 +618,17 @@ impl Grains {
         }
     }
 
+    /// Lays down a grain with no pitch at `at`.
+    fn unvoiced(&mut self, voice: &Voice, at: f64, pace: f64, m: i64) -> bool {
+        let unvoiced = self.laid.unvoiced + 1;
+        let late = if unvoiced > UNVOICED_HELD { 0.0 } else { self.laid.late };
+        self.grain(voice, at, late, [voice.unvoiced; 2], pace, 1.0, m);
+        self.laid = Laid { at, late, unvoiced, ..Laid::default() };
+        true
+    }
+
     /// Lays down the grain after the last, if it reaches sample `m`; says whether it did.
-    fn lay(&mut self, voice: &mut Voice, m: i64, shift: &impl Fn(&Voice, f64) -> Shift) -> bool {
+    fn lay(&mut self, voice: &Voice, m: i64, shift: &impl Fn(&Voice, f64) -> Shift) -> bool {
         let last = self.laid;
         let voiced = |period: f64| period > 0.0;
         // Where it goes: a period of the pitch it is moved to after the last.
@@ -619,50 +653,64 @@ impl Grains {
                 self.due = (at - half).ceil() as i64;
                 return false;
             }
-            let unvoiced = last.unvoiced + 1;
-            let late = if unvoiced > UNVOICED_HELD { 0.0 } else { last.late };
-            self.grain(voice, at, late, [half; 2], pace, 1.0, m);
-            self.laid = Laid { at, late, unvoiced, ..Laid::default() };
-            return true;
+            return self.unvoiced(voice, at, pace, m);
         }
         // A grain a period either side of the voice's pulse; laid down a little before the first
         // sample it reaches comes out, as its pulse may be a tenth of a period off the last's. Read
         // slower it reaches further, as far ahead as the voice is known.
-        let pulse = if voiced(last.period) { voice.marks.back().map_or(0.0, |m| m.pulse) } else { 0.0 };
+        let pulse = if voiced(last.period) { self.periods.marks.back().map_or(0.0, |m| m.pulse) } else { 0.0 };
         let ahead = 1.1 * period * (1.0 / pace).clamp(1.0, ((voice.latency as f64 / period - 1.6) / 1.1).max(1.0));
         if at + pulse - ahead > m as f64 {
             self.due = (at + pulse - ahead).ceil() as i64;
             return false;
         }
         if !voiced(last.period) {
-            // The voice starts: on its first pulse, or the one near where others made of it are.
-            if self.started == voice.started || voice.marks.is_empty() {
-                voice.start(at - last.late, period);
+            // The voice starts: on its first pulse, looked for once however long that is waited for.
+            if !self.periods.begun || self.periods.marks.is_empty() {
+                self.periods.start(voice, at - last.late, period);
             }
-            if let Some(mark) = voice.nearest_mark(at - last.late) {
-                at = mark.at + last.late;
+            if self.even {
+                if let Some(mark) = self.periods.nearest(at - last.late) {
+                    at = mark.at + last.late;
+                }
+            } else {
+                // Its pitch is known a little after it starts, when a grain near there would come in
+                // part of the way through its rise, with a step. It starts on the first that can rise
+                // from nothing, those without a pitch going on until then.
+                let rise = |k: &Mark| (k.period / pace).min(ahead / 1.1);
+                self.periods.follow(voice, m as f64 + ahead + period - last.late);
+                let first = self.periods.marks.iter().find(|k| k.at + last.late - rise(k) > m as f64 - 1.0).copied();
+                let begins = first.map_or(f64::MAX, |k| k.at + last.late - rise(&k));
+                if begins >= last.at + voice.unvoiced && last.at <= m as f64 {
+                    return self.unvoiced(voice, last.at + voice.unvoiced, pace, m);
+                }
+                let Some(first) = first.filter(|_| begins <= m as f64) else {
+                    self.due = if begins < f64::MAX { begins.ceil() as i64 } else { m + 1 };
+                    return false;
+                };
+                at = first.at + last.late;
             }
         }
-        voice.follow(at - last.late.min(0.0));
+        self.periods.follow(voice, at - last.late.min(0.0));
         let mark = if still && voiced(last.period) {
             // Moving nothing, each period follows the last as it was sung.
             let before = last.at - last.late;
-            let next = voice.marks.iter().find(|k| k.at > before + 0.5 * last.period).copied();
+            let next = self.periods.marks.iter().find(|k| k.at > before + 0.5 * last.period).copied();
             if let Some(next) = next {
                 let nearer = if self.even { 0.0 } else { SETTLE * next.period };
                 at = next.at + last.late - last.late.clamp(-nearer, nearer);
             }
-            next.or_else(|| voice.nearest_mark(at))
+            next.or_else(|| self.periods.nearest(at))
         } else {
-            voice.nearest_mark(at)
+            self.periods.nearest(at)
         };
         let Some(mut mark) = mark else { return false };
         if (at - mark.at).abs() > LOST * period {
             // Its periods were lost where it had no pitch for less than this grain's step.
-            voice.start(at.min(voice.newest() - period), period);
-            mark = voice.marks[0];
+            self.periods.start(voice, at.min(voice.newest() - period), period);
+            mark = self.periods.marks[0];
         }
-        self.started = voice.started;
+        self.periods.begun = false;
         let late = at - mark.at;
         let half = mark.period / pace;
         // Closer together than they are long they add up to more of the same, further apart to less.

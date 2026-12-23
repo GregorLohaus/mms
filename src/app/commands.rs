@@ -2371,6 +2371,9 @@ impl App {
                 use crate::model::{Branch, Sidechain};
                 let (t, d) = self.device(args, 1)?;
                 let id = d.id;
+                if !d.takes_key() {
+                    return Err(format!("{} takes no sidechain", d.name));
+                }
                 let key = match args.get(2).map(String::as_str) {
                     None => {
                         let shown = d.sidechain.map_or("none".to_string(), |s| s.key());

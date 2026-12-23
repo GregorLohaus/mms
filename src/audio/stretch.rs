@@ -331,8 +331,8 @@ impl Wsola {
 /// Where within `reach` of `target` a sound goes on most as it does at `natural`, for a grain taken
 /// there to follow one that would have gone on at `natural` without a seam: the two are compared
 /// over `window`, weighted by it, about their middles. The louder of two as like is taken, and a
-/// whole sample, unless they are compared `even`ly: then only how like they are counts, between
-/// samples too.
+/// whole sample, unless they are compared `even`ly: then only how like they are counts, the nearer
+/// to `target` of two as like, and between samples too.
 pub fn fit(natural: i64, target: i64, reach: i64, window: &[f32], even: bool, at: impl Fn(i64) -> f32) -> f64 {
     let half = window.len() as i64 / 2;
     let score = |delta: i64, step: usize| -> f32 {
@@ -354,7 +354,7 @@ pub fn fit(natural: i64, target: i64, reach: i64, window: &[f32], even: bool, at
     let mut best_score = f32::MIN;
     let mut delta = -reach;
     while delta <= reach {
-        let s = score(delta, 4);
+        let s = score(delta, 4) * if even { 1.0 - 0.1 * (delta as f32 / reach.max(1) as f32).powi(2) } else { 1.0 };
         if s > best_score {
             best_score = s;
             best = delta;
@@ -362,6 +362,9 @@ pub fn fit(natural: i64, target: i64, reach: i64, window: &[f32], even: bool, at
         delta += 4;
     }
     let coarse = best;
+    if even {
+        best_score = f32::MIN;
+    }
     for d in coarse - 3..=coarse + 3 {
         let s = score(d, 2);
         if s > best_score {

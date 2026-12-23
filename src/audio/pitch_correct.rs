@@ -284,7 +284,7 @@ impl PitchCorrect {
             [out, if pitch.is_some() { dpw.target } else { 0.0 }]
         });
         let fixed = self.fixed;
-        self.grains.next(&mut self.voice, |voice, t| Shift { pitch: shift(voice, fixed, t), formant: 0.0 })
+        self.grains.next(&self.voice, |voice, t| Shift { pitch: shift(voice, fixed, t), formant: 0.0 })
     }
 
     /// The pitch found, what is made of it and the note it is pulled to as they are heard now (MIDI
@@ -316,7 +316,7 @@ impl Effect for PitchCorrect {
         let glide = self.glides.begin(params, ctx.len);
         let choice = |i: usize| param(params, i, 0.0).round().max(0.0) as usize;
         let settings = Settings {
-            mask: pc::mask(choice(pc::SCALE), choice(pc::ROOT), ctx.scale),
+            mask: crate::model::scale::mask(choice(pc::SCALE), choice(pc::ROOT), ctx.scale),
             speed: param(params, pc::SPEED, 60.0) / 1000.0,
             humanize: param(params, pc::HUMANIZE, 300.0) / 1000.0,
             tolerance: param(params, pc::TOLERANCE, 15.0) / 100.0,
@@ -503,7 +503,7 @@ pub(super) mod tests {
         let hz = 440.0 * 2f64.powf(35.0 / 1200.0);
         let (saw, _) = source(hz, 1.5, 0.0, 5.5);
         let x = vowel(&saw);
-        let a_minor = (pc::scales().iter().position(|s| *s == "Minor").unwrap() as f32, 9.0);
+        let a_minor = (crate::model::scale::choices().iter().position(|s| *s == "Minor").unwrap() as f32, 9.0);
         for (name, p) in [
             ("hard", params(&[(pc::SCALE, a_minor.0), (pc::ROOT, a_minor.1), (pc::SPEED, 0.0), (pc::HUMANIZE, 0.0), (pc::TOLERANCE, 1.0)])),
             ("natural", params(&[(pc::SCALE, a_minor.0), (pc::ROOT, a_minor.1)])),
@@ -605,7 +605,7 @@ pub(super) mod tests {
     /// from, 200 cents off, for as long as it lasted.
     #[test]
     fn a_note_short_of_the_next_is_pulled_to_that_one() {
-        let major = pc::scales().iter().position(|s| *s == "Major").unwrap() as f32;
+        let major = crate::model::scale::choices().iter().position(|s| *s == "Major").unwrap() as f32;
         for (from, to, off) in [(60.0, 62.0, -0.3), (62.0, 60.0, 0.3), (60.0, 64.0, -0.3)] {
             let (saw, _) = sung(1.6, |t| 440.0 * 2f64.powf((from + (to + off - from) * ((t - 0.6) / 0.07).clamp(0.0, 1.0) - 69.0) / 12.0), 1.0);
             for (name, p) in [("hard", params(&[(pc::SCALE, major), (pc::SPEED, 0.0), (pc::HUMANIZE, 0.0), (pc::TOLERANCE, 1.0)])), ("natural", params(&[(pc::SCALE, major)]))] {

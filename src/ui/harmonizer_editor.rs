@@ -4,8 +4,8 @@
 use eframe::egui::Color32;
 
 use super::duck_editor::scope;
-use super::pitch_editor::{Line, Plot, plot, scale_rows};
-use super::synth_editor::{choice, knobs, value};
+use super::pitch_editor::{Line, Plot, plot};
+use super::synth_editor::{choice, knobs, scale_row, value};
 use super::theme;
 use super::widgets::{self, Table};
 use crate::audio::Probe;
@@ -42,7 +42,10 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         changed |= choice(ui, track, device, h::MODE, &h::MODES, theme::accent());
         widgets::note_cell(ui, if chords { "for chords: a chord is on no one note, so every step is as far all through" } else { "for one voice: its steps are counted from the note it is on" });
     });
-    let mask = if chords { 0xFFF } else { scale_rows(table, track, device, session, [h::SCALE, h::ROOT], "Harmonizer", song) };
+    let mask = h::mask(&params, song);
+    if !chords {
+        changed |= scale_row(table, track, device, [h::SCALE, h::ROOT], playhead);
+    }
     let on = |k: usize| params[h::voice(k, h::BY)].round() as usize != h::OFF;
     if chords {
         table.title("Levels", "input and output");
@@ -75,7 +78,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         &[(h::GLIDE, "Glide"), (h::BREATH, "Breath"), (h::SPREAD, "Spread"), (h::DRY, "Dry"), (h::VOICES, "Voices")]
     };
     knobs(table, track, device, session, theme::text(), overall);
-    let notes = if mask & 0xFFF == 0xFFF { 7 } else { (mask & 0xFFF).count_ones() };
+    let notes = if matches!(mask, 0 | 0xFFF) { 7 } else { mask.count_ones() };
     table.blocks(h::COUNT, |row| {
         for k in 0..h::COUNT {
             row.block(|table| {

@@ -1,15 +1,15 @@
 //! Pitch Correct's editor: the pitch it finds scrolling by against the notes of the scale it pulls
 //! to, what it makes of it and the note it pulls it to, and how far it moves it now. The plot of
-//! pitches and the rows a scale is picked in are the Harmonizer's too.
+//! pitches is the Harmonizer's too.
 
 use eframe::egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::duck_editor::Clock;
-use super::synth_editor::{knobs, value};
+use super::synth_editor::{knobs, scale_row, value};
 use super::theme;
 use super::widgets::{self, Table};
 use crate::audio::Probe;
-use crate::model::{ParamTarget, Track, Uid, pattern::note_name, pitch_correct as pc};
+use crate::model::{Track, Uid, pattern::note_name, pitch_correct as pc, scale};
 use crate::session::Session;
 
 const WIDTH: f32 = 720.0;
@@ -29,34 +29,14 @@ fn target_color() -> Color32 {
     theme::accent().gamma_multiply(0.45)
 }
 
-/// A drop-down for the choice parameter `index` among `labels`; picking one is a step of the history.
-fn pick(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, index: usize, labels: &[&str], action: &str) {
-    let Some(param) = track.param_mut(ParamTarget::Device { device, param: index }) else { return };
-    let mut current = param.denormalize(param.value).round() as usize;
-    if widgets::Dropdown::new(("pitch", device, index)).show_value(ui, &mut current, labels.iter().enumerate().map(|(i, l)| (i, *l))).changed() {
-        param.value = param.normalize(current as f32);
-        session.action_label = Some(action.into());
-    }
-}
-
-/// The rows a device picks its scale in, by the parameters `scale` and `root`, `called` what the
-/// history says it is. Gives the scale's notes, `song` those of the song's at the playhead (a bit for
-/// each of the twelve, 0 for none).
-pub(super) fn scale_rows(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, [scale, root]: [usize; 2], called: &str, song: u16) -> u16 {
-    let playhead = session.transport.playhead;
-    let picked = |track: &Track, index: usize| value(track, device, index, playhead).round().max(0.0) as usize;
-    let (in_scale, on) = (picked(track, scale), picked(track, root));
-    table.row("Scale", |ui| pick(ui, track, device, session, scale, &pc::scales(), &format!("{called} Scale")));
-    if in_scale >= 2 {
-        table.row("Root", |ui| pick(ui, track, device, session, root, &pc::roots(), &format!("{called} Root")));
-    }
-    pc::mask(in_scale, on, song)
-}
-
 /// `song` is the scale's notes at the playhead (a bit for each of the twelve), 0 for none.
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, song: u16) {
     table.set_width(WIDTH);
-    let mask = scale_rows(table, track, device, session, [pc::SCALE, pc::ROOT], "Pitch Correct", song);
+    let playhead = session.transport.playhead;
+    let mask = scale::mask(value(track, device, pc::SCALE, playhead).round() as usize, value(track, device, pc::ROOT, playhead).round() as usize, song);
+    if scale_row(table, track, device, [pc::SCALE, pc::ROOT], playhead) {
+        session.action_label = Some("Pitch Correct Scale".into());
+    }
     table.heading_with("Pitch", |ui| widgets::at_end(ui, legend));
     // The note each pitch is pulled to lies under the pitch sung and what it is made.
     let lines = [
@@ -192,7 +172,11 @@ pub(super) fn plot(table: &mut Table<'_>, device: Uid, session: &Session, lines:
         if plot.until.is_empty() {
             widgets::placeholder(&painter, rect, plot.waits);
         } else {
-            painter.text(rect.right_bottom() + vec2(-10.0, -4.0), Align2::RIGHT_BOTTOM, plot.waits, FontId::proportional(10.0), theme::text_dim());
+            // Over the rows' lines, which would strike it out.
+            let text = painter.layout_no_wrap(plot.waits.into(), FontId::proportional(10.0), theme::text_dim());
+            let at = Align2::RIGHT_BOTTOM.anchor_size(rect.right_bottom() - vec2(10.0, 4.0), text.size());
+            painter.rect_filled(at.expand2(vec2(4.0, 0.0)), 0.0, theme::lane());
+            painter.galley(at.min, text, theme::text_dim());
         }
         return;
     }

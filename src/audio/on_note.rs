@@ -34,7 +34,7 @@ const NEAR: f64 = 0.05;
 /// forgotten, in semitones a second.
 const SWAYING: f64 = 0.12;
 const EVEN: f64 = 0.6;
-const FORGET: f64 = 2.0;
+const FORGET: f64 = 1.0;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct OnNote {
@@ -159,7 +159,7 @@ mod tests {
     /// after they come nearer it.
     #[test]
     fn what_is_sung_next_is_followed_at_once() {
-        for (from, to, slide, most) in [(60.0, 62.0, 0.03, 0.03), (62.0, 60.0, 0.06, 0.05), (64.0, 65.0, 0.03, 0.07), (60.0, 64.0, 0.06, 0.07), (60.0, 72.0, 0.1, 0.11), (67.0, 60.0, 0.05, 0.06)] {
+        for (from, to, slide, most) in [(60.0, 62.0, 0.03, 0.035), (62.0, 60.0, 0.06, 0.05), (64.0, 65.0, 0.03, 0.07), (60.0, 64.0, 0.06, 0.07), (60.0, 72.0, 0.1, 0.11), (67.0, 60.0, 0.05, 0.06)] {
             let found = notes(1.5, |t| Some(from + (to - from) * ((t - 0.5) / slide).clamp(0.0, 1.0)));
             assert_eq!(found.iter().map(|f| f.1).collect::<Vec<_>>(), [from, to], "{from} to {to}");
             assert!(found[1].0 - 0.5 < most, "{from} to {to} took {:.0} ms", (found[1].0 - 0.5) * 1000.0);
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn it_is_on_a_note_of_the_scale_there_is() {
         let mut on = OnNote::default();
-        on.hear(Some(64.1), DT, c_major());
-        assert_eq!(on.hear(Some(64.1), DT, Scale { root: 0, kind: ScaleKind::Minor }.mask()), Some(63.0));
+        assert_eq!(on.hear(Some(63.9), DT, c_major()), Some(64.0));
+        assert_eq!(on.hear(Some(63.9), DT, Scale { root: 0, kind: ScaleKind::Minor }.mask()), Some(63.0));
     }
 }

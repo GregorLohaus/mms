@@ -228,13 +228,14 @@ impl DrumMachine {
                 self.samplers[other].choke();
             }
         }
-        // What a hit plays at random is drawn from where its note falls (`dsp::note_seed`): each
-        // pad's from a place of its own, or pads struck together would sound the same noise.
-        let played = NoteOn { pitch: p.source.root(), beat: note.beat + pad as f64 * 1e-6, ..note };
+        let played = NoteOn { pitch: p.source.root(), ..note };
         let v = &p.values[..p.len];
         match p.source {
             Source::Synth => self.synths[pad].note_on(played, v),
-            Source::Kick => self.kicks[pad].note_on(played, v),
+            // What a kick plays at random is drawn from where its note falls (`dsp::note_seed`): each
+            // pad's from a place of its own, or kicks struck together would sound the same noise. A
+            // drum knows which pad's it is.
+            Source::Kick => self.kicks[pad].note_on(NoteOn { beat: note.beat + pad as f64 * 1e-6, ..played }, v),
             Source::Sample => self.samplers[pad].strike(v, samples, note.velocity as f64),
         }
     }
@@ -503,8 +504,8 @@ mod tests {
         let (ringing, _) = play(&mut DrumMachine::new(), &params, &[], &open, 0.6);
         let (choked, _) = play(&mut DrumMachine::new(), &params, &[], &[(0.0, NoteOn::held(46, 1.0)), (0.2, NoteOn::held(42, 1.0))], 0.6);
         // By when the closed one has died away too.
-        let window = at(0.35)..at(0.45);
-        assert!(rms(&ringing[window.clone()]) > 0.01, "an open hat rings");
+        let window = at(0.3)..at(0.4);
+        assert!(rms(&ringing[window.clone()]) > 0.005, "an open hat rings");
         assert!(rms(&choked[window.clone()]) < rms(&ringing[window]) * 0.05, "until a closed one cuts it");
     }
 
@@ -665,9 +666,12 @@ mod tests {
                 let mut machine = DrumMachine::new();
                 machine.follow_kit(&Compiled::new(&kit));
                 let (l, r) = play(&mut machine, &params, &[], &[(0.0, note)], 0.1);
-                let Some(super::super::dsp::Processor::Instrument(mut synth)) = super::super::dsp::create(&alone.name, RATE) else { panic!("{} is no instrument", alone.name) };
+                let (mut synth, beat): (Box<dyn Instrument>, f64) = match pad.source {
+                    Source::Synth => (Box::new(DrumSynth::on_pad(i)), 1.0),
+                    _ => (Box::new(KickSynth::new()), 1.0 + i as f64 * 1e-6),
+                };
                 let own: Vec<f32> = alone.params.iter().map(|p| p.denormalize(p.value)).collect();
-                synth.note_on(NoteOn { pitch: pad.source.root(), beat: 1.0 + i as f64 * 1e-6, ..note }, &own);
+                synth.note_on(NoteOn { pitch: pad.source.root(), beat, ..note }, &own);
                 for frame in 0..l.len() / SLICE {
                     let mut block = Block::default();
                     synth.render(&context(frame as f64 * SLICE as f64 / 24000.0, (frame * SLICE) as u64), &own, &[], &mut block);

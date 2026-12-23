@@ -9,8 +9,6 @@ use std::sync::OnceLock;
 pub const DELAY: usize = 12;
 /// The highest factor.
 pub const FASTEST: usize = 4;
-/// The most samples a voice runs at once, at the highest factor.
-pub const MOST: usize = FASTEST * 16;
 
 /// 4-point cubic Hermite interpolation at `t` (0 to 1) between `x0` and `x1`.
 pub fn hermite(xm1: f64, x0: f64, x1: f64, x2: f64, t: f64) -> f64 {

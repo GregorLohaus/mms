@@ -25,7 +25,7 @@ const SIDE_W: f32 = 220.0;
 /// How far from its middle an EQ band's dot takes the pointer.
 const HIT: f32 = 9.0;
 
-fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
+pub(super) fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
     if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
         p.value = p.normalize(real);
     }

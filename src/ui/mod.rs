@@ -15,6 +15,7 @@ pub mod time_editor;
 pub mod pitch_editor;
 pub mod editor;
 pub mod fx_editor;
+mod glow_editor;
 pub mod hints;
 pub mod history_panel;
 pub mod inspector;

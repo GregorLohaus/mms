@@ -355,6 +355,7 @@ Each numbered parameter below is the index accepted by `set-param`. Ranges are p
 | `Transform` | 0: X, −100–100%; 1: Y, −100–100%; 2: Scale, 0–400%; 3: Rotation, −180–180°; 4: Opacity, 0–100% |
 | `Color` | 0: Brightness, −100–100%; 1: Contrast, −100–100%; 2: Saturation, 0–200%; 3: Hue, −180–180° |
 | `Blur` | 0: Radius, 0–100 px |
+| `Glow` | 0: Threshold, 0–100% (how bright the picture has to be to glow, by the brightest of a pixel's three colours); 1: Knee, 0–100% (how much of what is under the threshold bends into it); 2: Radius, 4–500 px (**log**: nine tenths of a light's glow fall within it); 3: Intensity, 0–1000% (**square**; at 0 the picture is untouched); 4: Saturation, 0–200%; 5: Tint, 0–100% (how much of the glow is in the Tint Hue rather than its own colours); 6: Tint Hue, 0–360° (red at 0, green at 120, blue at 240); 7: Stretch, 0–100% (a streak: at full four times as far one way and an eighth as far the other); 8: Angle, −90–90° (which way it runs: level at 0, turning clockwise); 9: Blend (Add, Screen, Lighten; Behind: under the picture, showing only where that is see-through); 10: View (Result, Glow: without the picture, over what is behind it). Its presets: Soft Bloom, Dream Haze, Night Lights, Neon, Film Halation, Anamorphic Streak, Slanted Rays and Aura. |
 
 For a desired physical value `v` in `[min, max]`, send:
 
@@ -366,7 +367,7 @@ log:    ln(v / min) / ln(max / min)
 
 For example, a 2400 Hz Polysynth cutoff is `ln(2400/20)/ln(20000/20)`, about `0.69306`; a 5 ms attack is `sqrt(5/2000) = 0.05`. Use `params` to read current values and confirm the result. Plugin parameters come from the plugin; do not apply built-in ranges to them.
 
-The catalog describes fields that can be created and set, not a guarantee that every field has a renderer. The current video preview reads Transform's parameters and Color's Brightness/Saturation. Color Contrast/Hue and Blur Radius are exposed as parameters but are not read by the current preview rendering code. Clip export does not render these devices either.
+The video effects run on the GPU in the order of the chain, the same in the preview and in a render. Their pixels are those of a 1080-line picture, so a radius looks the same whatever the size of the video or the render.
 
 ### Kick Synth
 
@@ -440,6 +441,12 @@ The hall is a feedback delay network: sixteen delay lines, eight a side, whose e
 | Command | Behavior / payload |
 | --- | --- |
 | `reverb-impulse <device> <path>` | Gives the Reverb an impulse response (an audio file) and switches it to Convolution. An undoable action. |
+
+### Glow
+
+What is bright in a picture shines out over what is around it. The Glow takes the light of what is over its **Threshold** (each pixel on its own, so a small lamp glows as evenly as a large one wherever it falls on the pixels), spreads it as far as the **Radius** and lays it back over the picture. It works in light rather than in the picture's own values, as a lens does: colours stay clean where they fade, and dark parts are lifted more than bright ones. The spread is a pyramid of ever smaller pictures, so a wide glow takes hardly longer than a narrow one (about 1 ms of the GPU for 1080 lines on an M5), has no steps in it, and doesn't flicker as things move.
+
+It reaches over the see-through parts of its picture: round a person keyed with the Chroma Key before it, or round the lines of an animation clip, over whatever is on the tracks behind. It ends where its picture's frame does; to have a picture that is made smaller glow over the whole canvas, put the Glow after the Transform. For a glow all round a keyed person whatever is bright in them, turn the Threshold down to 0 and Blend to Behind, as the Aura preset does.
 
 ### Presets
 

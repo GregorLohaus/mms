@@ -330,6 +330,7 @@ fn effects(track: &mut TrackSnapshot, ctx: &Context, scopes: &mut super::scope::
                 if let Some(cycle) = &slot.cycle {
                     fx.follow(cycle, slot.late);
                 }
+                fx.comes_late(slot.late);
                 fx.process(ctx, &slot.values, &mut state.block);
                 if let Some(gather) = &mut slot.gather {
                     scopes.feed(slot.id, gather, &state.block, ctx);
@@ -397,6 +398,7 @@ impl Effects<'_> {
                 if let Some(cycle) = &slot.cycle {
                     fx.follow(cycle, slot.late);
                 }
+                fx.comes_late(slot.late);
                 fx.process_with(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key), &slot.samples);
                 if let Some(gather) = &mut slot.gather {
                     self.scopes.feed(slot.id, gather, block, ctx);

@@ -4,9 +4,10 @@
 //! then a tone control, mixed with the dry signal held back to meet it. Where on its curve a sound sits
 //! moves with how far it swings, so a shape bends it the same way however hard it is driven.
 
-use std::f64::consts::{FRAC_PI_2, LN_2, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, LN_2, TAU};
 
 use super::dsp::{Block, Context, Effect, Glides, SLICE, db_to_gain, param};
+use super::filter::{Stage, Svf, warped};
 use super::oversample::{self, Decimator, Interpolator};
 use crate::model::distortion as d;
 
@@ -214,28 +215,8 @@ impl Swing {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Svf {
-    s1: f64,
-    s2: f64,
-}
-
-impl Svf {
-    fn run(&mut self, x: f64, g: f64, k: f64) -> [f64; 3] {
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        let a3 = g * a2;
-        let v3 = x - self.s2;
-        let v1 = a1 * self.s1 + a2 * v3;
-        let v2 = self.s2 + a2 * self.s1 + a3 * v3;
-        self.s1 = 2.0 * v1 - self.s1;
-        self.s2 = 2.0 * v2 - self.s2;
-        [v2, v1, x - k * v1 - v2]
-    }
-}
-
 fn coefficient(freq: f64, rate: f64) -> f64 {
-    (PI * freq.clamp(10.0, rate * 0.45) / rate).tan()
+    warped(freq.clamp(10.0, rate * 0.45), rate)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -334,7 +315,7 @@ impl Effect for Distortion {
                     whole[c][i] = low + x;
                 }
                 let cut = glide.at(d::LOW_CUT, i, 20.0);
-                driven[c][i] = if cut > 21.0 { ch.low_cut.run(x, coefficient(cut, rate), std::f64::consts::SQRT_2)[2] } else { x } * shapes[i].drive;
+                driven[c][i] = if cut > 21.0 { ch.low_cut.run(x, &Stage::new(coefficient(cut, rate), std::f64::consts::SQRT_2))[2] } else { x } * shapes[i].drive;
                 swings[c][i] = ch.swing.run(driven[c][i], rate);
             }
             for start in (0..n).step_by(STRETCH) {
@@ -372,7 +353,7 @@ impl Effect for Distortion {
                 ch.dc_in = shaped;
                 ch.dc_out = centred;
                 let tone = glide.at(d::TONE, i, 12000.0);
-                let wet = if tone < 19999.0 { ch.tone.run(centred, coefficient(tone, rate), std::f64::consts::SQRT_2)[0] } else { centred };
+                let wet = if tone < 19999.0 { ch.tone.run(centred, &Stage::new(coefficient(tone, rate), std::f64::consts::SQRT_2))[0] } else { centred };
                 // The dry as late as the wet, so a mix doesn't comb; the lows held back as long join
                 // the wet, as clean as they went in.
                 let k = (self.at + i) % LATENCY;

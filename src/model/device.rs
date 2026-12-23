@@ -403,10 +403,8 @@ impl Sidechain {
 }
 
 /// A shape drawn with automation's points over a cycle of `length` beats, repeating from the
-/// song's start. For the Time device each point's value is the moment of the input played then:
-/// 0 the start of the cycle before, 0.5 the start of this one, 1 its end. A line rising across
-/// the cycle from 0.5 to 1 plays the input as it comes, a flat one holds still, and one going
-/// down plays backwards; above the rising line is input not heard yet, which holds at now.
+/// song's start. For the Time device each point's value is how far back the input played then is
+/// (see `time::delay_at`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Cycle {
     pub length: f64,
@@ -434,21 +432,37 @@ impl Cycle {
 
 /// The Time device: its parameters, and the shapes it offers to start from.
 pub mod time {
-    use super::super::AutomationPoint;
+    use super::super::{AutomationPoint, automation};
 
     pub const SMOOTH: usize = 0;
     pub const MIX: usize = 1;
     /// How many cycles back the bottom of the map is: along its top the input plays as it comes.
     pub const REACH: f64 = 2.0;
 
-    /// How far back, in beats, the input a cycle of `length` beats shaped by `points` plays at
-    /// `beat` of the song is: none along the top of the map, REACH cycles at its bottom. So a line
-    /// along the top plays the input as it comes, one sloping down slows it (a cycle down over a
-    /// cycle holds it still, two plays it backwards), and one rising catches up.
+    /// How far back, in beats, the input a cycle of `length` beats shaped by `points` plays from
+    /// `beat` of the song on is: none along the top of the map, REACH cycles at its bottom. So a
+    /// line along the top plays the input as it comes, one sloping down slows it (a cycle down over
+    /// a cycle holds it still, two plays it backwards), and one rising catches up.
     pub fn delay_at(length: f64, points: &[AutomationPoint], beat: f64) -> f64 {
         let length = length.max(1e-6);
-        let value = super::super::automation_value(points, beat.rem_euclid(length)).unwrap_or(1.0) as f64;
+        let value = automation::value_from(points, beat.rem_euclid(length)).unwrap_or(1.0);
         ((1.0 - value) * REACH * length).max(0.0)
+    }
+
+    /// Where the map jumps next after `beat` of the song rather than moving, on past the end of the
+    /// cycle too; None when it never does.
+    pub fn jump_after(length: f64, points: &[AutomationPoint], beat: f64) -> Option<f64> {
+        let length = length.max(1e-6);
+        let start = (beat / length).floor() * length;
+        if let Some(at) = automation::jump_after(points, beat - start).filter(|at| *at < length) {
+            return Some(start + at);
+        }
+        // Where the cycle starts over, unless it ends where it begins.
+        let (end, again) = (automation::value_from(points, length - 1e-9)?, automation::value_from(points, 0.0)?);
+        if (end - again).abs() > 1e-6 {
+            return Some(start + length);
+        }
+        automation::jump_after(points, 0.0).map(|at| start + length + at)
     }
 
     /// The input played as it comes: a line along the top of the map.
@@ -1628,6 +1642,7 @@ impl Device {
                 "Acid Synth" => return crate::audio::oversample::DELAY as u32,
                 // It shapes a frame at a time.
                 "Transient Shaper" => return crate::audio::transient::latency(sample_rate) as u32,
+                "Time" => return crate::audio::time::LATENCY as u32,
                 // Convolving, it is a partition late; a hall isn't.
                 "Reverb" => return if self.params.get(reverb::MODE).is_some_and(|p| p.denormalize(p.value).round() as usize == reverb::CONVOLUTION) { crate::audio::reverb::PARTITION as u32 } else { 0 },
                 // A sampled body is a partition late too.

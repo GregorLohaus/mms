@@ -328,7 +328,7 @@ fn effects(track: &mut TrackSnapshot, ctx: &Context, scopes: &mut super::scope::
         match &mut slot.processor {
             Some(Processor::Effect(fx)) => {
                 if let Some(cycle) = &slot.cycle {
-                    fx.follow(cycle);
+                    fx.follow(cycle, slot.late);
                 }
                 fx.process(ctx, &slot.values, &mut state.block);
                 if let Some(gather) = &mut slot.gather {
@@ -395,7 +395,7 @@ impl Effects<'_> {
                 }
                 let heard = dsp::peak(block, len);
                 if let Some(cycle) = &slot.cycle {
-                    fx.follow(cycle);
+                    fx.follow(cycle, slot.late);
                 }
                 fx.process_with(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key), &slot.samples);
                 if let Some(gather) = &mut slot.gather {

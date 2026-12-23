@@ -16,7 +16,7 @@ const WIDTH: f32 = 720.0;
 const SCOPE_H: f32 = 110.0;
 const MAP_H: f32 = 220.0;
 const GUTTER: f32 = 74.0;
-/// The longest cycle offered, in bars: the device keeps two cycles of four bars at 96 BPM.
+/// The longest cycle offered, in bars: the device keeps two cycles of four bars at 60 BPM.
 const LONGEST_BARS: u32 = 4;
 /// The map's steps up and down: an eighth of a cycle back each, sixteen down to its bottom.
 const STEP: f32 = 1.0 / (time::REACH as f32 * 8.0);
@@ -41,7 +41,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     scope(table, device, session, SCOPE_H, false, false);
     map(table, track, device, session, time);
     knobs(table, track, device, session, theme::accent(), &[(time::SMOOTH, "Smooth"), (time::MIX, "Mix")]);
-    table.note("Across: the cycle. Up and down: how far back the input played then is, each step an eighth of a cycle. Along the top it plays as it comes, sloping down it slows (a cycle down over the cycle holds it, two plays it backwards), rising it catches up. Smooth fades over jumps.");
+    table.note("Across: the cycle. Up and down: how far back the input played then is, each step an eighth of a cycle. Along the top it plays as it comes, sloping down it slows (a cycle down over the cycle holds it, silent as a stopped tape is; two plays it backwards), rising it catches up. Smooth is how long it fades over to where the line jumps, before it jumps there: what starts at a jump keeps its attack.");
 }
 
 fn cycle_of(track: &mut Track, device: Uid) -> Option<&mut crate::model::Cycle> {

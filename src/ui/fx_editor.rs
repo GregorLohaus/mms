@@ -18,7 +18,7 @@ use crate::session::Session;
 pub(super) const WIDTH: f32 = 640.0;
 pub(super) const PLOT_H: f32 = 180.0;
 /// How tall the levels going in and out are.
-const SCOPE_H: f32 = 120.0;
+pub(super) const SCOPE_H: f32 = 120.0;
 /// The narrow block beside a wider one: the compressor's curve, the distortion's.
 pub(super) const SIDE_W: f32 = 220.0;
 
@@ -505,9 +505,9 @@ fn distortion(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
     });
 }
 
-/// Where the Chorus's wave is as it plays, held where it was while it doesn't.
-fn chorus_phase(ui: &Ui, session: &Session, device: Uid) -> f64 {
-    let id = egui::Id::new(("chorus_phase", device));
+/// Where an effect's wave is as it plays, held where it was while it doesn't.
+pub(super) fn wave_phase(ui: &Ui, session: &Session, device: Uid) -> f64 {
+    let id = egui::Id::new(("wave_phase", device));
     match latest(session, device) {
         Some(p) => {
             ui.ctx().request_repaint();
@@ -556,7 +556,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
     let voices = (get(track, ch::VOICES).round() as usize + 1).clamp(1, ch::MOST);
     let shape = get(track, ch::SHAPE).round() as usize;
     let (rate, depth, delay, spread) = (get(track, ch::RATE), get(track, ch::DEPTH), get(track, ch::DELAY), get(track, ch::SPREAD) / 100.0);
-    let phase = chorus_phase(table.ui(), session, device);
+    let phase = wave_phase(table.ui(), session, device);
     table.blocks(2, |row| {
         row.block_of(SIDE_W, |table| {
             table.title("Motion", "further out is later");
@@ -688,7 +688,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 9] = ["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Distortion", "Chorus", "Delay", "Reverb"];
+pub const EFFECTS: [&str; 10] = ["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Distortion", "Chorus", "Phaser", "Delay", "Reverb"];
 
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache) {
     table.set_width(WIDTH);
@@ -702,6 +702,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Reverb" => reverb(table, track, device, session, media),
         "Distortion" => distortion(table, track, device, session),
         "Chorus" => chorus(table, track, device, session),
+        "Phaser" => super::phaser_editor::body(table, track, device, session),
         _ => {}
     }
 }

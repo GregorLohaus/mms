@@ -363,6 +363,28 @@ mod tests {
     }
 
     #[test]
+    fn a_curve_moves_no_further_than_its_gain() {
+        // From one gain to the next a twentieth of a dB on, up and down through nothing, no frequency
+        // jumps, at any rate: it is turned up or down by about that, and at the corner of a shelf as
+        // sharp as this by up to two and a half times as much, as the analog one is.
+        for rate in [44100.0f32, 48000.0, 96000.0] {
+            let freqs: Vec<f32> = (0..200).map(|i| 20.0 * 1000f32.powf(i as f32 / 199.0)).collect();
+            for kind in [eq::BELL, eq::LOW_SHELF, eq::HIGH_SHELF] {
+                for (freq, q) in [(80.0, 0.7), (1000.0, 4.0), (10000.0, 0.7), (16000.0, 1.0)] {
+                    let band = EqBand { kind, freq, gain: 0.0, q, slope: 12.0, place: eq::STEREO };
+                    let mut last = band.moved(-12.0).curve(&freqs, rate);
+                    for k in 1..=480 {
+                        let now = band.moved(k as f32 * 0.05 - 12.0).curve(&freqs, rate);
+                        let most = now.iter().zip(&last).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+                        assert!(most < 0.14, "{kind} at {freq} Hz, Q {q}, {rate}: {most:.2} dB at {:.2} dB", k as f32 * 0.05 - 12.0);
+                        last = now;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn at_rest_a_sound_passes_to_the_bit() {
         // As it starts, on noise 60 dB down; and after a loud second, once its gains are back.
         let start = values("Dynamic EQ", &[]);

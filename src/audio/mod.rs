@@ -1,6 +1,7 @@
 pub mod acid;
 mod bands;
 mod body;
+mod chord;
 mod chorus;
 pub mod delay;
 pub mod distortion;
@@ -13,6 +14,7 @@ pub mod eq;
 pub mod filter;
 mod follower;
 mod lfo;
+pub mod phaser;
 mod denormal;
 pub mod input;
 mod capture;
@@ -175,6 +177,8 @@ pub struct Probe {
     pub bands: [f32; 3],
     /// Where an effect's own slow wave is, from 0 to 1: a chorus's.
     pub phase: f32,
+    /// Where an effect's sweep is on each side, in Hz: a phaser's.
+    pub swept: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
@@ -182,6 +186,8 @@ pub struct Probe {
     pub pitch: [f32; 3],
     /// How far each of a Dynamic EQ's bands has moved its gain, and how loud it hears its part, in dB.
     pub moving: [[f32; 2]; crate::model::dynamic_eq::BANDS],
+    /// The keys down on a note effect and the pitches they sound, a bit for each.
+    pub notes: [u128; 2],
 }
 
 /// How many devices can have their sound copied out at once, for the spectrum views.

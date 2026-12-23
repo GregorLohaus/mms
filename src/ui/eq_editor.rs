@@ -6,7 +6,8 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rec
 
 use super::devices::sidechain_picker;
 use super::fx_editor::{PLOT_H, SIDE_W, WIDTH, latest, set};
-use super::spectrum::{self, frequency_grid, log_x, x_hz};
+use super::response::Response;
+use super::spectrum::{self, log_x, x_hz};
 use super::synth_editor::{choice, knob, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles, name_area};
@@ -65,41 +66,36 @@ fn band_color(i: usize) -> Color32 {
     [theme::accent(), theme::clip_loop(), theme::solo(), theme::violet(), theme::arm(), theme::live(), theme::wave_high(), theme::wave_low()][i % eq::BANDS]
 }
 
-/// The bands' plot: where its frequencies and gains are.
+/// The bands' plot, and what their curves are drawn from.
 struct Plot {
     rect: Rect,
-    xs: Vec<f32>,
+    drawn: Response,
     freqs: Vec<f32>,
+    /// The same, those past the highest there is at its rate standing at that.
+    heard: Vec<f32>,
     /// The rate the engine runs at, as the bands are played there.
     rate: f32,
 }
 
 impl Plot {
-    fn new(rect: Rect, rate: f32) -> Self {
-        let xs: Vec<f32> = (0..=rect.width() as usize).map(|i| rect.left() + i as f32).collect();
-        let freqs = xs.iter().map(|x| x_hz(rect, *x)).collect();
-        Self { rect, xs, freqs, rate }
+    fn new(painter: &Painter, rect: Rect, rate: f32) -> Self {
+        let drawn = Response::new(painter, rect, [-RANGE, RANGE]);
+        let freqs = drawn.freqs();
+        let heard = freqs.iter().map(|hz| hz.min(0.5 * rate)).collect();
+        Self { rect, drawn, freqs, heard, rate }
     }
 
-    fn y(&self, db: f32) -> f32 {
-        self.rect.center().y - db / RANGE * self.rect.height() * 0.5
-    }
-
-    fn db(&self, y: f32) -> f32 {
-        ((self.rect.center().y - y) / (self.rect.height() * 0.5) * RANGE).clamp(-RANGE, RANGE)
-    }
-
-    fn line(&self, values: &[f32]) -> Vec<Pos2> {
-        self.xs.iter().zip(values).map(|(x, db)| pos2(*x, self.y(db.clamp(-RANGE * 1.2, RANGE * 1.2)))).collect()
+    fn line(&self, gains: &[f32]) -> Vec<Pos2> {
+        self.drawn.line(&self.freqs, gains)
     }
 
     fn band(&self, band: &EqBand) -> Vec<Pos2> {
-        self.line(&band.curve(&self.freqs, self.rate))
+        self.line(&band.curve(&self.heard, self.rate))
     }
 
     /// Where a band's dot is, its gain at `gain`.
     fn dot(&self, band: &EqBand, gain: f32) -> Pos2 {
-        pos2(log_x(self.rect, band.freq), self.y(if eq::has_gain(band.kind) { gain.clamp(-RANGE, RANGE) } else { 0.0 }))
+        pos2(log_x(self.rect, band.freq), self.drawn.db_y(if eq::has_gain(band.kind) { gain.clamp(-RANGE, RANGE) } else { 0.0 }))
     }
 
     /// Everything the bands do together: one curve while every band works on both sides; else the
@@ -107,7 +103,7 @@ impl Plot {
     /// its right end. `under` them, thinner and dimmer and with no names, where the bands are only set.
     fn total(&self, painter: &Painter, bands: &[EqBand], under: bool) {
         let (width, shade) = if under { (1.2_f32, 0.45) } else { (2.0, 1.0) };
-        let curves = eq_curves(bands, &self.freqs, self.rate);
+        let curves = eq_curves(bands, &self.heard, self.rate);
         let mut named: Vec<f32> = Vec::new();
         for (k, (place, curve)) in curves.iter().enumerate() {
             let points = self.line(curve);
@@ -157,11 +153,7 @@ fn canvas(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
     table.title(kind.title, kind.hint);
     let (painter, graph) = table.graph("Curve", PLOT_H, Sense::click());
     let (ui, rect) = (table.ui(), graph.rect);
-    let plot = Plot::new(rect, session.tap_rate);
-    frequency_grid(&painter, rect);
-    for db in [-12.0, 0.0, 12.0] {
-        painter.line_segment([pos2(rect.left(), plot.y(db)), pos2(rect.right(), plot.y(db))], Stroke::new(1.0_f32, if db == 0.0 { theme::grid_bar() } else { theme::grid_sub() }));
-    }
+    let plot = Plot::new(&painter, rect, session.tap_rate);
     spectrum::paint(ui, &painter, rect, device, session, [theme::accent(); 3], [rect.right(); 2]);
     let on: Vec<(usize, EqBand)> = bands.iter().enumerate().filter_map(|(i, b)| b.map(|b| (i, b))).collect();
     for (i, band) in &on {
@@ -197,7 +189,7 @@ fn canvas(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
         if response.dragged()
             && let Some(pos) = response.interact_pointer_pos()
         {
-            set(track, device, field(*i, d::RANGE), plot.db(pos.y) - band.gain);
+            set(track, device, field(*i, d::RANGE), plot.drawn.y_db(pos.y) - band.gain);
             session.action_label = Some("EQ Band Range".into());
         }
         let hot = response.hovered() || response.dragged();
@@ -230,12 +222,12 @@ fn canvas(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
             && let Some(pos) = response.interact_pointer_pos()
         {
             if !reach.is_empty() && ui.input(|i| i.modifiers.alt) {
-                set(track, device, field(i, d::RANGE), plot.db(pos.y) - band.gain);
+                set(track, device, field(i, d::RANGE), plot.drawn.y_db(pos.y) - band.gain);
                 session.action_label = Some("EQ Band Range".into());
             } else {
                 set(track, device, field(i, eq::FREQ), x_hz(rect, pos.x).clamp(20.0, 20000.0));
                 if eq::has_gain(band.kind) {
-                    set(track, device, field(i, eq::GAIN), plot.db(pos.y));
+                    set(track, device, field(i, eq::GAIN), plot.drawn.y_db(pos.y));
                 }
                 session.action_label = Some("EQ Band".into());
             }
@@ -297,7 +289,7 @@ fn canvas(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
     {
         match bands.iter().position(Option::is_none) {
             Some(free) => {
-                for (f, v) in [(eq::ON, 1.0), (eq::TYPE, eq::BELL as f32), (eq::FREQ, x_hz(rect, pos.x)), (eq::GAIN, plot.db(pos.y)), (eq::Q, 0.7)] {
+                for (f, v) in [(eq::ON, 1.0), (eq::TYPE, eq::BELL as f32), (eq::FREQ, x_hz(rect, pos.x)), (eq::GAIN, plot.drawn.y_db(pos.y)), (eq::Q, 0.7)] {
                     set(track, device, field(free, f), v);
                 }
                 // How it moves is not that of the band that was in its slot before.

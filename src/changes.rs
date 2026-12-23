@@ -145,8 +145,9 @@ fn name(el: &Element) -> String {
         "row" => by("pad"),
         "drumPattern" => by("note"),
         "input" => by("clip"),
+        "send" => by("to"),
         "lane" | "target" => {
-            let of: Vec<&str> = ["target", "device"].iter().filter_map(|k| el.get(k)).chain(el.get("paramId").or(el.get("param"))).collect();
+            let of: Vec<&str> = ["target", "device", "to"].iter().filter_map(|k| el.get(k)).chain(el.get("paramId").or(el.get("param"))).collect();
             format!("{}:{}", el.name, escape(&of.join(" ")))
         }
         "stroke" => format!("stroke:{:016x}", content(el, 0xcbf2_9ce4_8422_2325)),
@@ -847,7 +848,7 @@ pub mod tests {
         let t = dice.roll(tracks);
         let clips = p.tracks[t].clips.len();
         let devices = p.tracks[t].devices.len();
-        match dice.roll(22) {
+        match dice.roll(25) {
             0 => {
                 let name = format!("Track {}", dice.roll(1000));
                 p.add_track(name);
@@ -955,12 +956,31 @@ pub mod tests {
                 }
             }
             20 => p.tempo = 60.0 + dice.roll(120) as f64,
+            21 if p.returns().len() < 4 => {
+                p.add_return(None);
+            }
+            // The returns send to one another too, which may go round between two people.
+            22..=24 if !p.tracks[t].sends.is_empty() => {
+                let k = dice.roll(p.tracks[t].sends.len());
+                let send = &mut p.tracks[t].sends[k];
+                match dice.roll(4) {
+                    0 => send.pre = !send.pre,
+                    1 => {
+                        let target = ParamTarget::Send(send.to);
+                        let lane = p.tracks[t].ensure_lane(target);
+                        p.tracks[t].automation[lane].points = vec![AutomationPoint::new(dice.beat(), 0.5)];
+                    }
+                    _ => send.amount.value = dice.roll(3) as f32 / 2.0,
+                }
+            }
             _ => {
                 p.sections.push(crate::model::Section { start: dice.beat() + 1.0, beats_per_bar: 3, swing: 0.0, swing_unit: crate::model::SWING_UNIT, scale: None });
                 p.sections.sort_by(|a, b| a.start.total_cmp(&b.start));
                 p.sections.dedup_by(|a, b| a.start == b.start);
             }
         }
+        // As its mms does every frame.
+        p.fit_sends();
     }
 
     #[test]

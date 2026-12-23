@@ -40,6 +40,7 @@ fn target_element(name: &str, track: &Track, target: ParamTarget) -> Element {
     match target {
         ParamTarget::Volume => Element::new(name).attr("target", "volume"),
         ParamTarget::Pan => Element::new(name).attr("target", "pan"),
+        ParamTarget::Send(to) => Element::new(name).attr("target", "send").attr("to", to.0),
         ParamTarget::Device { device, param } => {
             let found = track
                 .devices
@@ -145,6 +146,7 @@ fn read_target(l: &Element, track: &Track) -> Result<Option<ParamTarget>, String
     Ok(match l.req("target")? {
         "volume" => Some(ParamTarget::Volume),
         "pan" => Some(ParamTarget::Pan),
+        "send" => Some(ParamTarget::Send(Uid(l.parse("to")?))),
         "device" => {
             let device = Uid(l.parse("device")?);
             let param_id: Option<u32> = l.get("paramId").and_then(|v| v.parse().ok());
@@ -558,10 +560,12 @@ fn track_element(name: &str, track: &Track, with_state: bool) -> Element {
         .attr("automationOpen", track.automation_open)
         .attr("ownProcess", track.own_process)
         .attr_opt("group", track.group.then_some(true))
+        .attr_opt("return", track.is_return.then_some(true))
         .attr_opt("parent", track.parent.map(|p| p.0))
         .attr_opt("collapsed", track.collapsed.then_some(true))
         .child(Element::new("volume").attr("value", track.volume.value))
         .child(Element::new("pan").attr("value", track.pan.value))
+        .child(Element::new("sends").children(track.sends.iter().filter(|s| !s.untouched()).map(|s| Element::new("send").attr("to", s.to.0).attr("value", s.amount.value).attr_opt("pre", s.pre.then_some(true)))))
         .child(Element::new("clips").children(track.clips.iter().map(clip_element)))
         .child(Element::new("devices").children(track.devices.iter().map(|d| {
             device_element(d, with_state).children(d.modulators.iter().map(|m| {
@@ -881,6 +885,7 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     track.automation_open = el.parse_or("automationOpen", false)?;
     track.own_process = el.parse_or("ownProcess", false)?;
     track.group = el.parse_or("group", false)?;
+    track.is_return = el.parse_or("return", false)?;
     track.parent = el.get("parent").and_then(|p| p.parse().ok()).map(Uid);
     track.collapsed = el.parse_or("collapsed", false)?;
     if let Some(v) = el.find("volume") {
@@ -888,6 +893,13 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     }
     if let Some(p) = el.find("pan") {
         track.pan.value = p.parse("value")?;
+    }
+    // Each goes by its return's name once all tracks are there (see `Project::tidy`).
+    for s in el.nested("sends", "send") {
+        let mut send = crate::model::TrackSend::new(Uid(s.parse("to")?), "");
+        send.amount.value = s.parse("value")?;
+        send.pre = s.parse_or("pre", false)?;
+        track.sends.push(send);
     }
     for c in el.nested("clips", "clip") {
         track.clips.push(read_clip(c, ids)?);
@@ -1327,6 +1339,26 @@ mod tests {
         project.tracks[2].clips.push(clip);
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
         assert_eq!(loaded, project);
+    }
+
+    #[test]
+    fn returns_and_what_is_sent_to_them_round_trip() {
+        let mut project = Project::demo();
+        let (reverb, delay) = (project.add_return(Some("Reverb".into())), project.add_return(None));
+        let send = project.tracks[1].send_mut(reverb).unwrap();
+        (send.amount.value, send.pre) = (0.75, true);
+        project.track_mut(delay).unwrap().send_mut(reverb).unwrap().amount.value = 0.5;
+        project.fit_sends();
+        let lane = project.tracks[2].ensure_lane(ParamTarget::Send(delay));
+        project.tracks[2].automation[lane].points.push(AutomationPoint::new(3.0, 0.25));
+        let at = project.tracks[1].devices[0].add_modulator(crate::model::Modulator::new(4.0));
+        project.tracks[1].devices[0].modulators[at].set_amount(ParamTarget::Send(reverb), 0.5);
+        let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
+        assert_eq!(loaded, project);
+        // Only what was set is written.
+        let written = document(&project, &Selection::default(), false);
+        let sends = |i: usize| written.find("project").unwrap().nested("tracks", "track").nth(i).unwrap().nested("sends", "send").count();
+        assert_eq!((sends(1), sends(2)), (1, 0));
     }
 
     #[test]

@@ -7,7 +7,9 @@
 
 pub mod glow;
 pub mod look;
+pub mod mask;
 mod passes;
+mod plane;
 pub mod screen;
 mod visual;
 
@@ -21,6 +23,7 @@ use passes::{Depth, Fragment, Frame, Passes, Texture};
 
 pub use glow::Glow;
 pub use look::{Look, look};
+pub use plane::Plane;
 pub use screen::Screen;
 pub use visual::{Shape, Visual, visual};
 
@@ -75,6 +78,7 @@ pub enum Effect {
     /// A sound drawn over it, or in its place.
     Visual(Visual),
     Glow(Glow),
+    Mask(mask::Mask),
     /// The picture in one colour (straight RGBA), its shape kept: an onion skin.
     Tint([f32; 4]),
 }
@@ -134,9 +138,9 @@ pub enum Pixels {
     Drawn(Arc<Vec<Stroke>>),
 }
 
-impl Pixels {
-    /// The same pixels or strokes as last time: shared, not equal.
-    fn same(&self, other: &Pixels) -> bool {
+/// The same pixels or strokes as last time: shared, not equal.
+impl PartialEq for Pixels {
+    fn eq(&self, other: &Pixels) -> bool {
         match (self, other) {
             (Pixels::Raw(a), Pixels::Raw(b)) => Arc::ptr_eq(a, b),
             (Pixels::Drawn(a), Pixels::Drawn(b)) => Arc::ptr_eq(a, b),
@@ -145,9 +149,19 @@ impl Pixels {
     }
 }
 
+/// Which ones they are, not what is in them.
+impl std::fmt::Debug for Pixels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Pixels::Raw(pixels) => write!(f, "Raw({:p})", Arc::as_ptr(pixels)),
+            Pixels::Drawn(strokes) => write!(f, "Drawn({:p})", Arc::as_ptr(strokes)),
+        }
+    }
+}
+
 /// A picture `size` pixels big. `slot` names the layer it belongs to, so its GPU texture is reused
 /// while the same pixels keep arriving.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Image {
     pub slot: u64,
     pub pixels: Pixels,
@@ -169,7 +183,7 @@ impl Image {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
     pub image: Image,
     /// A second frame to cross-fade toward, with the mix (Blend and Flow picture modes).
@@ -186,6 +200,18 @@ impl Layer {
     /// Where its Transforms put it, for drawing over it.
     pub fn transforms(&self) -> Vec<Transform> {
         self.effects.iter().filter_map(|e| if let Effect::Transform(t) = e { Some(*t) } else { None }).collect()
+    }
+
+    /// Whether anything of it can be seen.
+    fn shows(&self) -> bool {
+        self.opacity > 0.001 && self.image.valid() && self.blend.as_ref().is_none_or(|b| b.0.valid() && b.0.size == self.image.size)
+    }
+
+    /// Its pictures, and those of the other tracks its masks are made of.
+    fn images(&self) -> Vec<&Image> {
+        let mattes = self.effects.iter().filter_map(|e| if let Effect::Mask(mask) = e { mask.matte() } else { None });
+        let own = std::iter::once(&self.image).chain(self.blend.as_ref().map(|b| &b.0));
+        own.chain(mattes.flat_map(|m| &m.layers).filter(|l| l.shows()).flat_map(Layer::images)).collect()
     }
 }
 
@@ -422,6 +448,7 @@ pub struct Compositor {
     tint: Fragment,
     visual: Fragment,
     glow: glow::Shader,
+    masks: mask::Fragments,
     textures: HashMap<u64, Cached>,
     target: Option<Texture>,
     /// Bumped whenever the output texture is recreated, so whoever displays it can re-bind.
@@ -551,6 +578,7 @@ impl Compositor {
         let (grade, blur, key, tint) = (effect("fs_grade"), effect("fs_blur"), effect("fs_key"), effect("fs_tint"));
         let visual = passes.fragment(&passes.shader("visual", include_str!("visual.wgsl")), "fs_visual", 2, Depth::Picture);
         let glow = glow::Shader::new(&passes);
+        let masks = mask::Fragments::new(&passes);
         // Strokes: each a mask of the most any of its segments covers, then filled with its colour.
         let stroke_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("stroke"), entries: &[uniform_entry(wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT)] });
         let fill_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fill"), entries: &[uniform_entry(wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT), texture_entry(1)] });
@@ -563,7 +591,7 @@ impl Compositor {
         let away = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
         let erase_pipeline = pipeline("erase", &fill_layout, "vs_rect", "fs_fill", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: away, alpha: away }));
         let sampler = linear_clamp(device);
-        Self { layer_pipeline, raster_pipeline, segment_pipeline, zero_pipeline, fill_pipeline, erase_pipeline, stroke_layout, fill_layout, layer_layout, sampler, passes, grade, blur, key, tint, visual, glow, textures: HashMap::new(), target: None, generation: 0, gpu }
+        Self { layer_pipeline, raster_pipeline, segment_pipeline, zero_pipeline, fill_pipeline, erase_pipeline, stroke_layout, fill_layout, layer_layout, sampler, passes, grade, blur, key, tint, visual, glow, masks, textures: HashMap::new(), target: None, generation: 0, gpu }
     }
 
     fn texture(&self, size: [u32; 2], usage: wgpu::TextureUsages) -> Texture {
@@ -572,7 +600,7 @@ impl Compositor {
 
     /// Uploads an image, or draws it, unless the same is already on the GPU for its slot.
     fn upload(&mut self, image: &Image) {
-        if self.textures.get(&image.slot).is_some_and(|c| c.pixels.same(&image.pixels) && c.frame.size == image.size) {
+        if self.textures.get(&image.slot).is_some_and(|c| c.pixels == image.pixels && c.frame.size == image.size) {
             return;
         }
         let pixels = match &image.pixels {
@@ -718,7 +746,8 @@ impl Compositor {
     /// effect follows a move. Gives the picture and the moves still to make when it is placed.
     fn apply(&self, encoder: &mut wgpu::CommandEncoder, mut picture: Picture, effects: &[Effect], size: [u32; 2], camera: &Camera) -> (Picture, Vec<Transform>) {
         let mut moves = Vec::new();
-        for effect in effects {
+        let mut effects = effects.iter().peekable();
+        while let Some(effect) = effects.next() {
             if let Effect::Transform(t) = effect {
                 moves.push(*t);
                 continue;
@@ -737,6 +766,14 @@ impl Compositor {
                 Effect::Key(key) => self.key(encoder, &picture, key),
                 Effect::Visual(visual) => picture.made(self.run(encoder, &self.visual, &visual.uniform(picture.size, picture.mix, picture.premultiplied), &picture)),
                 Effect::Glow(glow) if glow.shows() => self.glow.run(&self.passes, encoder, &picture, glow),
+                Effect::Mask(mask) => {
+                    // Those right after it make one mask with it.
+                    let mut masks = vec![mask];
+                    while let Some(Effect::Mask(next)) = effects.next_if(|e| matches!(e, Effect::Mask(_))) {
+                        masks.push(next);
+                    }
+                    self.mask(encoder, &picture, &masks, camera)
+                }
                 Effect::Tint([r, g, b, a]) => picture.made(self.run(encoder, &self.tint, &[*r, *g, *b, *a, picture.mix], &picture)),
                 _ => picture,
             };
@@ -758,8 +795,19 @@ impl Compositor {
             [stage, dx, dy, radius, r, g, bl, key.strength, key.balance, key.clip_black, key.clip_white, key.despill, left, right, top, bottom, if key.matte { 1.0 } else { 0.0 }, mix, premultiplied, 0.0]
         };
         // Each pass reads the last one's output: the matte in alpha, the picture as it was in colour.
-        let mut picture = picture.made(self.run(encoder, &self.key, &params(0.0, 0.0, 0.0, 0.0), picture));
-        let mut step = |stage: f32, dx: f32, dy: f32, radius: f32| picture = picture.made(self.run(encoder, &self.key, &params(stage, dx, dy, radius), &picture));
+        let pulled = self.run(encoder, &self.key, &params(0.0, 0.0, 0.0, 0.0), picture);
+        let picture = picture.made(self.refine(encoder, pulled, shrink, soften));
+        picture.made(self.run(encoder, &self.key, &params(3.0, 0.0, 0.0, 0.0), &picture))
+    }
+
+    /// Chokes the matte in a frame's alpha by `shrink` pixels (or spreads it, below 0) and softens it
+    /// by two boxes `soften` pixels either way. Its colours stay.
+    fn refine(&self, encoder: &mut wgpu::CommandEncoder, mut frame: Frame, shrink: f32, soften: f32) -> Frame {
+        let mut step = |stage: f32, dx: f32, dy: f32, radius: f32| {
+            let mut numbers = [0.0; 20];
+            numbers[..4].copy_from_slice(&[stage, dx, dy, radius]);
+            frame = self.passes.run(encoder, &self.key, &numbers, &[&frame, &frame], frame.size);
+        };
         if shrink != 0.0 {
             step(1.0, 1.0, 0.0, shrink);
             step(1.0, 0.0, 1.0, shrink);
@@ -770,8 +818,7 @@ impl Compositor {
                 step(2.0, 0.0, 1.0, soften);
             }
         }
-        step(3.0, 0.0, 0.0, 0.0);
-        picture
+        frame
     }
 
     /// Renders the scene into the output texture and returns it.
@@ -787,30 +834,32 @@ impl Compositor {
             self.target = Some(self.texture(size, usage));
             self.generation += 1;
         }
-        let layers: Vec<&Layer> = scene.layers.iter().filter(|l| l.opacity > 0.001 && l.image.valid() && l.blend.as_ref().is_none_or(|b| b.0.valid() && b.0.size == l.image.size)).collect();
-        for layer in &layers {
-            self.upload(&layer.image);
-            if let Some((b, _)) = &layer.blend {
-                self.upload(b);
-            }
-        }
-        let used: Vec<u64> = layers.iter().flat_map(|l| [Some(l.image.slot), l.blend.as_ref().map(|b| b.0.slot)]).flatten().collect();
+        let layers: Vec<&Layer> = scene.layers.iter().filter(|l| l.shows()).collect();
+        let images: Vec<&Image> = layers.iter().flat_map(|l| l.images()).collect();
+        images.iter().for_each(|image| self.upload(image));
+        let used: Vec<u64> = images.iter().map(|i| i.slot).collect();
         self.textures.retain(|slot, _| used.contains(slot));
 
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("compose") });
+        let target = self.target.as_ref().expect("target was just created");
+        let (pipeline, background) = if clear { (&self.raster_pipeline, wgpu::Color::TRANSPARENT) } else { (&self.layer_pipeline, wgpu::Color::BLACK) };
+        self.draw_layers(&mut encoder, pipeline, &layers, size, &scene.camera, &target.view, background);
+        self.passes.submit(encoder);
+        &target.texture
+    }
+
+    /// Draws layers that are uploaded, each through its effects, back to front over `clear`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_layers(&self, encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, layers: &[&Layer], size: [u32; 2], camera: &Camera, out: &wgpu::TextureView, clear: wgpu::Color) {
         let placed: Vec<(Picture, Vec<Transform>, f32)> = layers
             .iter()
             .map(|layer| {
-                let (picture, moves) = self.apply(&mut encoder, self.picture(layer), &layer.effects, size, &scene.camera);
+                let (picture, moves) = self.apply(encoder, self.picture(layer), &layer.effects, size, camera);
                 (picture, moves, layer.opacity)
             })
             .collect();
-        let target = self.target.as_ref().expect("target was just created");
         let list: Vec<(&Picture, &[Transform], f32)> = placed.iter().map(|(p, m, o)| (p, m.as_slice(), *o)).collect();
-        let (pipeline, background) = if clear { (&self.raster_pipeline, wgpu::Color::TRANSPARENT) } else { (&self.layer_pipeline, wgpu::Color::BLACK) };
-        self.draw(&mut encoder, pipeline, &list, size, &scene.camera, &target.view, background);
-        self.passes.submit(encoder);
-        &target.texture
+        self.draw(encoder, pipeline, &list, size, camera, out, clear);
     }
 
     /// A layer's picture as uploaded, before its effects.
@@ -831,9 +880,10 @@ impl Compositor {
         if !image.valid() {
             return Err("no picture".into());
         }
-        self.upload(image);
         let size = image.size;
         let layer = Layer { image: image.clone(), blend: None, aspect: size[0] as f32 / size[1] as f32, effects: effects.to_vec(), opacity: 1.0 };
+        let images = layer.images();
+        images.iter().for_each(|image| self.upload(image));
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("effects") });
         let camera = Camera::default();
         let (picture, moves) = self.apply(&mut encoder, self.picture(&layer), effects, size, &camera);
@@ -841,7 +891,9 @@ impl Compositor {
         let out = self.texture(size, usage);
         self.draw(&mut encoder, &self.raster_pipeline, &[(&picture, &moves, 1.0)], size, &camera, &out.view, wgpu::Color::TRANSPARENT);
         self.passes.submit(encoder);
-        self.textures.remove(&image.slot);
+        images.iter().for_each(|image| {
+            self.textures.remove(&image.slot);
+        });
         let mut pixels = read_back(&self.gpu, &out.texture)?;
         unpremultiply(&mut pixels);
         Ok(pixels)

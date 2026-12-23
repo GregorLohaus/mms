@@ -289,7 +289,7 @@ impl Project {
         if !self.clips_in_range(start + 1e-9, end - 1e-9, tracks).is_empty() {
             return Err("only muted clips in the selected range".into());
         }
-        let free: Vec<Uid> = self.tracks.iter().filter(|t| !t.group && tracks.contains(&t.id)).map(|t| t.id).collect();
+        let free: Vec<Uid> = self.tracks.iter().filter(|t| t.takes_clips() && tracks.contains(&t.id)).map(|t| t.id).collect();
         let mut made = Vec::new();
         for id in free {
             let clip = self.new_clip(super::ClipKind::Midi, start, end - start);

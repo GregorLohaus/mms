@@ -2,7 +2,7 @@ use super::*;
 
 mod glow;
 
-fn compositor() -> Option<Compositor> {
+pub(super) fn compositor() -> Option<Compositor> {
     match Gpu::headless() {
         Ok(gpu) => Some(Compositor::new(gpu)),
         Err(e) => {
@@ -12,16 +12,16 @@ fn compositor() -> Option<Compositor> {
     }
 }
 
-fn image(slot: u64, pixel: [u8; 4], size: [u32; 2]) -> Image {
+pub(super) fn image(slot: u64, pixel: [u8; 4], size: [u32; 2]) -> Image {
     Image::raw(slot, Arc::new(pixel.repeat((size[0] * size[1]) as usize)), size)
 }
 
-fn layer(image: Image) -> Layer {
+pub(super) fn layer(image: Image) -> Layer {
     let aspect = image.size[0] as f32 / image.size[1] as f32;
     Layer { image, blend: None, aspect, effects: Vec::new(), opacity: 1.0 }
 }
 
-fn scene(size: [u32; 2], layers: Vec<Layer>) -> Scene {
+pub(super) fn scene(size: [u32; 2], layers: Vec<Layer>) -> Scene {
     Scene { size, camera: Camera::default(), layers }
 }
 

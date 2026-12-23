@@ -119,7 +119,8 @@ impl Followed {
 
 impl super::Project {
     /// The tracks whose sound is followed or drawn on those `on` picks, with the ones it is made of:
-    /// a group's members, and whatever their devices take in for a sidechain or follow themselves.
+    /// a group's members, what is sent to a return, and whatever their devices take in for a
+    /// sidechain or follow themselves.
     pub fn heard_tracks(&self, on: impl Fn(&Track) -> bool) -> HashSet<Uid> {
         let source = |from: Sidechain| match from {
             Sidechain::Track(id) => Some(id),
@@ -134,7 +135,7 @@ impl super::Project {
                 return self.tracks.iter().map(|t| t.id).collect();
             }
             let Some(track) = self.track(id).filter(|_| found.insert(id)) else { continue };
-            next.extend(self.tracks.iter().filter(|t| t.parent == Some(id)).map(|t| t.id));
+            next.extend(self.tracks.iter().filter(|t| t.parent == Some(id) || t.sends_to(id)).map(|t| t.id));
             next.extend(track.devices.iter().filter_map(|d| source(d.sidechain?)));
             next.extend(followed(track));
         }

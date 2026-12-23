@@ -1,4 +1,4 @@
-//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Limiter, Gate, Distortion, Chorus, Delay and Reverb (the
+//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Limiter, Gate, Distortion, Saturator, Chorus, Delay and Reverb (the
 //! Auto Filter's and the Phaser's have files of their own). Each
 //! shows what the effect does (a response or transfer curve, copies, echoes, a room) with handles for its main
 //! settings, plus a live view of its input and output while the song plays: levels, and for the EQ
@@ -24,6 +24,8 @@ const WIDTH: f32 = 640.0;
 pub(super) const PLOT_H: f32 = 180.0;
 /// How tall the levels going in and out are.
 pub(super) const SCOPE_H: f32 = 120.0;
+/// How tall the Saturator's response and pitch are.
+const MOTION_H: f32 = 84.0;
 /// The narrow block beside a wider one: the compressor's curve, the distortion's.
 pub(super) const SIDE_W: f32 = 220.0;
 /// How far from its middle an EQ band's dot takes the pointer.
@@ -355,7 +357,7 @@ fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
     });
 }
 
-/// A compressor's makeup: by hand, or matching the loudness going out to what comes in, `knob` then
+/// A device's makeup: by hand, or matching the loudness going out to what comes in, `knob` then
 /// a trim on top.
 fn makeup_row(table: &mut Table<'_>, track: &mut Track, device: Uid, index: usize, knob: &str, session: &mut Session, color: Color32) {
     table.heading_with("Makeup Mode", |ui| {
@@ -781,34 +783,51 @@ fn reverb(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
     }
 }
 
+/// A shape across `table`: what goes in across it, what comes out (`gain` times as loud, `mix` of it
+/// with the dry) up it, against the line of a sound left as it is. A shape that loops shows both ways
+/// round. While it plays, `level` is how loud what goes in is: the part of the shape it goes round
+/// lights up, a loop as far as it goes.
+fn shape_graph(table: &mut Table<'_>, shape: &crate::audio::shaping::Shape, gain: f32, mix: f32, level: Option<f32>, color: Color32, reading: &str) {
+    let (painter, graph) = table.graph("Shape", table.width(), Sense::hover());
+    let rect = graph.rect;
+    let plot = rect.shrink(6.0);
+    painter.line_segment([pos2(plot.center().x, plot.top()), pos2(plot.center().x, plot.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
+    painter.line_segment([pos2(plot.left(), plot.center().y), pos2(plot.right(), plot.center().y)], Stroke::new(1.0_f32, theme::grid_sub()));
+    painter.line_segment([plot.left_bottom(), plot.right_top()], Stroke::new(1.0_f32, theme::grid_beat()));
+    let to = |x: f32, y: f32| pos2(plot.center().x + x * plot.width() * 0.5, plot.center().y - (y * 0.5 * plot.height()).clamp(-plot.height(), plot.height()));
+    let round = |level: f32| {
+        let mut round: Vec<Pos2> = shape.cycle::<256>(level as f64).iter().map(|[x, y]| {
+            let x = *x as f32;
+            to(x, x + (*y as f32 * gain - x) * mix)
+        }).collect();
+        round.push(round[0]);
+        round
+    };
+    // As it bends a sound that swings all the way, and one as loud as what plays.
+    let level = level.map(|l| l.min(1.0)).filter(|l| *l > 1e-3);
+    painter.add(Shape::line(round(1.0), Stroke::new(2.0_f32, if level.is_some() { color.gamma_multiply(0.4) } else { color })));
+    if let Some(level) = level {
+        for x in [-level, level] {
+            painter.line_segment([to(x, -1.0), to(x, 1.0)], Stroke::new(1.0_f32, theme::text().gamma_multiply(0.4)));
+        }
+        painter.add(Shape::line(round(level), Stroke::new(2.4_f32, color)));
+    }
+    painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, reading, FontId::monospace(10.0), theme::text_dim());
+}
+
 fn distortion(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session) {
-    use crate::audio::distortion::Shape as Bend;
     use crate::model::distortion as d;
     let playhead = session.transport.playhead;
     let color = theme::arm();
     table.blocks(2, |row| {
         row.block_of(SIDE_W, |table| {
             table.title("Shape", "input to output, driven");
-            let (painter, graph) = table.graph("Shape", table.width(), Sense::hover());
-            let rect = graph.rect;
-            let plot = rect.shrink(6.0);
-            painter.line_segment([pos2(plot.center().x, plot.top()), pos2(plot.center().x, plot.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
-            painter.line_segment([pos2(plot.left(), plot.center().y), pos2(plot.right(), plot.center().y)], Stroke::new(1.0_f32, theme::grid_sub()));
-            painter.line_segment([plot.left_bottom(), plot.right_top()], Stroke::new(1.0_f32, theme::grid_beat()));
             let mode = value(track, device, d::MODE, playhead).round() as usize;
             let drive_db = value(track, device, d::DRIVE, playhead);
             let mix = value(track, device, d::MIX, playhead) / 100.0;
-            // As it bends a sound that swings all the way.
-            let bend = Bend::new(mode, drive_db as f64, value(track, device, d::BIAS, playhead) as f64 / 100.0);
-            let to = |x: f32, y: f32| pos2(plot.center().x + x * plot.width() * 0.5, plot.center().y - (y * 0.5 * plot.height()).clamp(-plot.height(), plot.height()));
-            let curve: Vec<Pos2> = (0..=200).map(|i| -1.0 + i as f32 / 100.0).map(|x| to(x, x + (bend.at(x as f64 * bend.drive, bend.drive) as f32 - x) * mix)).collect();
-            painter.add(Shape::line(curve, Stroke::new(2.0_f32, color)));
-            if let Some(p) = latest(session, device) {
-                let level = p.input.min(1.0);
-                painter.line_segment([to(-level, -1.0), to(-level, 1.0)], Stroke::new(1.0_f32, theme::text().gamma_multiply(0.4)));
-                painter.line_segment([to(level, -1.0), to(level, 1.0)], Stroke::new(1.0_f32, theme::text().gamma_multiply(0.4)));
-            }
-            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{} +{drive_db:.0} dB", d::MODES[mode.min(d::MODES.len() - 1)]), FontId::monospace(10.0), theme::text_dim());
+            let shape = crate::audio::distortion::shape(mode, drive_db as f64, value(track, device, d::BIAS, playhead) as f64 / 100.0);
+            let reading = format!("{} +{drive_db:.0} dB", d::MODES[mode.min(d::MODES.len() - 1)]);
+            shape_graph(table, &shape, 1.0, mix, latest(session, device).map(|p| p.input), color, &reading);
         });
         row.block(|table| {
             table.title("Levels", "input and output");
@@ -817,6 +836,82 @@ fn distortion(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
             knobs(table, track, device, session, color, &[(d::DRIVE, "Drive"), (d::BIAS, "Bias"), (d::TONE, "Tone"), (d::LOW_CUT, "Low Cut"), (d::CLEAN_LOWS, "Clean Lows"), (d::MIX, "Mix"), (d::OUTPUT, "Output")]);
         });
     });
+}
+
+/// The Saturator: the loop or curve of its mode, how that and the Tone leave the spectrum, and how
+/// the pitch wanders over four seconds.
+fn saturator(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session) {
+    use crate::audio::wow::{Motion, bends};
+    use crate::model::saturator as s;
+    let playhead = session.transport.playhead;
+    let color = theme::arm();
+    let params: Vec<f32> = (0..=s::MIX).map(|i| value(track, device, i, playhead)).collect();
+    let mode = (params[s::MODE].round() as usize).min(s::MODES.len() - 1);
+    let about = match mode {
+        s::CONSOLE => "a transformer's loop, as 50 Hz goes round",
+        s::TUBE => "a tube's: rounded one way, cut the other",
+        _ => "a tape's loop: another way up than down",
+    };
+    table.blocks(2, |row| {
+        row.block_of(SIDE_W, |table| {
+            table.title("Shape", "input to output, driven").on_hover_text(about);
+            // Its lows at 50 Hz, 256 points of a cycle.
+            let shape = crate::audio::saturator::shape(mode, params[s::DRIVE] as f64, params[s::BIAS] as f64 / 100.0, 50.0 * 256.0);
+            let gain = crate::audio::saturator::matched(&shape) as f32;
+            let live = latest(session, device);
+            let makeup = live.and_then(|p| p.makeup).map_or(String::new(), |m| format!("\nauto {m:+.1} dB"));
+            let reading = format!("{} {:+.0} dB{makeup}", s::MODES[mode], params[s::DRIVE]);
+            shape_graph(table, &shape, gain, params[s::MIX] / 100.0, live.map(|p| p.input), color, &reading);
+        });
+        row.block(|table| {
+            table.title("Levels", "input and output");
+            scope(table, device, session, SCOPE_H, false, false);
+            table.heading_with("Mode", |ui| {
+                choice(ui, track, device, s::MODE, &s::MODES, color);
+                widgets::note_cell(ui, about);
+            });
+            knobs(table, track, device, session, color, &[(s::DRIVE, "Drive"), (s::BIAS, "Bias"), (s::TONE, "Tone"), (s::OUTPUT, "Output"), (s::MIX, "Mix")]);
+        });
+    });
+    table.blocks(2, |row| {
+        row.block(|table| {
+            table.title("Response", "what it does to a quiet sound");
+            let (painter, graph) = table.graph("Response", MOTION_H, Sense::hover());
+            let plot = Response::new(&painter, graph.rect, [-12.0, 12.0]);
+            let freqs = plot.freqs();
+            plot.paint(&painter, &freqs, &crate::audio::saturator::response(&params, &freqs, session.tap_rate as f64), Stroke::new(2.0_f32, color));
+            match mode {
+                s::TAPE => {
+                    table.heading_with("Speed", |ui| choice(ui, track, device, s::SPEED, &s::SPEEDS, color));
+                    knobs(table, track, device, session, color, &[(s::HEAD_BUMP, "Head Bump"), (s::NOISE, "Noise")]);
+                }
+                s::CONSOLE => knobs(table, track, device, session, color, &[(s::CROSSTALK, "Crosstalk"), (s::NOISE, "Noise")]),
+                _ => knobs(table, track, device, session, color, &[(s::NOISE, "Noise")]),
+            }
+        });
+        row.block(|table| {
+            table.title("Wow and Flutter", "the pitch over four seconds");
+            // As tall as what is beside it, a tape's speeds with it, so the knobs under them are in line.
+            let beside = if mode == s::TAPE { theme::ROW_H - 1.0 } else { 0.0 };
+            let (painter, graph) = table.graph("Wow and Flutter", MOTION_H + beside, Sense::hover());
+            let rect = graph.rect;
+            let motions = [(s::WOW, s::WOW_RATE), (s::FLUTTER, s::FLUTTER_RATE)].map(|(depth, rate)| Motion { cents: params[depth] as f64, hz: params[rate] as f64 });
+            // As many cents either way as they go together, on a scale that doesn't make much of little.
+            let most = motions.iter().map(|m| m.cents).sum::<f64>().max(5.0) as f32;
+            for second in 1..4 {
+                let x = rect.left() + rect.width() * second as f32 / 4.0;
+                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
+            }
+            painter.line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0_f32, theme::grid_beat()));
+            let count = rect.width() as usize + 1;
+            let pitch = bends(motions, 4.0 / rect.width().max(1.0) as f64, count);
+            let line = pitch.iter().enumerate().map(|(i, cents)| pos2(rect.left() + i as f32, rect.center().y - *cents as f32 / most * rect.height() * 0.42)).collect();
+            painter.add(Shape::line(line, Stroke::new(1.6_f32, theme::violet())));
+            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("± {most:.0} cents"), FontId::monospace(10.0), theme::text_dim());
+            knobs(table, track, device, session, theme::violet(), &[(s::WOW, "Wow"), (s::WOW_RATE, "Wow Rate"), (s::FLUTTER, "Flutter"), (s::FLUTTER_RATE, "Flutter Rate")]);
+        });
+    });
+    makeup_row(table, track, device, s::MAKEUP_MODE, "Output", session, color);
 }
 
 /// Where an effect's wave is as it plays, in turns of it, held where it was while it doesn't.
@@ -1003,7 +1098,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 12] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb"];
+pub const EFFECTS: [&str; 13] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Saturator", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb"];
 
 #[allow(clippy::too_many_arguments)]
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[(Sidechain, String)]) {
@@ -1018,6 +1113,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Delay" => delay(table, track, device, session, tempo),
         "Reverb" => reverb(table, track, device, session, media),
         "Distortion" => distortion(table, track, device, session),
+        "Saturator" => saturator(table, track, device, session),
         "Auto Filter" => super::auto_filter_editor::body(table, track, device, session, keys),
         "Chorus" => chorus(table, track, device, session),
         "Phaser" => super::phaser_editor::body(table, track, device, session),

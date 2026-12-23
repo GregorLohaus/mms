@@ -197,7 +197,7 @@ impl Launch {
         if !project.tracks[index].group {
             return vec![track];
         }
-        (index + 1..project.block_end(index)).map(|i| &project.tracks[i]).filter(|t| !t.group).map(|t| t.id).collect()
+        (index + 1..project.block_end(index)).map(|i| &project.tracks[i]).filter(|t| t.takes_clips()).map(|t| t.id).collect()
     }
 
     /// Launches the slot at `row` of `track` (for a group, those of its tracks), the song starting
@@ -246,7 +246,7 @@ impl Launch {
     pub fn launch_row(&mut self, project: &Project, transport: &mut Transport, row: usize) -> usize {
         let landing = self.landing(project, transport);
         let mut launched = 0;
-        for t in project.tracks.iter().filter(|t| !t.group) {
+        for t in project.tracks.iter().filter(|t| t.takes_clips()) {
             if project.slot(t.id, row).is_some() {
                 self.queue(t.id, Some(row), landing);
                 launched += 1;

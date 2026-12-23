@@ -17,6 +17,7 @@ pub mod filter;
 pub mod filter_bank;
 mod follower;
 pub mod humanize;
+pub mod hysteresis;
 pub mod lfo;
 pub mod phaser;
 mod denormal;
@@ -40,14 +41,18 @@ pub mod pitch_correct;
 pub mod psola;
 pub mod reverb;
 mod render;
+pub mod saturator;
 pub mod scope;
+pub mod shaping;
 pub mod shift;
 mod snapshot;
 pub mod standing;
 mod split;
 pub mod stereo;
 pub mod strings;
+mod strum;
 pub mod voices;
+pub mod wow;
 mod wind_body;
 pub mod winds;
 pub mod synth;
@@ -982,7 +987,7 @@ impl AudioEngine {
     fn sync_capture(&mut self, project: &Project) {
         use crate::model::TrackInput;
         let Some(rate) = self.running.as_ref().map(|r| r.sample_rate as u32) else { return };
-        let takes = |f: &dyn Fn(TrackInput) -> bool| project.tracks.iter().any(|t| !t.group && f(t.input));
+        let takes = |f: &dyn Fn(TrackInput) -> bool| project.tracks.iter().any(|t| t.takes_clips() && f(t.input));
         let (device, system) = (takes(&|i| matches!(i, TrackInput::Mono(_) | TrackInput::Stereo(_))), takes(&|i| i == TrackInput::System));
         if device && self.capture.device.is_none() && self.capture.device_error.is_none() {
             match capture::open_device(self.settings.host, self.input_device.as_deref(), self.settings.device.as_deref(), rate) {

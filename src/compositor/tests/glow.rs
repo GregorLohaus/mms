@@ -74,7 +74,7 @@ fn an_even_picture_glows_evenly_as_much_as_the_threshold_lets_it() {
     for (threshold, knee) in [(60.0, 50.0), (0.0, 0.0), (80.0, 0.0), (90.0, 100.0)] {
         let set = [("Threshold", threshold), ("Knee", knee), ("Radius", 400.0), ALONE];
         let effect = glow(&set);
-        let Effect::Glow(device) = effect else { panic!() };
+        let Effect::Glow(device) = effect.clone() else { panic!() };
         for v in [30u8, 90, 140, 170, 210, 240, 255] {
             let out = seen(&mut c, &Image::raw(1, Arc::new([v, v, v, 255].repeat((w * h) as usize)), [w, h]), vec![effect.clone()]);
             let want = device.over(v as f32 / 255.0) * 255.0;

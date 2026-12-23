@@ -10,9 +10,9 @@ use std::thread::JoinHandle;
 use crate::audio::heard::{Heard, Replay, Spool};
 use crate::audio::offline::{self, Offline};
 use crate::media_cache::{Info, MediaCache};
-use crate::model::{ClipContent, ClipKind, ParamTarget, PluginFormat, Project, Uid};
+use crate::model::{ClipContent, ClipKind, PluginFormat, Project, Uid};
 use crate::plugin::{Instance, PluginHost, Waker};
-use crate::compositor::{self, Compositor, Look, look};
+use crate::compositor::{self, Compositor, Look, look, mask::Matte};
 use crate::ui::preview::ofx_steps;
 
 pub const SAMPLE_RATE: f32 = 48000.0;
@@ -76,6 +76,8 @@ impl Format {
 #[derive(Clone, Debug)]
 pub struct Spec {
     pub path: PathBuf,
+    /// The clip it is of alone, when only its track's picture is in it; None for the song.
+    pub clip: Option<Uid>,
     pub format: Format,
     pub start: f64,
     pub end: f64,
@@ -156,11 +158,13 @@ pub struct ClipRender {
 }
 
 /// `project` with only `clip` in it, to be seen and heard, and beside it the tracks whose sound its
-/// track follows or draws, with their faders down.
+/// track follows or draws, not heard themselves: in a group with its fader down, so that what they
+/// send to a return followed still gets there.
 pub fn clip_project(project: &Project, clip: Uid) -> Project {
     let mut only = project.clone();
     let own = project.clip_track(clip).map(|t| t.id);
     let followed = project.heard_tracks(|t| Some(t.id) == own);
+    let quiet = only.add_group("Followed", None);
     let mut around = HashSet::new();
     let mut at = own;
     while let Some(id) = at.filter(|id| around.insert(*id)) {
@@ -173,9 +177,9 @@ pub fn clip_project(project: &Project, clip: Uid) -> Project {
         if Some(track.id) == own {
             track.mute = false;
         } else if beside && !around.contains(&track.id) && track.parent.is_none_or(|p| around.contains(&p) || !followed.contains(&p)) {
+            track.parent = Some(quiet);
+        } else if track.id == quiet {
             track.volume.value = 0.0;
-            track.automation.retain(|l| l.target != ParamTarget::Volume);
-            track.devices.iter_mut().flat_map(|d| &mut d.modulators).for_each(|m| m.unmap(ParamTarget::Volume));
         }
     }
     only
@@ -368,7 +372,8 @@ impl Worker {
             }
         };
         let spb = project.seconds_per_beat();
-        let audible = project.audible();
+        let shown = |track: &crate::model::Track| spec.clip.is_none_or(|clip| track.clips.iter().any(|c| c.id == clip));
+        let audible: Vec<bool> = project.audible().into_iter().zip(&project.tracks).map(|(audible, track)| audible && shown(track)).collect();
         let mut failure = None;
         for i in 0..frames {
             if let Err(e) = self.cancelled() {
@@ -495,13 +500,19 @@ type Sources = HashMap<(PathBuf, bool), Option<Source>>;
 
 #[allow(clippy::too_many_arguments)]
 fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f64, canvas: [usize; 2], heard: &Heard, sources: &mut Sources, layers: &HashMap<Uid, Layer>) -> Result<Option<Layer>, String> {
-    let stages = ofx_steps(track, beat, heard);
+    let mut stages = ofx_steps(track, beat, heard);
+    // The tracks its masks are made of come before it, with masks of their own.
+    let matte = |source: Uid| (source != track.id).then(|| layers.get(&source)).flatten().map(|l| Matte { layers: vec![l.scene_layer(source)], canvas: canvas.map(|c| c as u32) });
+    for step in &mut stages {
+        look::give_mattes(step.effects_mut(), matte);
+    }
     let images: Vec<crate::ofx::Image> = stages
         .iter()
         .flat_map(|s| s.inputs())
         .filter_map(|(_, id)| layers.get(id).map(|l| (*id, l.pixels.clone(), l.size)))
         .collect();
     let mut look = look(track, beat, heard);
+    look::give_mattes(&mut look.effects, matte);
     let clip = track.clips.iter().find(|c| !c.muted && c.kind().is_picture() && beat >= c.start && beat < c.end());
     let Some(clip) = clip else {
         if !crate::ui::preview::generates(track) {
@@ -682,6 +693,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let spec = Spec {
+            clip: None,
             path: dir.join(format!("song.{}", format.ext())),
             format,
             start: 0.0,
@@ -774,7 +786,9 @@ mod tests {
         let only = clip_project(&project, id);
         let clips = |track: Uid| only.track(track).unwrap().clips.len();
         assert_eq!([clips(kick), clips(bass), clips(picture)], [1, 0, 1]);
-        assert_eq!(only.track(kick).unwrap().volume.value, 0.0, "heard by the picture alone");
+        let around = |track: Uid| only.track(only.track(track).unwrap().parent?);
+        assert_eq!(around(kick).unwrap().volume.value, 0.0, "heard by the picture alone");
+        assert!(around(picture).is_none() && around(bass).is_none());
         assert_eq!(only.track(picture).unwrap().volume, project.track(picture).unwrap().volume);
     }
 
@@ -820,6 +834,67 @@ mod tests {
 #[cfg(test)]
 mod reverse_tests {
     use super::*;
+
+    #[test]
+    fn a_muted_tracks_picture_masks_the_same_in_the_preview_and_the_export() {
+        use crate::model::{Device, ParamTarget, Stroke, mask};
+        let Ok(gpu) = compositor::Gpu::headless() else { return };
+        let mut compositor = Compositor::new(gpu);
+        let mut project = Project::empty();
+        let drawn = |project: &mut Project, name: &str, color: [u8; 4], size: f32, points: Vec<[f32; 2]>| {
+            let track = project.add_track(name);
+            let mut clip = project.new_clip(ClipKind::Animation, 0.0, 4.0);
+            let ClipContent::Animation(d) = &mut clip.content else { unreachable!() };
+            d.add_stroke(0.0, Stroke::plain(color, size, points));
+            project.track_mut(track).unwrap().clips.push(clip);
+            track
+        };
+        let picture = drawn(&mut project, "Picture", [255, 200, 40, 255], 1080.0, vec![[0.0, 0.5], [1.0, 0.5]]);
+        let shape = drawn(&mut project, "Shape", [255; 4], 300.0, vec![[0.3, 0.5], [0.5, 0.5]]);
+        let (blur, first, second) = (project.new_id(), project.new_id(), project.new_id());
+        let mask_of = |id: Uid, shape: usize| {
+            let mut d = Device::create("Mask", id).unwrap();
+            d.params[mask::SHAPE].value = d.params[mask::SHAPE].normalize(shape as f32);
+            d
+        };
+        let t = project.track_mut(shape).unwrap();
+        t.mute = true;
+        // The mask is what the track shows with its own effects, a mask of its own among them.
+        t.devices = vec![Device::create("Blur", blur).unwrap(), mask_of(second, mask::LINE)];
+        t.devices[0].params[0].value = 0.3;
+        let mut masked = mask_of(first, mask::TRACK);
+        masked.inputs[0].source = Some(shape);
+        project.track_mut(picture).unwrap().devices = vec![masked];
+
+        let canvas = [320usize, 180];
+        let size = canvas.map(|s| s as u32);
+        let mut layers: HashMap<Uid, Layer> = HashMap::new();
+        for index in layer_order(&project, &project.audible()) {
+            let track = &project.tracks[index];
+            if let Some(layer) = track_layer(track, &project, 1.0, project.seconds_per_beat(), canvas, &Heard::default(), &mut HashMap::new(), &layers).unwrap() {
+                layers.insert(track.id, layer);
+            }
+        }
+        let scene = |layers: Vec<compositor::Layer>| compositor::Scene { size, camera: compositor::Camera::default(), layers };
+        let exported = compositor.read(&scene(vec![layers[&picture].scene_layer(picture)])).unwrap();
+        let mut media = MediaCache::new(Arc::new(|| {}));
+        let mut shown = Vec::new();
+        let _ = eframe::egui::Context::default().run(Default::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| shown = crate::ui::preview::backdrop(ui, &project, 1.0, Uid(9999), &mut media, size));
+        });
+        let previewed = compositor.read(&scene(shown)).unwrap();
+        let worst = exported.iter().zip(&previewed).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(worst <= 2, "{worst} of 255 apart");
+        let red = |x: usize, y: usize| exported[(y * canvas[0] + x) * 4];
+        assert!(red(130, 90) > 250, "kept where the other track's stroke is");
+        assert_eq!((red(130, 10), red(200, 90)), (0, 0), "and not above it, nor right of that track's own mask, though the stroke goes on there");
+        // Nothing of it stays where the other track shows nothing.
+        let target = ParamTarget::Device { device: first, param: mask::SHAPE };
+        assert!(project.track(picture).unwrap().automatable(target));
+        project.track_mut(shape).unwrap().clips.clear();
+        let alone = track_layer(project.track(picture).unwrap(), &project, 1.0, project.seconds_per_beat(), canvas, &Heard::default(), &mut HashMap::new(), &HashMap::new()).unwrap().unwrap();
+        assert!(compositor.read(&scene(vec![alone.scene_layer(picture)])).unwrap().chunks(4).all(|p| p[..3] == [0, 0, 0]));
+    }
 
     #[test]
     #[ignore]

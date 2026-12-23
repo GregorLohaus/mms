@@ -228,9 +228,14 @@ fn modulator(table: &mut Table<'_>, track: &mut Track, index: usize, m: usize, r
                     changed = true;
                 }
             } else if source == ModSource::Audio {
+                let (none, hint) = if track.devices[index].draws_sound() {
+                    ("What it draws", "The sound it follows: the one this device draws; another track's before its fader, muted or not; or what comes out of a parallel chain")
+                } else {
+                    ("Own track", "The sound it follows: what reaches this device, or on a track's picture or notes what its devices play; another track's before its fader, muted or not; or what comes out of a parallel chain")
+                };
                 let from = &mut track.devices[index].modulators[m].follow.from;
-                if super::devices::sound_picker(ui, ("mod_sound", device, m), from, "Own track", around.sounds)
-                    .on_hover_text("The sound it follows: what reaches this device, or on a track's picture or notes what its devices play; another track's before its fader, muted or not; or what comes out of a parallel chain")
+                if super::devices::sound_picker(ui, ("mod_sound", device, m), from, none, around.sounds)
+                    .on_hover_text(hint)
                     .changed()
                 {
                     session.modulator = Some((device, m));

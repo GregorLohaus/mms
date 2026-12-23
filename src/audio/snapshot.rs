@@ -8,7 +8,7 @@ use super::stretch::{self, Stretcher};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
 use crate::plugin::PluginHost;
-use crate::model::{comp, AutomationLane, ClipContent, Modulator, Param, ParamTarget, Project, Sidechain, StretchMode, Track, Uid, WarpMarker};
+use crate::model::{comp, AutomationLane, ClipContent, Edge, Flow, Modulator, Param, ParamTarget, Project, Sidechain, StretchMode, Track, Uid, WarpMarker};
 
 pub struct ParamSource {
     param: Param,
@@ -45,7 +45,7 @@ impl ParamSource {
             .filter(|m| m.source.per_note())
             .filter_map(|m| Some((m.source, m.amount(target)?)))
             .collect();
-        let ears: Vec<(Uid, u32)> = following(track).map(|(device, m)| (device, m.id)).collect();
+        let ears: Vec<(Uid, u32)> = following(track).map(|(d, m)| (d.id, m.id)).collect();
         let followers = track.followers(target).filter_map(|(device, id, amount)| Some((ears.iter().position(|e| *e == (device, id))?, amount))).collect();
         Some(Self { param, lane, mods, expressions, followers })
     }
@@ -81,16 +81,25 @@ impl ParamSource {
 }
 
 /// A track's Audio modulators, each with its device, in the order of its `TrackSnapshot::ears`.
-fn following(track: &Track) -> impl Iterator<Item = (Uid, &Modulator)> {
-    track.devices.iter().flat_map(|d| d.modulators.iter().map(|m| (d.id, m))).filter(|(_, m)| m.source == crate::model::ModSource::Audio)
+fn following(track: &Track) -> impl Iterator<Item = (&crate::model::Device, &Modulator)> {
+    track.devices.iter().flat_map(|d| d.modulators.iter().map(move |m| (d, m))).filter(|(_, m)| m.source == crate::model::ModSource::Audio)
 }
 
 /// What on a track listens to a sound for something other than its own: its Audio modulators, then
-/// its Visualizers. Each comes with what it was set to listen to, None being the track itself.
-fn ears(track: &Track, sample_rate: f32) -> Vec<(Ear, Option<Sidechain>)> {
-    let modulators = following(track).map(|(device, m)| (Ear::following(device, m.id, &m.follow, sample_rate), m.follow.from));
+/// its Visualizers. `key` finds what they are set to listen to, None being the track itself.
+fn ears(track: &Track, slots: &[DeviceSlot], sample_rate: f32, key: impl Fn(Sidechain) -> Option<KeySource>) -> Vec<Ear> {
+    let modulators = following(track).map(|(d, m)| (Ear::following(d.id, m.id, &m.follow, sample_rate), d.followed(m)));
     let visualizers = track.devices.iter().filter(|d| d.on() && d.draws_sound()).map(|d| (Ear::showing(d.id), d.sidechain));
-    modulators.chain(visualizers).collect()
+    let placed = |(ear, from): (Ear, Option<Sidechain>)| {
+        let listens = match from.filter(|from| *from != Sidechain::Track(track.id)) {
+            // An effect's own track is what goes into it; an instrument has nothing before it, and a
+            // picture's effect goes with the whole of the track's sound.
+            None => slots.iter().position(|s| s.id == ear.device && s.effect).map_or(Listens::After, Listens::Before),
+            Some(from) => key(from).map_or(Listens::Nothing, Listens::To),
+        };
+        Ear { listens, ..ear }
+    };
+    modulators.chain(visualizers).map(placed).collect()
 }
 
 /// Where a slot's key comes from, by position in the snapshot: a track's audio before its fader,
@@ -186,6 +195,22 @@ pub struct Region {
     pub swing: Option<(crate::model::Swing, f64)>,
 }
 
+/// What a track sends to a return.
+pub struct SendSlot {
+    pub to: Uid,
+    /// Where the return is in the snapshot.
+    pub dest: Option<usize>,
+    pub amount: ParamSource,
+    /// Taken before the fader.
+    pub pre: bool,
+    pub heard: bool,
+    /// Holds it back so it lines up with what else is sent there.
+    pub delay: DelayLine,
+    pub gains: [f32; 2],
+    /// How many samples of what was sent are still in `delay`.
+    pub held: usize,
+}
+
 pub struct TrackSnapshot {
     pub id: Uid,
     pub regions: Vec<Region>,
@@ -199,8 +224,10 @@ pub struct TrackSnapshot {
     pub audible: bool,
     /// Its output inverted, after the fader.
     pub invert: bool,
-    pub group: bool,
+    /// It plays what others play into its bus, as a group and a return do.
+    pub fed: bool,
     pub dest: Option<usize>,
+    pub sends: Vec<SendSlot>,
     pub state: TrackState,
     /// Plugin delay compensation: holds the track back so it lines up with slower tracks where it's summed.
     pub delay: DelayLine,
@@ -238,31 +265,6 @@ impl DelayLine {
             self.at = (self.at + 1) % self.buffer.len();
         }
     }
-}
-
-/// Plugin delay compensation for a set of tracks, in samples.
-pub struct Compensation {
-    /// How long each track's output is late, before it is held back: its own plugins' latency,
-    /// and for a group, that of the slowest track inside it as well.
-    pub reach: Vec<u32>,
-    /// How much each track is held back so every path lines up where it is summed (a group's
-    /// input or the master).
-    pub wait: Vec<u32>,
-    /// How late everything reaching the master is.
-    pub total: u32,
-}
-
-pub fn compensation(own: &[u32], dest: &[Option<usize>], depth: &[usize]) -> Compensation {
-    let mut reach = own.to_vec();
-    let mut groups: Vec<usize> = (0..own.len()).filter(|g| dest.contains(&Some(*g))).collect();
-    groups.sort_by_key(|g| std::cmp::Reverse(depth[*g]));
-    for g in groups {
-        let inner = (0..own.len()).filter(|c| dest[*c] == Some(g)).map(|c| reach[c]).max().unwrap_or(0);
-        reach[g] = own[g] + inner;
-    }
-    let slowest = |at: Option<usize>| (0..own.len()).filter(|j| dest[*j] == at).map(|j| reach[j]).max().unwrap_or(0);
-    let wait = (0..own.len()).map(|i| slowest(dest[i]) - reach[i]).collect();
-    Compensation { total: slowest(None), reach, wait }
 }
 
 pub struct Snapshot {
@@ -555,7 +557,7 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
     out
 }
 
-fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
+fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
     let (notes, expressions) = if with_notes { notes(track, &b.silent, &b.swing) } else { (Vec::new(), Vec::new()) };
     let devices = track
         .devices
@@ -656,14 +658,22 @@ fn track(track: &Track, audible: bool, with_notes: bool, b: &mut Builder) -> Tra
         ears: Vec::new(),
         volume: ParamSource::new(track, ParamTarget::Volume).unwrap(),
         pan: ParamSource::new(track, ParamTarget::Pan).unwrap(),
-        audible,
+        audible: true,
         invert: track.invert,
-        group: track.group,
+        fed: !track.takes_clips(),
         dest: None,
+        sends: track
+            .sends
+            .iter()
+            .filter_map(|send| {
+                let amount = ParamSource::new(track, ParamTarget::Send(send.to))?;
+                Some(SendSlot { to: send.to, dest: None, amount, pre: send.pre, heard: false, delay: DelayLine::default(), gains: [0.0; 2], held: 0 })
+            })
+            .collect(),
         state: TrackState::default(),
         delay: DelayLine::default(),
         latency: 0,
-        input: if track.group { crate::model::TrackInput::None } else { track.input },
+        input: if track.takes_clips() { track.input } else { crate::model::TrackInput::None },
         monitor: track.monitor,
         armed: track.arm,
     }
@@ -692,16 +702,10 @@ pub fn build(
         silent,
         swing: project.swing(),
     };
-    let audible = project.audible();
-    let mut tracks: Vec<TrackSnapshot> = project
-        .tracks
-        .iter()
-        .zip(&audible)
-        .map(|(t, audible)| track(t, *audible, !t.group, &mut b))
-        .collect();
-    for (i, t) in project.tracks.iter().enumerate() {
-        tracks[i].dest = t.parent.and_then(|p| project.tracks.iter().position(|x| x.id == p && x.group));
-    }
+    let mut tracks: Vec<TrackSnapshot> = project.tracks.iter().map(|t| track(t, t.takes_clips(), &mut b)).collect();
+    let mut master = track(&project.master, false, &mut b);
+    // The tracks and, after them as in the graph, the master.
+    let nodes = || project.tracks.iter().chain(std::iter::once(&project.master));
     // Keys, from other tracks.
     for (i, t) in project.tracks.iter().enumerate() {
         for d in &t.devices {
@@ -712,7 +716,7 @@ pub fn build(
         }
     }
     let latency_of = |d: &crate::model::Device| b.latency(d);
-    let own: Vec<u32> = project.tracks.iter().map(|t| own_latency(t, &latency_of)).collect();
+    let own: Vec<u32> = nodes().map(|t| own_latency(t, &latency_of)).collect();
     // Each output with a parallel chain waits for the slowest chain beside it before they are mixed.
     for (i, t) in project.tracks.iter().enumerate() {
         for slot in tracks[i].devices.iter_mut().filter(|s| !s.outputs.is_empty()) {
@@ -721,54 +725,72 @@ pub fn build(
             slot.output_delays = late.iter().map(|l| if most > *l { DelayLine::new((most - l) as usize) } else { DelayLine::default() }).collect();
         }
     }
-    let dest: Vec<Option<usize>> = tracks.iter().map(|t| t.dest).collect();
-    let depth: Vec<usize> = (0..tracks.len()).map(|i| project.depth(i)).collect();
-    let plan = compensation(&own, &dest, &depth);
-    for (i, track) in tracks.iter_mut().enumerate() {
-        track.latency = own[i];
-        if plan.wait[i] > 0 {
-            track.delay = DelayLine::new(plan.wait[i] as usize);
+    // Every way sound goes from one to another: how late what goes along it leaves the one, and is
+    // wanted at the other.
+    let late: Vec<Vec<Late>> = nodes().map(|t| lateness(t, &latency_of)).collect();
+    let at = |track: usize, device: Uid| late[track].iter().find(|l| l.device == device);
+    let mut graph = project.graph();
+    let heard = project.heard_along(&graph);
+    graph.edges.iter_mut().for_each(|e| e.late = own[e.from]);
+    // What a device takes in from another track, for a key or to follow or draw it.
+    let taken = |source: KeySource, to: usize, device: Uid, flow: Flow| {
+        let from = source.track();
+        let leaves = match source {
+            KeySource::Track(_) => own[from],
+            KeySource::Chain { device, .. } => at(from, tracks[from].devices[device].id).map_or(0, |l| l.after),
+        };
+        Edge { firm: false, late: leaves, wanted: at(to, device).map_or(0, |l| l.before), ..Edge::new(from, to, flow) }
+    };
+    for (i, track) in tracks.iter().enumerate() {
+        graph.edges.extend(track.devices.iter().enumerate().filter_map(|(j, slot)| Some(taken(slot.sidechain?, i, slot.id, Flow::Key(j)))));
+    }
+    let mut ears: Vec<Vec<Ear>> = nodes()
+        .zip(tracks.iter().chain(std::iter::once(&master)))
+        .enumerate()
+        .map(|(i, (t, made))| ears(t, &made.devices, sample_rate, |from| key_source(&tracks, from).filter(|key| key.track() != i)))
+        .collect();
+    for (i, ears) in ears.iter().enumerate() {
+        graph.edges.extend(ears.iter().enumerate().filter_map(|(k, ear)| if let Listens::To(source) = ear.listens { Some(taken(source, i, ear.device, Flow::Ear(k))) } else { None }));
+    }
+    let timing = graph.timing();
+    let latency = timing.input[project.tracks.len()] + own[project.tracks.len()];
+    for (i, ears) in ears.iter_mut().enumerate() {
+        for ear in ears {
+            let heard = if ear.listens == Listens::After { own[i] } else { at(i, ear.device).map_or(0, |l| l.before) };
+            ear.ahead = latency.saturating_sub(timing.input[i] + heard);
         }
     }
-    // A sidechain is held back to line up with the signal at the device it keys: what reaches that
-    // device is as late as the track's input (for a group, its slowest member) and the plugins
-    // before it, in its parallel chain too. A source later than that can't be lined up without
-    // holding the track back.
-    for (i, t) in project.tracks.iter().enumerate() {
-        for (id, late) in lateness(t, plan.reach[i] - own[i], &latency_of) {
-            let Some(slot) = tracks[i].devices.iter_mut().find(|s| s.id == id) else { continue };
-            slot.late = late;
-            let Some(src) = slot.sidechain else { continue };
-            let lag = late.saturating_sub(plan.reach.get(src.track()).copied().unwrap_or(0));
-            if lag > 0 {
-                slot.key_delay = DelayLine::new(lag as usize);
+    for (i, track) in tracks.iter_mut().chain(std::iter::once(&mut master)).enumerate() {
+        track.latency = own[i];
+        for slot in &mut track.devices {
+            slot.late = timing.input[i] + at(i, slot.id).map_or(0, |l| l.before);
+        }
+    }
+    for (n, (edge, wait)) in graph.edges.iter().zip(&timing.wait).enumerate() {
+        let line = DelayLine::new(*wait as usize);
+        match edge.flow {
+            Flow::Output => {
+                let track = &mut tracks[edge.from];
+                (track.dest, track.audible, track.delay) = (Some(edge.to).filter(|to| *to < project.tracks.len()), heard[n], line);
+            }
+            Flow::Send(k) => {
+                let send = &mut tracks[edge.from].sends[k];
+                (send.dest, send.heard, send.delay) = (Some(edge.to), heard[n], line);
+            }
+            // One that comes later than it is wanted can't be lined up without holding the track back.
+            Flow::Key(slot) => tracks[edge.to].devices[slot].key_delay = line,
+            // One that comes later than what reaches its device is heard later than that.
+            Flow::Ear(k) => {
+                let ear = &mut ears[edge.to][k];
+                ear.ahead = latency.saturating_sub(timing.input[edge.from] + edge.late + wait);
+                ear.delay = line;
             }
         }
     }
-    let mut master = track(&project.master, true, false, &mut b);
-    let latency_of = |d: &crate::model::Device| b.latency(d);
-    master.latency = own_latency(&project.master, &latency_of);
-    let master_late = lateness(&project.master, plan.total, &latency_of);
-    for (id, late) in &master_late {
-        if let Some(slot) = master.devices.iter_mut().find(|s| s.id == *id) {
-            slot.late = *late;
-        }
+    for (track, ears) in tracks.iter_mut().chain(std::iter::once(&mut master)).zip(ears) {
+        track.ears = ears;
     }
-    let latency = plan.total + master.latency;
-    // What the Audio modulators and Visualizers listen to, held back as a sidechain is.
-    for (i, t) in project.tracks.iter().enumerate() {
-        let late = lateness(t, plan.reach[i] - own[i], &latency_of);
-        tracks[i].ears = ears(t, sample_rate).into_iter().map(|(ear, from)| placed(ear, from, Some(i), &tracks[i], &tracks, &late, plan.reach[i], &plan.reach, latency)).collect();
-    }
-    master.ears = ears(&project.master, sample_rate).into_iter().map(|(ear, from)| placed(ear, from, None, &master, &tracks, &master_late, latency, &plan.reach, latency)).collect();
-    let mut order: Vec<usize> = (0..tracks.len()).filter(|i| !tracks[*i].group).collect();
-    let keys = tracks.iter().flat_map(|t| t.devices.iter().filter_map(|d| d.sidechain));
-    let heard = tracks.iter().flat_map(|t| &t.ears).filter_map(|e| if let Listens::To(key) = e.listens { Some(key) } else { None });
-    let sources: HashSet<usize> = keys.chain(heard).map(KeySource::track).collect();
-    order.sort_by_key(|i| !sources.contains(i));
-    let mut groups: Vec<usize> = (0..tracks.len()).filter(|i| tracks[*i].group).collect();
-    groups.sort_by_key(|i| std::cmp::Reverse(project.depth(*i)));
-    order.extend(groups);
+    let order = graph.order().into_iter().filter(|n| *n < project.tracks.len()).collect();
     Box::new(Snapshot {
         latency,
         click: if latency > 0 { DelayLine::new(latency as usize) } else { DelayLine::default() },
@@ -796,57 +818,34 @@ fn key_source(tracks: &[TrackSnapshot], from: Sidechain) -> Option<KeySource> {
     }
 }
 
-/// An ear of `track` (at `index`, or the master) where it listens to `from`, by what `late` has
-/// reach each of the track's devices, what `reach` has each track's output, the track's own being
-/// `out`, and `latency` the mix.
-#[allow(clippy::too_many_arguments)]
-fn placed(mut ear: Ear, from: Option<Sidechain>, index: Option<usize>, track: &TrackSnapshot, tracks: &[TrackSnapshot], late: &[(Uid, u32)], out: u32, reach: &[u32], latency: u32) -> Ear {
-    let here = late.iter().find(|(id, _)| *id == ear.device).map_or(out, |(_, late)| *late);
-    let own = from.is_none_or(|from| from == Sidechain::Track(track.id));
-    let heard = if own {
-        // An effect's own track is what goes into it; an instrument has nothing before it, and a
-        // picture's effect goes with the whole of the track's sound.
-        match track.devices.iter().position(|s| s.id == ear.device && s.effect) {
-            Some(slot) => {
-                ear.listens = Listens::Before(slot);
-                here
-            }
-            None => {
-                ear.listens = Listens::After;
-                out
-            }
-        }
-    } else if let Some(key) = from.and_then(|from| key_source(tracks, from)).filter(|key| Some(key.track()) != index) {
-        ear.listens = Listens::To(key);
-        let reach = reach.get(key.track()).copied().unwrap_or(0);
-        ear.delay = DelayLine::new(here.saturating_sub(reach) as usize);
-        here.max(reach)
-    } else {
-        ear.listens = Listens::Nothing;
-        here
-    };
-    ear.ahead = latency.saturating_sub(heard);
-    ear
+/// How late what a device takes and what it gives are, in samples.
+struct Late {
+    device: Uid,
+    before: u32,
+    /// What comes out of it, or out of the slowest of the parallel chains on its outputs, for which
+    /// the others wait.
+    after: u32,
 }
 
-/// How late what reaches each of a track's devices is, its input being `input` late: by the devices
+/// How much later than what comes into a track what reaches each of its devices is: by the devices
 /// before it, in its parallel chain too.
-fn lateness(track: &Track, input: u32, latency_of: &dyn Fn(&crate::model::Device) -> u32) -> Vec<(Uid, u32)> {
+fn lateness(track: &Track, latency_of: &dyn Fn(&crate::model::Device) -> u32) -> Vec<Late> {
     let mut out = Vec::new();
-    let mut before = input;
+    let mut before = 0;
     for d in track.devices.iter().filter(|d| d.branch.is_none()) {
-        out.push((d.id, before));
-        before += latency_of(d);
-        let mut slowest = 0;
+        let own = before + latency_of(d);
+        let mut after = own;
         for output in 0..d.output_capacity() {
-            let mut at = before;
+            let mut at = own;
             for j in track.chain(Some(crate::model::Branch { source: d.id, output })) {
-                out.push((track.devices[j].id, at));
-                at += latency_of(&track.devices[j]);
+                let device = &track.devices[j];
+                out.push(Late { device: device.id, before: at, after: at + latency_of(device) });
+                at += latency_of(device);
             }
-            slowest = slowest.max(at - before);
+            after = after.max(at);
         }
-        before += slowest;
+        out.push(Late { device: d.id, before, after });
+        before = after;
     }
     out
 }
@@ -947,20 +946,7 @@ mod compensation_tests {
     }
 
     #[test]
-    fn every_path_lines_up_where_it_is_summed() {
-        // 0: kick (no plugins), 1: group, 2: bass in the group with a 64-sample plugin,
-        // 3: pad in the group, 4: vocal with a 256-sample limiter.
-        let own = [0, 32, 64, 0, 256];
-        let dest = [None, None, Some(1), Some(1), None];
-        let depth = [0, 0, 1, 1, 0];
-        let plan = compensation(&own, &dest, &depth);
-        let wait = &plan.wait;
-        assert_eq!(plan.total, 256, "the mix is as late as its slowest path");
-        assert_eq!(plan.reach[1], 32 + 64, "a group's output is late by its own plugins and its slowest member");
-        assert_eq!(wait[3], 64, "the pad waits for the bass inside the group");
-        assert_eq!(wait[2], 0);
-        assert_eq!(wait[1], 256 - (32 + 64), "the group (32 + 64) waits for the vocal at the master");
-        assert_eq!((wait[0], wait[4]), (256, 0));
+    fn a_delay_line_holds_back_what_goes_through_it() {
         let mut line = DelayLine::new(3);
         let mut block = Block::default();
         for i in 0..8 {

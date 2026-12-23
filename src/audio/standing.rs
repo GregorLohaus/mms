@@ -230,6 +230,40 @@ mod tests {
     }
 
     #[test]
+    fn with_none_picked_a_visualizers_modulator_follows_what_that_draws() {
+        let (mut project, kick, tone, id) = pumped(false, [false; 2]);
+        let device = &mut project.track_mut(tone).unwrap().devices[1];
+        device.modulators[0].follow.from = None;
+        assert_eq!(device.followed(&device.modulators[0]), Some(Sidechain::Track(kick)));
+        let mut way = Vec::new();
+        rendered(&project, 48_000, 480, |_, heard| way.push(heard.followed().at(id, 1)));
+        assert!(way[53] > 0.9 && way[49] < 0.1, "the kick's beats, not the tone: {:.2} and {:.2}", way[53], way[49]);
+    }
+
+    #[test]
+    fn a_return_is_followed_by_what_is_sent_to_it_from_tracks_not_heard_in_a_clips_export_too() {
+        let (mut project, kick, tone, id) = pumped(true, [true, false]);
+        let back = project.add_return(None);
+        project.track_mut(kick).unwrap().send_mut(back).unwrap().amount.value = 1.0;
+        let device = &mut project.track_mut(tone).unwrap().devices[1];
+        device.sidechain = Some(Sidechain::Track(back));
+        device.modulators[0].follow.from = None;
+        assert_eq!(project.heard_tracks(|_| true), HashSet::from([back, kick]));
+        let mut way = Vec::new();
+        rendered(&project, 96_000, 480, |_, heard| way.push(heard.followed().at(id, 1)));
+        let clip = project.track(tone).unwrap().clips[0].id;
+        let mut alone = Vec::new();
+        let out = rendered(&crate::render::clip_project(&project, clip), 96_000, 480, |_, heard| alone.push(heard.followed().at(id, 1)));
+        for beat in [24_000, 48_000, 72_000] {
+            let at = beat / 480;
+            assert!(way[at + 3] > 0.9 && way[at - 1] < 0.1, "{:.2} on the beat, {:.2} before", way[at + 3], way[at - 1]);
+            let (under, over) = (rms(&out[beat + 1_000..beat + 3_000]), rms(&out[beat - 4_000..beat]));
+            assert!(under < over * 0.2, "the tone turned down and no kick: {under:.4} on the beat, {over:.4} before it");
+        }
+        assert!(way.iter().zip(&alone).all(|(a, b)| (a - b).abs() < 0.01), "in the clip's export it goes as in the song");
+    }
+
+    #[test]
     fn it_moves_the_picture_as_its_sound_is_heard_however_late_a_track_is() {
         for late in [[false; 2], [true, false], [false, true]] {
             let (mut project, _, tone, id) = pumped(true, late);

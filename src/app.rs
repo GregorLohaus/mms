@@ -469,6 +469,7 @@ impl App {
         }
         let height = s.render_height.clamp(144, 4320) & !1;
         Ok(crate::render::Spec {
+            clip: None,
             path,
             format,
             start,
@@ -597,6 +598,7 @@ impl App {
                 // An animation clip has no file of its own: it renders, keeping what it leaves see-through.
                 if let Some(clip) = self.project.clip(id).filter(|c| c.kind() == crate::model::ClipKind::Animation) {
                     let spec = crate::render::Spec {
+                        clip: Some(id),
                         path: crate::export::unique_path(&dir, &clip.name, "mov"),
                         format: crate::render::Format::Mov,
                         start: clip.start,
@@ -618,6 +620,7 @@ impl App {
                     let info = media.path.as_deref().and_then(|p| self.video.info_blocking(p));
                     let (w, h, fps) = info.map_or((1920, 1080, 30.0), |i| (i.width, i.height, i.fps));
                     let spec = crate::render::Spec {
+                        clip: Some(id),
                         path: crate::export::unique_path(&dir, &clip.name, "mp4"),
                         format: crate::render::Format::Mp4,
                         start: clip.start,
@@ -957,7 +960,7 @@ impl App {
             }
         }
         // Notes go into the selected track, unless it records what comes in.
-        let selected = self.session.selection.track.filter(|t| !armed.contains(t) && self.project.track(*t).is_some_and(|t| !t.group) && self.project.track_index(*t).is_some());
+        let selected = self.session.selection.track.filter(|t| !armed.contains(t) && self.project.track(*t).is_some_and(|t| t.takes_clips()) && self.project.track_index(*t).is_some());
         match selected {
             Some(track) => {
                 let options = crate::recorder::Options { playhead, looping: self.session.transport.looping, comping: self.project.settings.comping, lap_base: self.audio.lap() };
@@ -975,7 +978,7 @@ impl App {
             // With no track to record notes into, what the launcher plays is recorded.
             None if self.audio_recorder.is_none() && !self.project.slots.is_empty() => self.session.transport.recording = true,
             None if self.audio_recorder.is_none() => {
-                self.session.status = Some(("Select a track (not a group) or arm one with an input to record into".into(), std::time::Instant::now()));
+                self.session.status = Some(("Select a track (not a group or a return) or arm one with an input to record into".into(), std::time::Instant::now()));
                 return;
             }
             None => {}
@@ -1514,6 +1517,7 @@ impl eframe::App for App {
             session.plugin_disabled = video.ofx.disabled.clone();
         }
         *links = project.sync_links(links);
+        project.fit_sends();
         let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() || recorder.is_some() || audio_recorder.is_some();
         let label = if interacting { None } else { session.action_label.take() };
         history.commit(project, &session.selection, interacting, label);
@@ -1658,7 +1662,7 @@ impl Panels<'_> {
             View::Editor => self.editor.show(view_ui, self.project, self.session, self.video, &mut self.arranger.axis),
             View::Devices => crate::ui::devices::show(view_ui, self.project, self.session, &mut self.audio.plugins, &self.video.heard),
             View::Automation => crate::ui::automation::view(view_ui, self.project, self.session, self.arranger),
-            View::Preview => crate::ui::preview::panel(view_ui, self.heard.unwrap_or(self.project), self.session, self.video),
+            View::Preview => crate::ui::preview::panel(view_ui, self.project, self.heard, self.session, self.video),
             View::Browser => self.browser_actions.extend(self.browser.show(view_ui, self.session)),
             View::History => crate::ui::history_panel::show(view_ui, self.session, self.history),
             View::Paint => crate::ui::paint::show(view_ui, self.project, self.session, self.video),

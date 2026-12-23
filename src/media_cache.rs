@@ -499,6 +499,9 @@ pub struct MediaCache {
     pub screen: Option<crate::compositor::Screen>,
     /// What the Audio modulators and Visualizers hear, for the picture that moves with it.
     pub heard: crate::audio::standing::Listening,
+    /// The tracks whose masks are being given other tracks' pictures right now, so one masked by a
+    /// track it masks itself ends there.
+    pub matting: Vec<crate::model::Uid>,
     live: bool,
 }
 
@@ -546,6 +549,7 @@ impl MediaCache {
             sources: HashMap::new(),
             ofx: crate::ofx::Rack::new(waker.clone()),
             screen: None,
+            matting: Vec::new(),
             waker,
             audio: HashMap::new(),
             rate: 48000,

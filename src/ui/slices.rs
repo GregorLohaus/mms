@@ -469,14 +469,10 @@ impl Strip {
                 if let Pick::Copy = pick {
                     session.slice_clipboard = c.copy_slices(&BTreeSet::from([slice]));
                 }
-                if let Pick::Unlink = pick {
-                    let mut unlinked = false;
-                    for id in std::iter::once(slice).chain(others.iter().copied()) {
-                        unlinked |= c.content.unlink_slice(id);
-                    }
-                    if unlinked {
-                        done = Some(if others.is_empty() { "Unlink Slice" } else { "Unlink Slices" });
-                    }
+                if let Pick::Unlink = pick
+                    && c.unlink_slices(std::iter::once(slice).chain(others.iter().copied()))
+                {
+                    done = Some(if others.is_empty() { "Unlink Slice" } else { "Unlink Slices" });
                 }
                 let slices = c.content.slices_mut();
                 done = match pick {
@@ -530,6 +526,9 @@ fn clear_time_on_pick(session: &mut Session, before: &Option<(Uid, BTreeSet<u32>
     }
 }
 
+/// Said when slices a file plays can't be joined.
+pub const CANT_JOIN: &str = "Only slices that play on from each other join: a file can't be written";
+
 fn slice_keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&'static str> {
     let (clip, ids) = session.slices.clone()?;
     if ids.is_empty() || session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() {
@@ -540,7 +539,6 @@ fn slice_keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&
     let written = project.written_beat(project.clip(clip)?, playhead);
     let c = project.clip_mut(clip)?;
     let at_playhead = (playhead >= c.start && playhead < c.end()).then(|| c.content_at(written - c.start));
-    let extent = c.visible_content();
     let picked: Vec<Slice> = c.content.slices().iter().filter(|s| ids.contains(&s.id)).copied().collect();
     let after = picked.iter().map(|s| s.end()).fold(f64::MIN, f64::max);
     // Copied and pasted slices get what they play of their own; duplicates share it.
@@ -549,40 +547,34 @@ fn slice_keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&
         return None;
     }
     if pressed(Action::SlicePaste) && !session.slice_clipboard.slices.is_empty() {
-        let linked = session.slice_clipboard.from == Some(clip);
-        let made = c.content.paste_slices(&session.slice_clipboard, at_playhead.unwrap_or(after), extent, linked);
+        let made = c.paste_slices(&session.slice_clipboard, at_playhead.unwrap_or(after));
         session.slices = Some((clip, made.into_iter().collect()));
         return Some("Paste Slices");
     }
     if pressed(Action::SliceJoin) {
-        return match c.content.join_slices(&ids.iter().copied().collect::<Vec<_>>()) {
+        return match c.join_slices(&ids.iter().copied().collect::<Vec<_>>()) {
             Some(joined) => {
                 session.slices = Some((clip, BTreeSet::from([joined])));
                 Some("Join Slices")
             }
             None => {
-                session.status = Some(("Only slices that play on from each other join: a file can't be written".into(), std::time::Instant::now()));
+                session.status = Some((CANT_JOIN.into(), std::time::Instant::now()));
                 None
             }
         };
     }
     if pressed(Action::SliceCut) {
         session.slice_clipboard = c.copy_slices(&ids);
-        let slices = c.content.slices_mut();
-        for id in &ids {
-            slices.remove(*id);
-        }
+        c.remove_slices(&ids);
         session.slices = None;
         return Some("Cut Slices");
     }
-    let slices = c.content.slices_mut();
     if pressed(Action::SliceDelete) {
-        for id in &ids {
-            slices.remove(*id);
-        }
+        c.remove_slices(&ids);
         session.slices = None;
         return Some("Delete Slice");
     }
+    let slices = c.content.slices_mut();
     if pressed(Action::SliceDuplicate) {
         let made = slices.paste(&picked, after);
         session.slices = Some((clip, made.into_iter().collect()));

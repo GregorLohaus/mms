@@ -1050,6 +1050,7 @@ impl Arranger {
                         selection.time_lanes.clear();
                     }
                     session.selection.time = (end - start > 1e-9).then_some(TimeSelection { start, end });
+                    session.slices = None;
                     ui.ctx().set_cursor_icon(CursorIcon::Text);
                 }
                 Drag::Erase => {

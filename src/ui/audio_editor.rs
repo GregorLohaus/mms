@@ -742,10 +742,7 @@ impl AudioEditor {
                     vec![(items[i].id, content)]
                 };
                 for (id, c) in cuts {
-                    if project.clip_mut(id).is_some_and(|clip| {
-                        let extent = clip.visible_content();
-                        clip.content.slices_mut().cut(c, extent).is_some()
-                    }) {
+                    if project.clip_mut(id).is_some_and(|clip| clip.cut_slice(c)) {
                         label = Some("Slice");
                     }
                 }

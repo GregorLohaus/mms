@@ -89,6 +89,12 @@ pub struct Segment {
 }
 
 impl Segment {
+    /// `n`, heard in it, as it is in the original: the other way round where it plays backwards.
+    pub fn source_note(&self, n: Note) -> Note {
+        let from = |c: f64| if self.reversed { self.base - (c - self.start) } else { self.base + (c - self.start) };
+        if self.reversed { Note { start: from(n.end()), ..n.backwards() } } else { Note { start: from(n.start), ..n } }
+    }
+
     /// The stretch of the original it plays, low end first.
     pub fn source(&self) -> (f64, f64) {
         let len = self.end - self.start;
@@ -235,6 +241,10 @@ impl Slices {
     pub fn open(&mut self, a: f64, b: f64, extent: (f64, f64)) -> bool {
         self.begin(extent);
         self.make_gap(a, b, None);
+        // One that crossfaded with what played there has nothing to crossfade with any more.
+        for s in self.list.iter_mut().filter(|s| (s.start - b).abs() < 1e-9) {
+            s.crossfade = 0.0;
+        }
         !self.list.is_empty()
     }
 
@@ -439,6 +449,16 @@ impl Slices {
         self.list.push(Slice { id, start, length, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 });
         self.place(id, start);
         id
+    }
+
+    /// Where what is written at `c` of the content goes: the stretch played on from there as one
+    /// (over cuts that change nothing), a gap there first filled as `fill_gap` does. None outside
+    /// `bounds` where no slice is.
+    pub fn home(&mut self, c: f64, bounds: (f64, f64), past: f64) -> Option<Segment> {
+        if self.at(c).is_none() {
+            self.fill_gap(c, bounds, past)?;
+        }
+        self.shown(c, f64::INFINITY).into_iter().next()
     }
 
     /// Makes a slice fill the gap at `c` of the content, from the slice before it to the one after
@@ -770,14 +790,7 @@ impl Slices {
                     part = part.split_at(hi).0;
                 }
                 if g.reversed {
-                    part.start = g.content_of(part.end());
-                    for kind in super::ExpressionKind::ALL {
-                        let curve = part.curve_mut(kind);
-                        curve.reverse();
-                        for p in curve.iter_mut() {
-                            p.beat = 1.0 - p.beat;
-                        }
-                    }
+                    part = Note { start: g.content_of(part.end()), ..part.backwards() };
                 } else {
                     part.start = g.content_of(part.start);
                 }

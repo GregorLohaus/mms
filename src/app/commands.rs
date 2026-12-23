@@ -1521,6 +1521,8 @@ impl App {
                 self.session.selection.time = Some(crate::session::TimeSelection { start: start.min(end), end: start.max(end) });
                 self.session.selection.time_tracks = tracks;
                 self.session.selection.time_lanes.clear();
+                // Picked slices would take its keys, as in the editor.
+                self.session.slices = None;
                 ok("")
             }
             "select-lane-time" => {
@@ -1599,7 +1601,6 @@ impl App {
             "clip-range" => {
                 let id = Uid(arg(args, 1, "clip id")?);
                 let clip = self.project.clip(id).ok_or_else(|| format!("no clip {}", id.0))?;
-                let extent = clip.visible_content();
                 let sliced = args.last().map(String::as_str) == Some("sliced");
                 match args.get(2).map(String::as_str) {
                     Some("copy") => {
@@ -1629,28 +1630,15 @@ impl App {
                     }
                     Some("paste") => {
                         let board = self.session.range_clipboard.clone().ok_or("nothing copied")?;
-                        if !crate::ui::time_tools::paste(&mut self.project, id, &board, arg(args, 3, "beat of the content")?, extent, sliced) {
+                        let at = arg(args, 3, "beat of the content")?;
+                        if !self.project.clip_and_ids(id).is_some_and(|(c, ids)| c.paste_range(&board, at, sliced, ids)) {
                             return Err("nothing to paste here".into());
                         }
                         self.session.action_label = Some(if sliced { "Paste Time Sliced" } else { "Paste Time" }.into());
                     }
                     Some("duplicate") => {
                         let (a, b): (f64, f64) = (arg(args, 3, "start")?, arg(args, 4, "end")?);
-                        let board = clip.copy_range(a, b);
-                        let done = if sliced {
-                            let layers = board.layers.len();
-                            let ids: Vec<Uid> = (0..layers).map(|_| self.project.new_id()).collect();
-                            let c = self.project.clip_mut(id).ok_or("no such clip")?;
-                            let extent = if c.grow_loop_to(2.0 * b - a) { c.visible_content() } else { extent };
-                            let done = c.content.duplicate_range_sliced(a, b, extent);
-                            if let (true, crate::model::ClipContent::Midi(m)) = (done, &mut c.content) {
-                                m.layers.extend(board.layers.iter().zip(ids).map(|(l, id)| crate::model::note_ops::NoteLayer { id, start: l.start + b, end: l.end + b, ..l.clone() }));
-                            }
-                            done
-                        } else {
-                            crate::ui::time_tools::paste(&mut self.project, id, &board, b, extent, false)
-                        };
-                        if !done {
+                        if !self.project.clip_and_ids(id).is_some_and(|(c, ids)| c.duplicate_range(a, b, sliced, ids)) {
                             return Err("nothing to duplicate".into());
                         }
                         self.session.action_label = Some(if sliced { "Duplicate Time Sliced" } else { "Duplicate Time" }.into());
@@ -1662,7 +1650,6 @@ impl App {
             "clip-slice" => {
                 let id = Uid(arg(args, 1, "clip id")?);
                 let clip = self.project.clip_mut(id).ok_or_else(|| format!("no clip {}", id.0))?;
-                let extent = clip.visible_content();
                 let slice = |i: usize| -> Result<u32, String> { arg(args, i, "slice id") };
                 let slices = clip.content.slices_mut();
                 let (label, done) = match args.get(2).map(String::as_str) {
@@ -1685,7 +1672,7 @@ impl App {
                             .collect();
                         return Ok(ok(if lines.is_empty() { "unsliced".into() } else { format!("original {}..{}\n{}", slices.extent.0, slices.extent.1, lines.join("\n")) }));
                     }
-                    Some("cut") => ("Slice", slices.cut(arg(args, 3, "beat of the content")?, extent).is_some()),
+                    Some("cut") => ("Slice", clip.cut_slice(arg(args, 3, "beat of the content")?)),
                     Some("remove") => ("Delete Slice", slices.remove(slice(3)?)),
                     Some("move") => ("Move Slice", slices.place(slice(3)?, arg(args, 4, "start")?)),
                     Some("trim") => {
@@ -1718,28 +1705,23 @@ impl App {
                     }
                     Some("paste") => {
                         let at: f64 = arg(args, 3, "start")?;
-                        let linked = self.session.slice_clipboard.from == Some(id);
-                        ("Paste Slices", !clip.content.paste_slices(&self.session.slice_clipboard, at, extent, linked).is_empty())
+                        ("Paste Slices", !clip.paste_slices(&self.session.slice_clipboard, at).is_empty())
                     }
                     Some("join-range") => {
-                        let made = clip.content.slice_range(arg(args, 3, "start")?, arg(args, 4, "end")?, extent).ok_or("that range can't be one slice")?;
+                        let made = clip.join_range(arg(args, 3, "start")?, arg(args, 4, "end")?).ok_or("that range can't be one slice")?;
                         self.session.action_label = Some("Join Slices".into());
                         return Ok(ok(made.to_string()));
                     }
                     Some("join") => {
                         let ids: Vec<u32> = args[3..].iter().filter_map(|a| a.parse().ok()).collect();
-                        let joined = clip.content.join_slices(&ids).ok_or("those slices can't be joined: fewer than two, or a file's that don't play on from each other")?;
+                        let joined = clip.join_slices(&ids).ok_or("those slices can't be joined: fewer than two, or a file's that don't play on from each other")?;
                         self.session.action_label = Some("Join Slices".into());
                         return Ok(ok(joined.to_string()));
                     }
                     Some("unlink") => {
                         slice(3)?;
                         let ids: Vec<u32> = args[3..].iter().filter_map(|a| a.parse().ok()).collect();
-                        let mut done = false;
-                        for id in ids {
-                            done |= clip.content.unlink_slice(id);
-                        }
-                        ("Unlink Slices", done)
+                        ("Unlink Slices", clip.unlink_slices(ids))
                     }
                     Some("link") => {
                         let to = slice(3)?;

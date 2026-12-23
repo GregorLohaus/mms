@@ -344,11 +344,12 @@ fn scatter(project: &mut Project, ids: &[Uid], sources: &[Source], owner: &HashM
             // Where none is, a new slice fills the gap there, with material of its own.
             Some(slices) => {
                 let past = per[slot].iter().map(|x| x.end()).fold(m.material_end(), f64::max);
-                let Some(s) = slices.at(c).copied().or_else(|| slices.fill_gap(c, clip.visible_content(), past).and_then(|id| slices.get(id).copied())) else { continue };
-                let start = if s.reversed { s.play(c + n.length) } else { s.play(c) };
-                let id = m.fresh_comped_id(start, &taken);
-                per[slot].push(Note { id, start, ..n.clone() });
-                renames.insert(n.id, code(slot, s.id, id));
+                let Some(home) = slices.home(c, clip.visible_content(), past) else { continue };
+                let Some(slice) = slices.at(c).map(|s| s.id) else { continue };
+                let note = home.source_note(Note { start: c, ..n.clone() });
+                let id = m.fresh_comped_id(note.start, &taken);
+                per[slot].push(Note { id, ..note });
+                renames.insert(n.id, code(slot, slice, id));
             }
         }
     }
@@ -378,10 +379,9 @@ fn cut_range(project: &mut Project, session: &Session, clips: &[Uid], time: Time
             continue;
         }
         let Some(c) = project.clip_mut(*id) else { continue };
-        let cuts: Vec<f64> = c.pieces().iter().flat_map(|p| [time.start, time.end].into_iter().filter(move |t| *t > p.start + 1e-9 && *t < p.end - 1e-9).map(move |t| p.content + t - p.start)).collect();
-        let extent = c.visible_content();
-        for at in cuts {
-            cut |= c.content.slices_mut().cut(at, extent).is_some();
+        for (a, b) in c.content_ranges(time.start, time.end) {
+            cut |= c.cut_slice(a);
+            cut |= c.cut_slice(b);
         }
     }
     cut
@@ -810,8 +810,7 @@ impl ClipEditor {
                     && matches!(clip.content, ClipContent::Midi(_))
                     && let Some(c) = content_at(clip, beat, single)
                 {
-                    let extent = clip.visible_content();
-                    done |= clip.content.slices_mut().cut(c, extent).is_some();
+                    done |= clip.cut_slice(c);
                 }
             }
             if done {
@@ -1608,6 +1607,177 @@ mod tests {
         assert_eq!(heard, take(3), "and are heard as they are drawn");
         assert_eq!(session.selection.notes.len(), 3, "still picked");
         assert_eq!(session.action_label.as_deref(), Some("Resize 3 Notes"), "the step is named for the notes, not the comp");
+    }
+
+    /// What a clip plays through its content, an eighth of a beat into each quarter of one: each
+    /// moment of the file with its gain, the notes, or the frame shown.
+    fn plays(project: &Project, id: Uid) -> Vec<Vec<String>> {
+        let c = project.clip(id).unwrap();
+        let notes = match &c.content {
+            ClipContent::Midi(m) => m.played(0.0, 16.0),
+            _ => Vec::new(),
+        };
+        (0..64)
+            .map(|k| {
+                let at = k as f64 * 0.25 + 0.125;
+                match &c.content {
+                    ClipContent::Midi(_) => {
+                        let mut here: Vec<String> = notes.iter().filter(|n| n.start <= at && n.end() > at).map(|n| n.pitch.to_string()).collect();
+                        here.sort();
+                        here
+                    }
+                    ClipContent::Audio(m) | ClipContent::Video(m) => m.slices.sounding(at).iter().map(|(p, gain)| format!("{p:.3}x{gain:.3}")).collect(),
+                    ClipContent::Animation(d) => d.shown(at).iter().flat_map(|s| s.iter()).map(|s| format!("{:.2}", s.points[0][0])).collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// A clip of 16 beats from beat 8 of the song, with something else in every beat, played by four
+    /// slices: the first 4 beats, beats 8 to 12 backwards, beats 4 to 8, a beat of silence, the last 3.
+    fn bordered(kind: ClipKind) -> (Project, Session, Uid) {
+        use crate::model::{Slice, Slices, Stroke};
+        let mut project = Project::empty();
+        let track = project.add_track("Track");
+        let mut clip = project.new_clip(kind, 8.0, 16.0);
+        match &mut clip.content {
+            ClipContent::Midi(m) => (0..16).for_each(|k| {
+                m.add(Note::new(40 + k, k as f64, 1.0, 0.8));
+            }),
+            ClipContent::Animation(d) => (0..16).for_each(|k| d.add_stroke(k as f64, Stroke::plain([0, 0, 0, 255], 4.0, vec![[k as f32 / 16.0, 0.5]]))),
+            ClipContent::Audio(m) | ClipContent::Video(m) => m.path = Some("/tone.wav".into()),
+        }
+        let slice = |id, start, length, source, reversed| Slice { id, start, length, source, reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 };
+        let list = vec![slice(1, 0.0, 4.0, 0.0, false), slice(2, 4.0, 4.0, 8.0, true), slice(3, 8.0, 4.0, 4.0, false), slice(4, 13.0, 3.0, 13.0, false)];
+        *clip.content.slices_mut() = Slices::from_saved(list, (0.0, 16.0), Vec::new());
+        let id = clip.id;
+        project.track_mut(track).unwrap().clips.push(clip);
+        let mut session = Session { focus: Focus::Editor, ..Default::default() };
+        session.selection.track = Some(track);
+        session.selection.time_tracks = [track].into();
+        (project, session, id)
+    }
+
+    #[test]
+    fn a_time_range_over_slice_borders_works_as_one_inside_a_slice() {
+        use crate::history::History;
+        use egui::{Event, Key, Modifiers};
+        let (command, shift) = (Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT);
+        let key = |key, modifiers| (Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }, modifiers);
+        let cut = |m| (Event::Cut, m);
+        let paste = |m| (Event::Paste("text".into()), m);
+        let mut wrong = Vec::new();
+        for kind in [ClipKind::Audio, ClipKind::Video, ClipKind::Midi, ClipKind::Animation] {
+            // Over one border, over two, a whole slice, up to a border, from one, off the beat, and
+            // over a gap.
+            for (a, b) in [(3.0, 5.0), (7.0, 9.0), (3.0, 9.0), (4.0, 8.0), (6.0, 8.0), (8.0, 9.0), (2.5, 5.5), (7.25, 8.75), (11.5, 13.5), (0.0, 5.0), (12.0, 13.0)] {
+                let steps = |keys: &[(Option<f64>, (Event, Modifiers))]| {
+                    let (mut project, mut session, id) = bordered(kind);
+                    let (ctx, mut editor, mut media) = (egui::Context::default(), ClipEditor::default(), MediaCache::new(std::sync::Arc::new(|| {})));
+                    let mut frame = |project: &mut Project, session: &mut Session, press: Option<(Event, Modifiers)>| {
+                        let (events, modifiers) = press.map_or((Vec::new(), Modifiers::NONE), |(e, m)| (vec![e], m));
+                        let input = egui::RawInput { events, modifiers, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))), ..Default::default() };
+                        let _ = ctx.run(input, |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| editor.show_clip(ui, project, session, &mut media, id));
+                        });
+                    };
+                    session.selection.time = Some(TimeSelection { start: 8.0 + a, end: 8.0 + b });
+                    frame(&mut project, &mut session, None);
+                    let mut history = History::start(&project, &session.selection, "Start");
+                    let mut states = vec![plays(&project, id)];
+                    for (at, press) in keys {
+                        if let Some(at) = at {
+                            session.selection.time = Some(TimeSelection { start: 8.0 + at, end: 8.0 + at + b - a });
+                        }
+                        session.action_label = None;
+                        frame(&mut project, &mut session, Some(press.clone()));
+                        frame(&mut project, &mut session, None);
+                        history.commit(&mut project, &session.selection, false, session.action_label.take());
+                        states.push(plays(&project, id));
+                    }
+                    let clips = project.tracks[0].clips.len();
+                    let slices = project.clip(id).unwrap().content.slices();
+                    let apart = slices.windows(2).all(|w| w[0].end() <= w[1].start + 1e-9);
+                    // Back to the start and on again, as it was.
+                    let entries = history.entries().len();
+                    history.jump(1, &mut project, &mut session.selection).unwrap();
+                    let undone = plays(&project, id) == states[0];
+                    history.jump(entries, &mut project, &mut session.selection).unwrap();
+                    let redone = plays(&project, id) == *states.last().unwrap();
+                    (states.pop().unwrap(), clips == 1 && apart && undone && redone)
+                };
+                let before = steps(&[]).0;
+                let index = |c: f64| (c * 4.0).round() as usize;
+                let (ia, ib) = (index(a), index(b));
+                let n = ib - ia;
+                let mut check = |name: &str, (after, sound): (Vec<Vec<String>>, bool), expected: Vec<Vec<String>>| {
+                    let off: Vec<String> = (0..64).filter(|&k| after[k] != expected[k]).map(|k| format!("{}: {:?} not {:?}", k as f64 * 0.25, after[k], expected[k])).collect();
+                    if !off.is_empty() || !sound {
+                        wrong.push(format!("{kind:?} {a}..{b} {name}: {}{}", if sound { "" } else { "not one clip, overlapping slices or history; " }, off.join(", ")));
+                    }
+                };
+                let silent: Vec<_> = before.iter().enumerate().map(|(k, v)| if k >= ia && k < ib { Vec::new() } else { v.clone() }).collect();
+                // What the range plays, put at `at`.
+                let put = |onto: &[Vec<String>], at: usize| {
+                    let mut v = onto.to_vec();
+                    for k in 0..n {
+                        if at + k < 64 {
+                            v[at + k] = before[ia + k].clone();
+                        }
+                    }
+                    v
+                };
+                // Notes put there as written: those starting there give way whole, one held into it
+                // from before stays, as in a clip that isn't sliced.
+                let written = |onto: &[Vec<String>], at: usize| {
+                    let v = put(onto, at);
+                    if kind != ClipKind::Midi {
+                        return v;
+                    }
+                    let end = (at + n).min(64);
+                    let starts = |k: usize| (0..=k).rev().take_while(|&j| onto[j] == onto[k] && (j == k || (j + 1) % 4 != 0)).last().unwrap();
+                    (0..64)
+                        .map(|k| {
+                            let from = starts(k);
+                            let mut here = if k >= at && k < end { v[k].clone() } else { onto[k].clone() };
+                            if from >= at && from < end && k >= end {
+                                here.clear();
+                            } else if from < at && k >= at && k < end {
+                                here.extend(onto[k].clone());
+                                here.sort();
+                            }
+                            here
+                        })
+                        .collect()
+                };
+                let mut mirrored = before.clone();
+                mirrored[ia..ib].reverse();
+                check("delete", steps(&[(None, key(Key::Backspace, Modifiers::NONE))]), silent.clone());
+                check("cut", steps(&[(None, cut(command))]), silent.clone());
+                check("cut sliced", steps(&[(None, cut(shift))]), silent.clone());
+                check("split", steps(&[(None, key(Key::E, command))]), before.clone());
+                check("duplicate", steps(&[(None, key(Key::D, command))]), written(&before, ib));
+                check("duplicate sliced", steps(&[(None, key(Key::D, shift))]), put(&before, ib));
+                check("join", steps(&[(None, key(Key::J, command))]), before.clone());
+                check("reverse twice", steps(&[(None, key(Key::R, Modifiers::SHIFT)), (None, key(Key::R, Modifiers::SHIFT))]), before.clone());
+                if kind != ClipKind::Audio && kind != ClipKind::Video && a.fract() == 0.0 && b.fract() == 0.0 {
+                    check("reverse", steps(&[(None, key(Key::R, Modifiers::SHIFT))]), mirrored);
+                }
+                for (how, m) in [("written", command), ("sliced", shift)] {
+                    for (which, c) in [("cut", command), ("cut sliced", shift)] {
+                        check(&format!("{which}, pasted back {how}"), steps(&[(None, cut(c)), (None, paste(m))]), before.clone());
+                        // Elsewhere, over the border at 8 where the range isn't there itself.
+                        let at = if b <= 7.5 { 7.5 } else { 1.0 };
+                        if at >= b || at + b - a <= a {
+                            check(&format!("{which}, pasted {how} at {at}"), steps(&[(None, cut(c)), (Some(at), paste(m))]), if how == "written" { written(&silent, index(at)) } else { put(&silent, index(at)) });
+                        }
+                    }
+                    let at = if b <= 7.5 { 7.5 } else { 1.0 };
+                    check(&format!("copied, pasted {how} at {at}"), steps(&[(None, (Event::Copy, command)), (Some(at), paste(m))]), if how == "written" { written(&before, index(at)) } else { put(&before, index(at)) });
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
     }
 }
 

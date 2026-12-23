@@ -14,6 +14,7 @@ mod meter;
 mod modulator;
 pub mod pattern;
 pub mod note_ops;
+mod ranges;
 mod scale;
 mod settings;
 mod slices;
@@ -24,13 +25,14 @@ pub use launcher::{Slot, looped};
 #[cfg(test)]
 pub use launcher::fill as launcher_fill;
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
-pub use clip::{comp, AudioTake, Clip, ClipContent, ClipKind, CompSegment, Material, MediaRef, MidiData, Note, RangeBoard, SliceBoard, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part, saved_markers};
+pub use clip::{comp, AudioTake, Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part, saved_markers};
 pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, delay, distortion, drum, duck, eq, key, kick, layer, limiter, lookahead, makeup, multiband, pitch_correct, poly, reverb, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, winds, Sidechain};
 pub use device_board::DeviceBoard;
 pub use pattern::{Pattern, Step};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
 pub use modulator::{MAP_AMOUNT, Modulation, Modulator, Source as ModSource, lengths as mod_lengths, length_label as mod_length_label, parse_length as parse_mod_length};
+pub use ranges::{Material, RangeBoard, SliceBoard};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind};
 pub use settings::{AudioExport, Settings, default_roots};
 pub use slices::{Segment, Slice, Slices, Voice};
@@ -349,7 +351,15 @@ impl Track {
 /// The next id to give. It says nothing about what is in the project: two with the same in them
 /// are the same however far they counted.
 #[derive(Clone, Copy, Debug)]
-struct NextId(u64);
+pub struct NextId(u64);
+
+impl NextId {
+    pub fn give(&mut self) -> Uid {
+        let id = ids::next(self.0);
+        self.0 = id + 1;
+        Uid(id)
+    }
+}
 
 impl PartialEq for NextId {
     fn eq(&self, _: &Self) -> bool {
@@ -406,9 +416,7 @@ impl Project {
     }
 
     pub fn new_id(&mut self) -> Uid {
-        let id = ids::next(self.next_id.0);
-        self.next_id.0 = id + 1;
-        Uid(id)
+        self.next_id.give()
     }
 
     pub fn add_track(&mut self, name: impl Into<String>) -> Uid {
@@ -800,6 +808,11 @@ impl Project {
     pub fn clip_mut(&mut self, id: Uid) -> Option<&mut Clip> {
         self.locate_clip(id)
             .map(|(t, c)| &mut self.tracks[t].clips[c])
+    }
+
+    /// Clip `id`, with the ids for what is new in it.
+    pub fn clip_and_ids(&mut self, id: Uid) -> Option<(&mut Clip, &mut NextId)> {
+        self.locate_clip(id).map(|(t, c)| (&mut self.tracks[t].clips[c], &mut self.next_id))
     }
 
     pub fn clip_track(&self, id: Uid) -> Option<&Track> {

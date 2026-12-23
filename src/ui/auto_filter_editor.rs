@@ -21,9 +21,6 @@ use crate::session::Session;
 /// it could.
 const HEARD: Lane<'static> = Lane { name: "ENVELOPE", height: 34.0, floor: -24.0, marks: &[] };
 
-/// How wide the LFO's block is: its waves' names in a row.
-const LFO_W: f32 = 385.0;
-
 /// `filter::KINDS` as they fit in a row.
 const KINDS: [&str; 9] = ["Low 12", "Band 12", "High 12", "Low 24", "Band 24", "High 24", "Ladder", "Comb", "Formant"];
 
@@ -79,7 +76,7 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
     table.line(|ui| changed |= choice(ui, track, device, a::FILTER, &KINDS, color));
     knobs(table, track, device, session, color, &[(a::CUTOFF, "Cutoff"), (a::RESONANCE, "Resonance"), (a::DRIVE, "Drive"), (a::MIX, "Mix"), (a::OUTPUT, "Output")]);
     table.blocks(2, |row| {
-        row.block_of(LFO_W, |table| {
+        row.block(|table| {
             table.title("LFO", "how far it moves the cutoff over two turns, a line an octave");
             let wave = a::wave(params[a::LFO_WAVE] as f64);
             let offsets = [0.0, params[a::LFO_STEREO]].map(|stereo| ((params[a::LFO_PHASE] + stereo) / 360.0) as f64);
@@ -93,9 +90,9 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
             knobs(table, track, device, session, lfo, &list);
         });
         row.block(|table| {
-            table.title("Envelope", "how loud what it hears is");
-            // As tall as the LFO's with the row it has more.
-            scope_over(table, device, session, SCOPE_H + theme::ROW_H - 1.0, Some(HEARD), false, "Play something to see what it follows");
+            table.title("Envelope", "how loud what it hears is, which moves it too");
+            // As tall as the LFO's with the two rows it has more.
+            scope_over(table, device, session, SCOPE_H + 2.0 * (theme::ROW_H - 1.0), Some(HEARD), false, "Play something to see what it follows");
             sidechain_row(table, track, device, keys, |_, _| {});
             knobs(table, track, device, session, envelope, &[(a::ENV_AMOUNT, "Amount"), (a::ENV_SENSITIVITY, "Sensitivity"), (a::ENV_ATTACK, "Attack"), (a::ENV_RELEASE, "Release")]);
         });

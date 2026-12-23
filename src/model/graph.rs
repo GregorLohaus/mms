@@ -1,7 +1,8 @@
 //! How sound goes from track to track: each one's output into its group or the master, what it
-//! sends to returns, what it takes of another's, and what keys its devices. It is all one graph, so in what order the tracks
-//! play, what is heard of each and how long each waits for the others are worked out in one place,
-//! for every way one feeds another: another way is another `Flow`.
+//! sends to returns, what it takes of another's for its input, and what keys its devices. It is all
+//! one graph, so in what order the tracks play, what is heard of each and how long each waits for
+//! the others are worked out in one place, for every way one feeds another: another way is another
+//! `Flow`.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;

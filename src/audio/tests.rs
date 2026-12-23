@@ -1191,7 +1191,8 @@ fn missing_plugins_are_reported_not_fatal() {
     project.track_mut(t).unwrap().devices.push(device);
     let mut plugins = crate::plugin::PluginHost::new(Arc::new(|| {}));
     let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), Some(&mut plugins), None, &mut HashSet::new());
-    assert!(snapshot.tracks[0].devices.is_empty());
+    let slots = &snapshot.tracks[0].devices;
+    assert!(slots.len() == 1 && !slots[0].enabled && slots[0].processor.is_none(), "only its place is there");
     let error = plugins.errors.get(&id).cloned().unwrap_or_default();
     assert!(error.contains("not installed"), "{error}");
     let mut rig = Rig::new();
@@ -2262,7 +2263,12 @@ fn a_monitored_input_goes_through_the_tracks_fader_and_meter() {
 /// does: the clips laid in, the files closed. Gives the history's label.
 #[allow(clippy::too_many_arguments)]
 fn record(project: &mut Project, tracks: &[Uid], from: f64, looping: bool, comping: bool, seconds: f32, signal: &dyn Fn(usize, usize) -> f32, late: (u64, u32)) -> (String, crate::media_cache::MediaCache) {
-    let mut rig = Rig::new();
+    record_on(Rig::new(), project, tracks, from, looping, comping, seconds, signal, late)
+}
+
+/// `record` on a rig that has what the project plays.
+#[allow(clippy::too_many_arguments)]
+fn record_on(mut rig: Rig, project: &mut Project, tracks: &[Uid], from: f64, looping: bool, comping: bool, seconds: f32, signal: &dyn Fn(usize, usize) -> f32, late: (u64, u32)) -> (String, crate::media_cache::MediaCache) {
     let (mut input, writer) = rig.plug(2);
     let (mut rec, specs) = crate::audio_recorder::AudioRecorder::start(project, tracks, from, looping, comping, writer.progress.clone()).expect("tracks to record");
     let heard = rec.engine_view(project);

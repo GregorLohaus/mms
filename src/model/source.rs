@@ -511,14 +511,12 @@ mod tests {
         let start = s.p.clone();
         let keyed = |p: &Project| p.track(voice).unwrap().devices[0].sidechain;
         // The device with its chains, the pad's effect, the track with all of it.
-        let steps: [(&str, Box<dyn Fn(&mut Project)>, [bool; 3]); 3] = [
-            ("the layer", Box::new(|p| p.track_mut(drums).unwrap().remove_device(s.layer)), [false, false, true]),
-            ("the EQ", Box::new(|p| p.track_mut(drums).unwrap().remove_device(s.eq)), [true, true, false]),
-            ("the drums", Box::new(|p| p.remove_track(drums)), [false; 3]),
-        ];
-        for (what, remove, stays) in steps {
+        for (what, device, stays) in [("the layer", Some(s.layer), [false, false, true]), ("the EQ", Some(s.eq), [true, true, false]), ("the drums", None, [false; 3])] {
             let mut p = start.clone();
-            remove(&mut p);
+            match device {
+                Some(id) => p.track_mut(drums).unwrap().remove_device(id),
+                None => p.remove_track(drums),
+            }
             p.fit_routing();
             let there = |t: Uid| p.track(t).unwrap().input != TrackInput::None;
             assert_eq!([there(voice), there(synth), keyed(&p).is_some()], stays, "{what}");

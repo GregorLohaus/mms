@@ -171,6 +171,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::AudioSource;
 
     /// A track of a Key Filter, a Polysynth, a Drum Machine with a Reverb on its first pad's output,
     /// and an EQ, with a modulator on the EQ moving the Polysynth and the track's volume.

@@ -3806,6 +3806,52 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_with_more_further_in_is_picked_itself_or_one_of_those() {
+        let ctx = egui::Context::default();
+        let picked = std::cell::Cell::new("");
+        let places = std::cell::RefCell::new(std::collections::HashMap::new());
+        let draw = |ui: &mut Ui| {
+            places.borrow_mut().clear();
+            let note = |name: &'static str, row: &Response| {
+                places.borrow_mut().insert(name, row.rect.center());
+                if row.clicked() {
+                    picked.set(name);
+                }
+            };
+            let opener = Dropdown::new("source").picks_on_enter().show(ui, "None", |ui| {
+                note("Synth", &menu_choice(ui, false, "Synth"));
+                let drums = menu_choice_into(ui, false, true, "Drums", |ui| {
+                    let kick = menu_choice_into(ui, false, false, "Kick", |ui| note("Reverb", &menu_choice(ui, true, "Reverb")));
+                    note("Kick", &kick);
+                });
+                note("Drums", &drums);
+                note("Voice", &menu_choice(ui, false, "Voice"));
+            });
+            opener.rect.center()
+        };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let click = |at| [egui::Event::PointerMoved(at), button(at, true), button(at, false)];
+        let at = drawn(&ctx, &[], draw);
+        let place = |name: &str| places.borrow().get(name).copied();
+        for way in [vec!["Drums"], vec!["Drums", "Kick"], vec!["Drums", "Kick", "Reverb"]] {
+            drawn(&ctx, &click(at), draw);
+            assert!(place("Drums").is_some() && place("Kick").is_none(), "only the first are there");
+            for name in &way {
+                let to = place(name).unwrap_or_else(|| panic!("{name} is there once what it is in is pointed at"));
+                drawn(&ctx, &[egui::Event::PointerMoved(to)], draw);
+            }
+            let last = way[way.len() - 1];
+            drawn(&ctx, &click(place(last).unwrap()), draw);
+            assert_eq!((picked.replace(""), egui::Popup::is_any_open(&ctx)), (last, false));
+        }
+        // The keys go through the list it is in, past what is further in.
+        drawn(&ctx, &click(at), draw);
+        drawn(&ctx, &[key(egui::Key::Home), key(egui::Key::ArrowDown), key(egui::Key::ArrowDown), key(egui::Key::Enter)], draw);
+        assert_eq!(picked.get(), "Voice");
+    }
+
+    #[test]
     fn a_title_is_dragged_by_all_of_its_cell() {
         let ctx = egui::Context::default();
         let at = pos2(250.0, theme::ROW_H / 2.0);

@@ -5,13 +5,14 @@
 use eframe::egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::devices::sidechain_row;
+use super::fx_editor::set;
 use super::spectrum::{self, frequency_grid, log_x, x_hz};
 use super::synth_editor::{choice, combo, knobs, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles};
 use crate::audio::filter_bank::{Layout, MOST};
 use crate::audio::vocoder::BandView;
-use crate::model::{Outlet, ParamTarget, Track, Uid, vocoder as v};
+use crate::model::{Outlet, Track, Uid, vocoder as v};
 use crate::session::Session;
 
 const WIDTH: f32 = 720.0;
@@ -30,12 +31,6 @@ fn noise_color() -> Color32 {
 fn legend(ui: &mut Ui) {
     for (color, label) in [(noise_color(), "Noise"), (theme::accent(), "Out"), (theme::text_dim(), "Carrier"), (theme::text(), "Voice")] {
         widgets::caption_cell_of(ui, color, label);
-    }
-}
-
-fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
-    if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
-        p.value = p.normalize(real);
     }
 }
 

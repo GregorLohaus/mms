@@ -302,6 +302,10 @@ pub trait Instrument: Send {
     fn grains(&self, _osc: usize) -> Option<super::synth::GrainView> {
         None
     }
+    /// What it is doing, for its picture.
+    fn probe(&self) -> Option<super::Probe> {
+        None
+    }
 }
 
 pub trait Effect: Send {
@@ -446,11 +450,13 @@ pub enum Processor {
 pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
     Some(match name {
         "Polysynth" => Processor::Instrument(Box::new(super::synth::Polysynth::new(sample_rate as f64))),
+        "FM Synth" => Processor::Instrument(Box::new(super::fm::FmSynth::new(sample_rate as f64))),
         "Kick Synth" => Processor::Instrument(Box::new(super::kick::KickSynth::new())),
         "Drum Synth" => Processor::Instrument(Box::new(super::drum::DrumSynth::new())),
         "Acid Synth" => Processor::Instrument(Box::new(super::acid::AcidSynth::new())),
         "String Synth" => Processor::Instrument(Box::new(super::strings::StringSynth::new(sample_rate))),
         "Wind Synth" => Processor::Instrument(Box::new(super::winds::WindSynth::new(sample_rate))),
+        "Organ" => Processor::Instrument(Box::new(super::organ::Organ::new(sample_rate as f64))),
         "Drum Machine" => Processor::Instrument(Box::new(super::drum_machine::DrumMachine::new())),
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
@@ -476,9 +482,11 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Phaser" => Processor::Effect(Box::new(super::phaser::Phaser::new(sample_rate as f64))),
         "Delay" => Processor::Effect(Box::new(super::delay::Delay::new(sample_rate as f64))),
         "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
+        "Rotary" => Processor::Effect(Box::new(super::rotary::Rotary::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
         "Beat Repeat" => Processor::Effect(Box::new(super::beat_repeat::BeatRepeat::new(sample_rate as f64))),
         "Pitch Correct" => Processor::Effect(Box::new(super::pitch_correct::PitchCorrect::new(sample_rate as f64))),
+        "Pitch Shifter" => Processor::Effect(Box::new(super::pitch_shifter::PitchShifter::new(sample_rate as f64))),
         "Vocoder" => Processor::Effect(Box::new(super::vocoder::Vocoder::new(sample_rate as f64))),
         "Multiband" => Processor::Effect(Box::new(super::dynamics::Multiband::new(sample_rate as f64))),
         "Band Split" => Processor::Effect(Box::new(super::split::BandSplit::new(sample_rate as f64))),
@@ -546,7 +554,7 @@ pub(super) fn blep(t: f64, dt: f64) -> f64 {
     }
 }
 
-pub(super) fn midi_hz(pitch: f64) -> f64 {
+pub fn midi_hz(pitch: f64) -> f64 {
     440.0 * 2f64.powf((pitch - 69.0) / 12.0)
 }
 

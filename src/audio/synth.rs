@@ -10,9 +10,10 @@ use std::sync::{Arc, OnceLock};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
-use super::dsp::{Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, Ramp, Route, SLICE, midi_hz, param};
+use super::dsp::{Block, Context, Expression, Glides, Instrument, NoteOn, Ramp, Route, SLICE, midi_hz, param};
 use super::filter::{self, Drive, Filter, FilterState};
 use super::oversample::{self, Decimator, hermite};
+use super::voices::{self, Drift, EnvShape, Envelope, HELD, Keys, LEAST_RELEASE, Lfo, Note, STEAL_FADE, STRETCH, Took, UNISON, Unison, lfo_rate, ms, pan_gains, random};
 use crate::audio_data::AudioBuffer;
 use crate::model::filter::{COMB, KINDS};
 use crate::model::lfo::triangle;
@@ -22,27 +23,16 @@ use crate::model::{Cycle, ParamScale};
 const SIZE: usize = 2048;
 const FRAMES: usize = 16;
 const MIPS: usize = 10;
-const UNISON: usize = poly::MOST_UNISON;
 const VOICES: usize = 16;
 /// Voices taken for new notes fade out in slots of their own: as many as can be taken at once, by a
 /// chord over a chord.
 const SPARE: usize = VOICES;
-/// How long a taken voice takes to fade out, in seconds.
-const STEAL_FADE: f64 = 0.005;
-/// The shortest a note's release gets, in milliseconds: at none it was cut off wherever its wave was,
-/// with a click.
-const LEAST_RELEASE: f64 = 2.0;
 /// The most grains sounding at once per oscillator of a voice: no more start in one's length.
 pub const GRAINS: usize = 24;
-/// What moves a voice (the knobs, its LFOs, envelopes and expression) is worked out this many output
-/// samples apart, and glides from each to the next.
-const STRETCH: usize = 16;
 /// The most parameters notes' expressions move, and the most parameters there are to move.
 const ROUTES: usize = 64;
 const PARAMS: usize = 320;
 const PARTIALS: usize = poly::PARTIALS;
-/// The most held keys a mono synth, and the arpeggiator, remember.
-const HELD: usize = 64;
 /// How far the modulation targets' pitches move at full: two octaves.
 const PITCH_RANGE: f64 = 24.0;
 
@@ -53,7 +43,7 @@ pub struct Table {
 
 impl Table {
     /// Built in 64 bit, kept in 32: what it holds is a recording, read back in 64 bit.
-    fn build(frames: usize, shape: impl Fn(f64, f64) -> f64) -> Self {
+    pub(super) fn build(frames: usize, shape: impl Fn(f64, f64) -> f64) -> Self {
         let mut planner = FftPlanner::<f64>::new();
         let forward = planner.plan_fft_forward(SIZE);
         let inverse = planner.plan_fft_inverse(SIZE);
@@ -101,7 +91,7 @@ impl Table {
     }
 
     /// At a `level`: the band-limited cycle it reads, crossfaded with the next fuller one.
-    fn level(&self, frame: usize, level: Level, phase: f64) -> f64 {
+    pub(super) fn level(&self, frame: usize, level: Level, phase: f64) -> f64 {
         let a = self.read(frame, level.mip, phase);
         if level.fuller < 1e-3 {
             return a;
@@ -441,7 +431,7 @@ pub(super) fn band_limited_square(phase: f64, level: Level) -> f64 {
     square.level(0, level, phase) / plateau
 }
 
-fn level_for(freq: f64, sample_rate: f64) -> Level {
+pub(super) fn level_for(freq: f64, sample_rate: f64) -> Level {
     let harmonics = (0.5 * sample_rate / freq.max(1.0)).max(1.0);
     let x = ((SIZE / 2) as f64 / harmonics).log2().clamp(0.0, (MIPS - 1) as f64);
     let mip = x.ceil() as usize;
@@ -449,127 +439,10 @@ fn level_for(freq: f64, sample_rate: f64) -> Level {
 }
 
 
-/// An envelope: up over the attack from wherever it was, held, down to the sustain over the
-/// decay, and let go over the release; its stages shaped by a curve (fast starts below zero, slow
-/// above), and its attack and decay repeating while the note is held if it loops.
-#[derive(Clone, Copy, Default)]
-struct Envelope {
-    level: f64,
-    stage: u8,
-    /// Output samples into the stage, and the level it started from.
-    t: f64,
-    from: f64,
-}
-
-/// An envelope's settings, its times in output samples.
-#[derive(Clone, Copy)]
-struct EnvShape {
-    attack: f64,
-    hold: f64,
-    decay: f64,
-    sustain: f64,
-    release: f64,
-    /// How its curve bends it: the power its rise takes, and how many times over its fall is an e-th.
-    rise: f64,
-    fall: f64,
-    looping: bool,
-}
-
-impl EnvShape {
-    /// Bent by `curve`: a rise toward a fast start below zero, a slow one above; a fall an
-    /// exponential (60 dB down, as a decay was) at no curve, steeper above zero and nearer a straight
-    /// line below.
-    fn new(attack: f64, hold: f64, decay: f64, sustain: f64, release: f64, curve: f64, looping: bool) -> Self {
-        Self { attack, hold, decay, sustain, release, rise: 2f64.powf(2.0 * curve), fall: 6.9 * 2f64.powf(1.5 * curve), looping }
-    }
-
-    /// A rise from 0 to 1 over `x` (0 to 1).
-    fn rise(&self, x: f64) -> f64 {
-        if self.rise == 1.0 { x } else { x.powf(self.rise) }
-    }
-
-    /// A fall from 1 to 0 over `x`.
-    fn fall(&self, x: f64) -> f64 {
-        let floor = (-self.fall).exp();
-        ((-self.fall * x).exp() - floor) / (1.0 - floor)
-    }
-}
-
-impl Envelope {
-    fn start(&mut self) {
-        self.stage = 1;
-        self.t = 0.0;
-        self.from = self.level;
-    }
-
-    fn release(&mut self) {
-        if self.stage != 0 && self.stage != 5 {
-            self.stage = 5;
-            self.t = 0.0;
-            self.from = self.level;
-        }
-    }
-
-    /// On by `by` output samples (a part of one, or a stretch of them), through every stage that ends
-    /// within them.
-    fn advance(&mut self, s: &EnvShape, by: f64) -> f64 {
-        self.t += by;
-        loop {
-            let length = match self.stage {
-                1 => s.attack,
-                2 => s.hold,
-                3 => s.decay,
-                5 => s.release,
-                _ => break,
-            };
-            if self.t < length {
-                break;
-            }
-            self.t -= length;
-            (self.stage, self.from) = match self.stage {
-                1 => (2, 1.0),
-                2 => (3, 1.0),
-                3 if s.looping => (1, s.sustain),
-                3 => (4, s.sustain),
-                _ => (0, 0.0),
-            };
-        }
-        self.level = match self.stage {
-            1 => self.from + (1.0 - self.from) * s.rise(self.t / s.attack),
-            2 => 1.0,
-            3 => s.sustain + (1.0 - s.sustain) * s.fall(self.t / s.decay),
-            4 => s.sustain,
-            5 => self.from * s.fall(self.t / s.release),
-            _ => 0.0,
-        };
-        if self.stage == 5 && self.level < 1e-4 {
-            (self.level, self.stage) = (0.0, 0);
-        }
-        self.level
-    }
-}
-
-/// Where an oscillator's unison voices lie, for each number of them from one: each one's pitch
-/// across the detune and its place across the width, the middle one (two of an even number) first,
-/// then outward in pairs. Evenly apart in pitch they all fell back in step together as often as two
-/// neighbours do, a swell over and over at one tempo; at these pitches, five or more go long without
-/// doing so. And from four on both sides hear low and high ones alike, as neither did with the
-/// lowest on the left and the highest on the right.
-const SPREADS: [&[(f64, f64)]; UNISON] = [
-    &[(0.0, 0.0)],
-    &[(-1.0, -1.0), (1.0, 1.0)],
-    &[(-0.12, 0.0), (-1.0, -1.0), (1.0, 1.0)],
-    &[(-0.37, 1.0), (0.47, -1.0), (-1.0, -0.42), (1.0, 0.42)],
-    &[(0.0, 0.0), (-0.27, 1.0), (0.4, -1.0), (-1.0, -0.35), (1.0, 0.35)],
-    &[(-0.11, 0.2), (0.16, -0.2), (-0.54, 1.0), (0.49, -1.0), (-1.0, -0.55), (1.0, 0.55)],
-    &[(0.0, 0.0), (-0.36, 0.3), (0.25, -0.3), (-0.53, 1.0), (0.67, -1.0), (-1.0, -0.7), (1.0, 0.7)],
-    &[(-0.2, -0.14), (0.16, 0.14), (-0.51, 0.35), (0.57, -0.35), (-0.72, 0.9), (0.75, -0.9), (-1.0, -0.85), (1.0, 0.85)],
-];
-
 /// A unison voice of an oscillator: how far its cycle turns each sample a voice runs at, and how loud
 /// it is on each side.
 #[derive(Clone, Copy, Default)]
-struct Unison {
+struct Strand {
     turn: Ramp,
     left: Ramp,
     right: Ramp,
@@ -587,36 +460,16 @@ struct Moving {
     window: Ramp,
 }
 
-/// A note's LFO: where in its cycle, how long it has run (for its delay), and the value a Random
-/// one holds for this cycle.
-#[derive(Clone, Copy, Default)]
-struct Lfo {
-    phase: f64,
-    t: f64,
-    held: f64,
-}
-
 #[derive(Clone, Default)]
 struct Voice {
-    active: bool,
-    releasing: bool,
-    /// Whether it has played: what moves it glides on from where it was, and starts where it is.
-    begun: bool,
-    pitch: f64,
-    target: f64,
-    velocity: f64,
-    end: f64,
-    age: u64,
-    /// The key that started it (a chord's notes share one), and whether the arpeggiator did.
-    root: u8,
-    arp: bool,
+    note: Note,
     phases: [[f64; UNISON]; poly::OSC_COUNT],
     positions: [[f64; UNISON]; poly::OSC_COUNT],
     /// An Additive oscillator's partials turning: each oscillator's, each unison voice's.
     partials: Vec<[f64; 2]>,
     /// Its partials' levels.
     levels: [[Ramp; PARTIALS]; poly::OSC_COUNT],
-    unison: [[Unison; UNISON]; poly::OSC_COUNT],
+    unison: [[Strand; UNISON]; poly::OSC_COUNT],
     moving: [Moving; poly::OSC_COUNT],
     sub_phase: f64,
     sub_level: Ramp,
@@ -633,15 +486,7 @@ struct Voice {
     filters: [Filter; 2],
     /// Each filter's state, each side.
     states: [[FilterState; 2]; 2],
-    /// Taken for a new note: it fades out over a few milliseconds, `fade` of its level left.
-    stolen: bool,
-    fade: f64,
     noise: u32,
-    /// The member channel the note came on (0 for none) and its expression: semitones of bend,
-    /// pressure, timbre relative to centre and pan; and where they are on their way there.
-    channel: u8,
-    expression: [f64; 4],
-    expressed: [f64; 4],
     /// Each side's level, its pan in it.
     gains: [Ramp; 2],
     /// Each oscillator's latest two samples, for the oscillators that FM or ring to it.
@@ -658,14 +503,23 @@ struct Voice {
     lfos: [Lfo; poly::LFO_COUNT],
     /// Its own random number, -1 to 1, for the modulation.
     random: f64,
-    /// How far the note, then each oscillator, is off true, -1 to 1, and where its slow wander is.
-    drift: [f64; 1 + poly::OSC_COUNT],
-    wander: [f64; 1 + poly::OSC_COUNT],
+    /// How the note, then each oscillator, drifts.
+    drifts: [Drift; 1 + poly::OSC_COUNT],
 }
 
 impl Voice {
     fn new() -> Self {
         Self { partials: vec![[1.0, 0.0]; poly::OSC_COUNT * UNISON * PARTIALS], ..Default::default() }
+    }
+}
+
+impl voices::Voice for Voice {
+    fn note(&self) -> &Note {
+        &self.note
+    }
+
+    fn note_mut(&mut self) -> &mut Note {
+        &mut self.note
     }
 }
 
@@ -744,14 +598,6 @@ struct GrainSettings {
     spray: f64,
     scan: f64,
     jitter: f64,
-}
-
-/// A random number from 0 to 1, moving `seed` on.
-fn random(seed: &mut u32) -> f64 {
-    *seed ^= *seed << 13;
-    *seed ^= *seed >> 17;
-    *seed ^= *seed << 5;
-    *seed as f64 / u32::MAX as f64
 }
 
 impl Granulator {
@@ -845,21 +691,6 @@ fn crush(x: f64, amount: f64) -> f64 {
     let levels = 2f64.powf(16.0 * (1.0 - amount).powi(2) + 1.0);
     (x * levels).round() / levels
 }
-
-fn expression_slot(kind: ExpressionKind) -> usize {
-    match kind {
-        ExpressionKind::Pitch => 0,
-        ExpressionKind::Pressure => 1,
-        ExpressionKind::Timbre => 2,
-        ExpressionKind::Pan => 3,
-    }
-}
-
-fn expression_value(e: Expression) -> f64 {
-    let v = e.value as f64;
-    if e.kind == ExpressionKind::Timbre { v - 0.5 } else { v }
-}
-
 
 /// An oscillator's settings, each parameter (by its index in the synth's) from `value`.
 #[derive(Clone, Copy)]
@@ -1023,11 +854,8 @@ pub struct Polysynth {
     rate: f64,
     /// The voices that play, and room for as many as can be fading out after being taken.
     voices: Vec<Voice>,
-    counter: u64,
-    last: Option<f64>,
+    keys: Keys,
     tables: &'static Tables,
-    /// Expression per channel; channel 0 applies to every voice, the rest seed new notes.
-    channels: [[f64; 4]; 16],
     chorus: Chorus,
     delay: super::delay::Delay,
     reverb: super::reverb::Reverb,
@@ -1039,10 +867,6 @@ pub struct Polysynth {
     routes: Vec<Route>,
     /// Every parameter's range, for the modulation slots to move them by a share of it.
     scales: Vec<ParamScale>,
-    /// Playing one note at a time: the keys held, oldest first, so a let-go note goes back to the
-    /// last one still held.
-    held: [u8; HELD],
-    held_count: usize,
     arp: Arp,
     /// The Additive oscillators' drawn table, and the tuning from a scale file.
     drawn: [f32; PARTIALS],
@@ -1088,10 +912,8 @@ impl Polysynth {
         Self {
             rate: sample_rate,
             voices: (0..VOICES + SPARE).map(|_| Voice::new()).collect(),
-            counter: 0,
-            last: None,
+            keys: Keys::default(),
             tables: tables(),
-            channels: [[0.0; 4]; 16],
             chorus: Chorus::new(),
             delay: super::delay::Delay::new(sample_rate),
             reverb: super::reverb::Reverb::new(sample_rate),
@@ -1099,8 +921,6 @@ impl Polysynth {
             granular: [false; poly::OSC_COUNT],
             routes: Vec::with_capacity(ROUTES),
             scales,
-            held: [0; HELD],
-            held_count: 0,
             arp: Arp::new(),
             drawn,
             tuning: None,
@@ -1112,107 +932,34 @@ impl Polysynth {
         }
     }
 
-    /// Remembers `key` as the latest held (once), making room by forgetting the oldest.
-    fn hold(&mut self, key: u8) {
-        self.unhold(key);
-        if self.held_count == HELD {
-            self.held.copy_within(1.., 0);
-            self.held_count -= 1;
-        }
-        self.held[self.held_count] = key;
-        self.held_count += 1;
-    }
-
-    fn unhold(&mut self, key: u8) {
-        if let Some(i) = self.held[..self.held_count].iter().position(|k| *k == key) {
-            self.held.copy_within(i + 1..self.held_count, i);
-            self.held_count -= 1;
-        }
-    }
-
-    /// The last key still held, if any.
-    fn last_held(&self) -> Option<u8> {
-        (self.held_count > 0).then(|| self.held[self.held_count - 1])
-    }
-
-    /// Lets go of the voices the key `root` started (a key's, not a clip's timed ones), or in Mono
-    /// and Legato sends the one playing back to the last key still held.
-    fn release_key(&mut self, root: u8, params: &[f32], arp: bool) {
-        let mode = param(params, poly::VOICES, 0.0).round() as usize;
-        if matches!(mode, poly::MONO | poly::LEGATO) && !arp {
-            self.unhold(root);
-            let back = self.last_held();
-            for v in self.voices.iter_mut().filter(|v| v.active && !v.stolen && v.root == root && v.end.is_infinite() && !v.arp) {
-                match back {
-                    Some(key) => (v.target, v.root) = (key as f64, key),
-                    None => v.releasing = true,
-                }
-            }
-            return;
-        }
-        for v in self.voices.iter_mut().filter(|v| v.active && v.root == root && v.arp == arp && (arp || v.end.is_infinite())) {
-            v.releasing = true;
-        }
-    }
-
     /// Starts a voice on `pitch` for the key `root`: in Mono and Legato the one playing, started
     /// again or slid into; otherwise a free one, the oldest taken when none is.
     fn start_key(&mut self, pitch: u8, root: u8, note: NoteOn, params: &[f32], arp: bool) {
-        self.counter += 1;
         let mode = param(params, poly::VOICES, 0.0).round() as usize;
-        let pitch_f = pitch as f64;
-        if matches!(mode, poly::MONO | poly::LEGATO) {
-            if note.end.is_infinite() && !arp {
-                self.hold(root);
-            }
-            if let Some(v) = self.voices.iter_mut().filter(|v| v.active && !v.stolen).max_by_key(|v| v.age) {
-                let slides = mode == poly::LEGATO && !v.releasing;
-                (v.target, v.root, v.arp, v.velocity, v.end, v.age, v.releasing, v.channel) = (pitch_f, root, arp, note.velocity as f64, note.end, self.counter, false, note.channel);
-                if note.channel > 0 {
-                    v.expression = self.channels[note.channel as usize & 15];
-                }
-                if !slides {
-                    if param(params, poly::GLIDE, 0.0) <= 0.5 {
-                        v.pitch = pitch_f;
-                    }
-                    v.amp.start();
-                    v.env.start();
-                    v.menv.start();
-                    (v.noise_fall, v.noise_t) = (1.0, 0.0);
-                    v.lfos = [Lfo::default(); poly::LFO_COUNT];
-                }
-                self.last = Some(pitch_f);
+        let slot = match self.keys.start(&mut self.voices, VOICES, mode, param(params, poly::GLIDE, 0.0) > 0.5, pitch, root, note, arp) {
+            Took::Slid(_) => return,
+            Took::Again(i) => {
+                let v = &mut self.voices[i];
+                v.amp.start();
+                v.env.start();
+                v.menv.start();
+                (v.noise_fall, v.noise_t) = (1.0, 0.0);
+                v.lfos = [Lfo::default(); poly::LFO_COUNT];
                 return;
             }
-        }
-        // With every voice playing, the oldest (one already let go first) fades out to make room.
-        if self.voices.iter().filter(|v| v.active && !v.stolen).count() >= VOICES
-            && let Some(v) = self.voices.iter_mut().filter(|v| v.active && !v.stolen).min_by_key(|v| (!v.releasing, v.age))
-        {
-            v.stolen = true;
-            v.fade = 1.0;
-        }
-        let slot = self.voices.iter().position(|v| !v.active).unwrap_or_else(|| {
-            // Every slot busy fading: the one furthest faded.
-            self.voices.iter().enumerate().filter(|(_, v)| v.stolen).min_by(|a, b| a.1.fade.total_cmp(&b.1.fade)).map_or(0, |(i, _)| i)
-        });
-        // Legato slides only from a key still held: a note on its own starts at its pitch.
-        let glide = param(params, poly::GLIDE, 0.0) > 0.5 && mode != poly::LEGATO;
-        let from = if glide { self.last.unwrap_or(pitch_f) } else { pitch_f };
-        let expression = if note.channel > 0 { self.channels[note.channel as usize & 15] } else { [0.0; 4] };
+            Took::Free(slot) => slot,
+        };
         let v = &mut self.voices[slot];
         let partials = std::mem::take(&mut v.partials);
         let states = std::mem::take(&mut v.states);
-        *v = Voice { partials, states, ..Voice::default() };
+        *v = Voice { note: v.note, partials, states, ..Voice::default() };
         for side in v.states.iter_mut().flatten() {
             side.clear();
         }
-        (v.active, v.pitch, v.target, v.root, v.arp, v.velocity, v.end, v.age, v.channel, v.expression) = (true, from, pitch_f, root, arp, note.velocity as f64, note.end, self.counter, note.channel, expression);
         v.noise = super::dsp::note_seed(&note) ^ ((root as u32) << 24);
         let mut seed = v.noise;
         v.random = random(&mut seed) * 2.0 - 1.0;
-        v.drift = std::array::from_fn(|_| random(&mut seed) * 2.0 - 1.0);
-        v.wander = std::array::from_fn(|_| random(&mut seed));
+        v.drifts = Drift::several(&mut seed);
         for o in 0..poly::OSC_COUNT {
             let reset = param(params, poly::osc(o, poly::PHASE), 0.0) >= 0.5;
             for u in 0..UNISON {
@@ -1227,7 +974,6 @@ impl Polysynth {
         v.amp.start();
         v.env.start();
         v.menv.start();
-        self.last = Some(pitch_f);
     }
 
     /// The keys `note` plays: itself and its chord's notes over it.
@@ -1268,8 +1014,8 @@ impl Instrument for Polysynth {
         if !self.granular.get(osc).copied().unwrap_or(false) {
             return None;
         }
-        let playing = || self.voices.iter().filter(move |v| v.active && v.grains[osc].started);
-        let newest = playing().max_by_key(|v| v.age)?;
+        let playing = || self.voices.iter().filter(move |v| v.note.active && v.grains[osc].started);
+        let newest = playing().max_by_key(|v| v.note.age)?;
         let mut view = GrainView { grains: [ShownGrain::default(); SHOWN_GRAINS], count: 0, scan: newest.grains[osc].scan as f32 };
         for grain in playing().flat_map(|v| v.grains[osc].shown()).take(SHOWN_GRAINS) {
             view.grains[view.count] = grain;
@@ -1284,7 +1030,7 @@ impl Instrument for Polysynth {
             if arp {
                 self.arp.unhold(note.pitch);
             }
-            self.release_key(note.pitch, params, false);
+            self.keys.release(&mut self.voices, note.pitch, param(params, poly::VOICES, 0.0).round() as usize, false);
             return;
         }
         let keys: Vec<u8> = Self::chord_keys(note.pitch, params).collect();
@@ -1317,35 +1063,21 @@ impl Instrument for Polysynth {
     }
 
     fn expression(&mut self, e: Expression) {
-        let (slot, value) = (expression_slot(e.kind), expression_value(e));
-        self.channels[e.channel as usize & 15][slot] = value;
-        if e.channel > 0 {
-            for v in self.voices.iter_mut().filter(|v| v.active && v.channel == e.channel) {
-                v.expression[slot] = value;
-            }
-        }
+        self.keys.express(&mut self.voices, e);
     }
 
     fn release_all(&mut self) {
-        self.held_count = 0;
         self.arp.count = 0;
-        for v in &mut self.voices {
-            v.releasing = true;
-        }
+        self.keys.release_all(&mut self.voices);
     }
 
     fn release_timed(&mut self) {
-        for v in self.voices.iter_mut().filter(|v| v.end.is_finite()) {
-            v.releasing = true;
-        }
+        self.keys.release_timed(&mut self.voices);
     }
 
     fn kill_all(&mut self) {
-        self.held_count = 0;
         self.arp.count = 0;
-        for v in &mut self.voices {
-            v.active = false;
-        }
+        self.keys.kill_all(&mut self.voices);
     }
 
     fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
@@ -1367,8 +1099,8 @@ impl Instrument for Polysynth {
         if !arp_on || self.arp.sounding_count > 0 && self.arp.count == 0 {
             // Switched off, or nothing held any more: what it was playing lets go.
             if self.arp.sounding_count > 0 && (!arp_on || self.arp.count == 0) {
-                for v in self.voices.iter_mut().filter(|v| v.active && v.arp) {
-                    v.releasing = true;
+                for v in self.voices.iter_mut().filter(|v| v.note.active && v.note.arp) {
+                    v.note.releasing = true;
                 }
                 self.arp.sounding_count = 0;
                 self.arp.until = f64::INFINITY;
@@ -1384,8 +1116,8 @@ impl Instrument for Polysynth {
                 self.arp.prune(beat);
                 // The sounding notes' gate is up: they let go.
                 if beat + 1e-9 >= self.arp.until {
-                    for v in self.voices.iter_mut().filter(|v| v.active && v.arp) {
-                        v.releasing = true;
+                    for v in self.voices.iter_mut().filter(|v| v.note.active && v.note.arp) {
+                        v.note.releasing = true;
                     }
                     self.arp.sounding_count = 0;
                     self.arp.until = f64::INFINITY;
@@ -1508,7 +1240,7 @@ impl Polysynth {
             self.oversampled = os;
             self.decimator.set(os);
             // What moves the voices counts in samples of the rate they run at: from there anew.
-            self.voices.iter_mut().for_each(|v| v.begun = false);
+            self.voices.iter_mut().for_each(|v| v.note.begun = false);
         }
         for side in &mut self.fast {
             side[..(to - from) * os].fill(0.0);
@@ -1518,7 +1250,7 @@ impl Polysynth {
         };
         let shapes_of = |p: &dyn Fn(usize, f64) -> f64| {
             (
-                EnvShape { release: ms(p(poly::RELEASE, 300.0).max(LEAST_RELEASE), sr), ..shape_of(p, poly::ATTACK, poly::HOLD, poly::DECAY, poly::SUSTAIN, poly::RELEASE, poly::CURVE, poly::LOOP, (5.0, 400.0, 100.0)) },
+                shape_of(p, poly::ATTACK, poly::HOLD, poly::DECAY, poly::SUSTAIN, poly::RELEASE, poly::CURVE, poly::LOOP, (5.0, 400.0, 100.0)).releasing(ms(p(poly::RELEASE, 300.0).max(LEAST_RELEASE), sr)),
                 shape_of(p, poly::F_ATTACK, poly::F_HOLD, poly::F_DECAY, poly::F_SUSTAIN, poly::F_RELEASE, poly::F_CURVE, poly::F_LOOP, (5.0, 300.0, 0.0)),
                 shape_of(p, poly::M_ATTACK, poly::M_HOLD, poly::M_DECAY, poly::M_SUSTAIN, poly::M_RELEASE, poly::M_CURVE, poly::M_LOOP, (5.0, 300.0, 0.0)),
             )
@@ -1546,7 +1278,7 @@ impl Polysynth {
         let scale = self.tuning.clone();
         let drawn = self.drawn;
         let tempo = ctx.tempo.max(1.0);
-        let global = self.channels[0];
+        let global = self.keys.everywhere();
         let macros: [f64; poly::MACRO_COUNT] = std::array::from_fn(|m| knobs.at(poly::MACRO_BASE + m, to - 1, 0.0) / 100.0);
         let mut mod_slots = [(0usize, 0usize, 0f64); poly::MOD_COUNT];
         for (m, slot) in mod_slots.iter_mut().enumerate() {
@@ -1566,7 +1298,7 @@ impl Polysynth {
         let scales = &self.scales;
         let mix = &mut self.fast;
         let mut sounding = false;
-        for v in self.voices.iter_mut().filter(|v| v.active) {
+        for v in self.voices.iter_mut().filter(|v| v.note.active) {
             sounding = true;
             if filters.contains(&COMB) {
                 // Room for the comb, taken on the audio thread once a voice at each rate.
@@ -1579,24 +1311,22 @@ impl Polysynth {
                 // Where the knobs are by the end of this stretch.
                 let at = i + n - 1;
                 // How long what moves has to get there: a voice starts where it is.
-                let glide = v.begun.then_some(m);
+                let glide = v.note.begun.then_some(m);
                 // The note's expression comes a block at a time: evenly over it, to where it is now.
-                let near = if v.begun { n as f64 / (ctx.len - i) as f64 } else { 1.0 };
-                for (k, e) in v.expressed.iter_mut().enumerate() {
-                    *e += (v.expression[k] + global[k] - *e) * near;
-                }
-                v.begun = true;
-                let bend = v.expressed[0];
+                let near = if v.note.begun { n as f64 / (ctx.len - i) as f64 } else { 1.0 };
+                v.note.follow(&global, near);
+                v.note.begun = true;
+                let bend = v.note.expressed[0];
                 // MPE: pressure 0 to 1, timbre -0.5 to 0.5 around its centre.
-                let pressure = v.expressed[1].clamp(0.0, 1.0);
-                let timbre = v.expressed[2].clamp(-0.5, 0.5);
+                let pressure = v.note.expressed[1].clamp(0.0, 1.0);
+                let timbre = v.note.expressed[2].clamp(-0.5, 0.5);
                 // How far this note's expressions move each parameter.
                 let shift = routes.note(pressure, timbre * 2.0, bend);
                 // A note lets go within a stretch of its end.
-                if beat0 + i as f64 * bps >= v.end {
-                    v.releasing = true;
+                if beat0 + i as f64 * bps >= v.note.end {
+                    v.note.releasing = true;
                 }
-                if v.releasing {
+                if v.note.releasing {
                     v.amp.release();
                     v.env.release();
                     v.menv.release();
@@ -1614,19 +1344,8 @@ impl Polysynth {
                     if p(poly::LFO_ON, 0.0) < 0.5 {
                         continue;
                     }
-                    let sync = p(poly::LFO_SYNC, 0.0).round() as usize;
-                    let rate = if sync > 0 { 1.0 / crate::model::beats_to_seconds(crate::model::note_value((sync - 1) as f32, 0.0).max(1e-3), tempo) } else { p(poly::LFO_RATE, 5.0) * 2f64.powf(p(poly::LFO_TRACK, 0.0) / 100.0 * (v.pitch - 60.0) / 12.0) };
-                    let lfo = &mut v.lfos[l];
-                    let was = lfo.phase;
-                    lfo.phase = (lfo.phase + rate * n as f64 / sr).fract();
-                    if lfo.phase < was {
-                        lfo.held = random(&mut v.noise) * 2.0 - 1.0;
-                    }
-                    lfo.t += n as f64 / sr;
-                    let delay = p(poly::LFO_DELAY, 0.0) / 1000.0;
-                    let came_in = if delay > 0.0 { (lfo.t / delay).min(1.0) } else { 1.0 };
-                    let wave = poly::LFO_WAVES[(p(poly::LFO_SHAPE, 0.0).round() as usize).min(poly::LFO_WAVES.len() - 1)];
-                    let value = wave.at(lfo.phase, [lfo.held; 2]) * came_in;
+                    let rate = lfo_rate(p(poly::LFO_SYNC, 0.0).round() as usize, p(poly::LFO_RATE, 5.0), p(poly::LFO_TRACK, 0.0) / 100.0, v.note.pitch, tempo);
+                    let value = v.lfos[l].advance(rate, p(poly::LFO_DELAY, 0.0) / 1000.0, p(poly::LFO_SHAPE, 0.0).round() as usize, n, sr, &mut v.noise);
                     lfo_values[l] = value;
                     lfo_pitch += value * p(poly::LFO_PITCH, 0.0) / 100.0;
                     lfo_cut += value * p(poly::LFO_CUTOFF, 0.0) / 100.0 * 3.0;
@@ -1645,10 +1364,10 @@ impl Polysynth {
                     let value = match source {
                         1..=3 => lfo_values[source - 1],
                         4 => env_level,
-                        5 => v.amp.level,
+                        5 => v.amp.level(),
                         6 => menv_level,
-                        7 => v.velocity,
-                        8 => ((v.pitch - 60.0) / 36.0).clamp(-1.0, 1.0),
+                        7 => v.note.velocity,
+                        8 => ((v.note.pitch - 60.0) / 36.0).clamp(-1.0, 1.0),
                         9 => pressure,
                         10 => timbre * 2.0,
                         11 => v.random,
@@ -1675,34 +1394,30 @@ impl Polysynth {
                 };
                 // Pan places the whole voice, oscillators and their unison spread together.
                 let sensitivity = value(poly::VELOCITY, 70.0) / 100.0;
-                let gain = 0.3 * 10f64.powf(value(poly::VOLUME, 0.0) / 20.0) * (1.0 - sensitivity + sensitivity * v.velocity) / (active as f64).sqrt() * tremolo;
-                let (pan_l, pan_r) = pan_gains(v.expressed[3]);
+                let gain = 0.3 * 10f64.powf(value(poly::VOLUME, 0.0) / 20.0) * (1.0 - sensitivity + sensitivity * v.note.velocity) / (active as f64).sqrt() * tremolo;
+                let (pan_l, pan_r) = pan_gains(v.note.expressed[3]);
                 v.gains[0].aim(gain * pan_l, glide);
                 v.gains[1].aim(gain * pan_r, glide);
                 let resonances = [(value(poly::RESONANCE, 20.0) / 100.0).clamp(0.0, 1.0), (value(poly::RESONANCE2, 0.0) / 100.0).clamp(0.0, 1.0)];
                 v.drive.aim((value(poly::DRIVE, 0.0) / 100.0).clamp(0.0, 1.0), glide);
                 let oscs: [Osc; poly::OSC_COUNT] = std::array::from_fn(|o| read_osc(&value, o));
-                let slide = (-6.9 / ms(value(poly::GLIDE, 0.0), sr)).exp();
-                v.pitch = v.target + (v.pitch - v.target) * slide.powi(n as i32);
+                v.note.slide(value(poly::GLIDE, 0.0), n, sr);
                 // The note drifts from true by its own random amount, wandering slowly round it, and
                 // each oscillator by its own from there.
                 let drift = value(poly::DRIFT, 0.0) / 100.0 * std::f64::consts::FRAC_1_SQRT_2;
-                let drifts: [f64; 1 + poly::OSC_COUNT] = std::array::from_fn(|d| {
-                    v.wander[d] = (v.wander[d] + WANDERS[d] * n as f64 / sr).fract();
-                    drift * (v.drift[d] + 0.5 * (TAU * v.wander[d]).sin())
-                });
+                let drifts: [f64; 1 + poly::OSC_COUNT] = std::array::from_fn(|d| drift * v.drifts[d].advance(WANDERS[d] * n as f64 / sr));
                 // The filter envelope moves the pitch too, as far as Env Pitch has it.
                 let env_pitch = value(poly::ENV_PITCH, 0.0) * env_level;
                 // The key in its tuning, bent and moved: what every oscillator plays from.
-                let key = poly::tuned(v.pitch, tuning, root, scale.as_deref().map(|s| s.as_slice())) + bend + env_pitch + lfo_pitch + pitch_shift + drifts[0];
+                let key = poly::tuned(v.note.pitch, tuning, root, scale.as_deref().map(|s| s.as_slice())) + bend + env_pitch + lfo_pitch + pitch_shift + drifts[0];
                 // Played harder, the envelope opens the filters further, as far as Filter Velocity has it.
                 let filter_vel = value(poly::FILTER_VEL, 0.0) / 100.0;
-                let by_velocity = 1.0 - filter_vel + filter_vel * v.velocity;
+                let by_velocity = 1.0 - filter_vel + filter_vel * v.note.velocity;
                 let (env1, track1) = (value(poly::FILTER_ENV, 0.0) / 100.0 * by_velocity, value(poly::KEY_TRACK, 50.0) / 100.0);
                 let (env2, track2) = (value(poly::FILTER_ENV2, 0.0) / 100.0 * by_velocity, value(poly::KEY_TRACK2, 0.0) / 100.0);
                 let hz = [
-                    value(poly::CUTOFF, 2400.0) * 2f64.powf(env1 * env_level * 6.0 + track1 * (v.pitch - 60.0) / 12.0 + lfo_cut),
-                    value(poly::CUTOFF2, 20.0) * 2f64.powf(env2 * env_level * 6.0 + track2 * (v.pitch - 60.0) / 12.0),
+                    value(poly::CUTOFF, 2400.0) * 2f64.powf(env1 * env_level * 6.0 + track1 * (v.note.pitch - 60.0) / 12.0 + lfo_cut),
+                    value(poly::CUTOFF2, 20.0) * 2f64.powf(env2 * env_level * 6.0 + track2 * (v.note.pitch - 60.0) / 12.0),
                 ];
                 for (f, filter) in v.filters.iter_mut().enumerate() {
                     filter.aim(filters[f], hz[f], resonances[f], fast, glide);
@@ -1741,15 +1456,12 @@ impl Polysynth {
                     }
                     // The unison voices: spread by the width, the middle one (two of an even number)
                     // against the rest by the blend, as loud together as one.
-                    let spread = SPREADS[osc.unison - 1];
-                    let middle = 2 - osc.unison % 2;
-                    let weight = |u: usize| if u < middle { 1.0 } else { osc.blend };
-                    let norm = 1.0 / (0..osc.unison).map(|u| weight(u) * weight(u)).sum::<f64>().sqrt().max(1e-6);
-                    for (u, (pitch, place)) in spread.iter().enumerate() {
+                    let unison = Unison::new(osc.unison, osc.blend);
+                    for (u, (pitch, place)) in unison.places.iter().enumerate() {
                         let freq = midi_hz(note + pitch * osc.detune) * raise;
                         let (l, r) = pan_gains(osc.pan + place * osc.width);
                         // One switched off runs unheard, for the oscillators it modulates.
-                        let level = if osc.on { osc.level * weight(u) * norm } else { 0.0 };
+                        let level = if osc.on { unison.level(u, osc.level) } else { 0.0 };
                         let voice = &mut v.unison[o][u];
                         voice.turn.aim(freq / fast, glide);
                         voice.left.aim(l * level, glide);
@@ -2002,10 +1714,10 @@ impl Polysynth {
                     let drive = v.drive.next();
                     // The filters: the first into the second in series, or side by side.
                     let tuned = [v.filters[0].next(), v.filters[1].next()];
-                    if v.stolen {
-                        v.fade = (v.fade - fade_step).max(0.0);
+                    if v.note.stolen {
+                        v.note.fade = (v.note.fade - fade_step).max(0.0);
                     }
-                    let level = if v.stolen { a * v.fade } else { a };
+                    let level = if v.note.stolen { a * v.note.fade } else { a };
                     for side in 0..2 {
                         let f1 = v.states[0][side].run(v.driven[side].run(in1[side], drive), &tuned[0]);
                         let f2 = v.states[1][side].run(in2[side] + if series { f1 } else { 0.0 }, &tuned[1]);
@@ -2015,8 +1727,8 @@ impl Polysynth {
                 }
                 i += n;
             }
-            if v.amp.stage == 0 || (v.stolen && v.fade <= 0.0) {
-                v.active = false;
+            if v.amp.over() || (v.note.stolen && v.note.fade <= 0.0) {
+                v.note.active = false;
             }
         }
         // Down from the rate the voices run at, for as long after the last as the lowpass rings.
@@ -2074,16 +1786,6 @@ impl Chorus {
         }
     }
 }
-
-fn pan_gains(pan: f64) -> (f64, f64) {
-    let a = (pan.clamp(-1.0, 1.0) + 1.0) * PI / 4.0;
-    (a.cos() * std::f64::consts::SQRT_2, a.sin() * std::f64::consts::SQRT_2)
-}
-
-fn ms(ms: f64, sample_rate: f64) -> f64 {
-    (ms / 1000.0 * sample_rate).max(1.0)
-}
-
 
 /// The cycle a picture of a wave reads: its first harmonics, drawn smooth.
 const PICTURE: Level = Level { mip: 2, fuller: 0.0 };
@@ -2218,6 +1920,7 @@ impl<'a> Picture<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::dsp::ExpressionKind;
     use std::f32::consts::TAU;
 
     fn values(edits: &[(usize, f32)]) -> Vec<f32> {
@@ -2371,7 +2074,7 @@ mod tests {
             let osc = |field: usize, v: f32| (poly::osc(0, field), v);
             let params = values(&[osc(poly::WAVE, 0.0), osc(poly::UNISON, count as f32), osc(poly::DETUNE, 100.0), osc(poly::WIDTH, 0.0), osc(poly::BLEND, blend), (poly::CUTOFF, 20000.0), (poly::RESONANCE, 0.0)]);
             let (l, _) = play(&params, &[], 81, 2.5);
-            let mut pitches: Vec<f64> = SPREADS[count - 1].iter().map(|(pitch, _)| *pitch).collect();
+            let mut pitches: Vec<f64> = Unison::new(count, 1.0).places.iter().map(|(pitch, _)| *pitch).collect();
             pitches.sort_by(f64::total_cmp);
             let levels: Vec<f32> = pitches.iter().map(|p| level_at(&l[24000..], midi_hz(81.0 + p) as f32)).collect();
             let loudest = levels.iter().cloned().fold(1e-9, f32::max);
@@ -2967,6 +2670,7 @@ mod tests {
 #[cfg(test)]
 mod quality_tests {
     use super::*;
+    use crate::audio::dsp::ExpressionKind;
     use std::f32::consts::TAU;
     use crate::model::poly;
 
@@ -3156,12 +2860,13 @@ mod quality_tests {
         assert!(most < 0.8, "{most}");
         // Evenly spread, the left was 6 cents flat and the right as sharp at Detune 15 and the Width
         // an oscillator has.
-        for (count, voices) in SPREADS.iter().enumerate().skip(3) {
+        for count in 4..=UNISON {
+            let voices = Unison::new(count, 1.0).places;
             let side = |right: bool| {
                 let power = |pan: f64| if right { pan_gains(pan * 0.7).1.powi(2) } else { pan_gains(pan * 0.7).0.powi(2) };
                 voices.iter().map(|(pitch, pan)| pitch * power(*pan)).sum::<f64>() / voices.iter().map(|(_, pan)| power(*pan)).sum::<f64>()
             };
-            assert!((side(true) - side(false)).abs() * 15.0 < 1.5, "{} voices: {} and {}", count + 1, side(false), side(true));
+            assert!((side(true) - side(false)).abs() * 15.0 < 1.5, "{count} voices: {} and {}", side(false), side(true));
         }
     }
 

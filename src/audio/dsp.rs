@@ -525,6 +525,13 @@ impl Ramp {
         self.at += self.step;
         self.at
     }
+
+    /// The way to `to` over `samples` (or all at once), for a stretch to be worked out by; it is there
+    /// itself then.
+    pub(super) fn stretch(&mut self, to: f64, samples: Option<usize>) -> Self {
+        self.aim(to, samples);
+        std::mem::replace(self, Self { at: to, step: 0.0 })
+    }
 }
 
 #[derive(Default, Clone, Copy)]

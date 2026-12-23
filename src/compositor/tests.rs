@@ -402,3 +402,21 @@ fn a_scene_over_nothing_keeps_what_no_layer_covers_see_through() {
     let inside = &out[(8 + 4) * 4..(8 + 4) * 4 + 4];
     assert!(inside[3].abs_diff(128) <= 1 && inside[0].abs_diff(200) <= 2 && inside[1].abs_diff(100) <= 2, "half see-through, its colour kept: {inside:?}");
 }
+
+#[test]
+fn effects_draw_into_the_textures_of_the_frame_before() {
+    let Some(mut c) = compositor() else { return };
+    let effects = vec![Effect::Blur(20.0), Effect::Key(Key { shrink: 2.0, soften: 3.0, ..Default::default() }), Effect::Grade(Grade { hue: 40.0, ..Default::default() })];
+    let picture = Layer { effects, ..layer(image(1, [90, 60, 200, 255], [64, 36])) };
+    c.read(&scene([64, 36], vec![picture.clone()])).unwrap();
+    let kept = c.passes.pooled();
+    assert!((1..=3).contains(&kept), "an effect's picture and two textures in turn do for any number of passes: {kept}");
+    for _ in 0..5 {
+        c.render(&scene([64, 36], vec![picture.clone()]));
+    }
+    assert_eq!(c.passes.pooled(), kept, "and for every frame after");
+    for _ in 0..100 {
+        c.render(&scene([64, 36], vec![layer(image(1, [90, 60, 200, 255], [64, 36]))]));
+    }
+    assert_eq!(c.passes.pooled(), 0, "with no effect left they go");
+}

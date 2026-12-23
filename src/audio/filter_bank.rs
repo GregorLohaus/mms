@@ -10,6 +10,8 @@
 
 use std::f64::consts::PI;
 
+use super::filter::{Stage, warped};
+
 /// The most bands a bank has.
 pub const MOST: usize = 40;
 /// The sections each band's filter is made of.
@@ -60,8 +62,8 @@ impl Layout {
     }
 }
 
-/// The bands' filters as each section is set (state-variable ones on the trapezoidal rule, which hold
-/// what passes through them whatever they are set to, so the bands can move while they play).
+/// The bands' filters as each section is set (`filter::Stage`s, which hold what passes through them
+/// whatever they are set to, so the bands can move while they play).
 #[derive(Clone)]
 pub struct Design {
     bands: usize,
@@ -90,7 +92,7 @@ impl Design {
         self.bands = layout.bands.min(MOST);
         for k in 0..self.bands {
             let [low, high] = layout.edges(k).map(|hz| hz.min(rate * 0.46));
-            let [from, to] = [low.min(high * 0.98), high].map(|hz| (PI * hz / rate).tan());
+            let [from, to] = [low.min(high * 0.98), high].map(|hz| warped(hz, rate));
             let (middle, width) = ((from * to).sqrt(), to - from);
             // The low-pass's poles turned into the band's: s becomes (s² + middle²) / (width s). The
             // real one gives a section in the middle; the pair (its poles 60° off the axis) one either
@@ -107,15 +109,14 @@ impl Design {
             let far = (above.0 * above.0 + above.1 * above.1).sqrt();
             let damping = -2.0 * above.0 / far;
             let mut gain = 1.0;
-            self.damping[k] = b;
             // The one in the middle last, so what is over and under its band comes out a quarter turn from
             // it either way and as loud.
             for (section, (place, damping)) in [(far, damping), (1.0 / far, damping), (1.0, b)].into_iter().enumerate() {
-                let g = middle * place;
-                let a1 = 1.0 / (1.0 + g * (g + damping));
-                for (a, v) in self.a[section].iter_mut().zip([a1, g * a1, g * g * a1]) {
+                let stage = Stage::new(middle * place, damping);
+                for (a, v) in self.a[section].iter_mut().zip([stage.a1, stage.a2, stage.a3]) {
                     a[k] = v;
                 }
+                self.damping[k] = stage.k;
                 // How much the section passes of the middle (in the last, 1 over its damping).
                 let x = 1.0 / place;
                 gain *= ((1.0 - x * x).powi(2) + (damping * x).powi(2)).sqrt() / x;

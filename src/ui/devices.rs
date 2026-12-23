@@ -184,6 +184,10 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::kick;
         return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
     }
+    if device.plugin.is_none() && device.name == "Vocoder" {
+        use crate::model::vocoder;
+        return vec![vocoder::CARRIER, vocoder::NOTE, vocoder::BANDS, vocoder::RELEASE, vocoder::FORMANT, vocoder::SIBILANCE, vocoder::FREEZE, vocoder::MIX];
+    }
     (0..device.params.len()).filter(|p| in_use(device, *p)).collect()
 }
 
@@ -457,7 +461,7 @@ fn card_width(device: &Device, card_h: f32, bars: bool) -> f32 {
 }
 
 fn own_width(device: &Device, card_h: f32, bars: bool) -> f32 {
-    if matches!(device.name.as_str(), "Ducker" | "Compressor") && device.plugin.is_none() {
+    if matches!(device.name.as_str(), "Ducker" | "Compressor" | "Vocoder") && device.plugin.is_none() {
         return 350.0;
     }
     if device.plugin.is_some() || bars {

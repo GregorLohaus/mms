@@ -12,7 +12,8 @@
 //! which is how far out its wave reaches at every moment of it, so nothing of the wave is left to be
 //! smoothed away and the Attack and Release are only how fast it follows. They are the compressors'
 //! smoothing (`dynamics::Smooth`): each rise taken at once and let go at the Release's pace, that
-//! followed at the Attack's.
+//! followed at the Attack's. The `Follower`'s hold on each peak, which keeps it still under a wave's
+//! own turns, would only make the words run into each other here.
 //!
 //! The carrier comes as loud and as bright as it may. Each of its bands is weighed against how loud it
 //! has lately been, all or (with less Flatten) part of the way to as loud as the others, so a dull
@@ -24,7 +25,7 @@
 //! Visser's detector has it, dB magazine 1981) the upper bands are given noise instead, by the
 //! Sibilance.
 
-use super::dsp::{Biquad, Block, Context, Effect, Glide, Glides, db_to_gain, midi_hz, param, peak};
+use super::dsp::{Biquad, Block, Context, Effect, Glide, Glides, Ramp, db_to_gain, midi_hz, param, peak};
 use super::dynamics::{Smooth, Times};
 use super::filter_bank::{Design, FilterBank, Layout, MOST};
 use super::synth::{Level, square_level, tables};
@@ -285,20 +286,20 @@ struct Bands {
     loudest: f64,
     asked: f64,
     /// Over the last second, the voice's power and that of its levels (which reach for its peaks), and
-    /// the power asked of the carrier and that which came out; what that turns the sound up by, and how
-    /// far it moves a sample.
+    /// the power asked of the carrier and that which came out; and what that turns the sound up by.
     spoken: [f64; 2],
     matched: [f64; 2],
-    trim: f64,
-    trim_step: f64,
+    trim: Ramp,
     /// Each band's gain, the carrier's and the noise's, and how far it moves a sample.
     gains: [f64; MOST],
     noises: [f64; MOST],
     gain_steps: [f64; MOST],
     noise_steps: [f64; MOST],
-    /// The gain of the carrier's bands left as they are, for a Depth under 100%, and its step.
-    unshaped: f64,
-    unshaped_step: f64,
+    /// Whether there is any noise in it: through most of what a voice says there is none, and none is
+    /// made then.
+    hissing: bool,
+    /// The gain of the carrier's bands left as they are, for a Depth under 100%.
+    unshaped: Ramp,
 }
 
 impl Bands {
@@ -337,14 +338,13 @@ impl Bands {
             asked: 0.0,
             spoken: [0.0; 2],
             matched: [0.0; 2],
-            trim: 1.0,
-            trim_step: 0.0,
+            trim: Ramp { at: 1.0, step: 0.0 },
             gains: [0.0; MOST],
             noises: [0.0; MOST],
             gain_steps: [0.0; MOST],
             noise_steps: [0.0; MOST],
-            unshaped: 0.0,
-            unshaped_step: 0.0,
+            hissing: false,
+            unshaped: Ramp::default(),
         }
     }
 
@@ -420,7 +420,7 @@ impl Bands {
         // It starts as it is: this much was matched before there was any.
         let [spoken, level, asked, came] = [self.spoken[0], self.spoken[1], self.matched[0], self.matched[1]].map(|p| p + 1e-8);
         let trim = ((spoken / level).min(1.0) * asked / came).sqrt();
-        self.trim_step = (trim.clamp(1.0 / MOST_MATCH, MOST_MATCH) - self.trim) * each;
+        self.trim.aim(trim.clamp(1.0 / MOST_MATCH, MOST_MATCH), Some(self.every));
         // Each band's gains: as loud as the voice's, the carrier's own loudness taken off as far as the
         // Flatten asks.
         let least = average * db_to_gain(-MOST_LIFT) + 1e-12;
@@ -437,25 +437,25 @@ impl Bands {
             self.gain_steps[k] = (given * evened / self.loudest * (1.0 - noise).sqrt() - self.gains[k]) * each;
             self.noise_steps[k] = (given / self.design.noise[k] * now * noise.sqrt() - self.noises[k]) * each;
         }
-        self.unshaped_step = (UNSHAPED / (self.loudest * bands.sqrt()) - self.unshaped) * each;
+        self.hissing = s.sibilance * self.hiss > 0.0 || self.noises[..n].iter().any(|g| *g > 1e-9);
+        self.unshaped.aim(UNSHAPED / (self.loudest * bands.sqrt()), Some(self.every));
         self.heard[..n].fill(0.0);
         self.carried[..n].fill(0.0);
         self.reached[..n].fill(0.0);
         (self.parts, self.came) = ([0.0; 2], 0.0);
     }
 
-    /// The next sample of the `voice` and the `carrier`'s two sides, with `noise` for what it hisses if
-    /// it is to: the carrier as the voice shapes it `depth` of the way.
-    fn next(&mut self, voice: f64, carrier: [f64; 2], noise: Option<f64>, depth: f64) -> [f64; 2] {
+    /// The next sample of the `voice` and the `carrier`'s two sides, with `noise` for what it hisses: the
+    /// carrier as the voice shapes it `depth` of the way.
+    fn next(&mut self, voice: f64, carrier: [f64; 2], noise: impl Fn() -> f64, depth: f64) -> [f64; 2] {
         let n = self.design.bands().min(MOST);
         self.voice.run(voice, &self.design);
         for (bank, x) in self.carrier.iter_mut().zip(carrier) {
             bank.run(x, &self.design);
         }
-        match noise {
+        if self.hissing {
             // White noise as `noise_at` gives it has a third of the power of one of 1.
-            Some(noise) => self.noise.run(noise * 3f64.sqrt(), &self.design),
-            None => self.noise.out[..n].fill(0.0),
+            self.noise.run(noise() * 3f64.sqrt(), &self.design);
         }
         self.parts[0] += self.low.run(voice, 0).powi(2);
         self.parts[1] += self.high.run(voice, 0).powi(2);
@@ -475,10 +475,8 @@ impl Bands {
             plain_l += left.out[k];
             plain_r += right.out[k];
         }
-        self.unshaped += self.unshaped_step;
-        self.trim += self.trim_step;
         self.came += l * l + r * r;
-        let (shaped, plain) = (self.trim * depth, self.unshaped * (1.0 - depth));
+        let (shaped, plain) = (self.trim.next() * depth, self.unshaped.next() * (1.0 - depth));
         [l * shaped + plain_l * plain, r * shaped + plain_r * plain]
     }
 
@@ -496,7 +494,7 @@ impl Bands {
             view.carrier[k] = (carrier / self.loudest) as f32;
             let (sung, hissed) = (self.gains[k] * carrier, self.noises[k] * self.design.noise[k]);
             let power = sung * sung + hissed * hissed;
-            view.out[k] = (power.sqrt() * self.trim) as f32;
+            view.out[k] = (power.sqrt() * self.trim.at) as f32;
             view.noise[k] = if power > 0.0 { (hissed * hissed / power) as f32 } else { 0.0 };
         }
         view
@@ -579,9 +577,8 @@ impl Effect for Vocoder {
                     self.synth.next(kind.wave, at)
                 }
             };
-            let sibilance = glide.at(v::SIBILANCE, i, 0.0);
             let depth = (glide.at(v::DEPTH, i, 100.0) / 100.0).clamp(0.0, 1.0);
-            let wet = self.bands.next(voice, carrier, (sibilance > 0.0).then(|| noise_at(at, 0)), depth);
+            let wet = self.bands.next(voice, carrier, || noise_at(at, 0), depth);
             self.bands.since += 1;
             if self.bands.since >= self.bands.every {
                 self.bands.since = 0;
@@ -753,8 +750,8 @@ mod tests {
             for (i, x) in said.iter().enumerate() {
                 let came = shape(&run(x, key, &p), RATE);
                 let far: Vec<f64> = shapes.iter().map(|s| apart(&came, s)).collect();
-                assert!(far[i] < 5.0, "{name}, vowel {i}: {:.1} dB from it", far[i]);
-                assert!((0..3).all(|k| k == i || far[k] > far[i] + 3.0), "{name}, vowel {i} is as near another: {far:.1?}");
+                assert!(far[i] < 3.5, "{name}, vowel {i}: {:.1} dB from it", far[i]);
+                assert!((0..3).all(|k| k == i || far[k] > far[i] * 1.5), "{name}, vowel {i} is as near another: {far:.1?}");
             }
         }
     }

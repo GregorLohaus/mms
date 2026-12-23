@@ -558,14 +558,14 @@ impl Effect for Compressor {
 /// The highest of the levels given it over the last few samples: steady for a steady tone, whose
 /// level a follower would otherwise ride up and down each cycle (turning its gain with the waveform,
 /// which bends it), and up at once when something louder comes.
-struct PeakHold {
+pub(super) struct PeakHold {
     /// The levels that could still be the highest, highest first: (sample, level), each later and lower.
     recent: std::collections::VecDeque<(u64, f64)>,
     sample: u64,
 }
 
 /// Long enough to hold through half a cycle of 20 Hz, where a rectified tone peaks again.
-const HOLD: f64 = 0.025;
+pub(super) const HOLD: f64 = 0.025;
 
 impl PeakHold {
     /// Room for `HOLD` at `sample_rate`, so it never grows on the audio thread.
@@ -574,7 +574,7 @@ impl PeakHold {
     }
 
     /// Takes `level` and gives the highest over the last `window` samples, this one's included.
-    fn next(&mut self, level: f64, window: u64) -> f64 {
+    pub(super) fn next(&mut self, level: f64, window: u64) -> f64 {
         while self.recent.back().is_some_and(|b| b.1 <= level) {
             self.recent.pop_back();
         }

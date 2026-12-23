@@ -83,10 +83,39 @@ Read the parts on automatic time constants and on make-up gain.
   at 1 kHz, 0.25 dB at 100 Hz, 0.58 dB at 40 Hz, 1.0 dB at 20 Hz). A midrange of the window (half the
   highest and lowest mean square) would read true, but rises only halfway at a hit for 25 ms; rejected.
 
-**Stereo link.** Not covered by these papers; the Compressor's Link follows mms's own Limiter (each
-side by its own level and by the louder as far as linked), so the two dynamics devices behave alike.
-Measured: a −26 dB right side beside a −1 dB left one, 10:1 from −20 dB, passes within 0.01 dB
-unlinked and is held down 16+ dB linked [`linked_sides_are_turned_down_together_and_unlinked_each_by_its_own`].
+**How long a peak lasts, and the attack.** The hold has a cost the papers don't go into. A decoupled
+detector's attack stage goes on toward the highest level for as long as the release stage keeps it,
+and a held level keeps it for 25 ms more, so the attack hardly told a click from a sound: with 15 dB
+asked for, a 30 ms attack and 200 ms release, one sample at 0 dBFS turned the sound after it down
+11.8 dB, noise of 1, 3 and 10 ms 11.9, 12.0 and 12.4 dB, and of 100 ms 14.8 dB. In an analog detector
+the capacitor charges only while the rectifier conducts, so a peak counts for as long as it lasts.
+Dropping the hold would bring that back, and the distortion of low tones with it.
+
+- What the Compressor does instead (`Smooth::next_lasting`): the attack goes at its pace while the
+  mean square just now (over a quarter of the attack, 2 ms at most) is within 9 dB of the power held,
+  as it is for a tone, a voice or steady noise, and slower in proportion under that; and once nothing asks for a peak's reduction any more, it lets go from where it has come to
+  rather than from where the peak asked for. The five now come to 0.1, 1.9, 3.3, 5.9 and 14.5 dB
+  [`a_hit_shorter_than_the_attack_turns_the_sound_down_only_as_far_as_it_lasts`].
+- Only the pace changes, not how far down it goes: the static curve is what it was for any steady
+  sound, pulses 17 dB over their RMS among them
+  [`how_long_peaks_last_sets_how_soon_they_are_turned_down_not_how_far`], a low tone is as clean, and
+  steady noise, a pad, a bass line and a voice are turned down as far on average as before within
+  0.5 dB at attacks up to 30 ms. The attack takes up to 2% longer on a 1 kHz tone. A drum loop at
+  30 ms is turned down 0.7 dB less on average, the snare's body after a crack of 3 ms 2.2 dB rather
+  than 6.6 dB.
+- *Tried and not done:* reading a peak at most so far over the mean square (it lets a click by as
+  well, but turns pulses, plucks and drums down less for good), and letting the difference die away
+  over the mean square's window rather than at once (a click still took 2 dB off).
+- With a lookahead as long as the attack, a drum loop's peaks come out up to 1.4 dB higher than they
+  did (10 ms each, 8:1); an attack a third of the lookahead or less catches them as before, within 0.2 dB.
+- The Multiband still attacks as before (`Smooth::next`).
+
+**Stereo link.** Not covered by these papers. Each side is turned down by its own level and by the
+louder's as far as linked, in dB of reduction. It used to be the levels that were mixed, as in the
+Limiter, which put most of the link in the first quarter of the knob: 14.3 dB of reduction on the left
+reached a quiet right side by 6.2 dB at 25% and 10.1 dB at 50%; now by 3.6 and 7.1 dB. Measured: a
+−26 dB right side beside a −1 dB left one, 10:1 from −20 dB, passes within 0.01 dB unlinked and is
+held down 16+ dB linked [`linked_sides_are_turned_down_together_and_unlinked_each_by_its_own`].
 
 ## Crossovers
 

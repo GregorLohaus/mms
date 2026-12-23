@@ -10,6 +10,9 @@ pub enum Scope {
     Arranger,
     NoteEditor,
     AudioEditor,
+    /// The editor's timeline view, whatever clips are in it. Where there are notes, the note
+    /// editor's shortcuts work there too.
+    Timeline,
     Automation,
     Devices,
     Mixer,
@@ -24,7 +27,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 11] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::Slices, Scope::KeyboardMidi, Scope::Launcher];
+    pub const ALL: [Scope; 12] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::Slices, Scope::KeyboardMidi, Scope::Launcher];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -32,6 +35,7 @@ impl Scope {
             Scope::Arranger => "Arranger",
             Scope::NoteEditor => "Note Editor",
             Scope::AudioEditor => "Audio Editor",
+            Scope::Timeline => "Timeline",
             Scope::Automation => "Automation",
             Scope::Devices => "Devices",
             Scope::Mixer => "Mixer",
@@ -234,10 +238,10 @@ pub struct Spec {
     pub defaults: Vec<Binding>,
 }
 
-const TIMELINES: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Automation];
-const EDITORS: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::Slices];
+const TIMELINES: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline, Scope::Automation];
+const EDITORS: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::Timeline, Scope::Slices];
 /// Where things are picked one by one, Shift adding to them.
-const PICKING: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::Slices, Scope::Devices];
+const PICKING: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::Timeline, Scope::Slices, Scope::Devices];
 
 pub fn specs() -> &'static [Spec] {
     static SPECS: OnceLock<Vec<Spec>> = OnceLock::new();
@@ -261,12 +265,14 @@ pub fn specs() -> &'static [Spec] {
         let arranger: &'static [Scope] = &[Scope::Arranger];
         let notes: &'static [Scope] = &[Scope::NoteEditor];
         let clips: &'static [Scope] = &[Scope::Arranger, Scope::AudioEditor];
-        let ranges: &'static [Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Slices];
+        let ranges: &'static [Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline, Scope::Slices];
         let slices: &'static [Scope] = &[Scope::Slices];
         // A time range inside clips, in the editors.
-        let editing: &'static [Scope] = &[Scope::NoteEditor, Scope::AudioEditor];
+        let editing: &'static [Scope] = &[Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline];
+        // The picked notes, or else a time range in the timeline view.
+        let timed: &'static [Scope] = &[Scope::NoteEditor, Scope::Timeline];
         // What is heard in a time range made one clip, in the arranger and the editors.
-        let joins: &'static [Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor];
+        let joins: &'static [Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline];
         let paint: &'static [Scope] = &[Scope::Paint];
         let devices: &'static [Scope] = &[Scope::Devices];
         let launcher: &'static [Scope] = &[Scope::Launcher];
@@ -345,8 +351,8 @@ pub fn specs() -> &'static [Spec] {
             key(Action::Group, "track.group", "Group", arranger, &[(ctrl, Key::G)]),
             key(Action::Ungroup, "track.ungroup", "Ungroup", arranger, &[(ctrl_shift, Key::G)]),
             key(Action::ExpandAutomation, "automation.expand-all", "Expand All Automation", arranger, &[(none, Key::A)]),
-            key(Action::NoteDelete, "note.delete", "Delete", notes, &[(none, Key::Delete), (none, Key::Backspace)]),
-            key(Action::NoteDuplicate, "note.duplicate", "Duplicate", notes, &[(ctrl, Key::D)]),
+            key(Action::NoteDelete, "note.delete", "Delete", timed, &[(none, Key::Delete), (none, Key::Backspace)]),
+            key(Action::NoteDuplicate, "note.duplicate", "Duplicate", timed, &[(ctrl, Key::D)]),
             key(Action::NoteUp, "note.up", "Up", notes, &[(none, Key::ArrowUp)]),
             key(Action::NoteDown, "note.down", "Down", notes, &[(none, Key::ArrowDown)]),
             key(Action::OctaveUp, "note.octave-up", "Octave Up", notes, &[(shift, Key::ArrowUp)]),
@@ -385,13 +391,13 @@ pub fn specs() -> &'static [Spec] {
             gesture(Action::SliceSlip, "slice.slip", "Change Part", slices, "Drag", shift),
             gesture(Action::AddToSelection, "add-to-selection", "Add to Selection", PICKING, "Click", shift),
             gesture(Action::CopyDrag, "copy-drag", "Copy", EDITORS, "Drag", ctrl),
-            gesture(Action::SliceAll, "slice-all", "Slice All Tracks", clips, "Click", shift),
+            gesture(Action::SliceAll, "slice-all", "Slice All Tracks", &[Scope::Arranger, Scope::AudioEditor, Scope::Timeline], "Click", shift),
             gesture(Action::SliceClip, "slice-clip", "Slice Only the Clip", notes, "Click", shift),
             gesture(Action::SnapBypass, "snap-bypass", "Free (No Snap)", TIMELINES, "Drag", alt),
             gesture(Action::Tension, "tension", "Curve Tension", &[Scope::Arranger, Scope::Automation], "Drag Segment", alt),
             gesture(Action::Zoom, "zoom", "Zoom", TIMELINES, "Scroll", ctrl),
             gesture(Action::VerticalZoom, "vertical-zoom", "Track Height", EDITORS, "Scroll", alt),
-            gesture(Action::Pan, "pan", "Pan View", &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor], "Middle-Drag", none),
+            gesture(Action::Pan, "pan", "Pan View", &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline], "Middle-Drag", none),
             gesture(Action::Fine, "fine", "Fine Adjust", &[Scope::Devices, Scope::Mixer], "Drag", shift),
             gesture(Action::Modulate, "modulate", "Modulation Amount", &[Scope::Devices], "Drag", alt),
             key(Action::LauncherKeys, "launcher.keys", "Clip Launcher Keys", &[Scope::Global, Scope::Launcher], &[(ctrl_shift, Key::L)]),

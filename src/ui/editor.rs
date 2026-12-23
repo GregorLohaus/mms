@@ -21,19 +21,22 @@ impl Editor {
         session.clip_view == ClipView::Timeline || no_clip(project, session)
     }
 
-    /// The shortcuts that apply: the note editor's, or the audio editor's for an audio or video clip.
-    pub fn scope(&self, project: &Project, session: &Session) -> Option<Scope> {
+    /// The shortcuts that apply: the timeline view's, with the note editor's where it shows notes, or
+    /// for a clip on its own the note editor's or the audio editor's.
+    pub fn scopes(&self, project: &Project, session: &Session) -> &'static [Scope] {
         // Picked slices' shortcuts while there are any.
         if session.slices.as_ref().is_some_and(|(_, ids)| !ids.is_empty()) {
-            return Some(Scope::Slices);
+            return &[Scope::Slices];
         }
+        let kind = |id| project.clip(id).map(|c| c.kind());
         if Self::timeline(project, session) {
-            return Some(Scope::NoteEditor);
+            let notes = clip_editor::timeline_clips(project, session).into_iter().any(|id| kind(id) == Some(ClipKind::Midi));
+            return if notes { &[Scope::Timeline, Scope::NoteEditor] } else { &[Scope::Timeline] };
         }
-        match session.selection.editor_clip.and_then(|id| project.clip(id)).map(|c| c.kind()) {
-            Some(ClipKind::Midi) => Some(Scope::NoteEditor),
-            Some(_) => Some(Scope::AudioEditor),
-            None => None,
+        match session.selection.editor_clip.and_then(kind) {
+            Some(ClipKind::Midi) => &[Scope::NoteEditor],
+            Some(_) => &[Scope::AudioEditor],
+            None => &[],
         }
     }
 

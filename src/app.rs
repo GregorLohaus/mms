@@ -1280,11 +1280,11 @@ impl eframe::App for App {
                 .show_separator_line(false)
                 .show(ctx, |ui| {
                     // While the keyboard plays notes, its own shortcuts.
-                    let scope = if session.keys.on { Scope::KeyboardMidi } else { Scope::Global };
-                    let height = hints::height(ui, scope, ui.available_width(), 2);
+                    let scope = [if session.keys.on { Scope::KeyboardMidi } else { Scope::Global }];
+                    let height = hints::height(ui, &scope, ui.available_width(), 2);
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
                     crate::ui::widgets::name(ui, rect, "Shortcuts");
-                    hints::bar(ui, rect, scope);
+                    hints::bar(ui, rect, &scope);
                 });
         }
 
@@ -1597,19 +1597,16 @@ impl Panels<'_> {
             self.session.focus = if view == View::Devices { Focus::Devices } else { Focus::Editor };
         }
         // The views with shortcuts of their own list them in a bar along their bottom.
-        let scope = match view {
-            View::Arranger => Some(Scope::Arranger),
-            View::Mixer => Some(Scope::Mixer),
-            View::Editor => self.editor.scope(self.project, self.session),
-            View::Devices => Some(Scope::Devices),
-            View::Automation => Some(Scope::Automation),
-            View::Paint => Some(Scope::Paint),
-            View::Inspector | View::Preview | View::Browser | View::History | View::Bank | View::Launcher | View::Scope | View::Meters => None,
+        let scopes: &[Scope] = match view {
+            View::Arranger => &[Scope::Arranger],
+            View::Mixer => &[Scope::Mixer],
+            View::Editor => self.editor.scopes(self.project, self.session),
+            View::Devices => &[Scope::Devices],
+            View::Automation => &[Scope::Automation],
+            View::Paint => &[Scope::Paint],
+            View::Inspector | View::Preview | View::Browser | View::History | View::Bank | View::Launcher | View::Scope | View::Meters => &[],
         };
-        let (main, bar) = match scope {
-            Some(scope) => hints::split(ui, inner, scope),
-            None => (inner, None),
-        };
+        let (main, bar) = if scopes.is_empty() { (inner, None) } else { hints::split(ui, inner, scopes) };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main).layout(*ui.layout()));
         let view_ui = &mut child;
         match view {
@@ -1628,8 +1625,8 @@ impl Panels<'_> {
             View::Launcher => crate::ui::launcher::show(view_ui, self.project, self.session, self.video),
             View::Meters => crate::ui::meters::show(view_ui, self.project, self.session),
         }
-        if let (Some(bar), Some(scope)) = (bar, scope) {
-            hints::bar(ui, bar, scope);
+        if let Some(bar) = bar {
+            hints::bar(ui, bar, scopes);
         }
     }
 }

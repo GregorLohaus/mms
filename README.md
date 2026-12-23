@@ -500,6 +500,8 @@ A time range selected inside clips (the time tool in the editor) works on what p
 | Cmd+D | Duplicates the range as written, right after it, over what was there, as copying and pasting it there would: notes go into the takes they played from, which the comp then picks over the copy. |
 | Cmd+Shift+D | Duplicates the range sliced: cuts it into slices and places linked copies right after it, playing the same material. |
 
+The timeline view has a shortcut bar of its own, of what works on whatever clips are there; where there are notes, the note editor's shortcuts follow in it.
+
 In the timeline view a range can run over the passes of a loop and over several clips and tracks:
 
 - What is done in one pass of a loop is done to the loop, so every pass has it.

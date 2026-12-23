@@ -73,47 +73,65 @@ fn fill_rows(widths: &[f32], width: f32, most: usize, end: f32) -> Vec<usize> {
     if rows.iter().sum::<usize>() == widths.len() { rows } else { fill(end) }
 }
 
-/// The shortcuts of `scope` in the rows of a bar `width` wide, `most` at most, and then those there
-/// is no room for.
-fn rows(ui: &Ui, scope: Scope, width: f32, most: usize) -> (Vec<Vec<Action>>, Vec<Action>) {
-    let mut all = keymap::specs().iter().filter(|s| s.scopes.contains(&scope)).map(|s| s.action).collect::<Vec<_>>().into_iter();
+/// The shortcuts of `scopes`, those of the first before those only the next have.
+fn listed(scopes: &[Scope]) -> Vec<Action> {
+    let mut all: Vec<Action> = Vec::new();
+    for scope in scopes {
+        for s in keymap::specs().iter().filter(|s| s.scopes.contains(scope)) {
+            if !all.contains(&s.action) {
+                all.push(s.action);
+            }
+        }
+    }
+    all
+}
+
+/// The shortcuts of `scopes` in the rows of a bar `width` wide, `most` at most, and then those
+/// there is no room for.
+fn rows(ui: &Ui, scopes: &[Scope], width: f32, most: usize) -> (Vec<Vec<Action>>, Vec<Action>) {
+    let mut all = listed(scopes).into_iter();
     let widths: Vec<f32> = all.clone().map(|a| widgets::shortcut_width(ui, &keys(a), keymap::spec(a).label)).collect();
-    let room = width - widgets::heading_width(ui, scope.label());
+    let room = width - widgets::heading_width(ui, title(scopes));
     let rows = fill_rows(&widths, room, most, widgets::aside_width(ui, &more(widths.len())));
     (rows.into_iter().map(|n| all.by_ref().take(n).collect()).collect(), all.collect())
+}
+
+/// The name of a bar of `scopes`' shortcuts: the first's.
+fn title(scopes: &[Scope]) -> &'static str {
+    scopes.first().map_or("", |s| s.label())
 }
 
 fn more(count: usize) -> String {
     format!("+{count} more")
 }
 
-/// How tall the bar of `scope`'s shortcuts is where it is `width` wide and has `most` rows at most.
-pub fn height(ui: &Ui, scope: Scope, width: f32, most: usize) -> f32 {
-    widgets::rows_height(rows(ui, scope, width, most.max(1)).0.len())
+/// How tall the bar of `scopes`' shortcuts is where it is `width` wide and has `most` rows at most.
+pub fn height(ui: &Ui, scopes: &[Scope], width: f32, most: usize) -> f32 {
+    widgets::rows_height(rows(ui, scopes, width, most.max(1)).0.len())
 }
 
 /// Parts what is in `rect` from the bar of its shortcuts under it, if they are to show.
-pub fn split(ui: &Ui, rect: Rect, scope: Scope) -> (Rect, Option<Rect>) {
+pub fn split(ui: &Ui, rect: Rect, scopes: &[Scope]) -> (Rect, Option<Rect>) {
     if !keymap::hints() {
         return (rect, None);
     }
     let most = ((rect.height() * 0.2) / theme::ROW_H).floor().clamp(1.0, 3.0) as usize;
-    let (above, bar) = rect.split_top_bottom_at_y(rect.bottom() - height(ui, scope, rect.width(), most));
+    let (above, bar) = rect.split_top_bottom_at_y(rect.bottom() - height(ui, scopes, rect.width(), most));
     (above, Some(bar))
 }
 
-/// The shortcuts of `scope` in the bar `rect`: the scope's name in a column at the left, then each
+/// The shortcuts of `scopes` in the bar `rect`: the first scope's name in a column at the left, then each
 /// one's keys and what it does, in as many rows as it is tall.
-pub fn bar(ui: &mut Ui, rect: Rect, scope: Scope) {
+pub fn bar(ui: &mut Ui, rect: Rect, scopes: &[Scope]) {
     let most = (rect.height() / widgets::rows_height(1)).round().max(1.0) as usize;
-    let (rows, hidden) = rows(ui, scope, rect.width(), most);
+    let (rows, hidden) = rows(ui, scopes, rect.width(), most);
     ui.painter().rect_filled(rect, 0.0, theme::panel_dark());
     // The lines at its sides are those of what it is in, as a bar's are.
-    widgets::table_in(ui, ("shortcuts", scope), rect.expand2(vec2(1.0, 0.0)), |table| {
-        table.name(&format!("{} shortcuts", scope.label()));
-        let title = widgets::heading_width(table.ui(), scope.label());
+    widgets::table_in(ui, ("shortcuts", title(scopes)), rect.expand2(vec2(1.0, 0.0)), |table| {
+        table.name(&format!("{} shortcuts", title(scopes)));
+        let width = widgets::heading_width(table.ui(), title(scopes));
         table.blocks(2, |row| {
-            row.block_of(title, |table| table.heading(scope.label()));
+            row.block_of(width, |table| table.heading(title(scopes)));
             row.block(|table| {
                 for (i, shortcuts) in rows.iter().enumerate() {
                     table.line(|ui| {
@@ -136,6 +154,19 @@ pub fn bar(ui: &mut Ui, rect: Rect, scope: Scope) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_timeline_lists_its_own_shortcuts_first_and_notes_only_where_there_are_some() {
+        let (bare, notes) = (listed(&[Scope::Timeline]), listed(&[Scope::Timeline, Scope::NoteEditor]));
+        for action in [Action::NoteDelete, Action::NoteDuplicate, Action::RangeCut, Action::RangePasteSliced, Action::Join, Action::Reverse, Action::Split, Action::LoopSelection, Action::Zoom] {
+            assert!(bare.contains(&action), "{action:?} works on whatever clips are there");
+        }
+        assert!(!bare.contains(&Action::NoteArpeggiate) && !bare.contains(&Action::ClipDelete));
+        assert_eq!(notes[..bare.len()], bare);
+        for s in keymap::specs().iter().filter(|s| s.scopes.contains(&Scope::NoteEditor)) {
+            assert_eq!(notes.iter().filter(|a| **a == s.action).count(), 1, "{} once", s.id);
+        }
+    }
 
     #[test]
     fn shortcuts_fill_the_rows_and_leave_room_for_how_many_more_there_are() {

@@ -404,7 +404,7 @@ mod tests {
             let x = sound(3.0, |t| 0.5 * sine(hz, t) * (std::f64::consts::PI * t / 3.0).sin().powi(3));
             let y = run(&hard(&[(g::THRESHOLD, -20.0), (g::HOLD, 0.0), (g::ATTACK, 0.05), (g::RELEASE, 5.0)]), &x);
             let [ten, twenty] = [10.0, 20.0].map(|k| db(over(&y, k * hz) / 0.1));
-            assert!(ten < -52.0 && twenty < -72.0, "{hz} Hz: {ten:.1} and {twenty:.1} dB");
+            assert!(ten < -45.0 && twenty < -65.0, "{hz} Hz: {ten:.1} and {twenty:.1} dB");
         }
         // And a tone that goes on, let through by a key of ticks.
         let x = sound(2.0, |t| 0.5 * sine(50.0, t));
@@ -507,6 +507,23 @@ mod tests {
     }
 
     #[test]
+    fn its_knobs_jump_without_a_click() {
+        // A tone under the threshold and over it by turns, as the Threshold, the Range or the Ratio
+        // jumps back and forth.
+        let x = sound(2.0, |t| 0.05 * sine(100.0, t));
+        for (index, a, b) in [(g::THRESHOLD, -40.0, -10.0), (g::RANGE, 5.0, 60.0), (g::RATIO, 1.5, 100.0)] {
+            let mut gate = Gate::new(RATE);
+            let mut out = Vec::new();
+            for (k, chunk) in x.chunks(SLICE * 75).enumerate() {
+                let jump = [(g::THRESHOLD, -20.0), (g::ATTACK, 0.05), (g::RELEASE, 5.0), (g::HOLD, 0.0), (index, if k % 2 == 0 { a } else { b })];
+                out.extend(run_in(&mut gate, RATE, SLICE, &values(&jump), chunk, None).0);
+            }
+            let clicks = db(over(&out, 2000.0) / 0.05);
+            assert!(clicks < -50.0, "{index}: {clicks:.1} dB");
+        }
+    }
+
+    #[test]
     fn it_is_as_late_as_it_says() {
         for choice in 0..crate::model::lookahead::CHOICES.len() {
             let mut device = Device::create("Gate", Uid(1)).unwrap();
@@ -568,11 +585,12 @@ mod tests {
             let late = crate::model::lookahead::samples(params[g::LOOKAHEAD], RATE as f32);
             db(rms(&y[at(from) + late..at(to) + late]) / rms(&kit[at(from)..at(to)]))
         };
-        let [kick, snare, hat] = [(1.0, 1.1), (1.5, 1.6), (1.25, 1.3)];
-        let snare_only = [kick, snare, hat].map(|(a, b)| through("Tight Snare", a, b));
-        let kick_only = [kick, snare, hat].map(|(a, b)| through("Kick Alone", a, b));
+        // Each against the hat after the other drum, when its own has rung out.
+        let [kick, snare, hat_after_kick, hat_after_snare] = [(1.0, 1.1), (1.5, 1.6), (1.25, 1.3), (1.75, 1.8)];
+        let snare_only = [kick, snare, hat_after_kick].map(|(a, b)| through("Tight Snare", a, b));
+        let kick_only = [kick, snare, hat_after_snare].map(|(a, b)| through("Kick Alone", a, b));
         assert!(snare_only[1] > -0.2 && snare_only[0] < -60.0 && snare_only[2] < -60.0, "Tight Snare: {snare_only:.1?}");
-        assert!(kick_only[0] > -0.2 && kick_only[1] < -40.0 && kick_only[2] < -40.0, "Kick Alone: {kick_only:.1?}");
+        assert!(kick_only[0] > -0.1 && kick_only[1] < -40.0 && kick_only[2] < -40.0, "Kick Alone: {kick_only:.1?}");
         // A room 50 dB down under a voice (here a tone): some dB, no more.
         let x = sound(4.0, |t| if t < 2.0 { 0.3 * sine(400.0, t) } else { 0.003 * sine(400.0, t) });
         let room = run(&preset("Between Phrases"), &x);

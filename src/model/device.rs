@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{ParamTarget, Uid};
+use super::{ParamTarget, Uid, filter};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum DeviceKind {
@@ -702,6 +702,8 @@ pub mod distortion {
 /// Voice `k` of the copies is a `k`th of the way round the wave from the first; each side has its
 /// own, the right's moved round from the left's by the Spread, at its whole halfway between them.
 pub mod chorus {
+    use super::super::lfo::{Wave, labels};
+
     pub const VOICES: usize = 0;
     pub const SHAPE: usize = 1;
     pub const RATE: usize = 2;
@@ -718,7 +720,8 @@ pub mod chorus {
     pub const FEEL: usize = 12;
     pub const COUNTS: [&str; 4] = ["1", "2", "3", "4"];
     pub const MOST: usize = 4;
-    pub const SHAPES: [&str; 3] = ["Sine", "Ensemble", "Triangle"];
+    pub const WAVES: [Wave; 3] = [Wave::Sine, Wave::Ensemble, Wave::Triangle];
+    pub const SHAPES: [&str; 3] = labels(WAVES);
     pub const ENSEMBLE: usize = 1;
     pub const TRIANGLE: usize = 2;
     /// The least a copy is late, in milliseconds, however deep the wave swings below the Delay.
@@ -746,17 +749,9 @@ pub mod chorus {
         (voices - voice as f64).clamp(0.0, 1.0)
     }
 
-    /// The wave at `phase` (0 to 1), from -1 to 1: a sine; a slow sine with a fast one on it, as a
-    /// string machine's ensemble moves its copies; or a triangle rising and falling steadily, which
-    /// bends the pitch up and down evenly. The ensemble's fast sine goes round 11 times for the
-    /// slow one's once, so two, three or four copies are as evenly spread round it as round the slow.
+    /// The wave at `phase` (0 to 1), from -1 to 1. The triangle bends the pitch up and down evenly.
     pub fn wave(phase: f64, shape: usize) -> f64 {
-        let sine = |turns: f64| (std::f64::consts::TAU * turns).sin();
-        match shape {
-            ENSEMBLE => (sine(phase) + sine(phase * 11.0) * 0.12) / 1.12,
-            TRIANGLE => 1.0 - 4.0 * ((phase + 0.25).rem_euclid(1.0) - 0.5).abs(),
-            _ => sine(phase),
-        }
+        WAVES[shape.min(WAVES.len() - 1)].at(phase, [0.0; 2])
     }
 
     /// How late copy `voice` is, in milliseconds, at a `delay` and `depth` (both in milliseconds)
@@ -1215,8 +1210,8 @@ pub mod makeup {
     pub const AUTO: usize = 1;
 }
 
-/// A compressor's or a gate's lookahead: how far ahead of the sound it turns down it hears it, which makes the
-/// device that much late.
+/// A compressor's or a gate's lookahead: how far ahead of the sound it turns down it hears it, which
+/// makes the device that much late.
 pub mod lookahead {
     pub const CHOICES: [&str; 4] = ["Off", "1 ms", "5 ms", "10 ms"];
     const MS: [f32; 4] = [0.0, 1.0, 5.0, 10.0];
@@ -1258,6 +1253,8 @@ pub mod multiband {
 }
 
 pub mod poly {
+    use super::super::lfo::{Wave, labels};
+
     pub const VOLUME: usize = 0;
     pub const CUTOFF: usize = 1;
     pub const RESONANCE: usize = 2;
@@ -1430,12 +1427,6 @@ pub mod poly {
     pub const TABLES: [&str; 7] = ["Basic", "Pulse", "Harmonic", "Formant", "Sync", "FM", "Sample"];
     /// The wavetable built from the oscillator's sample; the ones before it are built in.
     pub const SAMPLE_TABLE: usize = 6;
-    /// Low, band and high, 12 dB an octave and then 24; a four-pole ladder that sings on its own
-    /// at full resonance; a comb at the cutoff; and vowel formants the cutoff moves through.
-    pub const FILTERS: [&str; 9] = ["Low-pass", "Band-pass", "High-pass", "Low-pass 24", "Band-pass 24", "High-pass 24", "Ladder", "Comb", "Formant"];
-    pub const LADDER: usize = 6;
-    pub const COMB: usize = 7;
-    pub const FORMANT_FILTER: usize = 8;
     pub const ROUTINGS: [&str; 2] = ["Series", "Parallel"];
     pub const SERIES: usize = 0;
     pub const DESTINATIONS: [&str; 4] = ["Filter 1", "Filter 2", "Both", "Direct"];
@@ -1447,7 +1438,8 @@ pub mod poly {
     pub const POLY: usize = 0;
     pub const MONO: usize = 1;
     pub const LEGATO: usize = 2;
-    pub const LFO_SHAPES: [&str; 5] = ["Sine", "Triangle", "Square", "Saw", "Random"];
+    pub const LFO_WAVES: [Wave; 5] = [Wave::Sine, Wave::Triangle, Wave::Square, Wave::Saw, Wave::Random];
+    pub const LFO_SHAPES: [&str; 5] = labels(LFO_WAVES);
     pub const PHASES: [&str; 2] = ["Random", "Reset"];
     pub const NOISES: [&str; 2] = ["White", "Pink"];
     pub const SUB_WAVES: [&str; 3] = ["Sine", "Triangle", "Square"];
@@ -2316,7 +2308,7 @@ fn polysynth_params() -> Vec<Param> {
         Param::with_curve("Release", 0.0, 4000.0, 300.0, "ms", Curve::Square),
         Param::with_curve("Decay", 1.0, 4000.0, 400.0, "ms", Curve::Square),
         Param::new("Sustain", 0.0, 100.0, 100.0, "%"),
-        Param::choice("Filter", &poly::FILTERS, 0),
+        Param::choice("Filter", &filter::KINDS, 0),
         Param::new("Filter Env", -100.0, 100.0, 0.0, "%"),
         Param::with_curve("Filter Attack", 0.0, 2000.0, 5.0, "ms", Curve::Square),
         Param::with_curve("Filter Decay", 1.0, 4000.0, 300.0, "ms", Curve::Square),
@@ -2344,7 +2336,7 @@ fn polysynth_params() -> Vec<Param> {
         Param::with_curve("Mod Release", 0.0, 4000.0, 300.0, "ms", Curve::Square),
         Param::new("Mod Curve", -100.0, 100.0, 0.0, "%"),
         Param::choice("Mod Loop", &["Off", "On"], 0),
-        Param::choice("Filter 2", &poly::FILTERS, 2),
+        Param::choice("Filter 2", &filter::KINDS, 2),
         Param::with_curve("Cutoff 2", 20.0, 20000.0, 20.0, "Hz", Curve::Log),
         Param::new("Resonance 2", 0.0, 100.0, 0.0, "%"),
         Param::new("Key Track 2", 0.0, 100.0, 0.0, "%"),

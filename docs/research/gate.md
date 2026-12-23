@@ -81,8 +81,9 @@ tenths of the way as a share of the cycle (measured apart, before writing the de
   at 50 Hz and wastes a hi-hat. The Gate takes a quarter of a cycle of what passes through it, or the
   Attack or Release when that is longer. What the cycle is it takes from how steep the waveform gets
   against how high (`Motion`): for a tone that is its frequency; where a hit starts, even out of a low
-  note's tail, it is far steeper, and nothing holds the attack up. A 50 Hz tone that goes on, let through by a key of
-  ticks at 0.05 ms, leaves −45 and −66 dB; one of 40 Hz that swells over the threshold itself −54 and −75
+  note's tail, it is far steeper, and nothing holds the attack up. A 50 Hz tone that goes on, let
+  through by a key of ticks at 0.05 ms, leaves −45 and −66 dB; one that swells over the threshold
+  itself, from 40 to 200 Hz, less than that
   [`it_leaves_a_low_tone_without_a_click_at_its_fastest`], while a snare, a kick with a beater and a
   plain 808 lose under 0.05 dB of their first millisecond.
 - *On the gain, not on dB.* Smoothed in dB, as the Compressor's is, a gate shutting to −80 dB would be

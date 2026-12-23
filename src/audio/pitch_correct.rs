@@ -285,7 +285,7 @@ impl PitchCorrect {
             [out, if pitch.is_some() { dpw.target } else { 0.0 }]
         });
         let fixed = self.fixed;
-        self.grains.next(&mut self.voice, |voice, t| Shift { pitch: shift(voice, fixed, t), formant: 0.0 })
+        self.grains.next(&self.voice, |voice, t| Shift { pitch: shift(voice, fixed, t), formant: 0.0 })
     }
 
     /// The pitch found, what is made of it and the note it is pulled to as they are heard now (MIDI

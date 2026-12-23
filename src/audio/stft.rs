@@ -128,10 +128,6 @@ impl Analysis {
         Self { transform: Transform::new(size), size, input: vec![Complex::default(); size.next_power_of_two()], taken: 0, whole: vec![Complex::default(); size], now: spectra(), before: spectra() }
     }
 
-    pub fn size(&self) -> usize {
-        self.size
-    }
-
     pub fn hop(&self) -> usize {
         self.size / OVERLAP
     }

@@ -113,6 +113,9 @@ set-param <device> <param index> <0..1>
 param-value <track> volume|pan|send <return>|<device> <param index> [beat]   (where automation and modulators have it)
 modulators <device>
 cycle <device> [length <1/4|1 bar|...> | preset normal|reverse|half speed|tape stop|stutter|freeze | point add <beat> <value 0..1> | point remove <i>]   (the Time device's map: 0.5 is the cycle's start, 1 its end, 0 the cycle before's start)
+set-input <device> <input> [none|<track>] | inputs <device>   (the tracks whose pictures a plugin takes in, or a Mask is made of, its input Matte; inputs lists them by their names)
+handles <device> [off]   (a Mask's or a Transform's handles over the picture in the Preview)
+path <mask> [list] | add <point it comes after> <x> <y> [curve 0-100] | move <point> <x> <y> [curve] | remove <point>   (a Mask's path of 3 to 16 points; points count from 1, x and y are % of half the picture from the mask's middle, across and up)
 key-pick <device> [off]   (the next click on its track's picture in the Preview picks a Chroma Key's colour)
 modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> source cycle|pressure|timbre|pitch | <i> map|unmap volume|pan|send <return>|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
 undo | redo
@@ -3172,6 +3175,70 @@ impl App {
                 }
                 self.session.key_pick = (args.get(2).map(String::as_str) != Some("off")).then_some(d.id);
                 ok("")
+            }
+            "handles" => {
+                let (_, d) = self.device(args, 1)?;
+                if !d.is_placed() {
+                    return Err(format!("device {} is no Mask or Transform", d.id.0));
+                }
+                let on = args.get(2).map(String::as_str) != Some("off");
+                self.session.placing = on.then_some(d.id).or(self.session.placing.filter(|id| *id != d.id));
+                ok("")
+            }
+            "path" => {
+                use crate::model::{ParamTarget, mask};
+                let (t, d) = self.device(args, 1)?;
+                if !d.is_mask() {
+                    return Err(format!("device {} is no Mask", d.id.0));
+                }
+                let id = d.id;
+                let beat = self.session.transport.playhead;
+                let track = &mut self.project.tracks[t];
+                let count = track.mask_points(id);
+                let numbered = |i: usize| match arg::<usize>(args, i, "point")? {
+                    k if (1..=count).contains(&k) => Ok(k - 1),
+                    k => Err(format!("no point {k}: the path has {count}")),
+                };
+                match args.get(2).map(String::as_str) {
+                    None | Some("list") => {
+                        let mut out = String::new();
+                        for k in 0..count {
+                            let at = |field: usize| track.device_value(id, mask::point(k, field), beat);
+                            let _ = writeln!(out, "{} x={:.1} y={:.1} curve={:.0}", k + 1, at(mask::POINT_X), at(mask::POINT_Y), at(mask::POINT_CURVE));
+                        }
+                        ok(out.trim_end())
+                    }
+                    Some("add") => {
+                        let k = numbered(3)? + 1;
+                        let curve = if args.len() > 6 { arg::<f32>(args, 6, "curve")? } else { 0.0 };
+                        let new = mask::Point { x: arg::<f32>(args, 4, "x")? / 100.0, y: arg::<f32>(args, 5, "y")? / 100.0, curve: curve / 100.0 };
+                        if !track.add_mask_point(id, k, new) {
+                            return Err(format!("a path has {} points at most", mask::MOST));
+                        }
+                        self.session.action_label = Some("Add Mask Point".into());
+                        ok((k + 1).to_string())
+                    }
+                    Some("move") => {
+                        let k = numbered(3)?;
+                        let mut set = vec![(mask::POINT_X, arg::<f32>(args, 4, "x")?), (mask::POINT_Y, arg::<f32>(args, 5, "y")?)];
+                        if args.len() > 6 {
+                            set.push((mask::POINT_CURVE, arg::<f32>(args, 6, "curve")?));
+                        }
+                        for (field, value) in set {
+                            track.place(ParamTarget::Device { device: id, param: mask::point(k, field) }, value, beat);
+                        }
+                        self.session.action_label = Some("Move Mask Point".into());
+                        ok("")
+                    }
+                    Some("remove") => {
+                        if !track.remove_mask_point(id, numbered(3)?) {
+                            return Err(format!("a path keeps {} points", mask::LEAST));
+                        }
+                        self.session.action_label = Some("Remove Mask Point".into());
+                        ok("")
+                    }
+                    Some(other) => return Err(format!("path: {other}?")),
+                }
             }
             "param-value" => {
                 let t = self.track_index(args, 1)?;

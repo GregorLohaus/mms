@@ -17,7 +17,7 @@ use super::dsp::{Block, Context, Effect, Glides, NoteOn, db_to_gain, param, peak
 use super::echo_line::{Cuts, EchoLine, HIGHEST, LOWEST, STRETCH, contain};
 use super::hilbert::{Pair, Quarter};
 use super::lfo::{Lfo, Rate};
-use super::oversample::{self, Decimator, Interpolator};
+use super::oversample::{self, Decimator, Held, Interpolator};
 use super::synth::{band_limited_square, band_limited_triangle, level_for};
 use crate::model::frequency_shifter as f;
 
@@ -83,11 +83,11 @@ pub struct FrequencyShifter {
     late: f64,
     line: EchoLine,
     cuts: Cuts,
-    /// What came out over the last stretch, not on the line yet; the sound held back to meet what is
-    /// made of it; and the sample they are at.
+    /// What came out over the last stretch, not on the line yet, and the sample it is at.
     made: [[f64; 2]; STRETCH],
-    dry: [[f64; 2]; LATENCY],
     at: usize,
+    /// The sound held back to meet what is made of it.
+    dry: Held,
     /// How far the key reaches.
     key: f64,
     glides: Glides,
@@ -116,8 +116,8 @@ impl FrequencyShifter {
             line: EchoLine::new(LONGEST, rate),
             cuts: Cuts::default(),
             made: [[0.0; 2]; STRETCH],
-            dry: [[0.0; 2]; LATENCY],
             at: 0,
+            dry: Held::default(),
             key: 0.0,
             glides: Glides::new(),
             last: None,
@@ -288,14 +288,13 @@ impl Effect for FrequencyShifter {
                 let at = start + i;
                 let made = [self.cuts.run(*l, 0), self.cuts.run(*r, 1)];
                 self.made[(self.at + i) % STRETCH] = made;
-                let sound = [buf.l[at] as f64, buf.r[at] as f64];
-                let dry = std::mem::replace(&mut self.dry[(self.at + i) % LATENCY], sound);
+                let dry = self.dry.pass([buf.l[at] as f64, buf.r[at] as f64]);
                 // As loud together at any Mix, the two being about as unlike as two sounds.
                 let (loud, left) = ((glide.at(f::MIX, at, 50.0) / 100.0).clamp(0.0, 1.0) * FRAC_PI_2).sin_cos();
                 buf.l[at] = (dry[0] * left + made[0] * loud) as f32;
                 buf.r[at] = (dry[1] * left + made[1] * loud) as f32;
             }
-            self.at = (self.at + m) % (STRETCH * LATENCY);
+            self.at = (self.at + m) % STRETCH;
         }
         if let Some((from, _)) = &mut self.next {
             *from = from.saturating_sub(n);

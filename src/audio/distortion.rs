@@ -1,206 +1,35 @@
-//! The Distortion: a low cut, then the signal driven into one of several shapes at up to four times
-//! the sample rate (as the Oversampling setting lets it), each averaged from one sample to the next, so
-//! the harmonics a shape makes above what the output holds are filtered away rather than folding back;
-//! then a tone control, mixed with the dry signal held back to meet it. Where on its curve a sound sits
-//! moves with how far it swings, so a shape bends it the same way however hard it is driven.
+//! The Distortion: a low cut, then the signal driven into one of several shapes (`shaping`), so the
+//! harmonics a shape makes above what the output holds are filtered away rather than folding back;
+//! then a tone control, mixed with the dry signal held back to meet it.
 
-use std::f64::consts::{FRAC_PI_2, LN_2, TAU};
-
-use super::dsp::{Block, Context, DcBlock, Effect, Glides, SLICE, db_to_gain, param};
+use super::dsp::{Block, Context, Effect, Glides, SLICE, db_to_gain, param};
 use super::filter::{Stage, Svf, warped};
-use super::hilbert::{Pair, Quarter};
-use super::oversample::{self, Decimator, Interpolator};
+use super::oversample::Held;
+use super::shaping::{FOLD, HARD, SOFT, Shape, Shaper, TUBE};
 use crate::model::distortion as d;
 
-/// A curve the sound is bent along, and the area under it from 0.
-struct Curve {
-    value: fn(f64) -> f64,
-    area: fn(f64) -> f64,
-}
+pub use super::shaping::LATENCY;
 
-const SOFT: Curve = Curve { value: f64::tanh, area: ln_cosh };
-const HARD: Curve = Curve {
-    value: |x| x.clamp(-1.0, 1.0),
-    area: |x| if x.abs() <= 1.0 { x * x * 0.5 } else { x.abs() - 0.5 },
-};
-/// The halves of the wave bend differently, the lower one sooner and lower.
-const TUBE: Curve = Curve {
-    value: |x| if x >= 0.0 { x.tanh() } else { (x * 1.6).tanh() * 0.6 },
-    area: |x| if x >= 0.0 { ln_cosh(x) } else { ln_cosh(x * 1.6) * (0.6 / 1.6) },
-};
-const FOLD: Curve = Curve {
-    value: |x| (FRAC_PI_2 * x).sin(),
-    area: |x| (1.0 - (FRAC_PI_2 * x).cos()) / FRAC_PI_2,
-};
-/// Crush's steps, one high and one wide.
-const STEPS: Curve = Curve {
-    value: f64::round,
-    area: |x| x.round() * (x - x.round() * 0.5),
-};
-
-/// The area under tanh.
-fn ln_cosh(x: f64) -> f64 {
-    x.abs() + (-2.0 * x.abs()).exp().ln_1p() - LN_2
-}
-
-/// A curve followed from one sample to the next: what comes out is its average over the way there (the
-/// area under it, divided by how far that is) rather than its value at the end, so a corner or a jump
-/// counts from where it is crossed, not from the next sample. What the curve makes near the shaping's
-/// rate and its multiples, which would fold back lowest, is all but gone that way (Parker, Zavalishin
-/// and Le Bivic, "Reducing the aliasing of nonlinear waveshaping using continuous-time convolution",
-/// DAFx-16). It comes out half a sample late and duller at the top, which `Lift` makes up for.
-#[derive(Clone, Copy, Default)]
-struct Sweep {
-    /// Where the last sample was, and the area under the curve there; none before the first.
-    last: Option<(f64, f64)>,
-}
-
-impl Sweep {
-    fn run(&mut self, curve: &Curve, x: f64) -> f64 {
-        let area = (curve.area)(x);
-        let (from, under) = self.last.replace((x, area)).unwrap_or((x, area));
-        let way = x - from;
-        // Over next to no way the difference of the areas is all rounding: the curve halfway.
-        if way.abs() < 1e-5 { (curve.value)(from + way * 0.5) } else { (area - under) / way }
-    }
-
-    /// The same for a wave turned up below zero, `back` of it.
-    fn rectify(&mut self, back: f64, x: f64) -> f64 {
-        let (from, _) = self.last.replace((x, 0.0)).unwrap_or((x, 0.0));
-        let up = |x: f64| if x >= 0.0 { x } else { -x * back };
-        if from * x >= 0.0 { (up(from) + up(x)) * 0.5 } else { (up(x) * x - up(from) * from) / (2.0 * (x - from)) }
-    }
-}
-
-/// How a mode bends what it is given, at one setting of the knobs.
-pub struct Shape {
-    mode: usize,
-    curve: &'static Curve,
-    /// How much louder the sound goes in.
-    pub drive: f64,
-    /// Where on the curve silence sits: off its middle the halves of the wave bend differently, which
-    /// makes even harmonics.
-    rest: f64,
-    /// What the curve makes of silence, taken off again.
-    quiet: f64,
-    /// Rectify: how much of the lower half is turned up.
-    back: f64,
-    /// Crush: how many levels it keeps each side of zero.
-    steps: f64,
-}
-
-impl Shape {
-    /// `bias` is from -1 to 1.
-    pub fn new(mode: usize, drive_db: f64, bias: f64) -> Self {
-        let curve = [&SOFT, &HARD, &TUBE, &FOLD].get(mode).copied().unwrap_or(&SOFT);
-        let rest = match mode {
-            // To the side that bends sooner anyway: to the other the two made up for each other, and the
-            // second harmonic was 40 dB under the note.
-            2 => -0.2 - 0.3 * bias,
-            // The bias is how much is turned up instead.
-            4 => 0.0,
-            _ => bias * 0.5,
-        };
-        // Not all of the drive goes into Crush's level, so what is between its steps is heard too: with
-        // all of it nearly everything reached the outermost, and it was a Soft with a little noise.
-        let drive = db_to_gain(if mode == 5 { drive_db * 0.7 } else { drive_db });
-        // 12 bits undriven, 2 at the most, the first ones, which aren't heard, going the quickest.
-        let bits = 12.0 - (drive_db / 48.0).clamp(0.0, 1.0).sqrt() * 10.0;
-        let steps = 2f64.powf(bits - 1.0);
-        let quiet = if mode == 5 { (rest.tanh() * steps).round() / steps } else { (curve.value)(rest) };
-        // All of it at -100% bias, none at +100%.
-        Self { mode, curve, drive, rest, quiet, back: 0.5 - bias * 0.5, steps }
-    }
-
-    /// Where on the curve the middle of a sound swinging as far as `swing` sits. It moves with the
-    /// sound once that is driven past the bend, as a tube's or a transistor's does: one that stayed
-    /// put would be next to nothing against a sound driven hard, and the wave as good as even again.
-    fn point(&self, swing: f64) -> f64 {
-        match self.mode {
-            // Folds are as far apart wherever they are.
-            3 => self.rest,
-            // The middle of the turned up wave rather than its foot, or driven hard it would all be at
-            // the top.
-            4 => -0.4 * (swing - 1.0).max(0.0),
-            _ => self.rest * (swing * 0.5).max(1.0),
+/// How a mode bends what it is given, at one setting of the knobs. `bias` is from -1 to 1.
+pub fn shape(mode: usize, drive_db: f64, bias: f64) -> Shape {
+    let drive = db_to_gain(drive_db);
+    match mode {
+        1 => Shape::along(&HARD, drive, bias * 0.5),
+        // To the side that bends sooner anyway: to the other the two made up for each other, and the
+        // second harmonic was 40 dB under the note.
+        2 => Shape::along(&TUBE, drive, -0.2 - 0.3 * bias),
+        3 => Shape::still(&FOLD, drive, bias * 0.5),
+        // The bias is how much is turned up instead: all of it at -100%, none at +100%.
+        4 => Shape::rectified(drive, 0.5 - bias * 0.5),
+        5 => {
+            // 12 bits undriven, 2 at the most, the first ones, which aren't heard, going the quickest.
+            let bits = 12.0 - (drive_db / 48.0).clamp(0.0, 1.0).sqrt() * 10.0;
+            // Not all of the drive goes into Crush's level, so what is between its steps is heard too:
+            // with all of it nearly everything reached the outermost, and it was a Soft with a little
+            // noise.
+            Shape::crushed(db_to_gain(drive_db * 0.7), bias * 0.5, 2f64.powf(bits - 1.0))
         }
-    }
-
-    /// How far off the middle a sound swinging as far as `swing` comes out: the average over a sine that
-    /// far (at its four Chebyshev points). Taken off as the sound swings, a lopsided shape doesn't thump
-    /// where a note starts and ends.
-    fn offset(&self, swing: f64) -> f64 {
-        if self.rest == 0.0 && self.mode != 4 {
-            return 0.0;
-        }
-        [-0.923880, -0.382683, 0.382683, 0.923880].into_iter().map(|x| self.at(x * swing, swing)).sum::<f64>() * 0.25
-    }
-
-    /// What it makes of `x`, `drive` times as loud as it came in, in a sound swinging as far as `swing`.
-    pub fn at(&self, x: f64, swing: f64) -> f64 {
-        Bend::default().run(self, x, swing)
-    }
-}
-
-/// A shape at work on a sound, a sample after the other.
-#[derive(Clone, Copy, Default)]
-struct Bend {
-    first: Sweep,
-    second: Sweep,
-}
-
-impl Bend {
-    fn run(&mut self, shape: &Shape, x: f64, swing: f64) -> f64 {
-        let point = shape.point(swing);
-        match shape.mode {
-            4 => {
-                let foot = point.tanh();
-                (self.second.run(&SOFT, self.first.rectify(shape.back, x) + point) - foot) / (1.0 - foot)
-            }
-            5 => self.second.run(&STEPS, self.first.run(&SOFT, x + point) * shape.steps) / shape.steps - shape.quiet,
-            _ => self.first.run(shape.curve, x + point) - shape.quiet,
-        }
-    }
-}
-
-/// Gives back the top a `Sweep` takes away (at the output's rate, by how much faster the shaping
-/// runs), flat within 0.3 dB up to 15 kHz at 48 kHz and any factor, and most of the half sample with it.
-#[derive(Clone, Copy, Default)]
-struct Lift(f64);
-
-impl Lift {
-    fn run(&mut self, x: f64, factor: usize) -> f64 {
-        let c = match factor {
-            1 => 0.7,
-            2 => 0.106,
-            _ => 0.024,
-        };
-        self.0 = (1.0 + c) * x - c * self.0;
-        self.0
-    }
-}
-
-/// The sections of the chains that turn a sound a quarter of a cycle (see `hilbert`) and the band they
-/// do it over, in Hz: within 1° there at any rate.
-const TURNS: usize = 5;
-const TURNED: [f64; 2] = [30.0, 18000.0];
-
-/// How far a sound swings at each moment, without riding its waves: with itself a quarter of a cycle
-/// behind a tone is its sine and its cosine, and the length of the two is as far as it goes at any
-/// point of the wave.
-#[derive(Clone, Copy, Default)]
-struct Swing {
-    pair: Pair<TURNS>,
-    level: f64,
-}
-
-impl Swing {
-    fn run(&mut self, quarter: &Quarter<TURNS>, x: f64, rate: f64) -> f64 {
-        let [this, behind] = self.pair.run(quarter, x);
-        let level = this.hypot(behind);
-        // Smoothed below 200 Hz, so it moves the curve's middle and isn't heard itself.
-        self.level += (TAU * 200.0 / rate).min(1.0) * (level - self.level);
-        self.level
+        _ => Shape::along(&SOFT, drive, bias * 0.5),
     }
 }
 
@@ -212,42 +41,26 @@ fn coefficient(freq: f64, rate: f64) -> f64 {
 struct Channel {
     low_cut: Svf,
     tone: Svf,
-    bend: Bend,
-    swing: Swing,
-    /// How far it swung at the last block's end, and how far off the middle that came out.
-    swung: f64,
-    offset: f64,
-    lifts: [Lift; 2],
-    dc: DcBlock,
-    /// The clean lows' crossover: what goes round the shaper (a Linkwitz-Riley pair, so the two
-    /// add back flat) and the lows held back as long as the shaper's path takes.
+    /// The clean lows' crossover: what goes round the shaper, a Linkwitz-Riley pair, so the two
+    /// add back flat.
     lows: [super::dsp::Biquad; 2],
     highs: [super::dsp::Biquad; 2],
-    held: [f64; LATENCY],
 }
-
-/// How many samples the offset of a lopsided shape is found for at a time.
-const STRETCH: usize = 16;
-
-/// How late it is, in samples: going up to the shaping's rate and back down again.
-pub const LATENCY: usize = 2 * oversample::DELAY;
 
 pub struct Distortion {
     channels: [Channel; 2],
-    quarter: Quarter<TURNS>,
-    up: Interpolator,
-    down: Decimator,
-    /// What came in, held back as long as the shaping takes, for the mix.
-    dry: [[f64; LATENCY]; 2],
-    at: usize,
+    shaper: Shaper,
+    /// What came in and the clean lows of it, held back as long as the shaping takes.
+    dry: Held,
+    lows: Held,
     mode: usize,
     glides: Glides,
     last: Option<super::Probe>,
 }
 
 impl Distortion {
-    pub fn new(rate: f64) -> Self {
-        Self { channels: [Channel::default(); 2], quarter: Quarter::new(TURNED[0], TURNED[1], rate), up: Interpolator::default(), down: Decimator::default(), dry: [[0.0; LATENCY]; 2], at: 0, mode: 0, glides: Glides::new(), last: None }
+    pub fn new() -> Self {
+        Self { channels: [Channel::default(); 2], shaper: Shaper::new(16), dry: Held::default(), lows: Held::default(), mode: 0, glides: Glides::new(), last: None }
     }
 }
 
@@ -260,20 +73,14 @@ impl Effect for Distortion {
         let rate = ctx.sample_rate as f64;
         let mode = param(params, d::MODE, 0.0).round() as usize;
         let glide = self.glides.begin(params, ctx.len);
-        let keep = DcBlock::keep(10.0, rate);
         let input = peak(&buf.l[..ctx.len]).max(peak(&buf.r[..ctx.len]));
         let n = ctx.len;
-        // Shaped as many times faster than the output as the settings let it, so the harmonics the
-        // shape makes above what the output holds are filtered away coming down, not folded back.
-        let f = ctx.oversample.clamp(1, oversample::FASTEST);
-        self.up.set(f);
-        self.down.set(f);
         if mode != self.mode {
             self.mode = mode;
-            self.channels.iter_mut().for_each(|ch| ch.bend = Bend::default());
+            self.shaper.restart();
         }
         // How it shapes at each sample, gliding.
-        let shapes: [Shape; SLICE] = std::array::from_fn(|i| Shape::new(mode, glide.at(d::DRIVE, i, 12.0), glide.at(d::BIAS, i, 0.0) / 100.0));
+        let shapes: [Shape; SLICE] = std::array::from_fn(|i| shape(mode, glide.at(d::DRIVE, i, 12.0), glide.at(d::BIAS, i, 0.0) / 100.0));
         let clean = param(params, d::CLEAN_LOWS, 20.0);
         let cleaning = clean > 21.0;
         if cleaning {
@@ -286,7 +93,7 @@ impl Effect for Distortion {
                 }
             }
         }
-        let (mut whole, mut lows, mut driven, mut swings, mut offsets) = ([[0f64; SLICE]; 2], [[0f64; SLICE]; 2], [[0f64; SLICE]; 2], [[0f64; SLICE]; 2], [[0f64; SLICE]; 2]);
+        let (mut whole, mut lows, mut shaped) = ([[0f64; SLICE]; 2], [[0f64; SLICE]; 2], [[0f64; SLICE]; 2]);
         for (c, data) in [&buf.l, &buf.r].into_iter().enumerate() {
             let ch = &mut self.channels[c];
             for i in 0..n {
@@ -304,53 +111,23 @@ impl Effect for Distortion {
                     whole[c][i] = low + x;
                 }
                 let cut = glide.at(d::LOW_CUT, i, 20.0);
-                driven[c][i] = if cut > 21.0 { ch.low_cut.run(x, &Stage::new(coefficient(cut, rate), std::f64::consts::SQRT_2))[2] } else { x } * shapes[i].drive;
-                swings[c][i] = ch.swing.run(&self.quarter, driven[c][i], rate);
-            }
-            for start in (0..n).step_by(STRETCH) {
-                let end = (start + STRETCH).min(n);
-                let from = std::mem::replace(&mut ch.offset, shapes[end - 1].offset(swings[c][end - 1]));
-                for (i, offset) in offsets[c][start..end].iter_mut().enumerate() {
-                    *offset = from + (ch.offset - from) * (i + 1) as f64 / (end - start) as f64;
-                }
+                shaped[c][i] = if cut > 21.0 { ch.low_cut.run(x, &Stage::new(coefficient(cut, rate), std::f64::consts::SQRT_2))[2] } else { x };
             }
         }
-        let mut fast = [[0f64; SLICE * oversample::FASTEST]; 2];
-        let [fast_l, fast_r] = &mut fast;
-        self.up.run([&driven[0][..n], &driven[1][..n]], [&mut fast_l[..n * f], &mut fast_r[..n * f]]);
-        for (c, fast) in [&mut fast_l[..n * f], &mut fast_r[..n * f]].into_iter().enumerate() {
-            let ch = &mut self.channels[c];
-            for (i, period) in fast.chunks_mut(f).enumerate() {
-                let from = std::mem::replace(&mut ch.swung, swings[c][i]);
-                for (p, x) in period.iter_mut().enumerate() {
-                    *x = ch.bend.run(&shapes[i], *x, from + (ch.swung - from) * (p + 1) as f64 / f as f64);
-                }
+        self.shaper.run(&shapes[..n], &mut shaped, n, rate, ctx.oversample);
+        for i in 0..n {
+            // The dry as late as the wet, so a mix doesn't comb; the lows held back as long join the wet,
+            // as clean as they went in.
+            let dry = self.dry.pass([whole[0][i], whole[1][i]]);
+            let low = self.lows.pass([lows[0][i], lows[1][i]]);
+            let tone = glide.at(d::TONE, i, 12000.0);
+            let (mix, output) = (glide.at(d::MIX, i, 100.0) / 100.0, db_to_gain(glide.at(d::OUTPUT, i, 0.0)));
+            for (c, x) in [&mut buf.l[i], &mut buf.r[i]].into_iter().enumerate() {
+                let wet = if tone < 19999.0 { self.channels[c].tone.run(shaped[c][i], &Stage::new(coefficient(tone, rate), std::f64::consts::SQRT_2))[0] } else { shaped[c][i] };
+                let wet = wet + low[c];
+                *x = ((dry[c] + (wet - dry[c]) * mix) * output) as f32;
             }
         }
-        let mut shaped = [[0f64; SLICE]; 2];
-        let [shaped_l, shaped_r] = &mut shaped;
-        self.down.run([&fast_l[..n * f], &fast_r[..n * f]], [&mut shaped_l[..n], &mut shaped_r[..n]]);
-        // One for each `Sweep` the shape goes through.
-        let lifts = if mode >= 4 { 2 } else { 1 };
-        for (c, data) in [&mut buf.l, &mut buf.r].into_iter().enumerate() {
-            let ch = &mut self.channels[c];
-            for (i, x) in data[..n].iter_mut().enumerate() {
-                let shaped = ch.lifts[..lifts].iter_mut().fold(shaped[c][i], |x, lift| lift.run(x, f));
-                let shaped = shaped - offsets[c][i];
-                // What is left of a lopsided shape's offset goes before the tone, which at its top is open.
-                let centred = ch.dc.run(shaped, keep);
-                let tone = glide.at(d::TONE, i, 12000.0);
-                let wet = if tone < 19999.0 { ch.tone.run(centred, &Stage::new(coefficient(tone, rate), std::f64::consts::SQRT_2))[0] } else { centred };
-                // The dry as late as the wet, so a mix doesn't comb; the lows held back as long join
-                // the wet, as clean as they went in.
-                let k = (self.at + i) % LATENCY;
-                let wet = wet + std::mem::replace(&mut ch.held[k], lows[c][i]);
-                let dry = std::mem::replace(&mut self.dry[c][k], whole[c][i]);
-                let (mix, output) = (glide.at(d::MIX, i, 100.0) / 100.0, db_to_gain(glide.at(d::OUTPUT, i, 0.0)));
-                *x = ((dry + (wet - dry) * mix) * output) as f32;
-            }
-        }
-        self.at = (self.at + n) % LATENCY;
         self.last = Some(super::Probe { input, output: peak(&buf.l[..ctx.len]).max(peak(&buf.r[..ctx.len])), gain: 1.0, ..Default::default() });
     }
 
@@ -376,7 +153,7 @@ mod tests {
 
     /// What it makes of `sound`, given the time in seconds.
     fn through(oversample: usize, params: &[f32], sound: impl Fn(f32) -> f32) -> Vec<f32> {
-        let mut fx = Distortion::new(RATE as f64);
+        let mut fx = Distortion::new();
         let mut out = Vec::new();
         for frame in 0..200u64 {
             let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::super::dsp::SLICE, tempo: 120.0, playing: true, frame: frame * super::super::dsp::SLICE as u64, scale: 0, swing: Default::default(), oversample, behind: 0.0 };

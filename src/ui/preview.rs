@@ -59,7 +59,7 @@ fn source_frame(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mu
 }
 
 fn hidden_output(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache) -> Option<crate::ofx::Image> {
-    let stages = ofx_steps(track, beat);
+    let stages = matted_steps(ui, project, track, beat, video);
     let frame = source_frame(ui, project, track, beat, video);
     if stages.is_empty() {
         return frame.map(|(pixels, size, ..)| (track.id, pixels, size));
@@ -132,7 +132,7 @@ fn generator_layer(ui: &Ui, project: &Project, track: &Track, beat: f64, video: 
         return None;
     }
     let at = if video.live() { ahead(project, track, beat, video) } else { beat };
-    let stages = ofx_steps(track, at);
+    let stages = matted_steps(ui, project, track, at, video);
     let images = input_images(ui, project, &stages, at, video);
     let time = (project.beats_to_seconds(at) * GENERATOR_FPS).floor();
     let (texture, error) = video.ofx.process(
@@ -170,12 +170,46 @@ pub fn ofx_steps(track: &Track, beat: f64) -> Vec<crate::ofx::Step> {
     })
 }
 
+/// The size of the canvas other tracks' pictures are put on for masks that come before a plugin,
+/// as pictures there aren't the preview's size.
+const MATTE_SIZE: [u32; 2] = [1920, 1080];
+
+/// `ofx_steps`, its masks made of other tracks' pictures given those.
+fn matted_steps(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache) -> Vec<crate::ofx::Step> {
+    let mut steps = ofx_steps(track, beat);
+    for step in &mut steps {
+        give_mattes(ui, project, step.effects_mut(), track.id, beat, video, MATTE_SIZE);
+    }
+    steps
+}
+
+/// Gives the masks among `effects` on `track` that are made of other tracks' pictures those: what
+/// each track shows at `beat` with all its effects, whether it is heard and seen itself or muted. A
+/// track in the end masked by itself has nothing there.
+pub fn give_mattes(ui: &Ui, project: &Project, effects: &mut [compositor::Effect], track: Uid, beat: f64, video: &mut MediaCache, canvas: [u32; 2]) {
+    look::give_mattes(effects, |source| {
+        if source == track || video.matting.contains(&track) {
+            return None;
+        }
+        let source = project.track(source)?;
+        video.matting.push(track);
+        let mut layers = track_layers(ui, project, source, beat, None, video, canvas, &mut Vec::new());
+        video.matting.pop();
+        // What stands in for a picture still to come is no picture.
+        layers.retain(|l| l.image.slot % 4 != PLACEHOLDER);
+        Some(compositor::mask::Matte { layers, canvas })
+    });
+}
+
 /// Text egui draws over the composited picture, at canvas pixel positions.
 enum Overlay {
     Missing { at: [f32; 2], title: String, status: String },
     Busy([f32; 2]),
     Notice(String),
 }
+
+/// The slot of a track's that stands in for a picture it hasn't got yet.
+const PLACEHOLDER: u64 = 2;
 
 /// Each track owns a few compositor texture slots: its picture, the frame it cross-fades to, a placeholder.
 fn image(track: Uid, k: u64, pixels: Arc<Vec<u8>>, size: [usize; 2]) -> compositor::Image {
@@ -231,9 +265,9 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
         let fill = clip.tint(track.color).gamma_multiply(0.8).to_srgba_unmultiplied();
         // A placeholder takes the track's moves but none of its other effects.
         let effects = look.transforms().into_iter().map(compositor::Effect::Transform).collect();
-        return Some(compositor::Layer { image: image(track.id, 2, Arc::new(fill.to_vec()), [1, 1]), blend: None, aspect, effects, opacity: look.opacity });
+        return Some(compositor::Layer { image: image(track.id, PLACEHOLDER, Arc::new(fill.to_vec()), [1, 1]), blend: None, aspect, effects, opacity: look.opacity });
     };
-    let stages = ofx_steps(track, at);
+    let stages = matted_steps(ui, project, track, at, video);
     let images = if stages.iter().any(|s| !s.inputs().is_empty()) { input_images(ui, project, &stages, at, video) } else { Vec::new() };
     let processed = (!stages.is_empty()).then(|| {
         video.ofx.process(
@@ -277,7 +311,7 @@ fn animation_layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat:
         return None;
     }
     let aspect = crate::model::FRAME_ASPECT;
-    let stages = ofx_steps(track, beat);
+    let stages = matted_steps(ui, project, track, beat, video);
     if stages.is_empty() {
         let strokes = drawn_frame(clip, project.written_beat(clip, beat))?;
         let image = compositor::Image { slot: track.id.0 * 4, pixels: compositor::Pixels::Drawn(strokes), size };
@@ -320,32 +354,8 @@ pub struct Shown {
     pub track: Uid,
     pub image: compositor::Image,
     pub corners: [Pos2; 4],
-}
-
-/// Where in a picture (0..1 across and down) a point on screen falls, the picture's corners
-/// being where they landed, in perspective; None outside it.
-fn picture_at(corners: [Pos2; 4], p: Pos2) -> Option<[f32; 2]> {
-    let [p0, p1, p2, p3] = corners.map(|c| [c.x as f64, c.y as f64]);
-    // The square-to-quad projection (Heckbert), then its inverse.
-    let (dx1, dx2, dx3) = (p1[0] - p2[0], p3[0] - p2[0], p0[0] - p1[0] + p2[0] - p3[0]);
-    let (dy1, dy2, dy3) = (p1[1] - p2[1], p3[1] - p2[1], p0[1] - p1[1] + p2[1] - p3[1]);
-    let det = dx1 * dy2 - dx2 * dy1;
-    let (g, h) = if det.abs() < 1e-12 { (0.0, 0.0) } else { ((dx3 * dy2 - dx2 * dy3) / det, (dx1 * dy3 - dx3 * dy1) / det) };
-    let m = [[p1[0] - p0[0] + g * p1[0], p3[0] - p0[0] + h * p3[0], p0[0]], [p1[1] - p0[1] + g * p1[1], p3[1] - p0[1] + h * p3[1], p0[1]], [g, h, 1.0]];
-    let cofactor = |r: usize, c: usize| {
-        let (r0, r1) = ((r + 1) % 3, (r + 2) % 3);
-        let (c0, c1) = ((c + 1) % 3, (c + 2) % 3);
-        m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0]
-    };
-    let det = (0..3).map(|c| m[0][c] * cofactor(0, c)).sum::<f64>();
-    if det.abs() < 1e-12 {
-        return None;
-    }
-    let point = [p.x as f64, p.y as f64, 1.0];
-    // The inverse is the transposed cofactors over the determinant.
-    let [u, v, w] = std::array::from_fn(|r| (0..3).map(|c| cofactor(c, r) * point[c]).sum::<f64>() / det);
-    let (u, v) = (u / w, v / w);
-    ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then_some([u as f32, v as f32])
+    /// How wide it is, as many times as high.
+    pub aspect: f32,
 }
 
 /// The average colour of a picture around a point (0..1 across and down), five pixels across: a
@@ -381,26 +391,42 @@ fn song_layers(ui: &Ui, project: &Project, beat: f64, only: Option<Uid>, except:
         if (only.is_none() && !audible) || Some(track.id) == except {
             continue;
         }
-        let mut drawn = false;
-        for clip in &track.clips {
-            let inside = match only {
-                Some(id) => clip.id == id,
-                None => !clip.muted && clip.kind().is_picture() && beat >= clip.start && beat < clip.end(),
-            };
-            if inside {
-                let at = if only.is_some() { beat.clamp(clip.start, clip.end() - 1e-6) } else { beat };
-                layers.extend(match clip.kind() {
-                    crate::model::ClipKind::Animation => animation_layer(ui, project, track, clip, at, video, size, overlays),
-                    _ => layer(ui, project, track, clip, at, video, size, overlays),
-                });
-                drawn = true;
-            }
-        }
-        if !drawn && only.is_none() && generates(track) {
-            layers.extend(generator_layer(ui, project, track, beat, video, size, overlays));
-        }
+        layers.extend(track_layers(ui, project, track, beat, only, video, size, overlays));
     }
     layers
+}
+
+/// What a track shows at `beat`, or `only` one clip of it.
+#[allow(clippy::too_many_arguments)]
+fn track_layers(ui: &Ui, project: &Project, track: &Track, beat: f64, only: Option<Uid>, video: &mut MediaCache, size: [u32; 2], overlays: &mut Vec<Overlay>) -> Vec<compositor::Layer> {
+    let mut layers = Vec::new();
+    let mut drawn = false;
+    for clip in &track.clips {
+        let inside = match only {
+            Some(id) => clip.id == id,
+            None => !clip.muted && clip.kind().is_picture() && beat >= clip.start && beat < clip.end(),
+        };
+        if inside {
+            let at = if only.is_some() { beat.clamp(clip.start, clip.end() - 1e-6) } else { beat };
+            layers.extend(match clip.kind() {
+                crate::model::ClipKind::Animation => animation_layer(ui, project, track, clip, at, video, size, overlays),
+                _ => layer(ui, project, track, clip, at, video, size, overlays),
+            });
+            drawn = true;
+        }
+    }
+    if !drawn && only.is_none() && generates(track) {
+        layers.extend(generator_layer(ui, project, track, beat, video, size, overlays));
+    }
+    for layer in &mut layers {
+        give_mattes(ui, project, &mut layer.effects, track.id, beat, video, size);
+    }
+    layers
+}
+
+/// What `track` shows at `beat`, where it has a picture there.
+pub fn track_picture(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache) -> Option<compositor::Layer> {
+    track_layers(ui, project, track, beat, None, video, MATTE_SIZE, &mut Vec::new()).into_iter().rfind(|l| l.image.slot % 4 != PLACEHOLDER)
 }
 
 /// The song's picture behind a painted frame: every audible track's but `except`'s.
@@ -421,7 +447,7 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
         .iter()
         .filter_map(|l| {
             let corners = compositor::corners(size, &compositor::Camera::default(), l.aspect, &l.transforms())?;
-            Some(Shown { track: Uid(l.image.slot / 4), image: l.image.clone(), corners: corners.map(at) })
+            Some(Shown { track: Uid(l.image.slot / 4), image: l.image.clone(), corners: corners.map(at), aspect: l.aspect })
         })
         .collect();
     let scene = compositor::Scene { size, camera: compositor::Camera::default(), layers };
@@ -762,6 +788,49 @@ fn file_panel(table: &mut Table<'_>, session: &mut Session, media: &mut MediaCac
     }
 }
 
+/// What a click or a drag in the picture does now, over its corner.
+fn hint(painter: &egui::Painter, rect: Rect, text: String) {
+    let galley = painter.layout(text, FontId::proportional(11.0), Color32::WHITE, rect.width() - 24.0);
+    let place = Rect::from_min_size(rect.left_top() + vec2(8.0, 8.0), galley.size() + vec2(12.0, 8.0));
+    painter.rect_filled(place, 0.0, Color32::from_black_alpha(170));
+    painter.galley(place.min + vec2(6.0, 4.0), galley, Color32::WHITE);
+}
+
+/// Moving a Mask or a Transform by its handles over its track's picture, until Esc.
+fn place(ui: &Ui, response: &egui::Response, rect: Rect, project: &mut Project, session: &mut Session, device: Uid, shown: &[Shown]) {
+    let beat = session.transport.playhead;
+    let found = project.tracks.iter_mut().find_map(|t| {
+        let d = t.devices.iter().find(|d| d.id == device && d.is_placed())?;
+        let (name, paths, on) = (d.name.clone(), d.is_mask() && d.choice(crate::model::mask::SHAPE) == crate::model::mask::PATH, d.on());
+        Some((t, name, paths, on))
+    });
+    let Some((track, name, paths, on)) = found.filter(|_| !ui.input(|i| i.key_pressed(egui::Key::Escape))) else {
+        session.placing = None;
+        return;
+    };
+    let canvas = canvas(rect);
+    let size = [canvas.width().round().max(1.0) as u32, canvas.height().round().max(1.0) as u32];
+    // Where the track shows nothing now, as over a picture as wide as the song's.
+    let aspect = shown.iter().rev().find(|s| s.track == track.id && s.image.slot % 4 != PLACEHOLDER).map_or(crate::model::FRAME_ASPECT, |s| s.aspect);
+    let painter = ui.painter_at(rect);
+    let text = match look::placing(track, device, beat, aspect, size) {
+        Some(placing) => {
+            let over = super::placing::Over { canvas, placing, beat, playing: session.transport.playing };
+            if let Some(label) = super::placing::handles(&painter, response, track, device, &over) {
+                session.action_label = Some(label);
+            }
+            let points = if paths { " · Double-click the line for a point, a point to curve it; right-click takes one out" } else { "" };
+            format!("{name} on {}{points} · Shift turns by 15° · Esc to stop", track.name)
+        }
+        None if !on => format!("{name} on {} is off", track.name),
+        None => format!("{name} on {} is out of sight", track.name),
+    };
+    // Out of the way of what is dragged.
+    if !response.dragged() {
+        hint(&painter, rect, text);
+    }
+}
+
 /// Picking a Chroma Key's screen colour: a click on its track's picture takes the colour there,
 /// as the key sees it.
 fn pick_key(ui: &Ui, response: &egui::Response, rect: Rect, project: &Project, session: &mut Session, device: Uid, shown: &[Shown]) {
@@ -779,12 +848,9 @@ fn pick_key(ui: &Ui, response: &egui::Response, rect: Rect, project: &Project, s
         None => format!("{} shows no picture here", track.name),
     };
     let painter = ui.painter_at(rect);
-    let galley = painter.layout(text, FontId::proportional(11.0), Color32::WHITE, rect.width() - 24.0);
-    let place = Rect::from_min_size(rect.left_top() + vec2(8.0, 8.0), galley.size() + vec2(12.0, 8.0));
-    painter.rect_filled(place, 0.0, Color32::from_black_alpha(170));
-    painter.galley(place.min + vec2(6.0, 4.0), galley, Color32::WHITE);
+    hint(&painter, rect, text);
     let Some(pointer) = response.hover_pos() else { return };
-    let under = picture.and_then(|s| Some((s, picture_at(s.corners, pointer)?)));
+    let under = picture.and_then(|s| Some((s, compositor::Plane::new(s.corners.map(|c| [c.x, c.y])).at([pointer.x, pointer.y])?))).filter(|(_, at)| at.iter().all(|v| (0.0..=1.0).contains(v)));
     if let Some((s, at)) = under
         && let Some(color) = sample(&s.image, at)
     {
@@ -799,23 +865,25 @@ fn pick_key(ui: &Ui, response: &egui::Response, rect: Rect, project: &Project, s
 
 /// The picture of the song at the playhead, or of the file selected in the browser: a table, its
 /// rows meeting the picture and the panel's edges.
-pub fn panel(ui: &mut Ui, project: &Project, session: &mut Session, media: &mut MediaCache) {
+/// `heard` is the project as the Clip Launcher has it heard, which it then shows.
+pub fn panel(ui: &mut Ui, project: &mut Project, heard: Option<&Project>, session: &mut Session, media: &mut MediaCache) {
     widgets::table(ui, |table| {
         if session.preview_file.is_some() {
             file_panel(table, session, media);
         } else {
-            song_panel(table, project, session, media);
+            song_panel(table, project, heard, session, media);
         }
     });
 }
 
-fn song_panel(table: &mut Table<'_>, project: &Project, session: &mut Session, media: &mut MediaCache) {
+fn song_panel(table: &mut Table<'_>, edited: &mut Project, heard: Option<&Project>, session: &mut Session, media: &mut MediaCache) {
+    let project = heard.unwrap_or(edited);
     let playhead = session.transport.playhead;
     let seconds = project.beats_to_seconds(playhead);
     table.title_with("Preview", "", |ui| {
         widgets::readout_cell(ui, super::axis::format_time(seconds));
     });
-    let (painter, response) = table.graph("Picture", table.width() * 9.0 / 16.0, Sense::click());
+    let (painter, response) = table.graph("Picture", table.width() * 9.0 / 16.0, if session.placing.is_some() { Sense::click_and_drag() } else { Sense::click() });
     let (ui, rect) = (table.ui(), response.rect);
     // Black to the panel's edges, the picture letterboxed in it.
     painter.rect_filled(rect, 0.0, Color32::BLACK);
@@ -830,27 +898,14 @@ fn song_panel(table: &mut Table<'_>, project: &Project, session: &mut Session, m
             table.note(format!("{} · {}", track.name, clip.name));
         }
     }
+    if let Some(device) = session.placing.filter(|_| session.key_pick.is_none()) {
+        place(table.ui(), &response, rect, edited, session, device, &shown);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn points_on_screen_find_their_place_in_a_picture_in_perspective() {
-        let flat = [pos2(10.0, 20.0), pos2(110.0, 20.0), pos2(110.0, 70.0), pos2(10.0, 70.0)];
-        let at = picture_at(flat, pos2(35.0, 45.0)).unwrap();
-        assert!((at[0] - 0.25).abs() < 1e-5 && (at[1] - 0.5).abs() < 1e-5, "{at:?}");
-        assert_eq!(picture_at(flat, pos2(5.0, 45.0)), None);
-        // A picture turned away on its right, its far edge shorter: its nearer half takes up more of the screen.
-        let turned = [pos2(0.0, 0.0), pos2(100.0, 20.0), pos2(100.0, 80.0), pos2(0.0, 100.0)];
-        assert!(picture_at(turned, pos2(50.0, 50.0)).unwrap()[0] < 0.5, "the near half looks bigger");
-        for corner in 0..4 {
-            let got = picture_at(turned, turned[corner] + (pos2(50.0, 50.0) - turned[corner]) * 1e-4).unwrap();
-            let want = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]][corner];
-            assert!((got[0] - want[0]).abs() < 1e-3 && (got[1] - want[1]).abs() < 1e-3, "corner {corner}: {got:?}");
-        }
-    }
 
     #[test]
     fn looped_waveforms_stay_cheap_when_the_view_spans_whole_loops() {

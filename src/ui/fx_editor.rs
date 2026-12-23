@@ -567,23 +567,35 @@ fn multiband(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mu
     lookahead_row(table, track, device, mb::LOOKAHEAD, session, theme::text_dim());
 }
 
-fn delay(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, tempo: f64) {
-    use crate::model::delay as d;
-    let playhead = session.transport.playhead;
-    let color = theme::solo();
-    let right = theme::accent();
+/// Echoes as `echoes` draws them: which parameters set them (the Time, its Division and Feel, the
+/// Feedback), and where they are now, in ms and as shares of full.
+pub(super) struct Echoes<'a> {
+    /// What dragging one is called in the history.
+    pub label: &'a str,
+    pub time: usize,
+    pub division: usize,
+    pub feel: usize,
+    pub feedback: usize,
+    /// Whether the time is a note value.
+    pub synced: bool,
+    /// How late the first is, and each after the last.
+    pub first: f32,
+    pub every: f32,
+    pub level: f32,
+    pub mix: f32,
+}
+
+/// The dry sound and its echoes over time, each as tall as it is loud, in the colour and with the name
+/// `mark` gives the `k`th: the first to drag for the time, the second for the feedback.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn echoes(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, tempo: f64, height: f32, shape: &Echoes<'_>, mark: impl Fn(usize) -> (Color32, Option<String>)) {
     let label = |track: &Track, i: usize| track.param(ParamTarget::Device { device, param: i }).map_or(String::new(), |p| p.format(p.value));
-    table.title("Echoes", "drag the first echo for the time, the second for the feedback");
-    let (painter, response) = table.graph("Echoes", 120.0, Sense::drag());
+    let (painter, response) = table.graph("Echoes", height, Sense::drag());
     let rect = response.rect;
-    let values: Vec<f32> = (0..=d::WIDTH).map(|i| value(track, device, i, playhead)).collect();
-    let time = d::seconds(&values, tempo) * 1000.0;
-    let (feedback, mix) = (values[d::FEEDBACK] / 100.0, values[d::MIX] / 100.0);
-    let synced = values[d::SYNC] >= 0.5;
-    let ping_pong = values[d::MODE].round() as usize == d::PING_PONG;
+    let &Echoes { first, every, level: feedback, mix, synced, .. } = shape;
     // The scale holds still while an echo is dragged: it follows the time, which the drag changes.
-    let span_key = egui::Id::new(("delay_span", device));
-    let natural = (time * 8.0).clamp(500.0, 8000.0).max(time * 2.2);
+    let span_key = egui::Id::new(("echoes_span", device));
+    let natural = (every * 8.0).clamp(500.0, 8000.0).max((first + every) * 1.1);
     let span = if response.dragged() { table.ui().data(|d| d.get_temp::<f32>(span_key)).unwrap_or(natural) } else { natural };
     table.ui().data_mut(|d| d.insert_temp(span_key, span));
     let to_x = |ms: f32| rect.left() + 12.0 + ms / span * (rect.width() - 24.0);
@@ -599,37 +611,35 @@ fn delay(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
         }
     }
     painter.line_segment([pos2(to_x(0.0), to_y(0.0)), pos2(to_x(0.0), to_y(1.0 - mix))], Stroke::new(4.0_f32, theme::text_dim()));
+    let at = |k: usize| first + every * (k - 1) as f32;
     let mut level = mix;
     let mut k = 1;
-    while to_x(time * k as f32) < rect.right() && level > 0.005 && k < 64 {
-        let x = to_x(time * k as f32);
-        // Ping-pong echoes start on the left and take turns.
-        let (shade, side) = match (ping_pong, k % 2 == 1) {
-            (false, _) => (color, None),
-            (true, true) => (color, Some("L")),
-            (true, false) => (right, Some("R")),
-        };
+    let mut named = f32::NEG_INFINITY;
+    while to_x(at(k)) < rect.right() && level > 0.005 && k < 64 {
+        let x = to_x(at(k));
+        let (shade, name) = mark(k);
         painter.line_segment([pos2(x, to_y(0.0)), pos2(x, to_y(level))], Stroke::new(4.0_f32, shade.gamma_multiply(0.4 + 0.6 * level / mix.max(1e-3))));
-        if let Some(side) = side {
+        if let Some(name) = name.filter(|name| x - named > 6.0 * name.chars().count() as f32) {
             // Clear of the handles on the first two.
             let above = if k <= 2 { 9.0 } else { 3.0 };
-            painter.text(pos2(x, to_y(level) - above), Align2::CENTER_BOTTOM, side, FontId::proportional(9.0), shade);
+            painter.text(pos2(x, to_y(level) - above), Align2::CENTER_BOTTOM, name, FontId::proportional(9.0), shade);
+            named = x;
         }
         level *= feedback;
         k += 1;
     }
-    let echoes = [Handle::new(d::TIME, "Time", pos2(to_x(time), to_y(mix)), color), Handle::new(d::FEEDBACK, "Feedback", pos2(to_x(time * 2.0), to_y(mix * feedback)), right)];
+    let ends = [Handle::new(shape.time, "Time", pos2(to_x(first), to_y(mix)), mark(1).0), Handle::new(shape.feedback, "Feedback", pos2(to_x(at(2)), to_y(mix * feedback)), theme::accent())];
     // With none mixed in there is no second one to set the feedback by.
-    let held = handles(&painter, &response, if mix > 0.0 { &echoes } else { &echoes[..1] });
+    let held = handles(&painter, &response, if mix > 0.0 { &ends } else { &ends[..1] });
     if let Some((index, pos)) = held.dragged() {
-        let ms = ((pos.x - rect.left() - 12.0) / (rect.width() - 24.0) * span).max(1.0);
-        if index == d::FEEDBACK {
+        let ms = (pos.x - rect.left() - 12.0) / (rect.width() - 24.0) * span;
+        if index == shape.feedback {
             let level = (rect.bottom() - 16.0 - pos.y) / (rect.height() - 28.0);
-            set(track, device, d::FEEDBACK, (level / mix * 100.0).clamp(0.0, 100.0));
+            set(track, device, index, (level / mix * 100.0).clamp(0.0, 100.0));
         } else if synced {
             // The note value nearest where it is dropped, straight, dotted or triplet.
-            let values = track.param(ParamTarget::Device { device, param: d::DIVISION }).map_or(1, |p| p.labels.len());
-            let beats = crate::model::seconds_to_beats(ms as f64 / 1000.0, tempo);
+            let values = track.param(ParamTarget::Device { device, param: shape.division }).map_or(1, |p| p.labels.len());
+            let beats = crate::model::seconds_to_beats(ms.max(1.0) as f64 / 1000.0, tempo);
             let nearest = (0..values)
                 .flat_map(|i| (0..3).map(move |f| (i, f)))
                 .min_by(|a, b| {
@@ -637,22 +647,41 @@ fn delay(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
                     off(*a).total_cmp(&off(*b))
                 });
             if let Some((i, f)) = nearest {
-                set(track, device, d::DIVISION, i as f32);
-                set(track, device, d::FEEL, f as f32);
+                set(track, device, shape.division, i as f32);
+                set(track, device, shape.feel, f as f32);
             }
-        } else {
-            set(track, device, d::TIME, ms.clamp(1.0, 2000.0));
+        } else if let Some((least, most)) = track.param(ParamTarget::Device { device, param: index }).map(|p| (p.min, p.max)) {
+            set(track, device, index, ms.clamp(least, most));
         }
-        session.action_label = Some("Delay".into());
+        session.action_label = Some(shape.label.into());
     }
     let length = if synced {
-        let feel = label(track, d::FEEL);
+        let feel = label(track, shape.feel);
         let feel = if feel == "Straight" { String::new() } else { format!(" {}", feel.to_lowercase()) };
-        format!("{}{feel} · {time:.0} ms", label(track, d::DIVISION))
+        format!("{}{feel} · {first:.0} ms", label(track, shape.division))
     } else {
-        format!("{time:.0} ms")
+        format!("{first:.0} ms")
     };
     painter.text(rect.right_top() + vec2(-8.0, 6.0), Align2::RIGHT_TOP, format!("{length} · {:.0}% feedback", feedback * 100.0), FontId::monospace(10.0), theme::text_dim());
+}
+
+fn delay(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, tempo: f64) {
+    use crate::model::delay as d;
+    let playhead = session.transport.playhead;
+    let color = theme::solo();
+    let right = theme::accent();
+    table.title("Echoes", "drag the first echo for the time, the second for the feedback");
+    let values: Vec<f32> = (0..=d::WIDTH).map(|i| value(track, device, i, playhead)).collect();
+    let time = d::seconds(&values, tempo) * 1000.0;
+    let synced = values[d::SYNC] >= 0.5;
+    let ping_pong = values[d::MODE].round() as usize == d::PING_PONG;
+    let shape = Echoes { label: "Delay", time: d::TIME, division: d::DIVISION, feel: d::FEEL, feedback: d::FEEDBACK, synced, first: time, every: time, level: values[d::FEEDBACK] / 100.0, mix: values[d::MIX] / 100.0 };
+    // Ping-pong echoes start on the left and take turns.
+    echoes(table, track, device, session, tempo, 120.0, &shape, |k| match (ping_pong, k % 2 == 1) {
+        (false, _) => (color, None),
+        (true, true) => (color, Some("L".into())),
+        (true, false) => (right, Some("R".into())),
+    });
     table.title("Signal", "the dry input and what comes out with the echoes");
     scope(table, device, session, SCOPE_H, false, false);
     table.heading_with("Sync", |ui| choice(ui, track, device, d::SYNC, &["Off", "On"], color));
@@ -1097,8 +1126,21 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
     knobs(table, track, device, session, color, &list);
 }
 
+/// The spectrum of what goes into a device, and in `color` of what comes out, with their levels.
+pub(super) fn before_after(table: &mut Table<'_>, device: Uid, session: &Session, color: Color32) {
+    table.title("Spectrum", "before, and after in colour");
+    let (painter, response) = table.graph("Spectrum", PLOT_H * 0.75, Sense::hover());
+    let rect = response.rect;
+    frequency_grid(&painter, rect);
+    spectrum::paint(table.ui(), &painter, rect, device, session, [color; 3], [rect.right(); 2]);
+    if let Some(p) = latest(session, device) {
+        let db = |v: f32| 20.0 * v.max(1e-5).log10();
+        painter.text(rect.right_top() + vec2(-8.0, 6.0), Align2::RIGHT_TOP, format!("in {:.1} dB  out {:.1} dB", db(p.input), db(p.output)), FontId::monospace(10.0), theme::text_dim());
+    }
+}
+
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 13] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Saturator", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb"];
+pub const EFFECTS: [&str; 14] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Saturator", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb", "Pitch Shifter"];
 
 #[allow(clippy::too_many_arguments)]
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[(Sidechain, String)]) {
@@ -1112,6 +1154,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Transient Shaper" => transient_shaper(table, track, device, session),
         "Delay" => delay(table, track, device, session, tempo),
         "Reverb" => reverb(table, track, device, session, media),
+        "Pitch Shifter" => super::pitch_shifter_editor::body(table, track, device, session, tempo),
         "Distortion" => distortion(table, track, device, session),
         "Saturator" => saturator(table, track, device, session),
         "Auto Filter" => super::auto_filter_editor::body(table, track, device, session, keys),

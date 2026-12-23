@@ -110,8 +110,7 @@ pub struct Harmonizer {
     on: OnNote,
     found: f64,
     since: usize,
-    /// What came in and what each voice sang, by sample (a ring), and how many came.
-    dry: Vec<[f64; 2]>,
+    /// What each voice sang, by sample (a ring), and how many came.
     sung: Vec<[[f64; 2]; h::COUNT]>,
     taken: usize,
     /// The pitch each voice sang, by stretch (a ring), 0 for none.
@@ -132,16 +131,14 @@ pub struct Harmonizer {
 
 impl Harmonizer {
     pub fn new(rate: f64) -> Self {
-        let most = (0..WAYS.len()).map(|mode| latency(mode, rate)).max().unwrap_or(0);
         let longest = ((h::MOST_DELAY + h::MOST_TIMING) as f64 / 1000.0 * rate) as usize + 4 * AHEAD;
         let ring = longest.next_power_of_two();
         Self {
             rate,
-            modes: Modes::new(WAYS, rate, h::COUNT),
+            modes: Modes::new(WAYS, rate, h::COUNT, AHEAD),
             on: OnNote::default(),
             found: 0.0,
             since: 0,
-            dry: vec![[0.0; 2]; (most + 1).next_power_of_two()],
             sung: vec![[[0.0; 2]; h::COUNT]; ring],
             taken: 0,
             pitches: vec![[0.0; h::COUNT]; ring / STRETCH],
@@ -240,22 +237,20 @@ impl Effect for Harmonizer {
         let asked = (param(params, h::MODE, 0.0).round().max(0.0) as usize).min(WAYS.len() - 1);
         let glide = self.glides.begin(params, ctx.len);
         let scale = h::mask(params, ctx.scale);
-        let (dry_mask, mask) = (self.dry.len() - 1, self.sung.len() - 1);
+        let mask = self.sung.len() - 1;
         for i in 0..ctx.len {
-            let (mode, takes) = self.modes.run(asked);
+            let [takes, held] = self.modes.run(asked, [buf.l[i] as f64, buf.r[i] as f64]);
             if self.left == 0 {
                 // To the next frame that is a multiple of `STRETCH`, however the blocks fall.
                 self.left = STRETCH - ((ctx.frame + i as u64) % STRETCH as u64) as usize;
                 let end = i + self.left - 1;
+                let mode = self.modes.at_work(asked);
                 let late = self.late + latency(mode, self.rate) as f64;
                 self.slow.place(ctx, end, late, Rate::Hz(SLOW));
                 self.quick.place(ctx, end, late, Rate::Hz(QUICK));
                 self.aim(ctx, mode, self.left, params, |index| glide.at(index, end.min(ctx.len - 1), 0.0));
             }
             self.left -= 1;
-            let dry = [buf.l[i] as f64, buf.r[i] as f64];
-            self.dry[self.taken & dry_mask] = dry;
-            let held = self.dry[self.taken.wrapping_sub(latency(mode, self.rate)) & dry_mask];
             // As many as there are up to the last that is heard.
             let sing = self.voices.iter().rposition(Voice::sings).map_or(0, |k| k + 1);
             let mut shifts = [[Shift::default(); 2]; h::COUNT];
@@ -264,7 +259,7 @@ impl Effect for Harmonizer {
             }
             let mut moved = [[0.0; 2]; h::COUNT];
             let shifter = self.modes.shifter();
-            shifter.tick(dry.map(|v| v * takes), &shifts[..sing], &mut moved);
+            shifter.tick(takes, &shifts[..sing], &mut moved);
             self.since += 1;
             if let Some(found) = shifter.found().filter(|f| f.at != self.found) {
                 self.on.hear((found.period > 0.0).then_some(found.pitch), self.since as f64 / self.rate, scale);

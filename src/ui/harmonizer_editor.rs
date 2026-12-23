@@ -3,7 +3,7 @@
 
 use eframe::egui::Color32;
 
-use super::duck_editor::scope;
+use super::fx_editor::before_after;
 use super::pitch_editor::{Line, Plot, plot};
 use super::synth_editor::{choice, knobs, scale_row, value};
 use super::theme;
@@ -48,8 +48,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     }
     let on = |k: usize| params[h::voice(k, h::BY)].round() as usize != h::OFF;
     if chords {
-        table.title("Levels", "input and output");
-        scope(table, device, session, PLOT_H, false, false);
+        before_after(table, device, session, theme::accent());
     } else {
         table.heading_with("Pitch", |ui| {
             widgets::at_end(ui, |ui| {

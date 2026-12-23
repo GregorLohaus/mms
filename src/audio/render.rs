@@ -1281,7 +1281,7 @@ impl Renderer {
                         }
                         // Where it is, every fourth block: plenty for a picture.
                         if (ctx.frame / dsp::SLICE as u64).is_multiple_of(4) {
-                            let _ = tx.push((slot.id, Seen::Now(end)));
+                            let _ = tx.push((slot.id, Seen::Now(ctx.beat + len as f64 * beats_per_sample)));
                         }
                     }
                     std::mem::swap(&mut self.notes_a, &mut self.notes_b);

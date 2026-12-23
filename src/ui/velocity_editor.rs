@@ -1,7 +1,7 @@
 //! The Velocity's editor: how hard each note comes in and goes out, on the curve between them and
 //! across the keys, the notes that lately played on both.
 
-use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
+use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, pos2, remap, vec2};
 
 use super::fx_editor::set;
 use super::piano::{Mark, Piano, Shown};
@@ -17,7 +17,9 @@ use crate::session::Session;
 
 const WIDTH: f32 = 740.0;
 const CURVE_W: f32 = 300.0;
-const KEYS_H: f32 = 112.0;
+const KEYS_H: f32 = 116.0;
+/// The velocities the graphs go over, from 1 to 127 with room for a handle at either end.
+const SPAN: [f32; 2] = [-5.0, 133.0];
 /// How many octaves the keyboard has.
 const OCTAVES: u8 = 5;
 /// How long a note's dot takes to fade once it has ended, in beats.
@@ -50,7 +52,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             });
             table.row("Outside", |ui| {
                 choice(ui, track, device, v::OUTSIDE, &v::OUTSIDES, color);
-                widgets::note_cell(ui, if params[v::OUTSIDE].round() as usize == v::DROP { "notes out of the input range don't play" } else { "notes out of the input range play as at its ends" });
+                widgets::note_cell(ui, if params[v::OUTSIDE].round() as usize == v::DROP { "what is out of range doesn't play" } else { "what is out of range plays as its ends do" });
             });
             let mut list = vec![(v::IN_LOW, "In Low"), (v::IN_HIGH, "In High")];
             list.extend_from_slice(if fixed { &[(v::VELOCITY, "Velocity")] } else { &[(v::OUT_LOW, "Out Low"), (v::OUT_HIGH, "Out High"), (v::DRIVE, "Drive"), (v::COMPAND, "Compand")] });
@@ -124,16 +126,16 @@ fn dot(painter: &Painter, at: Pos2, played: bool, left: f32) {
 /// How hard notes on the centre key come in and go out. The ends of the curve are dragged about, the
 /// rings on it bend it.
 fn curve(table: &mut Table<'_>, params: &[f32], settings: &Settings, notes: &[Played], color: Color32) -> Dragged {
-    let graph = Transfer::new(table, [0.0, 128.0], 32.0);
+    let graph = Transfer::new(table, SPAN, 32.0);
     let center = params[v::KEY_CENTER] as f64;
-    let heard = |came: f32| Some(came.clamp(1.0, v::HARDEST) as f64).filter(|came| settings.takes(*came));
+    let heard = |came: f32| Some(came as f64).filter(|came| (1.0..=v::HARDEST).contains(&(*came as f32)) && settings.takes(*came));
     if settings.random > 0.0 {
         graph.band(color.gamma_multiply(CHANCE), |came| Some(settings.spread(heard(came)?, center).map(|to| to as f32)));
     }
     let [low, high] = [params[v::IN_LOW], params[v::IN_HIGH]];
-    if params[v::OUTSIDE].round() as usize == v::DROP {
-        for (from, to) in [(0.0, low.min(high) - 0.5), (low.max(high) + 0.5, 128.0)] {
-            graph.painter.rect_filled(Rect::from_two_pos(graph.at(from, 0.0), graph.at(to, 128.0)), 0.0, theme::text_dim().gamma_multiply(0.12));
+    if params[v::OUTSIDE].round() as usize == v::DROP && params[v::AMOUNT] > 0.0 {
+        for (from, to) in [(SPAN[0], low.min(high) - 0.5), (low.max(high) + 0.5, SPAN[1])] {
+            graph.painter.rect_filled(Rect::from_two_pos(graph.at(from, SPAN[0]), graph.at(to, SPAN[1])), 0.0, theme::text_dim().gamma_multiply(0.12));
         }
     }
     let out = |came: f64| settings.out(came, center, 0.0) as f32;
@@ -174,9 +176,10 @@ fn curve(table: &mut Table<'_>, params: &[f32], settings: &Settings, notes: &[Pl
 fn keys(table: &mut Table<'_>, params: &[f32], settings: &Settings, notes: &[Played], color: Color32) -> Dragged {
     let (painter, response) = table.graph("Keys", KEYS_H, Sense::drag());
     let rect = response.rect;
-    let at = |pitch: f32, velocity: f32| pos2(rect.left() + (pitch + 0.5) / 128.0 * rect.width(), rect.bottom() - velocity / 128.0 * rect.height());
+    let y = |velocity: f32| remap(velocity, SPAN[0]..=SPAN[1], rect.bottom()..=rect.top());
+    let at = |pitch: f32, velocity: f32| pos2(rect.left() + (pitch + 0.5) / 128.0 * rect.width(), y(velocity));
     for c in (0..128).step_by(12) {
-        let foot = at(c as f32 - 0.5, 0.0);
+        let foot = at(c as f32 - 0.5, SPAN[0]);
         painter.line_segment([foot, pos2(foot.x, rect.top())], Stroke::new(1.0_f32, if c == 60 { theme::grid_beat() } else { theme::grid_sub() }));
         painter.text(foot + vec2(3.0, -2.0), Align2::LEFT_BOTTOM, note_name(c), FontId::proportional(8.5), theme::text_dim());
     }
@@ -205,7 +208,7 @@ fn keys(table: &mut Table<'_>, params: &[f32], settings: &Settings, notes: &[Pla
     let real = if index == v::KEY_CENTER {
         ((pos.x - rect.left()) / rect.width() * 128.0 - 0.5).round().clamp(0.0, 127.0)
     } else {
-        let to = (rect.bottom() - pos.y) / rect.height() * 128.0;
+        let to = remap(pos.y, rect.bottom()..=rect.top(), SPAN[0]..=SPAN[1]);
         ((to - line(center)) / octaves / (params[v::AMOUNT] / 100.0).max(0.05)).clamp(-24.0, 24.0)
     };
     Some([Some((index, real)), None])

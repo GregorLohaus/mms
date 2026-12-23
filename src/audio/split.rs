@@ -1,7 +1,7 @@
 //! The Band Split: Linkwitz-Riley crossovers split its input into up to five bands, each an output
 //! for a parallel chain. Each band also goes through an allpass at every crossover above it, which
 //! turns its phase as those crossovers turn the bands above, so the bands add up to the input with
-//! its level at every frequency as it was. The Multiband splits its input the same way.
+//! its level at every frequency as it was.
 
 use super::dsp::{Block, Context, Effect, param};
 use crate::model::split::{self, MOST};

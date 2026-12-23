@@ -651,8 +651,9 @@ pub mod delay {
     pub const FEEL: usize = 5;
     pub const MODE: usize = 6;
     pub const WIDTH: usize = 7;
-    /// In the feedback loop: a low and a high cut, how far and fast the time wobbles, how far the
-    /// echoes duck under the dry, how much later the right side's echo is, and saturation.
+    /// On each echo, and again each time it goes round: a low and a high cut, how far and fast the
+    /// time wobbles, how far the echoes duck under the dry, how much later the right side's echo is,
+    /// and saturation.
     pub const LOW_CUT: usize = 8;
     pub const HIGH_CUT: usize = 9;
     pub const MOD_DEPTH: usize = 10;
@@ -665,11 +666,20 @@ pub mod delay {
     /// The longest echo it keeps room for.
     pub const MAX_SECONDS: f32 = 6.0;
 
+    /// The note value an echo takes with Sync on, in beats; none with it off.
+    pub fn beats(params: &[f32]) -> Option<f64> {
+        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
+        (p(SYNC, 1.0) >= 0.5).then(|| super::super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)))
+    }
+
+    /// How long an echo of `beats` takes at `tempo`, in seconds, or one of `ms` with no beats.
+    pub fn lasts(beats: Option<f64>, ms: f64, tempo: f64) -> f64 {
+        beats.map_or(ms / 1000.0, |b| super::super::beats_to_seconds(b, tempo.max(1.0))).min(MAX_SECONDS as f64)
+    }
+
     /// How long an echo takes, in seconds, from the real values of its parameters.
     pub fn seconds(params: &[f32], tempo: f64) -> f32 {
-        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
-        let seconds = if p(SYNC, 1.0) >= 0.5 { super::super::beats_to_seconds(super::super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)), tempo.max(1.0)) as f32 } else { p(TIME, 375.0) / 1000.0 };
-        seconds.min(MAX_SECONDS)
+        lasts(beats(params), params.get(TIME).copied().unwrap_or(375.0) as f64, tempo) as f32
     }
 }
 

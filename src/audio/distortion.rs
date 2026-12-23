@@ -6,7 +6,7 @@
 
 use std::f64::consts::{FRAC_PI_2, LN_2, TAU};
 
-use super::dsp::{Block, Context, Effect, Glides, SLICE, db_to_gain, param};
+use super::dsp::{Block, Context, DcBlock, Effect, Glides, SLICE, db_to_gain, param};
 use super::filter::{Stage, Svf, warped};
 use super::hilbert::{Pair, Quarter};
 use super::oversample::{self, Decimator, Interpolator};
@@ -218,8 +218,7 @@ struct Channel {
     swung: f64,
     offset: f64,
     lifts: [Lift; 2],
-    dc_in: f64,
-    dc_out: f64,
+    dc: DcBlock,
     /// The clean lows' crossover: what goes round the shaper (a Linkwitz-Riley pair, so the two
     /// add back flat) and the lows held back as long as the shaper's path takes.
     lows: [super::dsp::Biquad; 2],
@@ -261,7 +260,7 @@ impl Effect for Distortion {
         let rate = ctx.sample_rate as f64;
         let mode = param(params, d::MODE, 0.0).round() as usize;
         let glide = self.glides.begin(params, ctx.len);
-        let dc = 1.0 - TAU * 10.0 / rate;
+        let keep = DcBlock::keep(10.0, rate);
         let input = peak(&buf.l[..ctx.len]).max(peak(&buf.r[..ctx.len]));
         let n = ctx.len;
         // Shaped as many times faster than the output as the settings let it, so the harmonics the
@@ -339,9 +338,7 @@ impl Effect for Distortion {
                 let shaped = ch.lifts[..lifts].iter_mut().fold(shaped[c][i], |x, lift| lift.run(x, f));
                 let shaped = shaped - offsets[c][i];
                 // What is left of a lopsided shape's offset goes before the tone, which at its top is open.
-                let centred = shaped - ch.dc_in + dc * ch.dc_out;
-                ch.dc_in = shaped;
-                ch.dc_out = centred;
+                let centred = ch.dc.run(shaped, keep);
                 let tone = glide.at(d::TONE, i, 12000.0);
                 let wet = if tone < 19999.0 { ch.tone.run(centred, &Stage::new(coefficient(tone, rate), std::f64::consts::SQRT_2))[0] } else { centred };
                 // The dry as late as the wet, so a mix doesn't comb; the lows held back as long join

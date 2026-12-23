@@ -6,6 +6,7 @@
 use std::f64::consts::TAU;
 
 use super::dsp::{Block, Context, Effect, Glides, param, peak};
+use super::stereo;
 use super::tape::{Cuts, HIGHEST, LOWEST, SETTLE, Tape, contain};
 use crate::model::delay as d;
 
@@ -110,9 +111,9 @@ impl Effect for Delay {
             self.env = (self.env * duck_release).max(dry[0].abs()).max(dry[1].abs());
             let heard = 1.0 - duck * ((20.0 * self.env.max(1e-6).log10() + 40.0) / 30.0).clamp(0.0, 1.0);
             self.heard += (heard - self.heard) * duck_attack;
-            let (mid, side) = ((wet[0] + wet[1]) * 0.5 * self.heard, (wet[0] - wet[1]) * 0.5 * width * self.heard);
-            buf.l[i] = (dry[0] * (1.0 - mix) + (mid + side) * mix) as f32;
-            buf.r[i] = (dry[1] * (1.0 - mix) + (mid - side) * mix) as f32;
+            let wet = stereo::widen(wet, width).map(|x| x * self.heard);
+            buf.l[i] = (dry[0] * (1.0 - mix) + wet[0] * mix) as f32;
+            buf.r[i] = (dry[1] * (1.0 - mix) + wet[1] * mix) as f32;
         }
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, ..Default::default() });
     }

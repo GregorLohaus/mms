@@ -7,11 +7,13 @@ pub mod delay;
 pub mod distortion;
 pub mod drum;
 pub mod drum_machine;
+pub mod draw;
 pub mod dsp;
 pub mod dynamics;
 pub mod eq;
 pub mod filter;
 mod follower;
+pub mod humanize;
 mod lfo;
 pub mod phaser;
 mod denormal;
@@ -39,6 +41,7 @@ pub mod scope;
 pub mod shift;
 mod snapshot;
 mod split;
+pub mod stereo;
 pub mod strings;
 pub mod voices;
 mod wind_body;
@@ -47,6 +50,7 @@ pub mod synth;
 mod thiran;
 pub mod time;
 pub mod transient;
+pub mod utility;
 pub use snapshot::Snapshot;
 pub mod stft;
 pub mod stretch;
@@ -194,14 +198,17 @@ pub struct Probe {
     pub notes: [u128; 2],
 }
 
-/// How many devices can have their sound copied out at once, for the spectrum views.
+/// How many devices can have their sound copied out at once, for the spectrum and stereo views.
 pub const TAPS: usize = 4;
 
-/// A device's recent input and output, mixed to mono, while it hears anything.
+/// A sample of what a device takes in and one of what it gives out, both sides of each.
+pub type Tapped = (Uid, [f32; 2], [f32; 2]);
+
+/// A device's recent input and output, both sides of each, while it hears anything.
 #[derive(Default)]
 pub struct Tap {
-    pub input: std::collections::VecDeque<f32>,
-    pub output: std::collections::VecDeque<f32>,
+    pub input: std::collections::VecDeque<[f32; 2]>,
+    pub output: std::collections::VecDeque<[f32; 2]>,
     /// When it last got any.
     pub heard: Option<std::time::Instant>,
 }
@@ -339,7 +346,7 @@ struct Running {
     scopes: rtrb::Consumer<scope::Point>,
     metered: rtrb::Consumer<[f32; 2]>,
     probes: rtrb::Consumer<(Uid, Probe)>,
-    taps: rtrb::Consumer<(Uid, f32, f32)>,
+    taps: rtrb::Consumer<Tapped>,
     grains: rtrb::Consumer<(Uid, usize, synth::GrainView)>,
     sample_rate: f32,
     /// Writes what is recorded to files.

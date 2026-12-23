@@ -6,7 +6,8 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use super::dsp::{Block, Context, Glides, Instrument, NoteOn, SLICE, blep, db_to_gain, midi_hz, param, snap_to_scale};
+use super::dsp::{Block, Context, Glides, Instrument, NoteOn, SLICE, blep, db_to_gain, midi_hz, param};
+use super::note_fx::snap_to_scale;
 use super::oversample::{self, Decimator};
 use crate::audio_data::AudioBuffer;
 use crate::model::pattern::{Pattern, Play};

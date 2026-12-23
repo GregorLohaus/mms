@@ -817,7 +817,8 @@ fn quantize_judges_live_notes_where_they_were_heard_and_waits_past_the_forgivene
 
 #[test]
 fn key_filter_snaps_notes_to_the_project_scale() {
-    use super::dsp::{Context, KeyFilter, NoteBuffer, NoteEffect, NoteOn};
+    use super::note_fx::KeyFilter;
+    use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn};
     let scale = crate::model::Scale { root: 0, kind: crate::model::ScaleKind::Major };
     let ctx = Context { sample_rate: SR, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: 64, tempo: 120.0, playing: true, frame: 0, scale: scale.mask(), swing: Default::default(), oversample: 4, behind: 0.0 };
     let run = |mode: f32, input: &[NoteOn], fx: &mut KeyFilter| {

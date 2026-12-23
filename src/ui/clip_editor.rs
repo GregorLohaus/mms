@@ -234,7 +234,7 @@ fn key_filtered<'a>(project: &Project, track: Uid, notes: impl Iterator<Item = &
     notes
         .enumerate()
         .filter_map(|(i, n)| {
-            let to = crate::audio::dsp::key_filtered(n.pitch, mask(n.start), &keys);
+            let to = crate::audio::note_fx::key_filtered(n.pitch, mask(n.start), &keys);
             (to != Some(n.pitch)).then_some((i, to))
         })
         .collect()

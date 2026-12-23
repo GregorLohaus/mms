@@ -8,7 +8,7 @@ use super::synth_editor::{choice, knobs, value};
 use super::axis::{SongTime, Steps};
 use super::widgets::Table;
 use super::{theme, widgets};
-use crate::audio::dsp::snap_to_scale;
+use crate::audio::note_fx::snap_to_scale;
 use crate::model::pattern::{Play, note_name};
 use crate::model::{ParamTarget, Pattern, Scale, Track, Uid, acid};
 use crate::session::Session;

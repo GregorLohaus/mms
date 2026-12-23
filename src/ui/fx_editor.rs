@@ -10,7 +10,7 @@ use super::duck_editor::scope;
 use super::synth_editor::{choice, knob, knobs, load_row, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles, name_area};
-use crate::audio::dsp::compressor_curve;
+use crate::audio::dynamics::compressor_curve;
 use crate::audio::eq::{EqBand, eq_curves};
 use crate::media_cache::MediaCache;
 use crate::model::{ParamTarget, Track, Uid, compressor as c, eq, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};

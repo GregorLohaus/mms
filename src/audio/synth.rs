@@ -1648,15 +1648,15 @@ impl Instrument for Polysynth {
                             self.arp.sounding_count += 1;
                         }
                     }
-                    self.arp.until = super::dsp::steps_on(nearest, step_len * gate, &groove);
+                    self.arp.until = super::note_fx::steps_on(nearest, step_len * gate, &groove);
                     self.arp.last_step = nearest;
                     self.arp.step += 1;
                 }
                 // Up to the next event: the next step (one not played) or the gate's end, a sample
                 // on at least.
-                let mut next_step = super::dsp::step_after(beat, step_len, &groove);
+                let mut next_step = super::note_fx::step_after(beat, step_len, &groove);
                 if next_step <= self.arp.last_step + 0.5 * step_len {
-                    next_step = super::dsp::steps_on(next_step, step_len, &groove);
+                    next_step = super::note_fx::steps_on(next_step, step_len, &groove);
                 }
                 let next = if self.arp.count > 0 { next_step.min(self.arp.until) } else { self.arp.until };
                 if next.is_finite() {

@@ -39,12 +39,12 @@ fn shape(shapes: &[Shape], meters: &[Section], mut pitch: u8, mut start: f64, mu
     let meter = meters[meters.partition_point(|m| m.start <= start + 1e-9).saturating_sub(1)];
     for s in shapes {
         match *s {
-            Shape::Key { mode } => pitch = crate::audio::dsp::snap_to_scale(pitch, meter.scale.map_or(0, |s| s.mask()), mode)?,
+            Shape::Key { mode } => pitch = crate::audio::note_fx::snap_to_scale(pitch, meter.scale.map_or(0, |s| s.mask()), mode)?,
             // In written time, where the grid is straight, on the line the device played it on.
             Shape::Quantize { grid, amount, length: snap, forgiveness } => {
-                start += (crate::audio::dsp::live_line(start, grid, forgiveness) - start) * amount;
+                start += (crate::audio::note_fx::live_line(start, grid, forgiveness) - start) * amount;
                 if snap > 0.0 {
-                    length = crate::audio::dsp::snap_length(length, grid, snap);
+                    length = crate::audio::note_fx::snap_length(length, grid, snap);
                 }
             }
         }

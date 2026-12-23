@@ -352,7 +352,7 @@ impl Tables {
     /// A pulse from half its cycle wide to a twenty-fifth along `position`, peaking at 1: a saw less
     /// the same saw a width later, so it is a true pulse at any width. Crossfaded between cycles of
     /// set widths, each harmonic whose phase turns half round from one to the next went quiet halfway.
-    fn pulse(&self, position: f64, level: Level, phase: f64) -> f64 {
+    pub(super) fn pulse(&self, position: f64, level: Level, phase: f64) -> f64 {
         let width = 0.5 - 0.46 * position.clamp(0.0, 1.0);
         let saw = &self.classic[2];
         (saw.level(0, level, phase) - saw.level(0, level, phase - width)) / (1.0 + SAW_REACH * (1.0 - 2.0 * width))
@@ -414,8 +414,9 @@ pub fn tables() -> &'static Tables {
     })
 }
 
-/// The square table to read for `freq` at `sample_rate` without oversampling: the one holding only
-/// the harmonics under its Nyquist frequency.
+/// The table of the square, or of another wave with every harmonic (a saw, a pulse), to read for `freq`
+/// at `sample_rate` without oversampling: the one holding only the harmonics under its Nyquist
+/// frequency.
 pub(super) fn square_level(freq: f64, sample_rate: f64) -> Level {
     Level { mip: level_for(freq, sample_rate).mip, fuller: 0.0 }
 }
@@ -978,8 +979,8 @@ impl Polysynth {
 
     /// The keys `note` plays: itself and its chord's notes over it.
     fn chord_keys(note: u8, params: &[f32]) -> impl Iterator<Item = u8> {
-        let chord = (param(params, poly::CHORD, 0.0).round() as usize).min(poly::CHORDS.len() - 1);
-        std::iter::once(note).chain(poly::CHORD_NOTES[chord].iter().map(move |i| (note as i32 + i).clamp(0, 127) as u8))
+        let chord = crate::model::chord::named(param(params, poly::CHORD, 0.0).round().max(0.0) as usize);
+        std::iter::once(note).chain(chord.iter().map(move |(over, _)| (note as i32 + over).clamp(0, 127) as u8))
     }
 
     /// The arpeggiator's step `step` among its `count` held notes over `octaves`: which held note,

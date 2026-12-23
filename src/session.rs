@@ -670,6 +670,8 @@ pub struct Session {
     pub pattern_play: Option<(Uid, usize)>,
     /// Since when that pattern has played from its first step.
     pub pattern_play_since: Option<std::time::Instant>,
+    /// The key the mouse holds down on the keyboard in a device's editor: the device and the pitch.
+    pub key_play: Option<(Uid, u8)>,
     /// The modulator (its device, and its place there) mapping parameters: clicking one maps or
     /// unmaps it.
     pub mapping: Option<(Uid, usize)>,
@@ -706,6 +708,8 @@ pub struct Session {
     pub taps: HashMap<Uid, crate::audio::Tap>,
     /// What each open Polysynth's Granular oscillators were last doing, and when it came.
     pub grains: HashMap<(Uid, usize), (crate::audio::synth::GrainView, std::time::Instant)>,
+    /// What each open Vocoder's bands were last doing, and when it came.
+    pub bands: HashMap<Uid, (crate::audio::vocoder::BandView, std::time::Instant)>,
     /// The sample rate the taps were recorded at.
     pub tap_rate: f32,
     /// Each track's plugin latency and how long it is held back for slower ones, and how late the
@@ -879,6 +883,7 @@ impl Default for Session {
             open_outputs: Default::default(),
             pattern_play: None,
             pattern_play_since: None,
+            key_play: None,
             mapping: None,
             modulator: None,
             key_pick: None,
@@ -904,6 +909,7 @@ impl Default for Session {
             probes_heard: HashMap::new(),
             taps: HashMap::new(),
             grains: HashMap::new(),
+            bands: HashMap::new(),
             tap_rate: 48000.0,
             latency: HashMap::new(),
             inputs: None,

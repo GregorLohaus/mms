@@ -2391,6 +2391,9 @@ impl App {
             "sidechain" => {
                 let (t, d) = self.device(args, 1)?;
                 let id = d.id;
+                if !d.takes_key() && !d.draws_sound() {
+                    return Err(format!("{} takes no sidechain", d.name));
+                }
                 if args.len() == 2 {
                     let shown = d.sidechain.map_or("none".to_string(), |s| s.key());
                     return Ok(ok(shown));

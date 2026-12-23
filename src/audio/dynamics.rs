@@ -1,5 +1,5 @@
 //! What turns a sound down by how loud it, or its key, is: the Compressor, Limiter, Multiband and
-//! Ducker, and the parts they share.
+//! Ducker, and the parts they and the Gate (`gate.rs`) share.
 
 use std::f64::consts::{PI, TAU};
 
@@ -430,9 +430,37 @@ pub fn reduction_db(over_db: f64, ratio: f64, knee: f64) -> f64 {
     }
 }
 
+/// How many dB a level `over_db` above a threshold (less than 0 under it) is turned down by under it:
+/// each dB under it becomes `ratio`. The knee is the first `knee` dB under the threshold, over which the
+/// ratio comes in, rather than round it as a compressor's: at a gate's ratios that would turn what is
+/// right at the threshold down by tens of dB, and it would let through nothing till well over it.
+pub fn expansion_db(over_db: f64, ratio: f64, knee: f64) -> f64 {
+    let (slope, under) = (ratio.max(1.0) - 1.0, -over_db.min(0.0));
+    -slope * if under < knee { under * under / (2.0 * knee) } else { under - knee / 2.0 }
+}
+
+/// Hysteresis: a level that is followed up at once and down only by what it falls further than
+/// `width` dB, so one going up and down by less than that moves nothing, wherever it is. What a
+/// threshold does to it opens at the threshold and closes `width` under it, and in between, where an
+/// expander turns it down by degrees, doesn't flutter either.
+pub(super) struct Hysteresis(f64);
+
+impl Default for Hysteresis {
+    fn default() -> Self {
+        Self(f64::NEG_INFINITY)
+    }
+}
+
+impl Hysteresis {
+    pub(super) fn next(&mut self, level_db: f64, width: f64) -> f64 {
+        self.0 = self.0.max(level_db).min(level_db + width);
+        self.0
+    }
+}
+
 /// Holds back what a compressor turns down while it hears it ahead, by its lookahead (at most
 /// `lookahead::MOST`): it hears each frame as it comes and lets it out that much later.
-struct Lookahead<T> {
+pub(super) struct Lookahead<T> {
     frames: Vec<T>,
     write: usize,
     delay: usize,
@@ -450,7 +478,7 @@ impl<T: Copy + Default> Lookahead<T> {
     }
 
     /// Sets the lookahead from the device's choice; a change starts it again from silence.
-    fn set(&mut self, choice: f64, sample_rate: f64) {
+    pub(super) fn set(&mut self, choice: f64, sample_rate: f64) {
         self.hold(crate::model::lookahead::samples(choice as f32, sample_rate as f32));
     }
 
@@ -464,7 +492,7 @@ impl<T: Copy + Default> Lookahead<T> {
     }
 
     /// Takes a frame in and gives back the one from `delay` frames before.
-    fn pass(&mut self, frame: T) -> T {
+    pub(super) fn pass(&mut self, frame: T) -> T {
         if self.delay == 0 {
             return frame;
         }
@@ -575,6 +603,12 @@ pub(super) struct PeakHold {
 
 /// Long enough to hold through half a cycle of 20 Hz, where a rectified tone peaks again.
 pub(super) const HOLD: f64 = 0.025;
+
+/// How long to hold a level heard above `lowest` Hz, in seconds: through half a cycle an octave below
+/// it, as what is loud there is still heard through a filter.
+pub(super) fn hold_above(lowest: f64) -> f64 {
+    (1.0 / lowest).min(HOLD)
+}
 
 impl PeakHold {
     /// Room for `HOLD` at `sample_rate`, so it never grows on the audio thread.
@@ -883,7 +917,7 @@ impl Effect for Multiband {
             self.ears.follow(&self.crossovers);
             // Half a cycle of the lowest each band hears: 20 Hz for the low band, an octave below
             // its crossover for each above, where it still hears a loud bass.
-            let windows = [HOLD, 1.0 / crossovers[0], 1.0 / crossovers[1]].map(|s| (s * sr).round() as u64);
+            let windows = [HOLD, hold_above(crossovers[0]), hold_above(crossovers[1])].map(|s| (s * sr).round() as u64);
             for i in start..end {
                 self.crossovers.step();
                 let frame = [buf.l[i] as f64, buf.r[i] as f64];

@@ -1,5 +1,7 @@
 use super::*;
 
+mod glow;
+
 fn compositor() -> Option<Compositor> {
     match Gpu::headless() {
         Ok(gpu) => Some(Compositor::new(gpu)),

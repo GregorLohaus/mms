@@ -84,7 +84,7 @@ about 0.4 % of real time for a plucked voice and 0.5–2 % for three strings or 
 - *Tuning.* Already within ±0.11 cent from C1 to C7 at 44.1/48 kHz and ±0.5 cent at 96 kHz, with
   or without stiffness and damping, so nothing to do.
 
-## Wind Synth: unchanged
+## Wind Synth: changed
 
 The paper's wind models (p. 19) are what the Wind Synth already is (from the STK): the reed as a
 memoryless reflection table at the bore's end, the bell as a crossover (the reed's open-end lowpass
@@ -95,7 +95,49 @@ learns its bore's length from its own period). The exceptions are brass at A6 (�
 (−0.4), above a trumpet's range. Its bore read through the same allpass changed nothing measurable
 (the 2nd and 3rd harmonics against the 1st matched the cubic read to the dB from C5 to C7 for all
 four instruments), because its open end's lowpass takes the highs long before a cubic does. So it
-stays cubic. CPU at C4: reed 0.18 %, conical 0.41 %, flute 0.64 %, brass 1.7 % of real time.
+stays cubic.
+
+What was changed, measured the same way, "before" being the same model as above:
+
+- **Registers.** The register was chosen by the pitch with its vibrato and onset in it, so a note
+  just over a break (F4 on every cone, D5 on flutes and brass) went from one register to the other
+  and back: saxes and double reeds from 692 cents below to 1250 above, a trumpet ±37, a flute ±30.
+  It is chosen by the key now, and a bend has to go 0.35 semitones past a break.
+- **Register hole.** It took a lowpass's share of the bore's fundamental out each trip and left the
+  other modes in: a double reed's G#4 had -18 dB of what isn't its harmonics, D5 -23. It is a comb
+  now, part of the wave read a period of the note sooner: what repeats every period is untouched,
+  the modes between lose at least HOLE_LOSS. Both are at -50 dB or less, and a slur into a cone's
+  upper register settles in 25 ms, which took 141 to 792.
+- **Silent and wrong keys.** Of 1525 (every key from C1 to C7 at the ends and middle of Embouchure,
+  Tone, softly and hard) the clarinet failed 86, sax 112, double reed 133, flute 126, whistle 160,
+  trumpet 189, horn 192; now 7, 0, 0, 0, 0, 15, 7, all from G6 up. It was the Tone's lowpass closing
+  below what the note needs, a whistle's jet too short when overblown, and lips tuned a quarter of
+  an octave off.
+- **Speech.** A bore starting from noise alone took two to three times the Attack. The breath's rise
+  now drives it with a sine at the note for as long as it rises.
+- **Where a cone is heard.** At the reed the pressure has a notch at one over the reed's place (the
+  third harmonic at 0.36). The wave at the bell has none (as a bowed string's bridge force against
+  its velocity at the bow). It is heard at the bell now, four fifths of it, with the reed at 0.28
+  of the bore: a double reed's C4 had its third harmonic at -21 to -32 dB and has it at +2 to +7.
+  Overblown the reed stays at 0.36, as 0.28 is near the middle of the note's own wave there and
+  some keys sounded their octave over it.
+- **Reeds' dynamics.** From a velocity of 0.2 to 1 a clarinet's C4 rose 4.5 dB and its spectrum's
+  middle went from 364 to 384 Hz. A shelf over three times the note follows the breath, as brass's
+  did: 8.5 dB, 299 to 440 Hz.
+- **Brass brightness.** The steepening that counts happens on the way out, so the wave is also read
+  sooner the higher it is where it leaves, by at most 15 % of a period, where a harder one folds
+  (Msallam, Dequidt, Caussé and Tassart 2000, doing it on the radiated wave alone).
+
+Tried and dropped: a jet further off the edge's middle, for a flute's even harmonics (0.2 slows the
+speech and adds none, 0.3 stops it), so they are added to what is heard; lips of a Q of 5 (beats);
+lips further open at rest (silent); cones blown at 0.22 to 0.25 (45 to 111 of the keys fail).
+
+What it drifts by now (the breath 2.5 %, the pitch 2 cents) was there before but filtered to
+nothing, so a note is within ±4 cents at any one moment instead of ±0.1.
+
+CPU of one voice before and now, % of real time: clarinet 0.22 and 0.22, sax 0.21 and 0.22, double
+reed 0.22 and 0.22, flute 0.27 and 0.28, whistle 0.26 and 0.27, trumpet 0.26 and 0.30, horn 0.27 and
+0.30.
 
 ## Drum Synth: unchanged
 

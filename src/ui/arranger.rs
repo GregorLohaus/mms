@@ -637,7 +637,7 @@ impl Arranger {
             if index == Some(project.first_return()) {
                 y += RETURNS_GAP;
             }
-            let index = index.filter(|_| !track.is_return).map_or(Err(index), Ok);
+            let index = index.filter(|_| !track.is_return).ok_or(index);
             let rect = Rect::from_min_max(pos2(content.left(), y.round()), pos2(content.right(), (y + height).round()));
             rows.push(match index {
                 Ok(index) => Row::Track { index, rect },

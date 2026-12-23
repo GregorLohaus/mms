@@ -74,11 +74,11 @@ pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[(Sid
         .on_hover_text("Sidechain source: a track's audio before its fader, or what comes out of a parallel chain on a device's output, sent to the device's key input");
 }
 
-/// A keyed device's row for its sidechain in its editor; `first` adds what goes before the picker, or
-/// at the row's end (see `at_end`).
-pub(super) fn sidechain_row(table: &mut Table<'_>, track: &mut Track, device: Uid, sources: &[(Sidechain, String)], first: impl FnOnce(&mut Ui, &mut Track)) {
+/// A keyed device's row for its sidechain in its editor; `end` adds what goes at the row's end (see
+/// `at_end`).
+pub(super) fn sidechain_row(table: &mut Table<'_>, track: &mut Track, device: Uid, sources: &[(Sidechain, String)], end: impl FnOnce(&mut Ui)) {
     table.heading_with("Sidechain", |ui| {
-        first(ui, track);
+        end(ui);
         if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
             sidechain_picker(ui, d, sources);
         }
@@ -896,7 +896,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                             }
                                         });
                                         if track.devices[index].takes_key() {
-                                            sidechain_row(table, track, id, &keys, |_, _| {});
+                                            sidechain_row(table, track, id, &keys, |_| {});
                                         }
                                         if kind == DeviceKind::VideoFx {
                                             if track.devices[index].generator() {

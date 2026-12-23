@@ -93,7 +93,7 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
             table.title("Envelope", "how loud what it hears is, which moves it too");
             // As tall as the LFO's with the two rows it has more.
             scope_over(table, device, session, SCOPE_H + 2.0 * (theme::ROW_H - 1.0), Some(HEARD), false, "Play something to see what it follows");
-            sidechain_row(table, track, device, keys, |_, _| {});
+            sidechain_row(table, track, device, keys, |_| {});
             knobs(table, track, device, session, envelope, &[(a::ENV_AMOUNT, "Amount"), (a::ENV_SENSITIVITY, "Sensitivity"), (a::ENV_ATTACK, "Attack"), (a::ENV_RELEASE, "Release")]);
         });
     });

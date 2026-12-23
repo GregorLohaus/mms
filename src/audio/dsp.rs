@@ -408,6 +408,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),
+        "Gate" => Processor::Effect(Box::new(super::gate::Gate::new(sample_rate as f64))),
         "Transient Shaper" => Processor::Effect(Box::new(super::transient::TransientShaper::new(sample_rate as f64))),
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
         "Ducker" => Processor::Effect(Box::new(super::dynamics::Ducker::default())),
@@ -726,6 +727,26 @@ mod effect_tests {
         move |t| {
             let v = (std::f32::consts::TAU * hz * t).sin() * amplitude;
             (v, v)
+        }
+    }
+
+    /// Every built-in effect that a key makes a difference to says that it takes one, so a sidechain can
+    /// be picked for it.
+    #[test]
+    fn what_listens_to_a_key_can_be_given_one() {
+        let mut keyed = Vec::new();
+        for name in crate::model::Device::catalog(crate::model::DeviceKind::AudioFx) {
+            let play = |key: Option<&dyn Fn(f32) -> f32>| match create(name, RATE) {
+                Some(Processor::Effect(mut fx)) => through(&mut *fx, &values(name, &[]), 0.3, sine(300.0, 0.2), key).0,
+                _ => Vec::new(),
+            };
+            if play(None) != play(Some(&|t| (t * 500.0).sin() * (t * 20.0).sin().max(0.0))) {
+                keyed.push(*name);
+                assert!(crate::model::Device::create(name, crate::model::Uid(1)).unwrap().takes_key(), "{name} listens to a key it can't be given");
+            }
+        }
+        for name in ["Compressor", "Gate", "Ducker"] {
+            assert!(keyed.contains(&name), "{name} takes no notice of its key");
         }
     }
 

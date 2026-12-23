@@ -1133,6 +1133,27 @@ pub mod compressor {
     pub const RMS: usize = 1;
 }
 
+/// The Gate: what is under a threshold turned down, by degrees or shut out (see `audio::gate`).
+pub mod gate {
+    pub const THRESHOLD: usize = 0;
+    /// How far under the threshold the level has to fall before it closes again.
+    pub const HYSTERESIS: usize = 1;
+    pub const RATIO: usize = 2;
+    /// How far down it goes at most; at its top, `SHUT`, to silence.
+    pub const RANGE: usize = 3;
+    pub const KNEE: usize = 4;
+    pub const ATTACK: usize = 5;
+    pub const HOLD: usize = 6;
+    pub const RELEASE: usize = 7;
+    /// What of the key, or of its input, it listens to: between a low and a high cut.
+    pub const KEY_LOW: usize = 8;
+    pub const KEY_HIGH: usize = 9;
+    pub const LOOKAHEAD: usize = 10;
+    /// Whether it lets out what it listens to instead, for setting the cuts by ear.
+    pub const LISTEN: usize = 11;
+    pub const SHUT: f32 = 80.0;
+}
+
 pub mod transient {
     pub const ATTACK: usize = 0;
     pub const SUSTAIN: usize = 1;
@@ -1169,8 +1190,8 @@ pub mod makeup {
     pub const AUTO: usize = 1;
 }
 
-/// A compressor's lookahead: how far ahead of the sound it turns down it hears it, which makes the
-/// device that much late.
+/// A compressor's or a gate's lookahead: how far ahead of the sound it turns down it hears it, which
+/// makes the device that much late.
 pub mod lookahead {
     pub const CHOICES: [&str; 4] = ["Off", "1 ms", "5 ms", "10 ms"];
     const MS: [f32; 4] = [0.0, 1.0, 5.0, 10.0];
@@ -1600,7 +1621,7 @@ impl Device {
     pub fn takes_key(&self) -> bool {
         match self.plugin {
             Some(_) => matches!(self.kind, DeviceKind::AudioFx | DeviceKind::Instrument),
-            None => matches!(self.name.as_str(), "Compressor" | "Ducker" | "Auto Filter"),
+            None => matches!(self.name.as_str(), "Compressor" | "Ducker" | "Gate" | "Auto Filter"),
         }
     }
 
@@ -1612,6 +1633,7 @@ impl Device {
             "Compressor" => Some(compressor::LOOKAHEAD),
             "Multiband" => Some(multiband::LOOKAHEAD),
             "Limiter" => Some(limiter::LOOKAHEAD),
+            "Gate" => Some(gate::LOOKAHEAD),
             "Reverb" => Some(reverb::MODE),
             "String Synth" => Some(strings::BODY),
             _ => None,
@@ -1703,7 +1725,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Pitch Correct"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Pitch Correct"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -1836,6 +1858,23 @@ impl Device {
                     Param::with_curve("Release", 1.0, 1000.0, 100.0, "ms", Curve::Log),
                     Param::choice("Lookahead", &lookahead::CHOICES, 1),
                     Param::new("Link", 0.0, 100.0, 100.0, "%"),
+                ],
+            ),
+            "Gate" => (
+                DeviceKind::AudioFx,
+                vec![
+                    Param::new("Threshold", -80.0, 0.0, -40.0, "dB"),
+                    Param::new("Hysteresis", 0.0, 24.0, 6.0, "dB"),
+                    Param::with_curve("Ratio", 1.0, 100.0, 10.0, ":1", Curve::Log),
+                    Param::new("Range", 0.0, gate::SHUT, 40.0, "dB"),
+                    Param::new("Knee", 0.0, 24.0, 6.0, "dB"),
+                    Param::with_curve("Attack", 0.05, 100.0, 0.2, "ms", Curve::Log),
+                    Param::with_curve("Hold", 0.0, 1000.0, 50.0, "ms", Curve::Square),
+                    Param::with_curve("Release", 5.0, 2000.0, 150.0, "ms", Curve::Log),
+                    Param::with_curve("Key Low Cut", 20.0, 2000.0, 20.0, "Hz", Curve::Log),
+                    Param::with_curve("Key High Cut", 50.0, 20000.0, 20000.0, "Hz", Curve::Log),
+                    Param::choice("Lookahead", &lookahead::CHOICES, 0),
+                    Param::choice("Listen", &["Off", "On"], 0),
                 ],
             ),
             "Audio Layer" => (DeviceKind::AudioFx, layer::params()),

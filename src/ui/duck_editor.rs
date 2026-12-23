@@ -178,7 +178,7 @@ pub(super) fn legend(ui: &mut Ui, heard: &str) {
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &[(crate::model::Sidechain, String)]) {
     table.set_width(WIDTH);
     let color = theme::solo();
-    sidechain_row(table, track, device, sources, |ui, _| {
+    sidechain_row(table, track, device, sources, |ui| {
         widgets::at_end(ui, |ui| legend(ui, "Sidechain"));
     });
     scope(table, device, session, SCOPE_H, true, true);

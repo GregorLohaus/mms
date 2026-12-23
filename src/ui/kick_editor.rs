@@ -294,7 +294,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 toggle(ui, track, device, kick::KEY_TRACK, "K", amp);
                 widgets::caption_cell(ui, "from C1");
             });
-            table.note("The sweep is the knock's fall, the bend a slower one under it, up or down. Key-tracked, a note played over one still held slides into it over the Glide");
+            table.note("The sweep is the knock's fall, the bend a slower one under it, up or down. Key-tracked, a note over one that isn't over yet slides into it over the Glide");
         });
         row.block(|table| {
             table.heading_with("Gate", |ui| choice(ui, track, device, kick::GATE, &["Off", "On"], amp));
@@ -314,7 +314,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         row.block(|table| {
             table.heading("Rumble");
             knobs(table, track, device, session, &[(kick::RUMBLE_LEVEL, "Level", rumble), (kick::RUMBLE_DECAY, "Decay", rumble), (kick::RUMBLE_TONE, "Tone", rumble), (kick::WIDTH, "Width", play), (kick::OUTPUT, "Output", play)]);
-            table.note("A dark tail that comes up as the hit dies away, fed back and rounded off. Width spreads the noise click and the rumble; the sub stays in the middle");
+            table.note("A dark tail that comes up as the hit dies away, fed back and rounded off. Width spreads the noise click and the rumble; the low end stays in the middle");
         });
     });
 }

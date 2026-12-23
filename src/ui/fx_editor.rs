@@ -1,5 +1,4 @@
-//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Distortion, Chorus, Delay and Reverb (the
-//! Phaser's is in `phaser_editor`). Each
+//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Distortion, Chorus, Delay and Reverb. Each
 //! shows what the effect does (a response or transfer curve, copies, echoes, a room) with handles for its main
 //! settings, plus a live view of its input and output while the song plays: levels, and for the EQ
 //! and Multiband the spectrum before and after.

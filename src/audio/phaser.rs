@@ -11,13 +11,16 @@
 //! them solved. The dry sound and the chain's added up are twice that current.
 //!
 //! Sending what comes out through the chain again, `f` of it, without a sample's delay, comes to
-//! the same as resonators (1 + f) / (1 − f) times as strong: still lossless, so the chain neither
-//! runs away nor gives more than it is given, whatever the Feedback and however it is swept.
+//! the same as resonators (1 + f) / (1 − f) times as strong: still lossless, so whatever the
+//! Feedback the chain can't run away. Held still it gives back exactly as much as it is given at
+//! every frequency; swept, as much on the whole, what it gives weighed by how high the sweep is.
 //!
 //! What a resonator holds is kept as it is retuned, as a stage's capacitor keeps its charge, so a
 //! sweep makes no noise of its own.
 
 use std::f64::consts::PI;
+
+use rustfft::num_complex::Complex64;
 
 use super::dsp::{Block, Context, Effect, Glides, Ramp, STRETCH, param, peak};
 use super::lfo::{Lfo, Rate};
@@ -36,7 +39,7 @@ const SWITCH: f64 = 0.02;
 const TOP: [f64; 2] = [0.4, 0.4995];
 /// How much of what it holds a resonator squeezed all the way to the top loses a sample: hardly
 /// any current goes through it, so it would ring on.
-const TOP_LOSS: f64 = 0.02;
+const TOP_LOSS: f64 = 0.01;
 
 /// How far a character's stages are pulled off their frequency by the sound going through them, as
 /// a share of it at full scale: as a pedal's transistors are, and more a lamp's stages, whose
@@ -44,7 +47,7 @@ const TOP_LOSS: f64 = 0.02;
 fn lean(character: usize) -> f64 {
     match character {
         p::PEDAL => 0.04,
-        p::LAMP => 0.06,
+        p::LAMP => 0.1,
         _ => 0.0,
     }
 }
@@ -53,6 +56,11 @@ fn lean(character: usize) -> f64 {
 /// in, and under which frequency, in Hz.
 const LEAST_LEAN: f64 = 0.01;
 const BLOCKED: f64 = 2.0;
+
+/// How much of an offset is found a sample.
+fn blocks(rate: f64) -> f64 {
+    2.0 * PI * BLOCKED / rate
+}
 
 /// Where a notch meant for `x` cycles a sample is put.
 fn under_top(x: f64) -> f64 {
@@ -128,7 +136,7 @@ impl Shape {
             let others: f64 = notches().enumerate().filter(|(m, _)| *m != k).map(|(_, n)| n - own).product();
             let g = own.sqrt();
             let squeezed = ((at[2 * k] - TOP[0]) / (TOP[1] - TOP[0])).max(0.0);
-            Tuned { g, q: level * peaks().map(|n| n - own).product::<f64>() / others / g, keeps: 1.0 - TOP_LOSS * squeezed }
+            Tuned { g, q: level * peaks().map(|n| n - own).product::<f64>() / others / g, keeps: 1.0 - TOP_LOSS * squeezed * squeezed }
         })
     }
 }
@@ -273,7 +281,7 @@ impl Effect for Phaser {
         let glide = self.glides.begin(params, ctx.len);
         let stages = p::stages(param(params, p::STAGES, 2.0));
         let character = param(params, p::CHARACTER, 0.0).round() as usize;
-        let blocks = 2.0 * PI * BLOCKED / self.rate;
+        let blocks = blocks(self.rate);
         let wave = p::WAVES[(param(params, p::WAVE, 0.0).round() as usize).min(p::WAVES.len() - 1)];
         for i in 0..ctx.len {
             if self.left == 0 {
@@ -354,6 +362,8 @@ pub struct Still {
     shape: Shape,
     feedback: f64,
     mix: f64,
+    /// Whether its stages lean, and it takes out the offset that makes.
+    leans: bool,
 }
 
 impl Still {
@@ -364,6 +374,7 @@ impl Still {
             shape: Shape::new(stages, p::spacing(stages, character, param(params, p::STAGE_SPREAD, 0.0) / 100.0)),
             feedback: param(params, p::FEEDBACK, 40.0) / 100.0,
             mix: param(params, p::MIX, 50.0) / 100.0,
+            leans: lean(character) > 0.0,
         }
     }
 
@@ -371,13 +382,18 @@ impl Still {
     pub fn curve(&self, centre: f32, freqs: &[f32], rate: f32) -> Vec<f32> {
         let tuned = self.shape.tuned(centre as f64 / rate as f64, strength(self.feedback));
         let [dry, wet] = mixed(self.mix, self.feedback);
+        let blocks = if self.leans { blocks(rate as f64) } else { 0.0 };
         let gain = |hz: f32| {
-            let t = (PI * (hz as f64 / rate as f64).min(0.4999)).tan();
-            // The current is one over 1 + jz.
-            let z: f64 = tuned[..self.shape.stages / 2].iter().map(|r| r.q * r.g * t / (r.g * r.g - t * t)).sum();
-            let part = if z.is_finite() { 1.0 / (1.0 + z * z) } else { 0.0 };
-            let (re, im) = (dry + wet * part, if z.is_finite() { wet * part * z } else { 0.0 });
-            (10.0 * (re * re + im * im).max(1e-12).log10()) as f32
+            let turn = Complex64::from_polar(1.0, -2.0 * PI * (hz as f64 / rate as f64).min(0.4999));
+            let z: Complex64 = tuned[..self.shape.stages / 2].iter().map(|r| {
+                // What s is to a resonator that keeps so much of what it holds a sample.
+                let s = (1.0 - turn * r.keeps) / (1.0 + turn * r.keeps);
+                let off = s * s + r.g * r.g;
+                s * r.q * r.g / if off.norm_sqr() > 0.0 { off } else { Complex64::new(1e-30, 0.0) }
+            }).sum();
+            let current = 1.0 / (1.0 + z);
+            let offset = (current - 1.0) * blocks / (1.0 - turn * (1.0 - blocks));
+            (10.0 * (dry + wet * (current - offset)).norm_sqr().max(1e-12).log10()) as f32
         };
         freqs.iter().map(|hz| gain(*hz)).collect()
     }
@@ -444,133 +460,6 @@ mod tests {
 
     fn rms(x: &[f64]) -> f64 {
         (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt()
-    }
-
-    mod probe {
-        use super::*;
-
-        fn still(edits: &[(usize, f32)]) -> Vec<f32> {
-            let mut e = vec![(p::DEPTH, 0.0), (p::SPREAD, 0.0)];
-            e.extend_from_slice(edits);
-            values(&e)
-        }
-
-        #[test]
-        #[ignore]
-        fn levels() {
-            // Pink-ish music: a chord with drums' noise.
-            let song = |i: usize| {
-                let t = i as f64 / 48000.0;
-                let saw = |hz: f64| (1..40).filter(|h| hz * (*h as f64) < 16000.0).map(|h| (TAU * hz * h as f64 * t).sin() / h as f64).sum::<f64>();
-                0.12 * (saw(55.0) * 1.5 + saw(220.0) + saw(277.2) + saw(329.6)) + 0.2 * noise(i) * (-(t % 0.5) / 0.05).exp()
-            };
-            let dry: Vec<f64> = (0..48000 * 4).map(song).collect();
-            for stages in 0..6 {
-                for fb in [-95.0, -60.0, 0.0, 40.0, 60.0, 80.0, 95.0] {
-                    let [l, _] = run(|_| values(&[(p::STAGES, stages as f32), (p::FEEDBACK, fb), (p::RATE, 1.0)]), 48000.0, 0.0, 64, 48000 * 4, song);
-                    let [n, _] = run(|_| values(&[(p::STAGES, stages as f32), (p::FEEDBACK, fb), (p::RATE, 1.0)]), 48000.0, 0.0, 64, 48000 * 4, |i| noise(i) * 0.3);
-                    let peak = |x: &[f64]| x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-                    println!("stages {} fb {fb}: music {:+.1} dB (peak {:+.1}) noise {:+.1} dB", 2 * stages + 2, 20.0 * (rms(&l) / rms(&dry)).log10(), 20.0 * (peak(&l) / peak(&dry)).log10(), 20.0 * (rms(&n) / 0.1732).log10());
-                }
-            }
-        }
-
-        #[test]
-        #[ignore]
-        fn grit() {
-            for character in 0..3 {
-                for level in [0.03, 0.1, 0.3, 1.0] {
-                    for hz in [100.0, 440.0, 900.0, 3000.0] {
-                        let hz = (hz / 48000.0 * 16384.0f64).round() * 48000.0 / 16384.0;
-                        let [l, _] = run(|_| still(&[(p::CHARACTER, character as f32), (p::STAGES, 1.0), (p::MIX, 100.0)]), 48000.0, 0.0, 64, 48000, |i| (TAU * hz * i as f64 / 48000.0).sin() * level);
-                        let g = gains(&l[24000..24000 + 16384]);
-                        let bin = (hz / 48000.0 * 16384.0).round() as usize;
-                        print!("[{hz:.0}: 2nd {:.0} 3rd {:.0} dc {:.0}] ", g[bin * 2] - g[bin], g[bin * 3] - g[bin], g[0] - g[bin]);
-                    }
-                    println!("char {character} level {level}");
-                }
-            }
-        }
-
-        /// What is made by sweeping at all: a sine's sidebands far from it, and the steps of jumps.
-        #[test]
-        #[ignore]
-        fn sweeping() {
-            for (name, edits) in [
-                ("slow", vec![(p::RATE, 0.3), (p::DEPTH, 2.0)]),
-                ("fast", vec![(p::RATE, 8.0), (p::DEPTH, 3.0)]),
-                ("fast res", vec![(p::RATE, 8.0), (p::DEPTH, 3.0), (p::FEEDBACK, 95.0)]),
-                ("fast neg", vec![(p::RATE, 8.0), (p::DEPTH, 3.0), (p::FEEDBACK, -95.0)]),
-                ("square", vec![(p::RATE, 2.0), (p::DEPTH, 3.0), (p::WAVE, 4.0)]),
-                ("square res", vec![(p::RATE, 2.0), (p::DEPTH, 3.0), (p::WAVE, 4.0), (p::FEEDBACK, 95.0)]),
-                ("ramp", vec![(p::RATE, 2.0), (p::DEPTH, 3.0), (p::WAVE, 2.0)]),
-            ] {
-                for stages in [1.0, 5.0] {
-                    let mut e = edits.clone();
-                    e.push((p::STAGES, stages));
-                    let hz = 300.0;
-                    let [l, _] = run(|_| values(&e), 48000.0, 0.0, 64, 96000, |i| (TAU * hz * i as f64 / 48000.0).sin() * 0.5);
-                    let mut high = [crate::audio::dsp::Biquad::default(); 4];
-                    high.iter_mut().for_each(|b| b.highpass(3000.0, 48000.0));
-                    let far: Vec<f64> = l.iter().map(|x| high.iter_mut().fold(*x, |v, b| b.run(v, 0))).collect();
-                    let most = far[4800..].iter().fold(0.0f64, |m, v| m.max(v.abs()));
-                    let peak = l.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-                    println!("{name} {} stages: above 3 kHz at most {:.1} dB, peak {peak:.2}", 2.0 * stages + 2.0, 20.0 * (most / 0.5).log10());
-                }
-            }
-        }
-
-        /// How far what comes out at each rate is from what does at 192 kHz.
-        #[test]
-        #[ignore]
-        fn rates() {
-            for (name, edits) in [
-                ("default", vec![]),
-                ("slow", vec![(p::RATE, 0.3), (p::DEPTH, 2.0)]),
-                ("fast", vec![(p::RATE, 8.0), (p::DEPTH, 3.0)]),
-                ("fast res", vec![(p::RATE, 8.0), (p::DEPTH, 3.0), (p::FEEDBACK, 95.0)]),
-                ("fast neg", vec![(p::RATE, 8.0), (p::DEPTH, 3.0), (p::FEEDBACK, -95.0)]),
-                ("square", vec![(p::RATE, 2.0), (p::DEPTH, 3.0), (p::WAVE, 4.0)]),
-                ("lamp", vec![(p::CHARACTER, 2.0), (p::RATE, 3.0), (p::DEPTH, 2.0)]),
-            ] {
-                let v = values(&edits);
-                let at = |rate: f64| run(|_| v.clone(), rate, 0.0, 64, (rate * 1.5) as usize, |i| { let t = i as f64 / rate; [110.0, 523.0, 1567.0, 4100.0, 9000.0].iter().map(|hz| (TAU * hz * t).sin() * 0.15).sum() })[0].clone();
-                let best = at(192000.0);
-                let to = |rate: f64| {
-                    let x = at(rate);
-                    let step = 192000.0 / rate;
-                    let e: Vec<f64> = x.iter().enumerate().skip(x.len() / 3).filter(|(i, _)| (*i as f64 * step).fract() == 0.0).map(|(i, v)| v - best[(i as f64 * step) as usize]).collect();
-                    20.0 * (rms(&e) / rms(&x)).log10()
-                };
-                println!("{name}: 48k {:.1} dB, 96k {:.1} dB off", to(48000.0), to(96000.0));
-            }
-        }
-
-        #[test]
-        #[ignore]
-        fn cost() {
-            for (name, edits) in [("Phaser 4", vec![(0, 1.0)]), ("Phaser 6", vec![]), ("Phaser 12", vec![(0, 5.0)])] {
-                let v = values(&edits);
-                let t = std::time::Instant::now();
-                run(|_| v.clone(), 48000.0, 0.0, 64, 48000 * 20, noise);
-                println!("{name}: {:.2} us a block", t.elapsed().as_secs_f64() * 1e6 / (48000.0 * 20.0 / 64.0));
-            }
-            let mut dev = crate::model::Device::create("Chorus", crate::model::Uid(1)).unwrap();
-            dev.params[0].value = dev.params[0].normalize(1.0);
-            let v: Vec<f32> = dev.params.iter().map(|p| p.denormalize(p.value)).collect();
-            let mut fx = crate::audio::chorus::Chorus::new(48000.0);
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 1, behind: 0.0 };
-            let t = std::time::Instant::now();
-            let mut block = Block::default();
-            for b in 0..15000 {
-                for i in 0..SLICE {
-                    block.l[i] = noise(b * SLICE + i) as f32;
-                    block.r[i] = block.l[i];
-                }
-                fx.process(&ctx, &v, &mut block);
-            }
-            println!("Chorus: {:.2} us a block", t.elapsed().as_secs_f64() * 1e6 / 15000.0);
-        }
     }
 
     /// Every notch is where an analog chain has it, at any sample rate: an octave and more past
@@ -674,12 +563,14 @@ mod tests {
             let freqs: Vec<f32> = bins.iter().map(|k| (*k as f64 * rate / n as f64) as f32).collect();
             for (k, drawn) in bins.iter().zip(Still::read(&v).curve(v[p::CENTRE], &freqs, rate as f32)) {
                 let played = gain[*k] + 60.0;
-                assert!(played < -30.0 || (played - drawn as f64).abs() < 0.1, "at {:.0} Hz {played:.2} dB is drawn {drawn:.2}", *k as f64 * rate / n as f64);
+                assert!(played < -30.0 || (played - drawn as f64).abs() < 0.05, "at {:.0} Hz {played:.2} dB is drawn {drawn:.2}", *k as f64 * rate / n as f64);
             }
         }
     }
 
-    /// As wild as it gets it stays a sound, and gives back no more than it was given.
+    /// As wild as it gets it stays a sound about as loud, and dies away. (Not exactly as loud: a
+    /// lossless chain keeps what it is given weighed by where its sweep is, so ten sweeps a second
+    /// over eight octaves leave it up to half a dB louder.)
     #[test]
     fn extremes_stay_sound() {
         for feedback in [-95.0, 95.0] {
@@ -691,7 +582,7 @@ mod tests {
                         for x in &sides {
                             let (loud, most) = (rms(&x[4410..66150]) / (1.0 / 3f64.sqrt()), x.iter().fold(0.0f64, |m, v| m.max(v.abs())));
                             let after = rms(&x[80000..]);
-                            assert!(loud < 1.05 && most < 8.0 && after < 0.02, "{v:?}: {loud:.2} times as loud, up to {most:.1}, {after:.4} left after");
+                            assert!(loud < 1.12 && most < 8.0 && after < 0.02, "{v:?}: {loud:.2} times as loud, up to {most:.1}, {after:.4} left after");
                         }
                     }
                 }
@@ -767,7 +658,7 @@ mod tests {
     #[test]
     fn the_pedal_and_the_lamp_bite() {
         let made = |character: f32, level: f64| {
-            let v = values(&[(p::CHARACTER, character), (p::STAGES, 1.0), (p::DEPTH, 0.0), (p::CENTRE, 900.0)]);
+            let v = values(&[(p::CHARACTER, character), (p::STAGES, 1.0), (p::DEPTH, 0.0), (p::CENTRE, 900.0), (p::FEEDBACK, 0.0), (p::MIX, 100.0)]);
             let bin = 150;
             let [l, _] = run(|_| v.clone(), 48000.0, 0.0, 64, 65536, |i| (TAU * bin as f64 * i as f64 / 16384.0).sin() * level);
             let g = gains(&l[49152..]);

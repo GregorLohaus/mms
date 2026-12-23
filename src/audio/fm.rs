@@ -1094,6 +1094,23 @@ mod tests {
     }
 
     #[test]
+    fn a_knob_turned_doesnt_buzz() {
+        // Each over 0.4 s, a value a block: its steps would be heard 750 Hz either side of the partials.
+        for (index, from, to) in [(fm::VOLUME, -24.0, 6.0), (fm::op(0, fm::LEVEL), 60.0, 100.0), (fm::OUT_BASE, 60.0, 100.0), (fm::amount(1, 0), 40.0, 90.0), (fm::BRIGHTNESS, -100.0, 50.0)] {
+            let turned = |v: f32| plain(&[(fm::amount(1, 0), 70.0), (index, v)]);
+            let mut player = Player::new(RATE);
+            player.synth.note_on(NoteOn::held(81, NOMINAL), &turned(from));
+            let mut x = Vec::new();
+            for k in 0..300 {
+                let [l, _] = player.run(&turned(from + (to - from) * k as f32 / 299.0), SLICE as f32 / RATE);
+                x.extend(l);
+            }
+            let off = db(folded(&x, 880.0, RATE));
+            assert!(off < -60.0, "{index}: {off}");
+        }
+    }
+
+    #[test]
     fn it_plays_in_a_tuning_or_a_scale_file() {
         let pitch = |edits: &[(usize, f32)], key: u8, scale: Option<Vec<f64>>| {
             let params = plain(edits);

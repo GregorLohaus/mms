@@ -31,10 +31,12 @@ const PASSING: f64 = 40.0;
 const NEAR: f64 = 0.05;
 /// How long it takes with a vibrato (a semitone either way at 4 Hz is there for 80 ms), and how much
 /// of how far it is off it must lately have been to the other side for it to be one; how fast that is
-/// forgotten, in semitones a second.
+/// forgotten, and how fast a vibrato moves at most, in semitones a second (a semitone either way at
+/// 7 Hz moves 44): what jumps further, as the pitch found between two notes may, is none.
 const SWAYING: f64 = 0.12;
 const EVEN: f64 = 0.4;
 const FORGET: f64 = 1.0;
+const SWINGS: f64 = 60.0;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct OnNote {
@@ -73,8 +75,9 @@ impl OnNote {
         }
         self.since += dt;
         let off = x - note;
-        self.over = off.max(self.over - FORGET * dt).max(0.0);
-        self.under = (-off).max(self.under - FORGET * dt).max(0.0);
+        let swing = if speed < SWINGS { off } else { 0.0 };
+        self.over = swing.max(self.over - FORGET * dt).max(0.0);
+        self.under = (-swing).max(self.under - FORGET * dt).max(0.0);
         if (nearest - x).abs() + HOLD_ON >= off.abs() {
             self.nearer = 0.0;
             return self.note;
@@ -85,8 +88,8 @@ impl OnNote {
         self.nearer += dt;
         let sways = self.over.min(self.under) >= EVEN * off.abs();
         let takes = match () {
-            _ if sways => SWAYING,
             _ if off.abs() > FAR && speed < PASSING => AT_FAR,
+            _ if sways => SWAYING,
             _ if self.since < START => AT_START,
             _ => NEAR,
         };
@@ -163,6 +166,13 @@ mod tests {
             let found = notes(1.5, |t| Some(from + (to - from) * ((t - 0.5) / slide).clamp(0.0, 1.0)));
             assert_eq!(found.iter().map(|f| f.1).collect::<Vec<_>>(), [from, to], "{from} to {to}");
             assert!(found[1].0 - 0.5 < most, "{from} to {to} took {:.0} ms", (found[1].0 - 0.5) * 1000.0);
+        }
+        // One pitch found wrong between two notes, as it may be, makes no difference.
+        for (from, to) in [(60.0, 62.0), (62.0, 60.0), (64.0, 65.0), (65.0, 64.0)] {
+            for wrong in [-1.5, -0.9, -0.5, 0.5, 0.9, 1.5] {
+                let found = notes(1.0, |t| Some(if t < 0.5 - DT * 0.5 { from } else if t < 0.5 + DT * 0.5 { from + wrong } else { to }));
+                assert!(found.len() == 2 && found[1].0 - 0.5 < 0.06, "{from} to {to} by {wrong}: {found:?}");
+            }
         }
     }
 

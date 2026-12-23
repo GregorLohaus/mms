@@ -52,6 +52,9 @@ const WINDOW_DEN: usize = 2;
 const HOP: f64 = 0.004;
 /// How far apart grains are where there is no pitch, in seconds.
 const UNVOICED: f64 = 0.005;
+/// Moved by less than this, in semitones, a voice is taken for one that isn't, and comes back into
+/// step with what it is made of.
+pub(super) const STILL: f64 = 0.005;
 /// How many found pitches are kept: what a grain may still reach back to, and more.
 const KEPT: usize = 96;
 /// Room for the marks kept (six of the longest periods at the shortest period, and more), so none
@@ -656,7 +659,7 @@ impl Grains {
         let voiced = |period: f64| period > 0.0;
         // Where it goes: a period of the pitch it is moved to after the last.
         let shift = shift(voice, last.at);
-        let still = shift.pitch.abs() < 0.005;
+        let still = shift.pitch.abs() < STILL;
         let up = if still { 1.0 } else { 2f64.powf(shift.pitch / 12.0) };
         let pace = if shift.formant.abs() < 0.005 { 1.0 } else { 2f64.powf(shift.formant / 12.0) };
         let step = if voiced(last.period) {

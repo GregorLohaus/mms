@@ -353,3 +353,28 @@ what should. Chords are triads of saws, close, on C3 and on A2.
 The Tonal way is as late as its frames are long, and they are that long for chords: a close triad on
 C3 has partials 25 Hz apart, and a peak is 31 Hz wide in a frame of 6144 samples, twice that in one
 half as long. The lower and closer a chord, the more its partials share peaks and beat.
+
+## Voices beside a line: the Harmonizer
+
+`src/audio/harmonizer.rs` makes its voices with that `Shifter`, the Voice way for a line and the Tonal
+way for chords. What it adds is which note the line is on, how loose the voices are, and how loud
+their breaths.
+
+- **The note** (`src/audio/on_note.rs`). A third by the scale is three semitones over one note and four
+  over the next, so a voice changes its interval with the note, and the nearest note alone would have it
+  jump through every vibrato. The note holds until the pitch has been nearer another for as long as no
+  vibrato is: 7 ms for one further off than 1.3 semitones that the pitch has slowed down at, 50 ms for
+  one nearer, 120 ms where it has been about as far to the other side lately. The pitch is known 7 to
+  14 ms before it is heard, so a step of a tone or more is followed within 10 ms of being there and one
+  of a semitone within 50; vibratos of a semitone either way at 4 to 7 Hz, breaths and scoops change
+  nothing.
+- **Looseness.** Singers of a choir's part are 16 to 30 cents apart (Cuesta, Gómez, Martorell and
+  Loáiciga, "Analysis of intonation in unison choir singing", ICMPC 2018). Each voice wanders in time and
+  in pitch by where the song is. Later and later it is a tape slowing down, and would go flat, by up to
+  70 cents at the longest Timing; it is moved up by as much as it is made, which leaves nothing of that.
+- **Breaths.** What has no pitch the Voice way leaves as it is, so the voices' are one another's to the
+  bit and add up to as many times as loud, where singers add up to the square root of that. They are
+  turned down by as much, less the further apart in time or formants the voices are.
+
+Over a vowel sung up C major, voices from an octave under it to an octave over it, their formants kept or
+moved by three semitones, are within 0.1 cents of their notes on average and 0.2 at worst.

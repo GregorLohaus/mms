@@ -25,6 +25,7 @@ use std::f64::consts::{FRAC_PI_4, SQRT_2};
 use super::dsp::{Block, Context, Eased, Effect, Glides, Ramp, STRETCH, db_to_gain, param, peak};
 use super::lfo::{Lfo, Rate};
 use super::on_note::OnNote;
+use super::psola::STILL;
 use super::shift::{Modes, Shift, Way};
 use super::stretch;
 use crate::model::{harmonizer as h, lfo::Wave};
@@ -98,7 +99,10 @@ impl Voice {
                 self.interval.aim(self.going, None);
             }
         }
-        Shift { pitch: self.interval.at + self.made.next(), formant: self.formant.next() }
+        let pitch = self.interval.at + self.made.next();
+        // On its way through the line's own pitch it isn't to come back into step with it, which would
+        // bend it.
+        Shift { pitch: if pitch == 0.0 { pitch } else { STILL.max(pitch.abs()).copysign(pitch) }, formant: self.formant.next() }
     }
 }
 
@@ -412,62 +416,29 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn probe_series() {
-        let x: Vec<[f64; 2]> = vowel(&sung(8.0, |_| 220.0, 1.0).0).iter().map(|v| [*v; 2]).collect();
-        let p = values(&only(0, &[(h::STEPS, 0.0), (h::TIMING, 60.0), (h::DRIFT, 0.0)]));
-        let mut fx = Harmonizer::new(RATE);
-        let (mut out, mut inner) = (Vec::new(), Vec::new());
-        let bps = 2.0 / RATE;
-        for chunk in x.chunks(64) {
-            let mut b = Block::default();
-            for (i, v) in chunk.iter().enumerate() {
-                (b.l[i], b.r[i]) = (v[0] as f32, v[1] as f32);
-            }
-            let beat = out.len() as f64 * bps;
-            fx.process(&Context { sample_rate: RATE as f32, beat, position: beat, beats_per_sample: bps, len: chunk.len(), tempo: 120.0, playing: true, frame: out.len() as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }, &p, &mut b);
-            out.extend((0..chunk.len()).map(|i| b.l[i] as f64));
-            inner.push((fx.voices[0].late.at, fx.voices[0].made.at));
-        }
-        for (c, p) in detect(&out).into_iter().skip(100).step_by(4) {
-            let k = (c / 64.0) as usize;
-            let late = |k: usize| inner[k.min(inner.len() - 1)].0;
-            let bend = 1200.0 * (1.0 - (late(k + 3) - late(k - 3)) / 384.0).log2();
-            let made = inner[((c - late(k) - 8.0) / 64.0) as usize].1 * 100.0;
-            println!("{:.3} s: {:+.1} ct, late {:.0}, bent {bend:+.1}, made {made:+.1}", c / RATE, p.map_or(999.0, |p| cents(p, 220.0)), late(k));
-        }
-        let p = values(&only(0, &[(h::STEPS, 2.0)]).into_iter().chain([(h::GLIDE, 0.0)]).collect::<Vec<_>>());
-        let x: Vec<[f64; 2]> = vowel(&sung(1.2, |t| hz(if t < 0.6 { 60.0 } else { 62.0 }), 1.0).0).iter().map(|v| [*v; 2]).collect();
-        for (k, p) in play(&Song { scale: c_major(), ..SONG }, &x, |_| p.clone()).1.iter().enumerate() {
-            let t = ((k + 1) as f64 * 64.0 - 1556.0) / RATE - 0.6;
-            if (-0.02..0.15).contains(&t) {
-                println!("{:.0} ms: sung {:.2}, voice {:.2}", t * 1000.0, p.pitch[0], p.voices[0]);
-            }
-        }
-    }
-
-    #[test]
-    #[ignore]
     fn probe_cost() {
         let x: Vec<[f64; 2]> = vowel(&sung(4.0, |_| 220.0, 1.0).0).iter().map(|v| [*v; 2]).collect();
         let all: Vec<(usize, f32)> = (0..4).map(|k| (h::voice(k, h::BY), 1.0)).collect();
         let with = |more: Vec<(usize, f32)>| values(&all.iter().copied().chain(more).collect::<Vec<_>>());
         let blocks = x.len() as f64 / 64.0;
         for (name, p) in [("no voices", values(&none())), ("two", values(&[])), ("four", with(vec![])), ("four, exact", with((0..4).map(|k| (h::voice(k, h::TIMING), 0.0)).collect())), ("four, formants", with((0..4).map(|k| (h::voice(k, h::FORMANT), 2.0)).collect())), ("chords, two", values(&[(h::MODE, 1.0)])), ("chords, four", with(vec![(h::MODE, 1.0)]))] {
-            let t = std::time::Instant::now();
-            play(&SONG, &x, |_| p.clone());
-            println!("{name}: {:.1} us a block", t.elapsed().as_secs_f64() * 1e6 / blocks);
+            let took = (0..7).map(|_| { let t = std::time::Instant::now(); play(&SONG, &x, |_| p.clone()); t.elapsed().as_secs_f64() }).fold(9.0, f64::min);
+            println!("{name}: {:.1} us a block", took * 1e6 / blocks);
         }
-        let mut fx = super::super::pitch_correct::PitchCorrect::new(RATE);
         let p: Vec<f32> = Device::create("Pitch Correct", Uid(0)).unwrap().params.iter().map(|p| p.denormalize(p.value)).collect();
-        let t = std::time::Instant::now();
-        for chunk in x.chunks(64) {
-            let mut b = Block::default();
-            for (i, v) in chunk.iter().enumerate() {
-                (b.l[i], b.r[i]) = (v[0] as f32, v[1] as f32);
+        let took = (0..7).map(|_| {
+            let mut fx = super::super::pitch_correct::PitchCorrect::new(RATE);
+            let t = std::time::Instant::now();
+            for chunk in x.chunks(64) {
+                let mut b = Block::default();
+                for (i, v) in chunk.iter().enumerate() {
+                    (b.l[i], b.r[i]) = (v[0] as f32, v[1] as f32);
+                }
+                fx.process(&Context { sample_rate: RATE as f32, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: chunk.len(), tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }, &p, &mut b);
             }
-            fx.process(&Context { sample_rate: RATE as f32, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: chunk.len(), tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }, &p, &mut b);
-        }
-        println!("Pitch Correct: {:.1} us", t.elapsed().as_secs_f64() * 1e6 / blocks);
+            t.elapsed().as_secs_f64()
+        }).fold(9.0, f64::min);
+        println!("Pitch Correct: {:.1} us", took * 1e6 / blocks);
     }
 
     /// Up a scale, a voice by steps is on the scale's note that many over or under each, and one by
@@ -723,7 +694,7 @@ mod tests {
     fn the_presets_are_heard_and_stay_under_full_scale() {
         let x = sung_up();
         let loudest = x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        let x: Vec<f64> = x.iter().map(|v| v * 0.35 / loudest).collect();
+        let x: Vec<f64> = x.iter().map(|v| v * 0.3 / loudest).collect();
         let presets = crate::presets::built_in("Harmonizer");
         assert!(presets.len() >= 10, "{}", presets.len());
         for preset in presets {

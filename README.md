@@ -286,7 +286,7 @@ A device with several outputs (a Drum Machine: one per pad, after its level and 
 | `outputs <device> [<output> open\|close]` | A multi-output device's outputs, each with its parallel chain (device IDs and names) and whether it is unfolded in the device panel; `open`/`close` unfolds or folds one. While the device itself is folded none shows. |
 | `device-fold <device> [device\|modulators on\|off]` | Folds a device in the device panel to its name, its outputs and their chains with it, or its modulators to a strip. Each is an undoable action. Without more, says which are folded. |
 | `remove-device <device>` | Removes the device and its automation lanes, then prunes selections. A device's parallel chains go with it. |
-| `editor <device> open\|close` | Opens/closes the plugin's native editor. Only `close` chooses closing; missing/other values attempt to open. Opening can fail, for example if the plugin has no supported editor. |
+| `editor <device> open\|close` | Opens/closes the plugin's native editor, or a built-in device's own (every note effect and most instruments and audio effects have one). Only `close` chooses closing; missing/other values attempt to open. Opening can fail, for example if the plugin has no supported editor. |
 | `params <device> [filter]` | Lists parameter index, parameter ID, name, normalized value and formatted value. Optional filter is a case-insensitive substring of the parameter name. No match gives an empty payload. |
 | `set-param <device> <index> <value>` | Sets a **normalized** value, clamped to 0–1. Returns its formatted value. Does not accept Hz, milliseconds, dB, or a parameter name in place of the index. |
 
@@ -468,6 +468,8 @@ Notes outside the input range go out at its ends (**Clamp**) or aren't played (*
 
 **Key Tilt** then makes keys over the Key Center harder and those under it softer by as many steps an octave (or, below 0, the other way), and **Random** moves each note by up to so many steps either way, evenly; what would go past the output range turns back at it, so nothing leaves the range and nothing piles up at its ends. What a note draws comes from where it is in the song, its pitch and its velocity: it plays the same each time round, and in an export. Notes keep their MPE channels, and a key let go ends what it played however the parameters have moved.
 
+Its editor shows the curve with the notes that lately played as dots on it, fading over four beats, a cross where one was dropped, and the same notes across the keyboard, each from how hard it came in to how hard it went out. The ends of the curve are dragged to set both ranges, the rings on it to bend it, and on the keyboard the centre and the tilt.
+
 Its presets: All the Same, Even Out, Firm Lows, Hard Hits Only, Heavier Touch, Lighter Touch, Never the Same, Soft Notes Only, Upside Down and Wide Dynamics.
 
 ### Presets
@@ -495,7 +497,7 @@ Its `description` shows when it is pointed at in a Presets menu. What else a dev
 
 Loading a preset writes the samples in it out to the media store, as opening a project does. A sample that wasn't there when the preset was saved is looked for where it was, and loading the preset says which are missing. A Kick Synth preset taken as a Drum Machine pad's sound brings its click as the pad's sample. The built-in presets are the `.mmsd` files under the source's `presets/`, built into the program; to make or change one, save it in the app and copy its file there.
 
-The editor windows and device cards have a Presets menu for the same.
+The editor windows and device cards have a Presets menu for the same. A note effect's editor, where it has no picture of its own, shows under its parameters the notes that went into it (outlined) and came out of it (filled) over the last eight beats, moving on as they play.
 
 Sources: [device catalog and normalization](src/model/device.rs), [insertion and removal](src/model/mod.rs), [audio DSP](src/audio/dsp.rs), [video preview](src/ui/preview.rs), [audio snapshot/automation](src/audio/snapshot.rs).
 

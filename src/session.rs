@@ -708,6 +708,8 @@ pub struct Session {
     pub taps: HashMap<Uid, crate::audio::Tap>,
     /// What each open Polysynth's Granular oscillators were last doing, and when it came.
     pub grains: HashMap<(Uid, usize), (crate::audio::synth::GrainView, std::time::Instant)>,
+    /// What went through the note effects whose editors are open, while sound runs.
+    pub flows: HashMap<Uid, crate::audio::note_fx::Flow>,
     /// The sample rate the taps were recorded at.
     pub tap_rate: f32,
     /// Each track's plugin latency and how long it is held back for slower ones, and how late the
@@ -816,6 +818,7 @@ impl Session {
         self.probes_seen.clear();
         self.probes_heard.clear();
         self.taps.clear();
+        self.flows.clear();
         self.plugin_disabled.clear();
         self.history_jump = None;
         self.auto_stretch.clear();
@@ -907,6 +910,7 @@ impl Default for Session {
             probes_heard: HashMap::new(),
             taps: HashMap::new(),
             grains: HashMap::new(),
+            flows: HashMap::new(),
             tap_rate: 48000.0,
             latency: HashMap::new(),
             inputs: None,

@@ -622,7 +622,7 @@ pub(super) fn mpe(table: &mut Table<'_>, track: &mut Track, device: Uid, session
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && (matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Pitch Correct" | "Chord") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
+    device.plugin.is_none() && (device.kind == crate::model::DeviceKind::NoteFx || matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Pitch Correct") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
 }
 
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
@@ -661,6 +661,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                 if collapsed {
                     return;
                 }
+                let note_effect = project.tracks[index].devices.iter().any(|d| d.id == device && d.kind == crate::model::DeviceKind::NoteFx);
                 let (time, beats_per_bar, tempo) = (super::axis::SongTime::of(project), project.beats_per_bar, project.tempo);
                 let scale = project.meter_at(session.transport.playhead).scale;
                 let track = &mut project.tracks[index];
@@ -671,7 +672,6 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                     session.people.place(ui, On::Window(device), shown, shown, |p| ((p.x - top_left.x) as f64, p.y - top_left.y), |x, y| top_left + vec2(x as f32, y));
                     match name.as_str() {
                         "Time" => super::time_editor::body(table, track, device, session, &time, beats_per_bar),
-                        "Chord" => super::chord_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),
                         "Pitch Correct" => super::pitch_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),
                         "Kick Synth" => super::kick_editor::body(table, track, device, session, media),
                         "Drum Synth" => super::drum_editor::body(table, track, device, session),
@@ -681,6 +681,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Drum Machine" => super::drum_machine_editor::body(table, track, device, session, media, &time, tempo),
                         "Ducker" => super::duck_editor::body(table, track, device, session, &keys),
                         "Polysynth" => polysynth_body(table, track, device, session, media),
+                        name if note_effect => super::note_fx_editor::body(table, track, device, session, name, scale.map_or(0, |s| s.mask())),
                         name if super::fx_editor::EFFECTS.contains(&name) => super::fx_editor::body(table, track, device, session, name, tempo, media),
                         _ => {}
                     }

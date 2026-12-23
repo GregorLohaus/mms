@@ -57,7 +57,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
 
     // The key shown: the one played, as long as it is, or the last one that was.
     let shown = egui::Id::new(("chord_key", device));
-    let [down, sounding] = session.probes.get(&device).and_then(|h| h.back()).filter(|_| session.hearing(device)).map_or([0; 2], |p| p.notes);
+    let [down, sounding] = session.flows.get(&device).map_or([0; 2], |f| f.sounding());
     let mut key: u8 = table.ui().data(|d| d.get_temp(shown)).unwrap_or(60);
     if down != 0 && down & 1 << key == 0 {
         key = down.trailing_zeros() as u8;

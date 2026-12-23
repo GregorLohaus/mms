@@ -184,12 +184,10 @@ pub struct Probe {
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],
-    /// The keys down on a note effect and the pitches they sound, a bit for each.
-    pub notes: [u128; 2],
 }
 
-/// How many devices can have their sound copied out at once, for the spectrum views.
-pub const TAPS: usize = 4;
+/// How many devices can have their sound or notes copied out at once, for their editors.
+pub const TAPS: usize = 8;
 
 /// A device's recent input and output, mixed to mono, while it hears anything.
 #[derive(Default)]
@@ -206,7 +204,7 @@ pub struct Shared {
     /// stretches it draws.
     scope_window: AtomicU64,
     scope_buckets: AtomicU32,
-    /// The devices whose input and output the renderer copies out, by id; 0 is none.
+    /// The devices whose input and output (or notes) the renderer copies out, by id; 0 is none.
     taps: [AtomicU64; TAPS],
     /// The track (the master included) whose sound the renderer copies out for the Meters panel,
     /// by id; 0 while no panel shows it.
@@ -335,6 +333,7 @@ struct Running {
     probes: rtrb::Consumer<(Uid, Probe)>,
     taps: rtrb::Consumer<(Uid, f32, f32)>,
     grains: rtrb::Consumer<(Uid, usize, synth::GrainView)>,
+    flows: rtrb::Consumer<(Uid, note_fx::Seen)>,
     sample_rate: f32,
     /// Writes what is recorded to files.
     writer: recording::Writer,
@@ -580,6 +579,8 @@ impl AudioEngine {
         renderer.connect_taps(taps_tx);
         let (grains_tx, grains_rx) = rtrb::RingBuffer::new(256);
         renderer.connect_grains(grains_tx);
+        let (flows_tx, flows_rx) = rtrb::RingBuffer::new(1024);
+        renderer.connect_flows(flows_tx);
         // Three seconds of sixteen channels in, for the writer to keep up with.
         let (samples_tx, samples_rx) = rtrb::RingBuffer::new(16 * config.sample_rate as usize * 3);
         let (pieces_tx, pieces_rx) = rtrb::RingBuffer::new(1 << 15);
@@ -618,6 +619,7 @@ impl AudioEngine {
             probes: probes_rx,
             taps: taps_rx,
             grains: grains_rx,
+            flows: flows_rx,
             sample_rate: config.sample_rate as f32,
             writer: recording::Writer::start(samples_rx, pieces_rx),
             readers: readers_rx,
@@ -785,6 +787,20 @@ impl AudioEngine {
         if let Some(running) = &mut self.running {
             while let Ok((id, osc, view)) = running.grains.pop() {
                 out.insert((id, osc), (view, std::time::Instant::now()));
+            }
+        }
+    }
+
+    /// What went through the watched note effects since last asked, into the pictures of them in `out`.
+    pub fn take_flows(&mut self, out: &mut HashMap<Uid, note_fx::Flow>) {
+        if let Some(running) = &mut self.running {
+            // Not asked for a while, as when the window is hidden, there was no room for the rest: what
+            // is known of the notes is out of date, one that has ended still sounding among them.
+            if running.flows.slots() == running.flows.buffer().capacity() {
+                out.clear();
+            }
+            while let Ok((id, seen)) = running.flows.pop() {
+                out.entry(id).or_default().take(seen);
             }
         }
     }

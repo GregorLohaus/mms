@@ -154,12 +154,8 @@ impl NoteEffect for Velocity {
         self.played.run(ctx, output);
     }
 
-    fn reset(&mut self) {
-        self.played.clear();
-    }
-
-    fn let_go(&mut self, output: &mut NoteBuffer) {
-        self.played.let_go(output);
+    fn played(&mut self) -> Option<&mut Played> {
+        Some(&mut self.played)
     }
 }
 

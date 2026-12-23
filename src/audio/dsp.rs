@@ -361,10 +361,6 @@ pub trait NoteEffect: Send {
     fn lookahead(&self, _params: &[f32]) -> f64 {
         0.0
     }
-    /// The keys down and the pitches they sound, a bit for each, for its picture.
-    fn shown(&mut self) -> [u128; 2] {
-        self.played().map_or([0; 2], |p| p.shown())
-    }
 }
 
 pub trait PluginProcessor: Send {

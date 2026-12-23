@@ -1,6 +1,79 @@
 //! The built-in note effects: what turns the notes on a track into others before its instrument.
 
+use std::collections::VecDeque;
+
 use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, note_seed, param, scrambled, white};
+
+/// What the renderer tells of a note effect whose editor is open.
+#[derive(Clone, Copy, Debug)]
+pub enum Seen {
+    In(NoteOn),
+    Out(NoteOn),
+    /// Where the clock its notes are on has got to.
+    Now(f64),
+}
+
+/// The notes that lately went into a note effect and came out of it, for its picture.
+pub struct Flow {
+    /// In the order they came: whether each came out of it, and the note.
+    pub notes: VecDeque<(bool, NoteOn)>,
+    pub now: f64,
+    heard: std::time::Instant,
+}
+
+impl Default for Flow {
+    fn default() -> Self {
+        Self { notes: VecDeque::new(), now: 0.0, heard: std::time::Instant::now() }
+    }
+}
+
+impl Flow {
+    /// How many beats of them are kept.
+    pub const BEATS: f64 = 8.0;
+
+    /// Whether anything still comes from it: not once it is switched off, or the sound is.
+    pub fn live(&self) -> bool {
+        self.heard.elapsed().as_secs_f32() < 0.3
+    }
+
+    /// The pitches that went in and are held now, and those sounding that came out, a bit for each.
+    pub fn sounding(&self) -> [u128; 2] {
+        let mut sounding = [0; 2];
+        for (out, n) in self.notes.iter().filter(|(_, n)| self.live() && n.beat <= self.now && n.end > self.now) {
+            sounding[*out as usize] |= 1 << (n.pitch & 127);
+        }
+        sounding
+    }
+
+    pub fn take(&mut self, seen: Seen) {
+        self.heard = std::time::Instant::now();
+        match seen {
+            Seen::In(note) => self.note(false, note),
+            Seen::Out(note) => self.note(true, note),
+            Seen::Now(now) => {
+                // The song jumped, or stopped and went on to the clock it has then.
+                if now < self.now || now > self.now + 1.0 {
+                    self.notes.retain(|(_, n)| (n.beat - now).abs() < 0.5);
+                }
+                self.now = now;
+                self.notes.retain(|(_, n)| n.end > now - Self::BEATS);
+            }
+        }
+    }
+
+    fn note(&mut self, out: bool, note: NoteOn) {
+        if !note.is_off() {
+            self.notes.push_back((out, NoteOn { beat: if note.beat.is_finite() { note.beat } else { self.now }, ..note }));
+            return;
+        }
+        let at = if note.beat.is_finite() { note.beat } else { self.now };
+        // A key let go ends what it held down, a cut (see `NoteOn::end`) a clip's note too.
+        let ends = |end: f64| end.is_infinite() || note.end.is_finite() && end > at;
+        for (_, n) in self.notes.iter_mut().filter(|(o, n)| *o == out && n.pitch == note.pitch && ends(n.end)) {
+            n.end = at.max(n.beat);
+        }
+    }
+}
 
 /// The most notes a note effect keeps at once: those of the keys held and those still to come out.
 const ROOM: usize = 1024;
@@ -151,20 +224,6 @@ impl Played {
             output.push(note);
         }
         self.made.retain(|m| m.end >= self.next);
-    }
-
-    /// The keys down and the pitches they sound as the last block ended, a bit for each.
-    pub fn shown(&self) -> [u128; 2] {
-        let mut shown = [self.keys, 0];
-        for m in self.made.iter().filter(|m| m.struck <= self.next) {
-            if m.end - m.wait > self.next {
-                shown[0] |= 1 << (m.key & 127);
-            }
-            if m.struck + m.wait <= self.next {
-                shown[1] |= 1 << m.pitch;
-            }
-        }
-        shown
     }
 
     /// The song goes round its loop, where a clip's notes end; those still to come out do then.
@@ -541,6 +600,28 @@ mod tests {
     }
 
     #[test]
+    fn what_went_in_and_came_out_is_kept_for_the_picture() {
+        let mut flow = Flow::default();
+        for seen in [Seen::In(down(1.0, 60)), Seen::Out(down(1.0, 72)), Seen::Out(timed(1.2, 0.25, 67)), Seen::Now(1.5), Seen::In(up(1.6, 60)), Seen::Out(up(1.7, 72))] {
+            flow.take(seen);
+        }
+        let kept: Vec<(bool, u8, f64, f64)> = flow.notes.iter().map(|(out, n)| (*out, n.pitch, n.beat, n.end)).collect();
+        assert_eq!(kept, [(false, 60, 1.0, 1.6), (true, 72, 1.0, 1.7), (true, 67, 1.2, 1.45)], "each side's notes end with that side's ends");
+        let bits = |pitches: &[u8]| pitches.iter().fold(0u128, |b, p| b | 1 << p);
+        flow.take(Seen::Now(1.4));
+        assert_eq!(flow.sounding(), [bits(&[60]), bits(&[72, 67])]);
+        flow.take(Seen::Now(1.65));
+        assert_eq!(flow.sounding(), [0, bits(&[72])]);
+        flow.take(Seen::Now(2.0));
+        assert_eq!((flow.notes.len(), flow.sounding()), (3, [0; 2]));
+        // The last beats of them, and none from before a jump.
+        (3..11).for_each(|b| flow.take(Seen::Now(b as f64 - 0.35)));
+        assert_eq!(flow.notes.len(), 1, "{:?}", flow.notes);
+        flow.take(Seen::Now(0.0));
+        assert!(flow.notes.is_empty());
+    }
+
+    #[test]
     fn a_key_ends_what_it_started_wherever_the_parameters_are_by_then() {
         let moving = |beat: f64| vec![if beat < 0.5 { 12.0 } else { -3.0 }];
         let heard = run(&mut Transpose::default(), moving, &[down(0.25, 60), up(1.0, 60), down(1.25, 60), up(1.5, 60)], 0, 2.0, 64);
@@ -644,17 +725,6 @@ mod tests {
         };
         assert_eq!(cuts(74), [(0.6, 60), (0.85, 72), (1.1, 84)]);
         assert_eq!(cuts(72), [(0.6, 60)], "72 and 84 are the other's too by then");
-    }
-
-    #[test]
-    fn the_keys_down_and_what_they_sound_show() {
-        let mut fx = Later::default();
-        let bits = |pitches: &[u8]| pitches.iter().fold(0u128, |b, p| b | 1 << p);
-        let mut at = |notes: &[NoteOn], to: f64| {
-            run(&mut fx, |_| vec![12.0, 0.25], notes, 0, to, 64);
-            fx.0.shown()
-        };
-        assert_eq!(at(&[down(0.0, 60), timed(0.0, 0.1, 40)], 0.3), [bits(&[60]), bits(&[60, 72, 52])]);
     }
 
     #[test]

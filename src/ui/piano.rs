@@ -7,6 +7,8 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Response, Sense, S
 use super::piano_roll::{is_black, note_name};
 use super::theme;
 use super::widgets::Table;
+use crate::model::Uid;
+use crate::session::Session;
 
 const HEIGHT: f32 = 96.0;
 /// How far down the white keys the black ones reach, and how wide they are.
@@ -26,6 +28,30 @@ pub struct Piano {
 pub struct Mark {
     pub color: Color32,
     pub label: String,
+}
+
+/// The keys a note effect's editor shows.
+pub struct Shown {
+    /// The one played, as long as it is, or the last one that was.
+    pub key: u8,
+    /// The keys down and the pitches they sound (a bit for each), none while nothing plays.
+    pub down: u128,
+    pub sounding: u128,
+}
+
+impl Shown {
+    fn id(device: Uid) -> egui::Id {
+        egui::Id::new(("shown_key", device))
+    }
+
+    pub fn new(table: &mut Table<'_>, device: Uid, session: &Session) -> Self {
+        let [down, sounding] = session.probes.get(&device).and_then(|h| h.back()).filter(|_| session.hearing(device)).map_or([0; 2], |p| p.notes);
+        let mut key: u8 = table.ui().data(|d| d.get_temp(Self::id(device))).unwrap_or(60);
+        if down != 0 && down & 1 << key == 0 {
+            key = down.trailing_zeros() as u8;
+        }
+        Self { key, down, sounding }
+    }
 }
 
 /// How many white keys are under `pitch`, from C-2 up.
@@ -66,8 +92,23 @@ impl Piano {
         under(true).or_else(|| under(false))
     }
 
+    /// Plays the key the mouse holds down through the device's track, as one of the keyboard live
+    /// notes come from, and has it shown.
+    pub fn play(&self, table: &mut Table<'_>, device: Uid, session: &mut Session, shown: &mut Shown) {
+        let held = self.held();
+        if let Some(pitch) = held {
+            shown.key = pitch;
+        }
+        let playing = held.map(|pitch| (device, pitch));
+        if playing != session.key_play.filter(|(d, _)| *d == device) {
+            session.key_play = playing;
+            table.ui().ctx().request_repaint();
+        }
+        table.ui().data_mut(|d| d.insert_temp(Shown::id(device), shown.key));
+    }
+
     /// The key the mouse holds down.
-    pub fn held(&self) -> Option<u8> {
+    fn held(&self) -> Option<u8> {
         self.response.is_pointer_button_down_on().then(|| self.response.interact_pointer_pos()).flatten().and_then(|pos| self.at(pos))
     }
 

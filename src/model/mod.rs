@@ -9,6 +9,7 @@ pub mod drum_machine;
 mod drawing;
 pub mod filter;
 mod graph;
+pub mod humanize;
 pub mod ids;
 mod input;
 mod join;

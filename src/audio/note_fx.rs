@@ -2,20 +2,210 @@
 
 use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, param};
 
-pub struct Transpose;
+/// The most notes a note effect keeps at once: those of the keys held and those still to come out.
+const ROOM: usize = 1024;
 
-impl NoteEffect for Transpose {
-    fn process(&mut self, _ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
-        let shift = param(params, 0, 0.0).round() as i32;
-        for n in input.as_slice() {
-            output.push(NoteOn {
-                pitch: (n.pitch as i32 + shift).clamp(0, 127) as u8,
-                ..*n
-            });
+/// The notes a note effect plays for those it is given. Which came out of which key, so that a key
+/// let go ends just those, wherever the parameters have moved since; and those that come out later,
+/// each at its beat. A device goes through its input in three calls:
+///
+/// ```ignore
+/// for n in input.as_slice() {
+///     if self.played.ends(ctx, n) {
+///         continue;
+///     }
+///     self.played.play(ctx, n, NoteOn { pitch: n.pitch + 12, beat: n.beat + 0.5, end: n.end + 0.5, ..*n });
+/// }
+/// self.played.run(ctx, output);
+/// ```
+///
+/// A pitch sounds once, as a key of a piano does, however many keys play it: struck again it starts
+/// again, and it ends with the last key that has it. Two struck at one moment are one, as loud as
+/// the louder and as long as the longer. A clip's notes know their end and need nothing to end them.
+pub struct Played {
+    /// The keys held, a bit for each, also those that made nothing.
+    keys: u128,
+    /// What they made.
+    made: Vec<Made>,
+    /// What is still to come out, the next last.
+    waiting: Vec<NoteOn>,
+    /// How many keys each pitch sounds for.
+    sounding: [u16; 128],
+    /// The beat the last block ended at: where the clock is somewhere else, it has jumped.
+    next: f64,
+}
+
+/// A note made for a key that is held.
+#[derive(Clone, Copy, Debug)]
+pub struct Made {
+    key: u8,
+    pitch: u8,
+    channel: u8,
+    /// When its key was struck.
+    struck: f64,
+    /// How long after its key it comes out, in beats.
+    pub wait: f64,
+    /// How long its key has been held, in beats, as it is let go.
+    pub held: f64,
+}
+
+impl Default for Played {
+    fn default() -> Self {
+        Self { keys: 0, made: Vec::with_capacity(ROOM), waiting: Vec::with_capacity(ROOM), sounding: [0; 128], next: 0.0 }
+    }
+}
+
+impl Played {
+    /// Takes `n` if it is a key let go: every note it made ends, each as much later as it came.
+    /// False for a note that starts.
+    pub fn ends(&mut self, ctx: &Context, n: &NoteOn) -> bool {
+        self.ends_after(ctx, n, |made| made.wait)
+    }
+
+    /// As `ends`, each note ending as many beats later as `after` says, though never before it has
+    /// come out.
+    pub fn ends_after(&mut self, ctx: &Context, n: &NoteOn, after: impl Fn(&Made) -> f64) -> bool {
+        self.follow(ctx);
+        // A key struck again without having been let go lets go first.
+        if !n.is_off() && n.end != f64::INFINITY {
+            return false;
+        }
+        let now = n.beat.max(ctx.beat);
+        let mut i = 0;
+        while i < self.made.len() {
+            if self.made[i].key != n.pitch {
+                i += 1;
+                continue;
+            }
+            let mut made = self.made.remove(i);
+            made.held = now - made.struck;
+            let beat = now + after(&made).max(made.wait - made.held).max(0.0);
+            self.wait(NoteOn { beat, ..NoteOn::off(made.pitch).on_channel(made.channel) });
+        }
+        let key = 1 << (n.pitch & 127);
+        // One it never saw struck (it was switched on since) goes on to what may still sound it.
+        if n.is_off() && self.keys & key == 0 && self.sounding[n.pitch as usize & 127] == 0 && self.room(1) {
+            self.wait(NoteOn { beat: now, ..*n });
+        }
+        self.keys = if n.is_off() { self.keys & !key } else { self.keys | key };
+        n.is_off()
+    }
+
+    /// Plays `note`, made of `from`, at its beat: this block or one to come.
+    pub fn play(&mut self, ctx: &Context, from: &NoteOn, note: NoteOn) {
+        self.follow(ctx);
+        // Never so soft that it would be the end of one.
+        let mut note = NoteOn { pitch: note.pitch.min(127), velocity: note.velocity.clamp(1.0 / 127.0, 1.0), ..note };
+        if note.end < f64::INFINITY {
+            if self.room(1) {
+                self.wait(note);
+            }
+        } else if self.room(2) {
+            let struck = from.beat.max(ctx.beat);
+            note.beat = note.beat.max(struck);
+            self.made.push(Made { key: from.pitch, pitch: note.pitch, channel: note.channel, struck, wait: note.beat - struck, held: 0.0 });
+            self.wait(note);
         }
     }
 
-    fn reset(&mut self) {}
+    /// What falls in this block comes out, in the order it falls.
+    pub fn run(&mut self, ctx: &Context, output: &mut NoteBuffer) {
+        self.follow(ctx);
+        self.next = ctx.beat + ctx.len as f64 * ctx.beats_per_sample;
+        // With no room left for a note struck again (its end and its start), the rest come next block.
+        while output.room() >= 2
+            && let Some(note) = self.waiting.pop_if(|n| n.beat < self.next || n.beat <= ctx.beat)
+        {
+            let keys = &mut self.sounding[note.pitch as usize & 127];
+            if note.is_off() {
+                *keys = keys.saturating_sub(1);
+                if *keys == 0 {
+                    output.push(note);
+                }
+                continue;
+            }
+            let again = *keys > 0;
+            let held = note.end == f64::INFINITY;
+            *keys += held as u16;
+            let last = output.as_mut_slice().iter_mut().rev().find(|o| o.pitch == note.pitch);
+            if let Some(same) = last.filter(|o| !o.is_off() && (o.beat - note.beat).abs() < 1e-6) {
+                same.velocity = same.velocity.max(note.velocity);
+                same.end = same.end.max(note.end);
+                continue;
+            }
+            if held && again {
+                output.push(NoteOn { beat: note.beat, ..NoteOn::off(note.pitch).on_channel(note.channel) });
+            }
+            output.push(note);
+        }
+    }
+
+    /// Ends what sounds and forgets what was to come: the device is switched off, and what its keys
+    /// made is no longer theirs to end.
+    pub fn let_go(&mut self, output: &mut NoteBuffer) {
+        for (pitch, _) in self.sounding.iter().enumerate().filter(|(_, keys)| **keys > 0) {
+            output.push(NoteOn::off(pitch as u8));
+        }
+        self.clear();
+    }
+
+    pub fn clear(&mut self) {
+        self.keys = 0;
+        self.made.clear();
+        self.waiting.clear();
+        self.sounding = [0; 128];
+    }
+
+    /// Whether `count` more fit, with room left for the end of every note a key holds: a note may be
+    /// left out, never its end.
+    fn room(&self, count: usize) -> bool {
+        self.made.len() + self.waiting.len() + count <= ROOM
+    }
+
+    /// Among what waits, after what falls with it.
+    fn wait(&mut self, note: NoteOn) {
+        let at = self.waiting.partition_point(|w| w.beat > note.beat);
+        self.waiting.insert(at, note);
+    }
+
+    /// Where the clock jumped (a loop went round), what is to come goes with it.
+    fn follow(&mut self, ctx: &Context) {
+        let jump = ctx.beat - self.next;
+        if jump.abs() > 1e-6 {
+            for n in &mut self.waiting {
+                (n.beat, n.end) = (n.beat + jump, n.end + jump);
+            }
+            for made in &mut self.made {
+                made.struck += jump;
+            }
+        }
+        self.next = ctx.beat;
+    }
+}
+
+#[derive(Default)]
+pub struct Transpose {
+    played: Played,
+}
+
+impl NoteEffect for Transpose {
+    fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        let shift = param(params, 0, 0.0).round() as i32;
+        for n in input.as_slice() {
+            if !self.played.ends(ctx, n) {
+                self.played.play(ctx, n, NoteOn { pitch: (n.pitch as i32 + shift).clamp(0, 127) as u8, ..*n });
+            }
+        }
+        self.played.run(ctx, output);
+    }
+
+    fn reset(&mut self) {
+        self.played.clear();
+    }
+
+    fn let_go(&mut self, output: &mut NoteBuffer) {
+        self.played.let_go(output);
+    }
 }
 
 #[derive(Default)]
@@ -88,28 +278,9 @@ impl NoteEffect for Arpeggiator {
     }
 }
 
-struct Pending {
-    remaining: f64,
-    note: NoteOn,
-    length: f64,
-    age: f64,
-}
-
+#[derive(Default)]
 pub struct Quantize {
-    pending: Vec<Pending>,
-    sounding: [Option<f64>; 128],
-}
-
-impl Quantize {
-    pub fn new() -> Self {
-        Self { pending: Vec::with_capacity(512), sounding: [None; 128] }
-    }
-
-    fn push(&mut self, entry: Pending) {
-        if self.pending.len() < self.pending.capacity() {
-            self.pending.push(entry);
-        }
-    }
+    played: Played,
 }
 
 /// The grid line at or after `t`, heard as `groove` swings it: the next step of an arpeggio.
@@ -144,20 +315,17 @@ impl NoteEffect for Quantize {
         let swing = ctx.swing;
         let length = (param(params, 2, 0.0) / 100.0).clamp(0.0, 1.0);
         let forgiveness = (param(params, 4, 10.0) / 100.0).clamp(0.0, 0.5);
-        let slice = ctx.len as f64 * ctx.beats_per_sample;
 
         for n in input.as_slice() {
-            if n.is_off() {
-                if let Some(on) = self.pending.iter().rev().find(|p| p.note.pitch == n.pitch && p.length.is_infinite() && !p.note.is_off()) {
-                    let held = if length > 0.0 { snap_length(on.age, grid, length) } else { on.age };
-                    let remaining = on.remaining + held;
-                    self.push(Pending { remaining, note: *n, length: 0.0, age: 0.0 });
-                } else if let Some(held) = self.sounding[n.pitch as usize].take() {
-                    let delay = if length > 0.0 { (snap_length(held, grid, length) - held).max(0.0) } else { 0.0 };
-                    self.push(Pending { remaining: delay, note: *n, length: 0.0, age: 0.0 });
-                } else {
-                    output.push(*n);
-                }
+            let ended = self.played.ends_after(ctx, n, |made| {
+                // Let go while it still waits it plays as long as its key was held, sounding it ends
+                // now; or as long as that comes to on the grid.
+                let waits = made.wait > made.held;
+                let sounds = if waits { made.held } else { made.held - made.wait };
+                let more = if length > 0.0 { snap_length(sounds, grid, length) - sounds } else { 0.0 };
+                if waits { made.wait + more } else { more }
+            });
+            if ended {
                 continue;
             }
             let at = n.beat.max(ctx.beat);
@@ -174,40 +342,19 @@ impl NoteEffect for Quantize {
             if len.is_finite() && length > 0.0 {
                 len = snap_length(len, grid, length);
             }
-            self.push(Pending { remaining: target - ctx.beat, note: *n, length: len, age: 0.0 });
+            let beat = target.max(ctx.beat);
+            self.played.play(ctx, n, NoteOn { beat, end: beat + len.max(1e-3), ..*n });
         }
-
-        let sounding = &mut self.sounding;
-        for held in sounding.iter_mut().flatten() {
-            *held += slice;
-        }
-        self.pending.retain_mut(|p| {
-            if p.remaining < slice {
-                let beat = ctx.beat + p.remaining.max(0.0);
-                if p.note.is_off() {
-                    output.push(p.note);
-                    return false;
-                }
-                let end = if p.length.is_finite() { beat + p.length.max(1e-3) } else { f64::INFINITY };
-                if end.is_infinite() {
-                    sounding[p.note.pitch as usize] = Some(ctx.beat + slice - beat);
-                }
-                output.push(NoteOn { beat, end, ..p.note });
-                false
-            } else {
-                p.remaining -= slice;
-                p.age += slice;
-                true
-            }
-        });
+        self.played.run(ctx, output);
     }
 
     fn reset(&mut self) {
-        self.pending.clear();
-        self.sounding = [None; 128];
+        self.played.clear();
     }
 
-    fn release_timed(&mut self) {}
+    fn let_go(&mut self, output: &mut NoteBuffer) {
+        self.played.let_go(output);
+    }
 
     fn lookahead(&self, params: &[f32]) -> f64 {
         if param(params, 1, 100.0) > 0.0 { crate::model::note_value(param(params, 0, 4.0) as f32, param(params, 3, 0.0) as f32) } else { 0.0 }
@@ -240,52 +387,253 @@ pub fn key_filtered(pitch: u8, mask: u16, modes: &[usize]) -> Option<u8> {
     modes.iter().try_fold(pitch, |p, mode| snap_to_scale(p, mask, *mode))
 }
 
+#[derive(Default)]
 pub struct KeyFilter {
-    mapped: [Option<u8>; 128],
-    count: [u8; 128],
-}
-
-impl Default for KeyFilter {
-    fn default() -> Self {
-        Self { mapped: [None; 128], count: [0; 128] }
-    }
+    played: Played,
 }
 
 impl NoteEffect for KeyFilter {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
         let mode = param(params, 0, 0.0).round().max(0.0) as usize;
         for n in input.as_slice() {
-            if n.is_off() {
-                let Some(out) = self.mapped[n.pitch as usize].take() else {
-                    output.push(NoteOn { pitch: snap_to_scale(n.pitch, ctx.scale, mode).unwrap_or(n.pitch), ..*n });
-                    continue;
-                };
-                let count = &mut self.count[out as usize];
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    output.push(NoteOn { pitch: out, ..*n });
-                }
+            if self.played.ends(ctx, n) {
                 continue;
             }
-            let Some(out) = snap_to_scale(n.pitch, ctx.scale, mode) else { continue };
-            if n.end.is_infinite() {
-                if self.mapped[n.pitch as usize].is_some() {
-                    continue;
-                }
-                self.mapped[n.pitch as usize] = Some(out);
-                let count = &mut self.count[out as usize];
-                *count += 1;
-                if *count > 1 {
-                    continue;
-                }
+            if let Some(pitch) = snap_to_scale(n.pitch, ctx.scale, mode) {
+                self.played.play(ctx, n, NoteOn { pitch, ..*n });
             }
-            output.push(NoteOn { pitch: out, ..*n });
         }
+        self.played.run(ctx, output);
     }
 
     fn reset(&mut self) {
-        *self = Self::default();
+        self.played.clear();
     }
 
-    fn release_timed(&mut self) {}
+    fn let_go(&mut self, output: &mut NoteBuffer) {
+        self.played.let_go(output);
+    }
+}
+
+/// What the tests of note effects share: one run through blocks as a track runs it, and an
+/// instrument that listens for what never ends.
+#[cfg(test)]
+pub mod rig {
+    use super::*;
+
+    pub const RATE: f32 = 48000.0;
+    /// Beats a sample at 120 bpm.
+    pub const STEP: f64 = 2.0 / RATE as f64;
+
+    /// A clip's note.
+    pub fn timed(beat: f64, length: f64, pitch: u8) -> NoteOn {
+        NoteOn { pitch, velocity: 0.8, beat, end: beat + length, channel: 0 }
+    }
+
+    /// A key struck, and one let go.
+    pub fn down(beat: f64, pitch: u8) -> NoteOn {
+        NoteOn { beat, ..NoteOn::held(pitch, 0.8) }
+    }
+
+    pub fn up(beat: f64, pitch: u8) -> NoteOn {
+        NoteOn { beat, ..NoteOn::off(pitch) }
+    }
+
+    pub fn context(beat: f64, len: usize, scale: u16) -> Context {
+        Context { sample_rate: RATE, beat, position: beat, beats_per_sample: STEP, behind: 0.0, len, tempo: 120.0, playing: true, frame: 0, scale, swing: Default::default(), oversample: 4 }
+    }
+
+    /// What `fx` makes of `notes` (in order) over `beats`, in blocks of `len` samples, its parameters
+    /// as `params` gives them at each block's beat: every note that comes out, in the order an
+    /// instrument gets them.
+    pub fn run(fx: &mut dyn NoteEffect, params: impl Fn(f64) -> Vec<f32>, notes: &[NoteOn], scale: u16, beats: f64, len: usize) -> Vec<NoteOn> {
+        let mut heard = Vec::new();
+        let mut sample = 0;
+        while (sample as f64) * STEP < beats {
+            let (beat, end) = (sample as f64 * STEP, (sample + len) as f64 * STEP);
+            let (mut input, mut output) = (NoteBuffer::default(), NoteBuffer::default());
+            for n in notes.iter().filter(|n| (beat..end).contains(&n.beat)) {
+                input.push(*n);
+            }
+            fx.process(&context(beat, len, scale), &params(beat), &input, &mut output);
+            let mut block = output.as_slice().to_vec();
+            block.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+            assert!(block.iter().all(|n| n.beat < end + 1e-9), "nothing comes out ahead of its block");
+            heard.extend(block);
+            sample += len;
+        }
+        heard
+    }
+
+    /// The keys still down after `heard`, as an instrument has them: a start presses one, an end
+    /// lifts it. One that ends without having started is an error, as is one started twice.
+    pub fn hanging(heard: &[NoteOn]) -> Vec<u8> {
+        let mut down = std::collections::BTreeSet::new();
+        for n in heard {
+            if n.is_off() {
+                assert!(down.remove(&n.pitch), "{} ends, which isn't sounding: {n:?}", n.pitch);
+            } else if n.end == f64::INFINITY {
+                assert!(down.insert(n.pitch), "{} starts while it sounds: {n:?}", n.pitch);
+            }
+        }
+        down.into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rig::*;
+    use super::*;
+
+    /// Each note twice more, later and higher by its parameters: what an echo or a strum does.
+    #[derive(Default)]
+    struct Later(Played);
+
+    impl NoteEffect for Later {
+        fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+            let (shift, by) = (params[0] as u8, params[1] as f64);
+            for n in input.as_slice() {
+                if self.0.ends(ctx, n) {
+                    continue;
+                }
+                for k in 0..3u8 {
+                    let later = by * k as f64;
+                    self.0.play(ctx, n, NoteOn { pitch: n.pitch + shift * k, beat: n.beat + later, end: n.end + later, ..*n });
+                }
+            }
+            self.0.run(ctx, output);
+        }
+
+        fn reset(&mut self) {
+            self.0.clear();
+        }
+    }
+
+    fn shown(heard: &[NoteOn]) -> Vec<(f64, u8, bool)> {
+        heard.iter().map(|n| ((n.beat * 1e4).round() / 1e4, n.pitch, !n.is_off())).collect()
+    }
+
+    #[test]
+    fn a_key_ends_what_it_started_wherever_the_parameters_are_by_then() {
+        let moving = |beat: f64| vec![if beat < 0.5 { 12.0 } else { -3.0 }];
+        let heard = run(&mut Transpose::default(), moving, &[down(0.25, 60), up(1.0, 60), down(1.25, 60), up(1.5, 60)], 0, 2.0, 64);
+        assert_eq!(shown(&heard), [(0.25, 72, true), (1.0, 72, false), (1.25, 57, true), (1.5, 57, false)]);
+        // A Key Filter whose mode and whose scale change under a held key.
+        let mut fx = KeyFilter::default();
+        let c_major = 0b1010_1011_0101;
+        let mut heard = run(&mut fx, |_| vec![1.0], &[down(0.25, 61)], c_major, 0.5, 64);
+        heard.extend(run(&mut fx, |_| vec![2.0], &[up(0.25, 61)], c_major << 1 & 0xFFF, 0.5, 64));
+        assert_eq!(heard.iter().map(|n| (n.pitch, n.is_off())).collect::<Vec<_>>(), [(62, false), (62, true)]);
+    }
+
+    #[test]
+    fn a_pitch_two_keys_play_starts_again_and_ends_with_the_last_of_them() {
+        // Both past the top: 127.
+        let heard = run(&mut Transpose::default(), |_| vec![12.0], &[down(0.0, 120), down(0.5, 125), up(0.75, 120), up(1.0, 125)], 0, 2.0, 64);
+        assert_eq!(shown(&heard), [(0.0, 127, true), (0.5, 127, false), (0.5, 127, true), (1.0, 127, false)]);
+        // Struck at one moment they are one, as loud as the louder.
+        let soft = NoteOn { velocity: 0.3, ..down(0.0, 120) };
+        let heard = run(&mut Transpose::default(), |_| vec![12.0], &[soft, down(0.0, 125), up(0.75, 125), up(1.0, 120)], 0, 2.0, 64);
+        assert_eq!(shown(&heard), [(0.0, 127, true), (1.0, 127, false)]);
+        assert_eq!(heard[0].velocity, 0.8);
+        // A clip's, as long as the longer.
+        let heard = run(&mut Transpose::default(), |_| vec![12.0], &[timed(0.0, 2.0, 120), timed(0.0, 1.0, 125)], 0, 2.0, 64);
+        assert_eq!(heard.iter().map(|n| (n.pitch, n.end)).collect::<Vec<_>>(), [(127, 2.0)]);
+    }
+
+    #[test]
+    fn a_key_struck_again_before_its_quantized_end_plays_on() {
+        // A beat's grid, lengths too, and any amount of lateness forgiven up to half of it: held for
+        // 1.6 beats the first ends at 2, the second was struck at 1.9 and plays from 2 on.
+        let heard = run(&mut Quantize::default(), |_| vec![2.0, 100.0, 100.0, 0.0, 50.0], &[down(0.0, 60), up(1.6, 60), down(1.9, 60), up(2.7, 60)], 0, 5.0, 64);
+        assert_eq!(shown(&heard), [(0.0, 60, true), (2.0, 60, false), (2.0, 60, true), (3.0, 60, false)]);
+        // Let go in the block it was struck in, it is still a note.
+        let heard = run(&mut Quantize::default(), |_| vec![2.0, 100.0, 0.0, 0.0, 10.0], &[down(0.5, 60), up(0.5 + 8.0 * STEP, 60)], 0, 2.0, 64);
+        assert!(hanging(&heard).is_empty());
+        assert!(heard.len() == 2 && heard[1].beat > heard[0].beat, "{heard:?}");
+    }
+
+    #[test]
+    fn notes_played_later_fall_on_their_beat_and_end_as_much_later() {
+        let notes = [down(0.1, 60), up(0.3, 60), timed(0.4, 0.05, 40)];
+        let one = run(&mut Later::default(), |_| vec![12.0, 0.25], &notes, 0, 3.0, 64);
+        let of = |p: u8| one.iter().filter(|n| n.pitch == p).map(|n| ((n.beat * 1e6).round() / 1e6, n.end)).collect::<Vec<_>>();
+        assert_eq!(of(72)[0].0, 0.35);
+        assert_eq!(of(72)[1].0, 0.55);
+        assert_eq!(of(64), [(0.9, 0.95)]);
+        assert!(hanging(&one).is_empty());
+        // However the blocks fall, to the last bit: what a note plays at random comes from its beat.
+        for len in [1, 17, 63] {
+            let other = run(&mut Later::default(), |_| vec![12.0, 0.25], &notes, 0, 3.0, len);
+            assert_eq!(one.len(), other.len());
+            for (a, b) in one.iter().zip(&other).filter(|(a, _)| a.end.is_finite() && !a.is_off()) {
+                assert_eq!((a.pitch, a.beat.to_bits(), a.end.to_bits()), (b.pitch, b.beat.to_bits(), b.end.to_bits()));
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_still_to_come_goes_round_a_loop_with_the_song() {
+        let mut fx = Later::default();
+        let params = [0.0, 0.5];
+        let mut heard = Vec::new();
+        // A key struck at 3.9 of a loop from 2 to 4, held, and let go at 2.2 the next time round.
+        let mut play = |beat: f64, note: Option<NoteOn>| {
+            let (mut input, mut output) = (NoteBuffer::default(), NoteBuffer::default());
+            note.into_iter().for_each(|n| input.push(n));
+            fx.process(&context(beat, 64, 0), &params, &input, &mut output);
+            heard.extend_from_slice(output.as_slice());
+        };
+        let blocks = |from: f64, to: f64| (0..((to - from) / (64.0 * STEP)).round() as usize).map(move |k| from + k as f64 * 64.0 * STEP);
+        for beat in blocks(3.9, 4.0) {
+            play(beat, (beat == 3.9).then(|| down(beat, 60)));
+        }
+        for (k, beat) in blocks(2.0, 4.0).enumerate() {
+            play(beat, (k == 75).then(|| up(beat, 60)));
+        }
+        let ons: Vec<f64> = heard.iter().filter(|n| !n.is_off()).map(|n| (n.beat * 100.0).round() / 100.0).collect();
+        // Half a beat and a whole one after 3.9, less the loop's two; one at 2.2 is an end that
+        // another echo still holds.
+        assert_eq!(ons, [3.9, 2.4, 2.9]);
+        assert_eq!(heard.last().map(|n| (n.is_off(), (n.beat * 100.0).round() / 100.0)), Some((true, 3.2)));
+        assert!(hanging(&heard).is_empty());
+    }
+
+    #[test]
+    fn nothing_ever_hangs() {
+        // Keys at random over few pitches, so they repeat and overlap, through everything at once
+        // with every parameter moving, each ended by its key.
+        let mut seed = 1u32;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f64 / u32::MAX as f64
+        };
+        for round in 0..60 {
+            let mut notes = Vec::new();
+            let mut held = std::collections::BTreeSet::new();
+            let mut beat = 0.0;
+            for _ in 0..60 {
+                beat += random() * random() * 0.3;
+                let pitch = 58 + (random() * 6.0) as u8;
+                if held.remove(&pitch) {
+                    notes.push(up(beat, pitch));
+                } else {
+                    held.insert(pitch);
+                    notes.push(down(beat, pitch));
+                }
+                if random() < 0.2 {
+                    notes.push(timed(beat, random(), pitch));
+                }
+            }
+            notes.extend(held.iter().map(|p| up(beat + 0.1, *p)));
+            let wobble = |beat: f64| ((beat * 7.0 + round as f64).sin() * 6.0) as f32;
+            let mut through = run(&mut Transpose::default(), |b| vec![wobble(b)], &notes, 0, beat + 1.0, 64);
+            through = run(&mut KeyFilter::default(), |b| vec![wobble(b).abs() % 3.0], &through, 0b1010_1011_0101, beat + 1.0, 64);
+            through = run(&mut Later::default(), |b| vec![2.0, wobble(b).abs() * 0.05], &through, 0, beat + 3.0, 64);
+            through = run(&mut Quantize::default(), |b| vec![4.0, 50.0 + 8.0 * wobble(b), 60.0, 0.0, 20.0], &through, 0, beat + 6.0, 64);
+            assert!(hanging(&through).is_empty(), "round {round}");
+        }
+    }
 }

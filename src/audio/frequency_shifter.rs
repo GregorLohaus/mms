@@ -13,7 +13,7 @@
 
 use std::f64::consts::{FRAC_PI_2, SQRT_2, TAU};
 
-use super::dsp::{Block, Context, Effect, Glides, NoteOn, SLICE, db_to_gain, param, peak};
+use super::dsp::{Block, Context, Effect, Glides, NoteOn, db_to_gain, param, peak};
 use super::hilbert::{Pair, Quarter};
 use super::lfo::{Lfo, Rate};
 use super::oversample::{self, Decimator, Interpolator};
@@ -318,6 +318,7 @@ fn other(percent: f64) -> [f64; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::dsp::SLICE;
 
     /// How a test runs one: the rate, how many times it the settings let it run at, and the tempo.
     #[derive(Clone, Copy)]
@@ -634,11 +635,11 @@ mod tests {
     fn it_is_the_same_however_it_is_played() {
         let sound = |t: f64| [220.0, 1330.0, 5210.0].map(|hz| tone(hz, 0.2)(t)[0]).iter().sum::<f64>();
         let music = |t: f64| [sound(t); 2];
-        // How far off at another rate each may be, in dB: made for that, the chains turn the sound a few
-        // degrees further or less far, more each time round.
+        // How far off at another rate each may be, in dB: made for that, the chains turn these tones 9 to
+        // 13° less far (13.9 dB under them, once round), and nothing else is unlike.
         for (edits, apart) in [
             (vec![(f::SHIFT, 0.4), (f::FEEDBACK, 50.0), (f::TIME, 5.0)], -11.0),
-            (vec![(f::SHIFT, -310.0), (f::SPREAD, 2.0), (f::LFO_DEPTH, 40.0), (f::LFO_SYNC, 1.0), (f::MIX, 100.0)], -14.0),
+            (vec![(f::SHIFT, -310.0), (f::SPREAD, 2.0), (f::LFO_DEPTH, 40.0), (f::LFO_SYNC, 1.0), (f::MIX, 100.0)], -13.0),
             (vec![(f::MODE, f::RING as f32), (f::SHIFT, 660.0), (f::MIX, 100.0)], -50.0),
         ] {
             let params = values(&edits);

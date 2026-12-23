@@ -70,7 +70,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let moved: &[(usize, &str)] = match (ring, keyed) {
         (_, true) => &[(f::KEY_GAIN, "Key Gain"), (f::MIX, "Mix")],
         (true, _) => &[(f::SHIFT, "Carrier"), (f::SPREAD, "Spread"), (f::KEY_TRACK, "Key Track"), (f::MIX, "Mix")],
-        _ => &[(f::SHIFT, "Shift"), (f::SPREAD, "Spread"), (f::KEY_TRACK, "Key Track"), (f::OTHER, "Other Sideband"), (f::MIX, "Mix")],
+        _ => &[(f::SHIFT, "Shift"), (f::SPREAD, "Spread"), (f::KEY_TRACK, "Key Track"), (f::OTHER, "Other Way"), (f::MIX, "Mix")],
     };
     knobs(table, track, device, session, color, moved);
     if !keyed {

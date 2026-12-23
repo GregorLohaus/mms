@@ -383,19 +383,12 @@ impl Cascade {
     fn band_shelf(&mut self, freq: f64, gain: f64, q: f64, order: usize, sr: f64) {
         let g = 10f64.powf(gain / 20.0);
         let (rz, rp) = (g.powf(0.5 / order as f64), g.powf(-0.5 / order as f64));
-        // A pair p² + 2ζ r p + r² wrapped: how far above and below `freq` its two lie, and how
-        // damped both are.
-        let wrap = |r: f64, zeta: f64| {
-            let m = (r / q).powi(2);
-            let apart = (0.5 * (4.0 + m + ((4.0 + m).powi(2) - 16.0 * zeta * zeta * m).sqrt())).sqrt();
-            (0.5 * (apart + (apart * apart - 4.0).max(0.0).sqrt()), zeta * r / q / apart)
-        };
         for (zeta, second) in butterworth(order, FRAC_1_SQRT_2) {
             if !second {
                 self.push([1.0, rz / q, 1.0], [1.0, rp / q, 1.0], freq, sr);
                 continue;
             }
-            let ((up_z, zeta_z), (up_p, zeta_p)) = (wrap(rz, zeta), wrap(rp, zeta));
+            let ((up_z, zeta_z), (up_p, zeta_p)) = (wrapped(rz / q, zeta), wrapped(rp / q, zeta));
             for (z, p) in [(up_z, up_p), (1.0 / up_z, 1.0 / up_p)] {
                 // As multiples of the frequency between the two, where the section is matched:
                 // matched at `freq`, a wide 48 dB bell at 15 kHz came out 6 dB off.
@@ -448,6 +441,14 @@ impl Cascade {
     fn run(&mut self, x: f64, ch: usize) -> f64 {
         self.sections[..self.count].iter_mut().fold(x, |x, s| s.run(x, ch))
     }
+}
+
+/// A pair p² + 2ζ r p + r² of a shelf's wrapped around a frequency by p = s + 1/s: how many times as
+/// high and as low as it the two pairs it becomes lie, and how damped both are.
+pub(super) fn wrapped(r: f64, zeta: f64) -> (f64, f64) {
+    let m = r * r;
+    let apart = (0.5 * (4.0 + m + ((4.0 + m).powi(2) - 16.0 * zeta * zeta * m).sqrt())).sqrt();
+    (0.5 * (apart + (apart * apart - 4.0).max(0.0).sqrt()), zeta * r / apart)
 }
 
 /// A power in dB, floored at −300.

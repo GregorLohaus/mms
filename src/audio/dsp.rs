@@ -302,6 +302,10 @@ pub trait Instrument: Send {
     fn grains(&self, _osc: usize) -> Option<super::synth::GrainView> {
         None
     }
+    /// What it is doing, for its picture.
+    fn probe(&self) -> Option<super::Probe> {
+        None
+    }
 }
 
 pub trait Effect: Send {
@@ -452,6 +456,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Acid Synth" => Processor::Instrument(Box::new(super::acid::AcidSynth::new())),
         "String Synth" => Processor::Instrument(Box::new(super::strings::StringSynth::new(sample_rate))),
         "Wind Synth" => Processor::Instrument(Box::new(super::winds::WindSynth::new(sample_rate))),
+        "Organ" => Processor::Instrument(Box::new(super::organ::Organ::new(sample_rate as f64))),
         "Drum Machine" => Processor::Instrument(Box::new(super::drum_machine::DrumMachine::new())),
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
@@ -468,6 +473,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Dynamic EQ" => Processor::Effect(Box::new(super::dynamic_eq::DynamicEq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),
+        "De-esser" => Processor::Effect(Box::new(super::de_esser::DeEsser::new(sample_rate as f64))),
         "Gate" => Processor::Effect(Box::new(super::gate::Gate::new(sample_rate as f64))),
         "Transient Shaper" => Processor::Effect(Box::new(super::transient::TransientShaper::new(sample_rate as f64))),
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
@@ -478,6 +484,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Phaser" => Processor::Effect(Box::new(super::phaser::Phaser::new(sample_rate as f64))),
         "Delay" => Processor::Effect(Box::new(super::delay::Delay::new(sample_rate as f64))),
         "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
+        "Rotary" => Processor::Effect(Box::new(super::rotary::Rotary::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
         "Beat Repeat" => Processor::Effect(Box::new(super::beat_repeat::BeatRepeat::new(sample_rate as f64))),
         "Pitch Correct" => Processor::Effect(Box::new(super::pitch_correct::PitchCorrect::new(sample_rate as f64))),

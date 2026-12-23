@@ -542,7 +542,7 @@ impl Device {
 
     /// Whether it plays each note's MPE expressions into its own parameters, note by note.
     pub fn takes_expression(&self) -> bool {
-        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "FM Synth" | "String Synth" | "Wind Synth")
+        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "FM Synth" | "String Synth" | "Wind Synth" | "Organ")
     }
 
     /// Whether it plays in a tuning, and so in a scale file's (`tuning`).
@@ -552,9 +552,10 @@ impl Device {
 
     /// Whether a note's expression can move its parameter `param` for that note alone: any of its
     /// own but a choice and what goes over all its notes together (a Polysynth's chorus; a String
-    /// Synth's body, mics and volume; a Wind Synth's volume).
+    /// Synth's body, mics and volume; a Wind Synth's volume; all of an Organ's but its drawbars).
     pub fn moves_per_note(&self, param: usize) -> bool {
         let together: &[usize] = match self.name.as_str() {
+            "Organ" => return param < super::organ::BARS && self.takes_expression(),
             "Polysynth" => &[poly::CHORUS, poly::CHORUS_RATE, poly::DELAY_FEEDBACK, poly::DELAY_MIX, poly::REVERB_SIZE, poly::REVERB_DECAY, poly::REVERB_DAMPING, poly::REVERB_MIX, poly::ARP_GATE, poly::ARP_OCTAVES, poly::MACRO_BASE, poly::MACRO_BASE + 1, poly::MACRO_BASE + 2, poly::MACRO_BASE + 3],
             "FM Synth" => &[fm::UNISON, fm::TUNING_ROOT],
             "String Synth" => &[strings::BODY_AMOUNT, strings::MIC_POSITION, strings::MIC_WIDTH, strings::MIC_MIX, strings::VOLUME, strings::SYMPATHY, strings::GLIDE, strings::STRUM],
@@ -1283,6 +1284,49 @@ pub mod compressor {
     pub const RMS: usize = 1;
 }
 
+/// The De-esser: finds what hisses in a voice and turns it down (see `audio::de_esser`).
+pub mod de_esser {
+    /// The band esses are heard and turned down in.
+    pub const LOW: usize = 0;
+    pub const HIGH: usize = 1;
+    /// What an ess is told by: the band over what is under it by more than the Sensitivity says
+    /// (`over`), or its level over the Threshold.
+    pub const DETECT: usize = 2;
+    pub const SENSITIVITY: usize = 3;
+    pub const THRESHOLD: usize = 4;
+    /// How far an ess is turned down, at most.
+    pub const AMOUNT: usize = 5;
+    /// Whether the band alone is turned down or the whole sound.
+    pub const MODE: usize = 6;
+    pub const ATTACK: usize = 7;
+    pub const RELEASE: usize = 8;
+    pub const LOOKAHEAD: usize = 9;
+    pub const LINK: usize = 10;
+    /// What comes out: the sound, what is taken out of it, or the band as it is heard.
+    pub const LISTEN: usize = 11;
+    pub const DETECTS: [&str; 2] = ["Relative", "Level"];
+    pub const LEVEL: usize = 1;
+    pub const MODES: [&str; 2] = ["Split", "Whole"];
+    pub const WHOLE: usize = 1;
+    pub const LISTENS: [&str; 3] = ["Off", "Taken Out", "Band"];
+    pub const TAKEN: usize = 1;
+    pub const BAND: usize = 2;
+    /// The narrowest its band gets: its top this many times its bottom.
+    pub const NARROWEST: f64 = 1.25;
+    /// How far over what is under it, in dB, the band is an ess at a Sensitivity of none and of all.
+    pub const OVER: [f64; 2] = [12.0, -28.0];
+
+    /// How far over what is under it, in dB, the band is an ess at `sensitivity` (0 to 100).
+    pub fn over(sensitivity: f64) -> f64 {
+        OVER[0] + (OVER[1] - OVER[0]) * sensitivity / 100.0
+    }
+
+    /// The sensitivity at which the band is an ess `over` dB over what is under it.
+    pub fn sensitivity(over: f64) -> f64 {
+        (over - OVER[0]) / (OVER[1] - OVER[0]) * 100.0
+    }
+}
+
 /// The Gate: what is under a threshold turned down, by degrees or shut out (see `audio::gate`).
 pub mod gate {
     pub const THRESHOLD: usize = 0;
@@ -1878,7 +1922,7 @@ impl Device {
     pub fn takes_key(&self) -> bool {
         match self.plugin {
             Some(_) => matches!(self.kind, DeviceKind::AudioFx | DeviceKind::Instrument),
-            None => matches!(self.name.as_str(), "Compressor" | "Ducker" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter"),
+            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter"),
         }
     }
 
@@ -1890,6 +1934,7 @@ impl Device {
             "Compressor" => Some(compressor::LOOKAHEAD),
             "Multiband" => Some(multiband::LOOKAHEAD),
             "Limiter" => Some(limiter::LOOKAHEAD),
+            "De-esser" => Some(de_esser::LOOKAHEAD),
             "Gate" => Some(gate::LOOKAHEAD),
             "Reverb" => Some(reverb::MODE),
             "Pitch Shifter" => Some(pitch_shifter::MODE),
@@ -1915,6 +1960,8 @@ impl Device {
                 // It shapes a frame at a time.
                 "Transient Shaper" => return crate::audio::transient::latency(sample_rate) as u32,
                 "Time" => return crate::audio::time::LATENCY as u32,
+                "Rotary" => return crate::audio::rotary::EFFECT_LATENCY as u32,
+                "Organ" => return crate::audio::organ::LATENCY as u32,
                 "Beat Repeat" => return crate::audio::beat_repeat::LATENCY as u32,
                 // Convolving, it is a partition late; a hall isn't.
                 "Reverb" => return if self.params.get(reverb::MODE).is_some_and(|p| p.denormalize(p.value).round() as usize == reverb::CONVOLUTION) { crate::audio::reverb::PARTITION as u32 } else { 0 },
@@ -1999,9 +2046,9 @@ impl Device {
 
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
+            DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Strum", "Transpose"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask"],
         }
     }
@@ -2022,6 +2069,7 @@ impl Device {
             "Acid Synth" => (DeviceKind::Instrument, acid_params()),
             "String Synth" => (DeviceKind::Instrument, string_params()),
             "Wind Synth" => (DeviceKind::Instrument, wind_params()),
+            "Organ" => (DeviceKind::Instrument, super::organ::params()),
             "Drum Machine" => (DeviceKind::Instrument, super::drum_machine::params()),
             "Distortion" => (
                 DeviceKind::AudioFx,
@@ -2056,6 +2104,7 @@ impl Device {
                     Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
+            "Rotary" => (DeviceKind::AudioFx, super::rotary::params()),
             "Phaser" => (DeviceKind::AudioFx, super::phaser::params()),
             "Arpeggiator" => (
                 DeviceKind::NoteFx,
@@ -2122,6 +2171,23 @@ impl Device {
             ),
             "Multiband" => (DeviceKind::AudioFx, multiband_params()),
             "Scope" => (DeviceKind::AudioFx, Vec::new()),
+            "De-esser" => (
+                DeviceKind::AudioFx,
+                vec![
+                    Param::with_curve("Low Edge", 1000.0, 12000.0, 4000.0, "Hz", Curve::Log),
+                    Param::with_curve("High Edge", 2000.0, 20000.0, 14000.0, "Hz", Curve::Log),
+                    Param::choice("Detect", &de_esser::DETECTS, 0),
+                    Param::new("Sensitivity", 0.0, 100.0, 50.0, "%"),
+                    Param::new("Threshold", -60.0, 0.0, -30.0, "dB"),
+                    Param::new("Amount", 0.0, 24.0, 8.0, "dB"),
+                    Param::choice("Mode", &de_esser::MODES, 0),
+                    Param::with_curve("Attack", 0.1, 50.0, 1.0, "ms", Curve::Log),
+                    Param::with_curve("Release", 5.0, 500.0, 25.0, "ms", Curve::Log),
+                    Param::choice("Lookahead", &lookahead::CHOICES, 2),
+                    Param::new("Link", 0.0, 100.0, 100.0, "%"),
+                    Param::choice("Listen", &de_esser::LISTENS, 0),
+                ],
+            ),
             "Utility" => (DeviceKind::AudioFx, utility::params()),
             "Transient Shaper" => (
                 DeviceKind::AudioFx,

@@ -543,7 +543,7 @@ impl DrumSynth {
 }
 
 fn wave(phase: f64, triangle: bool) -> f64 {
-    if triangle { super::synth::triangle(phase) } else { (TAU * phase).sin() }
+    if triangle { super::voices::triangle(phase) } else { (TAU * phase).sin() }
 }
 
 /// What the drive does to `x` at `amount` (0 to 1), as loud as a clean hit at its loudest.

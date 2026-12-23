@@ -1,6 +1,7 @@
 pub mod acid;
 mod bands;
 mod body;
+mod chord;
 mod chorus;
 pub mod delay;
 pub mod distortion;
@@ -12,6 +13,7 @@ pub mod eq;
 pub mod filter;
 mod follower;
 mod lfo;
+pub mod phaser;
 mod denormal;
 pub mod hysteresis;
 pub mod input;
@@ -180,11 +182,15 @@ pub struct Probe {
     pub phase: f32,
     /// Where a rotary speaker's horn and its drum are round their turns, from 0 (facing the front) to 1.
     pub turns: [f32; 2],
+    /// Where an effect's sweep is on each side, in Hz: a phaser's.
+    pub swept: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],
+    /// The keys down on a note effect and the pitches they sound, a bit for each.
+    pub notes: [u128; 2],
 }
 
 /// How many devices can have their sound copied out at once, for the spectrum views.

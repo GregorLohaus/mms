@@ -190,10 +190,11 @@ impl Synth {
 
     /// The note it is on: the one set until the voice has had a pitch.
     fn root(&mut self, s: &Settings) -> f64 {
-        let Some(found) = self.found.filter(|_| s.pitch != v::NOTE_SET) else { return s.note };
-        if s.pitch == v::FOLLOW {
-            return found;
-        }
+        let found = match (s.pitch, self.found) {
+            (v::FOLLOW, Some(found)) => return found,
+            (v::IN_SCALE, Some(found)) => found,
+            _ => return s.note,
+        };
         let (near, was) = (nearest_note(s.scale, found), self.held.unwrap_or(f64::INFINITY));
         let stays = nearest_note(s.scale, was) == was && (found - was).abs() <= (found - near).abs() + HOLD_ON;
         let on = if stays { was } else { near };

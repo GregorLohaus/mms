@@ -12,7 +12,7 @@ use crate::model::{Track, Uid, rotary as r};
 use crate::session::Session;
 
 /// How tall the picture of it is.
-pub const PICTURE_H: f32 = 200.0;
+pub const PICTURE_H: f32 = 210.0;
 /// How far the microphones can stand, in cm, and half their widest spread, in degrees.
 const NEAR: f32 = 5.0;
 const FAR: f32 = 300.0;
@@ -25,7 +25,7 @@ fn along(cm: f32) -> f32 {
 
 /// The cabinet from above, the microphones before it at the foot, for the parameters at `base` in a
 /// device's list. Dragging a microphone sets how far off they are and how far apart.
-pub fn picture(table: &mut Table<'_>, track: &mut Track, device: Uid, base: usize, session: &Session, [horn, drum]: [Color32; 2]) {
+pub fn picture(table: &mut Table<'_>, track: &mut Track, device: Uid, base: usize, session: &mut Session, [horn, drum]: [Color32; 2]) {
     let playhead = session.transport.playhead;
     let get = |track: &Track, i: usize| value(track, device, base + i, playhead);
     let turns = turning(table.ui(), session, device, |p| p.turns);
@@ -88,6 +88,7 @@ pub fn picture(table: &mut Table<'_>, track: &mut Track, device: Uid, base: usiz
         let far = ((off.length() - nearest) / (furthest - nearest)).clamp(0.0, 1.0);
         set(track, device, base + r::SPREAD, angle * 2.0);
         set(track, device, base + r::DISTANCE, NEAR * (FAR / NEAR).powf(far));
+        session.action_label = Some("Move Microphones".into());
     }
     let say = |k: usize| if rates[k] > 0.0 { format!("{:.2} Hz", rates[k]) } else { "still".to_string() };
     painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("Horn {}", say(0)), FontId::monospace(10.0), horn);
@@ -96,13 +97,11 @@ pub fn picture(table: &mut Table<'_>, track: &mut Track, device: Uid, base: usiz
     painter.text(rect.right_bottom() + vec2(-6.0, -4.0), Align2::RIGHT_BOTTOM, format!("{spread:.0}° apart"), FontId::proportional(9.5), theme::text_dim());
 }
 
-/// The cabinet's knobs, for the parameters at `base` in a device's list, and what else a device has
-/// beside them.
-pub fn cabinet_knobs(table: &mut Table<'_>, track: &mut Track, device: Uid, base: usize, session: &mut Session, color: Color32, besides: &[(usize, &str)]) {
-    let own = [(r::SLOW, "Slow"), (r::FAST, "Fast"), (r::RUN_UP, "Run-up"), (r::BALANCE, "Drum/Horn"), (r::CROSSOVER, "Crossover"), (r::TONE, "Horn Tone"), (r::DISTANCE, "Distance"), (r::SPREAD, "Spread")];
-    let all: Vec<(usize, &str)> = own.iter().map(|(i, name)| (base + i, *name)).chain(besides.iter().copied()).collect();
-    knobs(table, track, device, session, color, &all);
-}
+/// The cabinet's knobs, by where their parameters are among its own: the rotors' and what goes to them,
+/// then the microphones'.
+pub const KNOBS: [(usize, &str); 8] = [(r::SLOW, "Slow"), (r::FAST, "Fast"), (r::RUN_UP, "Run-up"), (r::BALANCE, "Drum/Horn"), (r::CROSSOVER, "Crossover"), (r::TONE, "Horn Tone"), (r::DISTANCE, "Distance"), (r::SPREAD, "Spread")];
+/// How many of them are the rotors'.
+const ROTORS: usize = 6;
 
 /// The colours of the horn and the drum.
 pub fn colors() -> [Color32; 2] {
@@ -121,8 +120,8 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.title("Levels", "input and output");
             scope(table, device, session, SCOPE_H, false, false);
             table.heading_with("Speed", |ui| choice(ui, track, device, r::BASE + r::SPEED, &r::SPEEDS, color));
-            table.note("The horn is up to speed in about a second, the drum, heavier, in five; Run-up makes both quicker or slower. The horn bends the pitch of what is above the Crossover, the drum mostly swells what is below it");
+            knobs(table, track, device, session, color, &KNOBS[..ROTORS]);
         });
     });
-    cabinet_knobs(table, track, device, r::BASE, session, color, &[(r::DRIVE, "Drive"), (r::MIX, "Mix"), (r::OUTPUT, "Output")]);
+    knobs(table, track, device, session, color, &[&KNOBS[ROTORS..], &[(r::DRIVE, "Drive"), (r::MIX, "Mix"), (r::OUTPUT, "Output")]].concat());
 }

@@ -4,16 +4,17 @@
 use eframe::egui::{Color32, Rect, Sense, pos2};
 
 use super::devices::param_drawbar;
-use super::rotary_editor::{self, PICTURE_H, cabinet_knobs, picture};
+use super::rotary_editor::{self, KNOBS, PICTURE_H, picture};
 use super::synth_editor::{choice, knobs, mpe, value};
 use super::theme;
 use super::widgets::Table;
 use crate::model::{ParamTarget, Track, Uid, organ as o, rotary as r};
 use crate::session::Session;
 
-/// Four cards across; the drawbars over three of them but a little.
-const WIDTH: f32 = 885.0;
-const BARS_W: f32 = 585.0;
+/// Four cards across, each four knobs wide and sharing its lines with the next; the drawbars over three.
+const CARD_W: f32 = 254.0;
+const WIDTH: f32 = 4.0 * CARD_W - 3.0;
+const BARS_W: f32 = 3.0 * CARD_W - 2.0;
 
 /// The colour of drawbar `bar`: brown for the two that sound below the key's own pitch or lean on them,
 /// white for the octaves, black for what lies between.
@@ -85,7 +86,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         row.block(|table| {
             table.heading_with("Speaker", |ui| choice(ui, track, device, o::SPEAKER, &o::SPEAKERS, rotors[0]));
             table.line(|ui| choice(ui, track, device, o::ROTARY + r::SPEED, &r::SPEEDS, rotors[0]));
-            cabinet_knobs(table, track, device, o::ROTARY, session, rotors[0], &[]);
+            knobs(table, track, device, session, rotors[0], &KNOBS.map(|(index, name)| (o::ROTARY + index, name)));
         });
     });
 }

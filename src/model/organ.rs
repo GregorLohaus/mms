@@ -66,7 +66,7 @@ pub fn params() -> Vec<Param> {
         Param::choice("Percussion Decay", &PERCUSSION_DECAYS, FAST),
         Param::choice("Vibrato", &VIBRATOS, C3),
         Param::new("Swell", 0.0, 100.0, 100.0, "%"),
-        Param::new("Drive", 0.0, 36.0, 9.0, "dB"),
+        Param::new("Drive", 0.0, 36.0, 10.0, "dB"),
         Param::with_curve("Tone", 500.0, 20000.0, 12000.0, "Hz", Curve::Log),
         Param::new("Tune", -100.0, 100.0, 0.0, "ct"),
         Param::new("Velocity", 0.0, 100.0, 0.0, "%"),

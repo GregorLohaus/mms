@@ -446,6 +446,7 @@ pub enum Processor {
 pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
     Some(match name {
         "Polysynth" => Processor::Instrument(Box::new(super::synth::Polysynth::new(sample_rate as f64))),
+        "FM Synth" => Processor::Instrument(Box::new(super::fm::FmSynth::new(sample_rate as f64))),
         "Kick Synth" => Processor::Instrument(Box::new(super::kick::KickSynth::new())),
         "Drum Synth" => Processor::Instrument(Box::new(super::drum::DrumSynth::new())),
         "Acid Synth" => Processor::Instrument(Box::new(super::acid::AcidSynth::new())),
@@ -479,6 +480,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
         "Beat Repeat" => Processor::Effect(Box::new(super::beat_repeat::BeatRepeat::new(sample_rate as f64))),
         "Pitch Correct" => Processor::Effect(Box::new(super::pitch_correct::PitchCorrect::new(sample_rate as f64))),
+        "Pitch Shifter" => Processor::Effect(Box::new(super::pitch_shifter::PitchShifter::new(sample_rate as f64))),
         "Vocoder" => Processor::Effect(Box::new(super::vocoder::Vocoder::new(sample_rate as f64))),
         "Multiband" => Processor::Effect(Box::new(super::dynamics::Multiband::new(sample_rate as f64))),
         "Band Split" => Processor::Effect(Box::new(super::split::BandSplit::new(sample_rate as f64))),
@@ -546,7 +548,7 @@ pub(super) fn blep(t: f64, dt: f64) -> f64 {
     }
 }
 
-pub(super) fn midi_hz(pitch: f64) -> f64 {
+pub fn midi_hz(pitch: f64) -> f64 {
     440.0 * 2f64.powf((pitch - 69.0) / 12.0)
 }
 

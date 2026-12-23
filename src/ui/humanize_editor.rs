@@ -99,8 +99,8 @@ fn keys(table: &mut Table<'_>, device: Uid, session: &mut Session, color: Color3
     table.title("Keys", &match (down, sounding) {
         (0, 0) => "those down, and what they sound".into(),
         (_, 0) => format!("{} down", names(down)),
-        (0, _) => format!("{} sounds", names(sounding)),
-        _ => format!("{} down, {} sounds", names(down), names(sounding)),
+        (0, _) => format!("{} sounding", names(sounding)),
+        _ => format!("{} down, {} sounding", names(down), names(sounding)),
     });
     let piano = Piano::new(table, "Keys", OCTAVES, on(down | sounding).chain([key]));
     piano.paint(0, |pitch| {

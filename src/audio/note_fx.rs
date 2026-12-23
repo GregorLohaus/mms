@@ -17,13 +17,14 @@ pub enum Seen {
 pub struct Flow {
     /// In the order they came: whether each came out of it, and the note.
     pub notes: VecDeque<(bool, NoteOn)>,
+    /// Not a number before it is known.
     pub now: f64,
     heard: std::time::Instant,
 }
 
 impl Default for Flow {
     fn default() -> Self {
-        Self { notes: VecDeque::new(), now: 0.0, heard: std::time::Instant::now() }
+        Self { notes: VecDeque::new(), now: f64::NAN, heard: std::time::Instant::now() }
     }
 }
 

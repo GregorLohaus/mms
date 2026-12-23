@@ -234,6 +234,116 @@ fn everyone_has_the_same_clip_bank() {
     ids::take_seat(None);
 }
 
+/// Taking back what one made leaves what others put in it meanwhile: a frame, a clip, a track.
+#[test]
+fn undo_leaves_what_others_put_into_what_one_made() {
+    use crate::model::{ClipKind, Note, Stroke};
+    let stroke = |x: f32| Stroke::plain([0, 0, 0, 255], 4.0, vec![[x, 0.5]]);
+    let mut room = Room::new(&Project::demo(), "Demo".into(), false);
+    let mut people: Vec<Someone> = ["Anna", "Ben"].map(|name| Someone::join(&mut room, name)).into();
+    settle(&mut room, &mut people);
+    // `who` does `edit`, a step of theirs, and everyone gets it.
+    let mut act = |who: usize, edit: &mut dyn FnMut(&mut Someone)| {
+        ids::take_seat(Some(people[who].seat as u64));
+        edit(&mut people[who]);
+        settle(&mut room, &mut people);
+        assert!(same(&doc(&people[0].project), &doc(&people[1].project), personal));
+        people[0].project.clone()
+    };
+    let undo = &mut |p: &mut Someone| p.history.undo(&mut p.project, &mut p.selection);
+    let redo = &mut |p: &mut Someone| p.history.redo(&mut p.project, &mut p.selection);
+    let draw = |p: &mut Someone, id: Uid, beat: f64, x: f32| {
+        let ClipContent::Animation(d) = &mut p.project.clip_mut(id).unwrap().content else { panic!() };
+        d.add_stroke(beat, stroke(x));
+    };
+    // What is drawn in a clip: each frame's beat and where its strokes are.
+    let drawn = |p: &Project, id: Uid| {
+        let ClipContent::Animation(d) = &p.clip(id).unwrap().content else { panic!() };
+        d.frames.iter().map(|f| (f.beat, f.strokes.iter().map(|s| (s.points[0][0] * 10.0).round() as i32).collect())).collect::<Vec<(f64, Vec<i32>)>>()
+    };
+    let pitches = |p: &Project, id: Uid| {
+        let ClipContent::Midi(m) = &p.clip(id).unwrap().content else { panic!() };
+        m.notes.iter().map(|n| n.pitch).collect::<Vec<_>>()
+    };
+
+    // Ben's frame, in which Anna draws too.
+    let mut id = Uid(0);
+    act(0, &mut |p| {
+        let clip = p.project.new_clip(ClipKind::Animation, 400.0, 4.0);
+        id = clip.id;
+        p.project.tracks[1].clips.push(clip);
+    });
+    act(1, &mut |p| draw(p, id, 1.0, 0.1));
+    act(0, &mut |p| draw(p, id, 1.0, 0.2));
+    assert_eq!(drawn(&act(1, undo), id), [(1.0, vec![2])], "hers stays");
+    assert_eq!(drawn(&act(1, redo), id), [(1.0, vec![1, 2])], "and his comes again under it");
+    assert_eq!(drawn(&act(1, undo), id), [(1.0, vec![2])]);
+    act(1, redo);
+    assert_eq!(drawn(&act(0, undo), id), [(1.0, vec![1])], "her own goes with hers");
+    assert_eq!(drawn(&act(1, undo), id), [], "and with nothing of others' in it the frame does");
+    // The other way round: first his, then hers, and both again.
+    act(1, redo);
+    act(0, redo);
+    assert_eq!(drawn(&act(1, undo), id), [(1.0, vec![2])]);
+    assert_eq!(drawn(&act(0, undo), id), [], "no blank frame stays");
+    assert_eq!(drawn(&act(0, redo), id), [(1.0, vec![2])]);
+    assert_eq!(drawn(&act(1, redo), id), [(1.0, vec![1, 2])]);
+
+    // Ben's clip with notes, one of which is Anna's, and the clip in the bank as it is.
+    act(1, &mut |p| {
+        let mut clip = p.project.new_clip(ClipKind::Midi, 500.0, 4.0);
+        let ClipContent::Midi(m) = &mut clip.content else { panic!() };
+        m.add(Note::new(60, 0.0, 1.0, 0.8));
+        m.add(Note::new(62, 1.0, 1.0, 0.8));
+        id = clip.id;
+        p.project.tracks[1].clips.push(clip);
+    });
+    act(0, &mut |p| {
+        let ClipContent::Midi(m) = &mut p.project.clip_mut(id).unwrap().content else { panic!() };
+        m.add(Note::new(72, 2.0, 1.0, 0.8));
+    });
+    let now = act(1, undo);
+    assert_eq!(pitches(&now, id), [72]);
+    let banked = now.bank.iter().find(|e| e.follows == id).expect("it is in the bank");
+    assert!(matches!(&banked.clip.content, ClipContent::Midi(m) if m.notes.len() == 1), "as it is now");
+    assert_eq!(pitches(&act(1, redo), id), [60, 62, 72]);
+
+    // Ben's linked copy of it gets what Anna adds to the first: that isn't put into the copy.
+    let mut copy = Uid(0);
+    act(1, &mut |p| {
+        copy = p.project.duplicate_clips(&[id])[0];
+        p.project.link_clips(&[id, copy]);
+    });
+    act(0, &mut |p| {
+        for clip in [id, copy] {
+            let ClipContent::Midi(m) = &mut p.project.clip_mut(clip).unwrap().content else { panic!() };
+            m.add(Note::new(74, 3.0, 1.0, 0.8));
+        }
+    });
+    let now = act(1, undo);
+    assert!(now.clip(copy).is_none(), "the copy goes");
+    assert_eq!(pitches(&now, id), [60, 62, 72, 74]);
+
+    // Ben's track, with a clip of his and one Anna puts there.
+    let (mut track, mut his, mut hers) = (Uid(0), Uid(0), Uid(0));
+    act(1, &mut |p| {
+        track = p.project.add_track("Ben's");
+        let clip = p.project.new_clip(ClipKind::Midi, 0.0, 4.0);
+        his = clip.id;
+        p.project.track_mut(track).unwrap().clips.push(clip);
+    });
+    act(0, &mut |p| {
+        let clip = p.project.new_clip(ClipKind::Midi, 8.0, 4.0);
+        hers = clip.id;
+        p.project.track_mut(track).unwrap().clips.push(clip);
+    });
+    let now = act(1, undo);
+    assert!(now.track(track).is_some() && now.clip(hers).is_some() && now.clip(his).is_none());
+    let now = act(1, redo);
+    assert!(now.clip(hers).is_some() && now.clip(his).is_some());
+    ids::take_seat(None);
+}
+
 #[test]
 fn everyone_has_the_same_clip_launcher() {
     use crate::model::ClipKind;

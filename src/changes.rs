@@ -236,6 +236,49 @@ fn homes(root: &Element) -> Vec<Path> {
     out
 }
 
+/// What others can put something of theirs in, so it isn't taken away with that in it.
+const HOLDING: [&str; 3] = ["track", "clip", "frame"];
+
+/// What they put there.
+const PUT_IN: [&str; 7] = ["clip", "device", "lane", "note", "take", "frame", "stroke"];
+
+/// What goes again of what holds something of others', the rest being what that plays by: the
+/// devices of a track, the slices and takes of a clip.
+const TAKEN_OUT: [&str; 4] = ["clip", "note", "frame", "stroke"];
+
+/// Whether something was put in `now` since it was `was`. What comes into a clip from one it is
+/// linked with, by the `links` there are elsewhere, is in that one too.
+fn put_in(now: &Element, was: Option<&Element>, links: &HashSet<&str>) -> bool {
+    if now.name == "clip" && now.get("link").is_some_and(|l| links.contains(l)) {
+        return false;
+    }
+    now.children.iter().zip(keys(&now.children)).any(|(child, key)| {
+        let before = was.and_then(|was| scan(&was.children, &key).map(|i| &was.children[i]));
+        match PUT_IN.contains(&child.name.as_str()) {
+            true if before.is_none() => true,
+            true => HOLDING.contains(&child.name.as_str()) && put_in(child, before, links),
+            false => matches!(child.name.as_str(), "clips" | "devices" | "automation") && put_in(child, before, links),
+        }
+    })
+}
+
+/// What goes and comes again of `element`, the one `key` at `path`, where others put something in
+/// it: each with the path to it, its key and its place.
+fn contents<'e>(path: &[String], key: &str, element: &'e Element) -> Vec<(Path, String, &'e Element, Place)> {
+    let path: Path = path.iter().cloned().chain([key.to_string()]).collect();
+    let keys = keys(&element.children);
+    let mut out = Vec::new();
+    for (i, (child, key)) in element.children.iter().zip(&keys).enumerate() {
+        if child.name == "clips" {
+            out.extend(contents(&path, key, child));
+        } else if TAKEN_OUT.contains(&child.name.as_str()) {
+            let place = Place { after: i.checked_sub(1).map(|i| keys[i].clone()), before: keys.get(i + 1).cloned() };
+            out.push((path.clone(), key.clone(), child, place));
+        }
+    }
+    out
+}
+
 /// An element whose children are being looked up and changed, on the way to or at the one a
 /// change is about.
 struct Spot {
@@ -377,6 +420,51 @@ impl<'a> Editor<'a> {
         }
     }
 
+    /// Takes away what was put in as `element`. With something in it that others put there since,
+    /// it stays for that, and only what it came with goes. Gives the change, with `element` as it
+    /// came where it stayed: made again, that puts back what went.
+    fn take_back(&mut self, path: &[String], key: &str, element: &Element) -> Option<Op> {
+        let whole = Op::Remove { path: path.to_vec(), key: key.into(), place: Place::default(), element: element.clone() };
+        if !HOLDING.contains(&kind(key)) || !self.holds_more(path, key, element) {
+            return self.apply(&whole, Rule::Yield);
+        }
+        for (path, key, child, _) in contents(path, key, element).into_iter().rev() {
+            self.take_back(&path, &key, child);
+        }
+        let (children, spot) = self.children(path)?;
+        let i = spot.find(children, key)?;
+        let place = spot.place(children, i);
+        Some(Op::Remove { path: path.to_vec(), key: key.into(), place, element: element.clone() })
+    }
+
+    /// Puts back into the element `key` at `path` what it came with as `element` and lacks.
+    fn put_back(&mut self, path: &[String], key: &str, element: &Element) {
+        for (path, key, child, place) in contents(path, key, element) {
+            self.insert(&path, &key, &place, child, Rule::Yield);
+        }
+    }
+
+    /// Takes the frame at `path` away if there is nothing in it.
+    fn drop_blank(&mut self, path: &[String]) -> Option<Op> {
+        let (key, parent) = path.split_last().filter(|(key, _)| kind(key) == "frame")?;
+        let blank = self.children(path)?.0.is_empty();
+        let op = Op::Remove { path: parent.to_vec(), key: key.clone(), place: Place::default(), element: Element::new("frame") };
+        blank.then(|| self.apply(&op, Rule::Yield))?
+    }
+
+    /// Whether others put something in the element `key` at `path` since it was put in as `element`.
+    fn holds_more(&self, path: &[String], key: &str, element: &Element) -> bool {
+        let root = &*self.root;
+        let Some(now) = find(root, path).and_then(|el| scan(&el.children, key).map(|i| &el.children[i])) else { return false };
+        if now == element {
+            return false;
+        }
+        let within: HashSet<String> = if now.name == "clip" { [name(now)].into() } else { carried(now).collect() };
+        let clips = homes(root).into_iter().filter_map(|home| find(root, &home)).flat_map(|list| &list.children);
+        let links = clips.filter(|c| c.name == "clip" && !within.contains(&name(c))).filter_map(|c| c.get("link")).collect();
+        put_in(now, Some(element), &links)
+    }
+
     fn set(&mut self, path: &[String], key: &str, old: Option<&str>, new: Option<&str>, rule: Rule) -> Option<Op> {
         let (last, parent) = path.split_last()?;
         let (children, spot) = self.children(parent)?;
@@ -395,8 +483,14 @@ impl<'a> Editor<'a> {
         let (children, spot) = self.children(path)?;
         let there = spot.find(children, key);
         // Two people made the same: a lane for one parameter, a point at one beat.
-        if there.is_some() && rule == Rule::Yield {
-            return None;
+        if let Some(i) = there.filter(|_| rule == Rule::Yield) {
+            if !HOLDING.contains(&kind(key)) {
+                return None;
+            }
+            // Others put something in it, or made it too: what this one had goes in with that.
+            let place = spot.place(children, i);
+            self.put_back(path, key, element);
+            return Some(Op::Insert { path: path.to_vec(), key: key.into(), place, element: element.clone() });
         }
         let here: HashSet<String> = there.map_or(HashSet::new(), |i| carried(&children[i]).collect());
         let element = self.without_what_is_elsewhere(element, &here)?;
@@ -471,11 +565,26 @@ pub fn apply(doc: &mut Element, ops: &[Op]) {
     }
 }
 
-/// Takes `ops` back in `doc`, but for what others have changed since. Gives them as they can be
+/// Takes `ops` back in `doc`, but for what others have changed since, or put into what they made.
+/// Gives them as they can be
 /// made again.
 pub fn undo(doc: &mut Element, ops: &[Op]) -> Vec<Op> {
     let mut editor = Editor::new(doc);
-    let mut done: Vec<Op> = ops.iter().rev().filter_map(|op| editor.apply(&op.inverse(), Rule::Yield)).map(|op| op.inverse()).collect();
+    let mut done = Vec::new();
+    for op in ops.iter().rev() {
+        let back = match op {
+            Op::Insert { path, key, element, .. } => editor.take_back(path, key, element),
+            _ => editor.apply(&op.inverse(), Rule::Yield),
+        };
+        let Some(back) = back else { continue };
+        done.push(back.inverse());
+        // The last stroke of a frame that others drew in first, and took theirs back.
+        if let Op::Insert { path, place, .. } = op
+            && *place != Place::default()
+        {
+            done.extend(editor.drop_blank(path).map(|op| op.inverse()));
+        }
+    }
     done.reverse();
     done
 }
@@ -924,7 +1033,7 @@ pub mod tests {
     }
 
     #[test]
-    fn a_track_taken_back_comes_again_with_what_others_put_on_it() {
+    fn a_track_taken_back_stays_for_what_others_put_on_it() {
         let mut project = Project::demo();
         let before = doc(&project);
         let track = project.add_track("New");
@@ -937,9 +1046,12 @@ pub mod tests {
         let edit = diff(now.clone(), &with, nothing);
         apply(&mut now, &edit);
         let undone = undo(&mut now, &ops);
-        assert!(read_document(&now).unwrap().0.track(track).is_none());
-        redo(&mut now, &undone);
+        assert_eq!(undone.len(), 1);
         assert!(read_document(&now).unwrap().0.track(track).is_some_and(|t| t.clips.iter().any(|c| c.id == theirs)));
+        // Their clip gone, it goes.
+        undo(&mut now, &edit);
+        assert_eq!(undo(&mut now, &ops).len(), ops.len());
+        assert!(read_document(&now).unwrap().0.track(track).is_none());
     }
 
     #[test]

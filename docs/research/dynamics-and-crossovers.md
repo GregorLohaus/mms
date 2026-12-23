@@ -193,6 +193,14 @@ Also S. H. Linkwitz, "Active Crossover Networks for Noncoincident Drivers", *J. 
   what the low one leaves of it, which takes fewer sections; it falls as steeply as one filtered on its
   own [`each_slope_parts_the_bands_as_steeply_as_it_says`].
 
+- *Lows in the middle.* The Utility's Mono Below parts the mid and the side by the 4th-order crossover
+  and leaves out the side's low half (`stereo::LowMono`). The mid's halves add up to the allpass, which
+  turns it as the side's high half is turned, so the two stay in step. Measured on a tone on the left
+  alone, from 30 Hz to 9 kHz: mixed to one within 0.02 dB of what went in, the right never turned
+  against the left [`the_lows_go_to_the_middle_in_step_and_mixed_to_one_stay_as_loud`]. A highpass on the
+  side alone, the mid left as it is, would leave the mono sum untouched but be half a turn against it
+  at the crossover: the tone comes out at a quarter on the left and three quarters on the right.
+
 **A. Wishnick, "Time-Varying Filters for Musical Applications", *Proc. DAFx-14*, Erlangen, 2014.**
 <https://dafx.de/paper-archive/details/yfd4LbdXr2Cywsqxfby8ug> Only a summary of the abstract could be
 read. The filters themselves are V. Zavalishin's (*The Art of VA Filter Design*, not read for

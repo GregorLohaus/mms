@@ -882,54 +882,228 @@ pub(super) fn peak(buf: &Block, len: usize) -> f32 {
     buf.l[..len].iter().chain(&buf.r[..len]).fold(0f32, |m, v| m.max(v.abs()))
 }
 
-pub fn duck_gain(t: f64, attack: f64, length: f64, curve: f64, amount: f64) -> f64 {
-    let depth = if t < attack {
-        t / attack.max(1e-6)
-    } else {
-        let x = ((t - attack) / length.max(1e-6)).min(1.0);
-        (1.0 - x).powf(2f64.powf(curve.clamp(-1.0, 1.0) * 3.0))
-    };
-    1.0 - amount.clamp(0.0, 1.0) * depth
+/// The least time the Ducker takes to go down, in seconds: any faster, turning a low tone down is a click.
+const DUCK_LEAST: f64 = 0.001;
+/// How long the Ducker takes to come to rest at the end of a return that would stop dead, in seconds.
+const DUCK_LAND: f64 = 0.005;
+
+/// How long the Ducker takes all the way down with its Attack at `attack`, in seconds: a quarter longer,
+/// as it eases in and out, so it is nine tenths of the way there after the Attack.
+pub fn duck_down(attack: f64) -> f64 {
+    (attack * 1.25).max(DUCK_LEAST)
 }
 
+/// How far down the Ducker is `t` seconds after a hit, as a share of its Amount, from `from`, where the
+/// hit found it. Down it eases in and out over `down` (see `duck_down`); up it goes over `length` as a
+/// power of what is left, `power` (see `duck_power`), and where that would end in a corner (a power
+/// under 2) the last of it bends to a stop.
+fn duck_depth(t: f64, down: f64, length: f64, power: f64, from: f64) -> f64 {
+    if t < down {
+        return from + (1.0 - from) * (0.5 - 0.5 * (PI * t / down).cos());
+    }
+    let length = length.max(1e-6);
+    let (left, last) = ((1.0 - (t - down) / length).max(0.0), (DUCK_LAND / length).min(0.5));
+    if left >= last || power >= 2.0 {
+        return left.powf(power);
+    }
+    // The cubic that leaves where the power is, as steep as it is there, and gets to 0 level.
+    let u = left / last;
+    last.powf(power) * u * u * (3.0 - power + (power - 2.0) * u)
+}
+
+/// The power the Ducker comes back up by with its Curve at `curve` (-1 to 1): under 1 it stays down
+/// and comes back late, over 1 it comes back at once and settles slowly.
+fn duck_power(curve: f64) -> f64 {
+    2f64.powf(curve.clamp(-1.0, 1.0) * 3.0)
+}
+
+/// What the Ducker turns down to `t` seconds after a hit out of rest, as its editor draws it.
+pub fn duck_gain(t: f64, down: f64, length: f64, curve: f64, amount: f64) -> f64 {
+    1.0 - amount.clamp(0.0, 1.0) * duck_depth(t, down, length, duck_power(curve), 0.0)
+}
+
+/// How long the Ducker holds a peak of its key, and how fast it lets go of it after (a time constant),
+/// in seconds: long enough that the cycles of a low tone are one level and not a hit each.
+const HIT_HOLD: f64 = 0.03;
+const HIT_FALL: f64 = 0.02;
+/// How far a hit has to stand out (4 dB), and how fast what it has to stand out from follows the level
+/// (a time constant, in seconds).
+const HIT_OVER: f64 = 1.6;
+const HIT_FLOOR: f64 = 0.03;
+/// How long a hit has to come up, in seconds: what gets louder within it is that hit still.
+const HIT_RISE: f64 = 0.03;
+/// Above what a hit is listened for once more, in Hz: a kick that lands in the tail of the one before
+/// is no louder than it, but its start is brighter.
+const HIT_HIGHS: f64 = 600.0;
+
+/// The Ducker's paces for a sample.
+struct HitPace {
+    dt: f64,
+    fall: f64,
+    floor: f64,
+    highs: f64,
+}
+
+impl HitPace {
+    fn new(sample_rate: f64) -> Self {
+        let dt = 1.0 / sample_rate;
+        Self { dt, fall: (-dt / HIT_FALL).exp(), floor: 1.0 - (-dt / HIT_FLOOR).exp(), highs: 1.0 - (-TAU * HIT_HIGHS * dt).exp() }
+    }
+}
+
+/// A level a hit is listened for in.
 #[derive(Default)]
+struct Ear {
+    level: f64,
+    /// How long since its last peak, in seconds.
+    held: f64,
+    /// What the next hit has to stand out from.
+    floor: f64,
+}
+
+impl Ear {
+    /// Takes the next `peak` and says whether it stands out.
+    fn hear(&mut self, peak: f64, threshold: f64, pace: &HitPace) -> bool {
+        self.held += pace.dt;
+        if peak >= self.level {
+            (self.level, self.held) = (peak, 0.0);
+        } else if self.held > HIT_HOLD {
+            self.level = peak.max(self.level * pace.fall);
+        }
+        self.level >= threshold && self.level > self.floor * HIT_OVER
+    }
+
+    fn settle(&mut self, rising: bool, pace: &HitPace) {
+        self.floor = if rising { self.level } else { self.floor + (self.level - self.floor) * pace.floor };
+    }
+}
+
+/// Finds the hits in a key: where it, or what is high in it, is over a threshold and jumps out of
+/// what it was.
+struct Hits {
+    whole: Ear,
+    highs: Ear,
+    lows: [f64; 2],
+    /// How long since the last hit, in seconds.
+    since: f64,
+}
+
+impl Default for Hits {
+    fn default() -> Self {
+        Self { whole: Ear::default(), highs: Ear::default(), lows: [0.0; 2], since: f64::INFINITY }
+    }
+}
+
+impl Hits {
+    /// Takes the next frame of the key and says whether a hit starts there.
+    fn next(&mut self, [l, r]: [f64; 2], threshold: f64, pace: &HitPace) -> bool {
+        self.lows[0] += (l - self.lows[0]) * pace.highs;
+        self.lows[1] += (r - self.lows[1]) * pace.highs;
+        let whole = self.whole.hear(l.abs().max(r.abs()), threshold, pace);
+        let highs = self.highs.hear((l - self.lows[0]).abs().max((r - self.lows[1]).abs()), threshold, pace);
+        self.since += pace.dt;
+        let hit = (whole || highs) && self.since > HIT_RISE;
+        if hit {
+            self.since = 0.0;
+        }
+        let rising = self.since < HIT_RISE;
+        self.whole.settle(rising, pace);
+        self.highs.settle(rising, pace);
+        hit
+    }
+}
+
+/// Turns what is below a frequency up or down and leaves what is above as it is: a state variable
+/// filter (Simper's, from the trapezoidal rule) whose parts are added back up with the low one at the
+/// gain and the band one at its root. That is a second-order Butterworth numerator over a
+/// second-order Butterworth denominator, so it goes evenly from the one level to the other, is a 12 dB
+/// an octave low cut at a gain of 0, and at 1 is the input itself, its phase too, where a crossover's
+/// halves would add up to one turned.
+#[derive(Default)]
+struct LowShelf {
+    freq: f64,
+    a: [f64; 3],
+    z: [[f64; 2]; 2],
+}
+
+impl LowShelf {
+    /// 1/Q, Butterworth's.
+    const K: f64 = std::f64::consts::SQRT_2;
+
+    fn set(&mut self, freq: f64, sr: f64) {
+        if freq == self.freq {
+            return;
+        }
+        self.freq = freq;
+        let g = (PI * freq.clamp(10.0, sr * 0.45) / sr).tan();
+        let a1 = 1.0 / (1.0 + g * (g + Self::K));
+        self.a = [a1, g * a1, g * g * a1];
+    }
+
+    fn run(&mut self, x: f64, ch: usize, gain: f64) -> f64 {
+        let ([a1, a2, a3], [z1, z2]) = (self.a, &mut self.z[ch]);
+        let v = x - *z2;
+        let band = a1 * *z1 + a2 * v;
+        let low = *z2 + a2 * *z1 + a3 * v;
+        *z1 = 2.0 * band - *z1;
+        *z2 = 2.0 * low - *z2;
+        x - (1.0 - gain.sqrt()) * Self::K * band - (1.0 - gain) * low
+    }
+}
+
+/// Turns down what passes through it at each hit of its key, all of it or what is below a frequency,
+/// and lets it back up.
 pub struct Ducker {
-    fast: f64,
-    slow: f64,
-    latched: bool,
+    hits: Hits,
+    /// How long ago the last hit was, in seconds, until it is back up; how far down it is (0 to 1), and
+    /// how far that hit found it.
     t: Option<f64>,
-    gain: f64,
+    depth: f64,
+    from: f64,
     /// What of the key it listens to.
     key_low: Biquad,
     key_high: Biquad,
+    shelf: LowShelf,
+    glides: Glides,
     last: Option<super::Probe>,
+}
+
+impl Default for Ducker {
+    fn default() -> Self {
+        Self { hits: Hits::default(), t: None, depth: 0.0, from: 0.0, key_low: Biquad::default(), key_high: Biquad::default(), shelf: LowShelf::default(), glides: Glides::new(), last: None }
+    }
 }
 
 impl Effect for Ducker {
     fn process(&mut self, _ctx: &Context, _params: &[f32], _buf: &mut Block) {}
 
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, key: Option<&Block>) {
+        use crate::model::duck as d;
         let Some(key) = key else {
             self.last = None;
             return;
         };
+        let sr = ctx.sample_rate as f64;
         let mut probe = super::Probe { gain: 1.0, ..Default::default() };
-        let amount = param(params, crate::model::duck::AMOUNT, 80.0) / 100.0;
-        let length = param(params, crate::model::duck::LENGTH, 220.0) / 1000.0;
-        let curve = param(params, crate::model::duck::CURVE, 40.0) / 100.0;
-        let attack = param(params, crate::model::duck::ATTACK, 2.0) / 1000.0;
-        let threshold = 10f64.powf(param(params, crate::model::duck::THRESHOLD, -30.0) / 20.0);
-        let dt = 1.0 / ctx.sample_rate as f64;
-        let (low, high) = (param(params, crate::model::duck::KEY_LOW, 20.0), param(params, crate::model::duck::KEY_HIGH, 20000.0));
+        let threshold = db_to_gain(param(params, d::THRESHOLD, -30.0));
+        let (low, high) = (param(params, d::KEY_LOW, 20.0), param(params, d::KEY_HIGH, 20000.0));
         let (cut_low, cut_high) = (low > 21.0, high < 19999.0);
         if cut_low {
-            self.key_low.highpass(low, ctx.sample_rate as f64);
+            self.key_low.highpass(low, sr);
         }
         if cut_high {
-            self.key_high.lowpass(high, ctx.sample_rate as f64);
+            self.key_high.lowpass(high, sr);
         }
-        let release = (-dt / 0.005).exp();
-        let follow = 1.0 - (-dt / 0.06).exp();
+        let glide = self.glides.begin(params, ctx.len);
+        let shape = |i: usize| {
+            let share = |index: usize, fallback: f64| glide.at(index, i, fallback) / 100.0;
+            (share(d::AMOUNT, 80.0).clamp(0.0, 1.0), duck_down(glide.at(d::ATTACK, i, 2.0) / 1000.0), glide.at(d::LENGTH, i, 220.0) / 1000.0, duck_power(share(d::CURVE, 40.0)))
+        };
+        let bends = glide.moved([d::AMOUNT, d::LENGTH, d::CURVE, d::ATTACK]);
+        let (mut amount, mut down, mut length, mut power) = shape(ctx.len.saturating_sub(1));
+        let sweeps = glide.moved([d::BELOW]);
+        let whole = !sweeps && param(params, d::BELOW, 20000.0) > 19999.0;
+        let pace = HitPace::new(sr);
         for i in 0..ctx.len {
             let mut heard = [key.l[i] as f64, key.r[i] as f64];
             for (ch, x) in heard.iter_mut().enumerate() {
@@ -940,36 +1114,35 @@ impl Effect for Ducker {
                     *x = self.key_high.run(*x, ch);
                 }
             }
-            let peak = heard[0].abs().max(heard[1].abs());
-            self.fast = if peak > self.fast { peak } else { self.fast * release };
-            self.slow += (self.fast - self.slow) * follow;
-            if !self.latched && self.fast >= threshold && self.fast > self.slow * 2.0 + 1e-5 {
-                self.latched = true;
-                self.t = Some(0.0);
-            } else if self.latched && self.fast < self.slow * 1.3 {
-                self.latched = false;
+            if self.hits.next(heard, threshold, &pace) {
+                // From where it is: a hit before it is back up doesn't let it up first.
+                (self.t, self.from) = (Some(0.0), self.depth);
             }
-            let target = match &mut self.t {
-                Some(t) => {
-                    let g = duck_gain(*t, attack, length, curve, amount);
-                    *t += dt;
-                    if *t > attack + length {
-                        self.t = None;
-                    }
-                    g
+            if bends {
+                (amount, down, length, power) = shape(i);
+            }
+            if let Some(t) = &mut self.t {
+                *t += pace.dt;
+                self.depth = duck_depth(*t, down, length, power, self.from);
+                if *t > down + length {
+                    (self.t, self.depth) = (None, 0.0);
                 }
-                None => 1.0,
-            };
-            if self.gain == 0.0 && self.t.is_none() {
-                self.gain = 1.0;
             }
-            self.gain += (target - self.gain) * 0.25;
-            probe.key = probe.key.max(peak as f32);
+            let gain = 1.0 - amount * self.depth;
+            probe.key = probe.key.max(heard[0].abs().max(heard[1].abs()) as f32);
             probe.input = probe.input.max(buf.l[i].abs().max(buf.r[i].abs()));
-            buf.l[i] = (buf.l[i] as f64 * self.gain) as f32;
-            buf.r[i] = (buf.r[i] as f64 * self.gain) as f32;
+            if whole {
+                buf.l[i] = (buf.l[i] as f64 * gain) as f32;
+                buf.r[i] = (buf.r[i] as f64 * gain) as f32;
+            } else {
+                if i == 0 || sweeps && i.is_multiple_of(STRETCH) {
+                    self.shelf.set(glide.at(d::BELOW, i, 20000.0), sr);
+                }
+                buf.l[i] = self.shelf.run(buf.l[i] as f64, 0, gain) as f32;
+                buf.r[i] = self.shelf.run(buf.r[i] as f64, 1, gain) as f32;
+            }
             probe.output = probe.output.max(buf.l[i].abs().max(buf.r[i].abs()));
-            probe.gain = probe.gain.min(self.gain as f32);
+            probe.gain = probe.gain.min(gain as f32);
         }
         self.last = Some(probe);
     }
@@ -2085,6 +2258,73 @@ mod effect_tests {
         let (dirty, clean) = (third(20.0), third(200.0));
         // The bass goes round the shaper as it came in (0.3, -10.5 dB), its harmonics gone.
         assert!(clean.0 < dirty.0 - 20.0 && (clean.1 + 10.5).abs() < 1.5, "the bass's third harmonic {:.0} dB against {:.0}; the bass itself {:.1} dB", clean.0, dirty.0, clean.1);
+    }
+
+    #[test]
+    fn a_kick_ducks_once_however_long_it_rings_and_also_in_the_tail_of_the_last() {
+        // Four kicks a bar at 150: a click, then a tone sweeping down to 45 Hz that rings for `decay`.
+        let kicks = |decay: f32| {
+            move |t: f32| {
+                let t = t % 0.4;
+                let turns = 45.0 * t + 200.0 * 0.03 * (1.0 - (-t / 0.03).exp());
+                (std::f32::consts::TAU * turns).sin() * (-t / decay).exp() * 0.7 + (std::f32::consts::TAU * 3000.0 * t).sin() * (-t / 0.002).exp() * 0.3
+            }
+        };
+        // What passes is steady, so what comes out is the gain: how often it goes down in 8 kicks.
+        let ducks = |edits: &[(usize, f32)], key: &dyn Fn(f32) -> f32| {
+            let (g, _) = through(&mut Ducker::default(), &values("Ducker", edits), 3.2, |_| (1.0, 1.0), Some(key));
+            g.windows(2).filter(|w| w[0] > 0.5 && w[1] <= 0.5).count()
+        };
+        // Following each half cycle of a low tone, and only what was twice as loud as before, it went
+        // down 16, 16, 17, 16, 10 and 10 times, and 5 on the held tone.
+        let kick_only = [(duck::KEY_LOW, 40.0), (duck::KEY_HIGH, 200.0)];
+        let found: Vec<usize> = [0.1, 0.25, 1.5].iter().flat_map(|decay| [ducks(&[], &kicks(*decay)), ducks(&kick_only, &kicks(*decay))]).collect();
+        assert_eq!(found, [8; 6], "short, longer and ringing on, each heard whole and only between 40 and 200 Hz");
+        assert_eq!(ducks(&[], &|t| (std::f32::consts::TAU * 40.0 * t).sin() * 0.7), 1, "a held low tone starts once");
+    }
+
+    #[test]
+    fn a_hit_before_the_ducker_is_back_up_takes_it_down_from_where_it_is() {
+        let key = |t: f32| if t % 0.1 < 0.005 { (std::f32::consts::TAU * 1000.0 * t).sin() * 0.8 } else { 0.0 };
+        let p = values("Ducker", &[(duck::AMOUNT, 100.0), (duck::LENGTH, 500.0), (duck::CURVE, 0.0)]);
+        let (g, _) = through(&mut Ducker::default(), &p, 1.0, |_| (1.0, 1.0), Some(&key));
+        // It comes back a fifth of the way between hits. Starting each from all the way up, it jumped to
+        // 0.89 first, by 0.70 in a millisecond.
+        let loudest = g[at(0.1)..].iter().copied().fold(0.0, f32::max);
+        let jump = g.windows(48).map(|w| w[47] - w[0]).fold(0.0, f32::max);
+        assert!(loudest < 0.22 && jump < 0.01, "up to {loudest:.2}, by {jump:.3} in a millisecond at most");
+    }
+
+    #[test]
+    fn the_ducker_turns_a_low_tone_down_and_back_up_without_a_click() {
+        // What is above 1 kHz of a 50 Hz tone ducked at its crest, at its loudest, in dB under the tone. It
+        // was -11, -38 and -51 going down in a straight line, and -22 coming back up to a corner.
+        let click = |edits: &[(usize, f32)], from: f32, to: f32| {
+            let key = |t: f32| if (0.105..0.11).contains(&t) { 0.8 } else { 0.0 };
+            let (l, _) = through(&mut Ducker::default(), &values("Ducker", edits), 0.5, sine(50.0, 1.0), Some(&key));
+            let mut high = [Biquad::default(); 2];
+            high.iter_mut().for_each(|b| b.highpass(1000.0, RATE as f64));
+            let out: Vec<f32> = l.iter().map(|x| high.iter_mut().fold(*x as f64, |v, b| b.run(v, 0)) as f32).collect();
+            db(out[at(from)..at(to)].iter().fold(0.0, |m, v| m.max(v.abs())))
+        };
+        let down = |attack: f32| click(&[(duck::AMOUNT, 100.0), (duck::ATTACK, attack)], 0.1, 0.13);
+        // Held down and let go at the end of 220 ms.
+        let up = click(&[(duck::AMOUNT, 100.0), (duck::ATTACK, 2.0), (duck::CURVE, -100.0), (duck::LENGTH, 220.0)], 0.31, 0.35);
+        assert!(down(0.0) < -25.0 && down(2.0) < -45.0 && down(10.0) < -65.0 && up < -60.0, "down {:.1}, {:.1} and {:.1} dB, up {up:.1} dB", down(0.0), down(2.0), down(10.0));
+    }
+
+    #[test]
+    fn duck_below_turns_only_the_lows_down() {
+        let key = |t: f32| if (0.1..0.105).contains(&t) { 0.8 } else { 0.0 };
+        let p = values("Ducker", &[(duck::AMOUNT, 100.0), (duck::CURVE, -100.0), (duck::LENGTH, 500.0), (duck::BELOW, 150.0)]);
+        let left = |hz: f32| {
+            let input = sine(hz, 0.5);
+            let (l, _) = through(&mut Ducker::default(), &p, 0.4, &input, Some(&key));
+            assert!((0..at(0.1)).all(|i| (l[i] - input(i as f32 / RATE).0).abs() < 1e-6), "at rest {hz} Hz passes as it is");
+            db(rms(&l[at(0.2)..at(0.3)])) - db(0.5 / std::f32::consts::SQRT_2)
+        };
+        let (low, high) = (left(50.0), left(1000.0));
+        assert!(low < -18.0 && (left(150.0) + 3.0).abs() < 0.3 && high > -0.1, "50 Hz {low:.1} dB, 1 kHz {high:.2} dB");
     }
 
     #[test]

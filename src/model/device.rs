@@ -539,6 +539,8 @@ pub mod duck {
     /// What of the key it listens to: between a low and a high cut.
     pub const KEY_LOW: usize = 5;
     pub const KEY_HIGH: usize = 6;
+    /// Only what is below this is ducked; at its top, everything.
+    pub const BELOW: usize = 7;
 }
 
 pub mod kick {
@@ -1789,6 +1791,7 @@ impl Device {
                     Param::new("Threshold", -60.0, 0.0, -30.0, "dB"),
                     Param::with_curve("Key Low Cut", 20.0, 2000.0, 20.0, "Hz", Curve::Log),
                     Param::with_curve("Key High Cut", 200.0, 20000.0, 20000.0, "Hz", Curve::Log),
+                    Param::with_curve("Duck Below", 50.0, 20000.0, 20000.0, "Hz", Curve::Log),
                 ],
             ),
             "Multiband" => (DeviceKind::AudioFx, multiband_params()),

@@ -1247,56 +1247,146 @@ impl PeakHold {
     }
 }
 
-/// Keeps every peak under its ceiling, between samples too. Each sample asks for the gain that would
-/// bring the highest the sound reaches by the next one down to the ceiling, found on a copy brought
-/// up to as many times the output's rate as the Oversampling setting lets it (a sample peak alone
-/// misses what a converter or a codec makes between them); the least asked for over the lookahead is
-/// held, lets go at the release's pace, and is averaged over the lookahead again, so the gain slides
-/// down to meet a peak (rather than jumping) and is there when the peak comes out, the lookahead
-/// (and the copy's own `oversample::DELAY`) later.
+/// The mean of the last few values given it.
+struct Mean {
+    last: Vec<f64>,
+    at: usize,
+    sum: f64,
+}
+
+impl Mean {
+    /// Room for `most` values.
+    fn new(most: usize) -> Self {
+        Self { last: Vec::with_capacity(most), at: 0, sum: 0.0 }
+    }
+
+    /// Starts over on the last `count` values, all of them `value`.
+    fn start(&mut self, count: usize, value: f64) {
+        self.last.clear();
+        self.last.resize(count, value);
+        self.sum = count as f64 * value;
+        self.at = 0;
+    }
+
+    fn next(&mut self, value: f64) -> f64 {
+        self.sum += value - self.last[self.at];
+        self.last[self.at] = value;
+        self.at = (self.at + 1) % self.last.len();
+        self.sum / self.last.len() as f64
+    }
+}
+
+/// The gain one side of the Limiter is turned down to, from how far over the ceiling each sample goes.
+///
+/// It is down as far as the highest peak within the lookahead asks, and lets go after it. Between the
+/// peaks of a low tone it would let go and be pulled down again each time, which bends the tone (at
+/// a 100 ms release a 40 Hz one had the rest 36 dB under it, at 20 ms 25). So it waits for the next
+/// one, for longer than it has lately been between two peaks asking for about the same, at most
+/// `HOLD`. A low tone's gain stands still, a dying one's comes up smoothly, and after a lone hit, or a
+/// snare, whose peaks lie close together, it lets go at once.
+///
+/// It lets go in two stages, the lower of them heard: the first in half the release, the second,
+/// which fills while it is turned down, in five times it. A lone hit leaves a short dip; what keeps
+/// being turned down stays nearer to one gain rather than coming up and going down at every beat.
+struct Held {
+    near: PeakHold,
+    lately: PeakHold,
+    /// How many samples ago a peak last asked for about as much as it is turned down by, and over
+    /// how many it looks back for one before letting go.
+    since: u64,
+    reach: u64,
+    first: f64,
+    second: f64,
+    /// The gain over the lookahead, averaged so it slides down to a peak rather than jumping.
+    slide: Mean,
+}
+
+/// How the Limiter lets go: the coefficients of its first stage, and of its second as it fills and
+/// as it lets go; and `HOLD` in samples.
+struct LettingGo {
+    first: f64,
+    fill: f64,
+    second: f64,
+    hold: u64,
+}
+
+impl LettingGo {
+    fn new(release_ms: f64, sample_rate: f64) -> Self {
+        let release = release_ms / 1000.0;
+        let coef = |seconds: f64| (-1.0 / (seconds * sample_rate).max(1.0)).exp();
+        // The second stage at most a second and a half, so a slow release doesn't take ten.
+        Self { first: coef(release / 2.0), fill: coef(0.2), second: coef((release * 5.0).min(release.max(1.5))), hold: (HOLD * sample_rate) as u64 }
+    }
+}
+
+impl Held {
+    fn new(sample_rate: f64) -> Self {
+        let most = (crate::model::lookahead::MOST as f64 * sample_rate).ceil() as usize + 1;
+        Self { near: PeakHold::new(sample_rate), lately: PeakHold::new(sample_rate), since: 0, reach: 0, first: 1.0, second: 1.0, slide: Mean::new(most) }
+    }
+
+    /// Starts over for a lookahead of `lookahead` samples, its gain at rest.
+    fn start(&mut self, lookahead: usize) {
+        self.near.recent.clear();
+        self.lately.recent.clear();
+        (self.since, self.reach, self.first, self.second) = (0, 0, 1.0, 1.0);
+        self.slide.start(lookahead + 1, 1.0);
+    }
+
+    /// Takes `over`, how many times the ceiling the sound reaches round this sample, and gives the
+    /// gain for the one a lookahead ago; `window` samples are the lookahead and those its ends touch.
+    fn next(&mut self, over: f64, window: u64, go: &LettingGo) -> f64 {
+        let near = self.near.next(over, window);
+        // A peak within 2 dB of what it is turned down by is one of the same tone's.
+        if near * self.first.min(self.second) >= 0.8 {
+            if (1..=go.hold).contains(&self.since) {
+                // From one peak to the next, and as much more as the next takes to rise.
+                self.reach = ((self.since + window) * 17 / 10).max(self.reach * 9 / 10);
+            }
+            self.since = 0;
+        } else {
+            self.since += 1;
+        }
+        if self.since > go.hold {
+            self.reach = 0;
+        }
+        let lately = self.lately.next(over, self.reach.min(go.hold).max(window));
+        // What came lately only keeps the gain from letting go; what is near turns it down.
+        let to = (1.0 / near.max(1.0)).min((1.0 / lately.max(1.0)).max(self.first));
+        self.first = if to < self.first { to } else { to + go.first * (self.first - to) };
+        self.second = if self.first < self.second { self.first + go.fill * (self.second - self.first) } else { 1.0 + go.second * (self.second - 1.0) };
+        self.slide.next(self.first.min(self.second)).min(1.0)
+    }
+}
+
+/// The highest `b` reaches going from `a` to `c`, evenly spaced around it: the top of the parabola
+/// through them when it is higher (or lower) than both, else as it is.
+fn summit(a: f64, b: f64, c: f64) -> f64 {
+    let bend = (2.0 * b - a - c).abs();
+    if b.abs() < a.abs().max(c.abs()) || bend < 1e-12 { b.abs() } else { b.abs() + (c - a) * (c - a) / (8.0 * bend) }
+}
+
+/// Keeps every peak under its ceiling, between samples too. How high the sound reaches from each
+/// sample to the next is found on a copy brought up to as many times the output's rate as the
+/// Oversampling setting lets it, and between that copy's samples by the parabola through them (a
+/// sample peak alone misses what a converter or a codec makes between them); each side's `Held` turns
+/// it down, so the gain slides down to meet a peak (rather than jumping) and is there when the peak
+/// comes out, the lookahead (and the copy's own `oversample::DELAY`) later.
 pub struct Limiter {
     ahead: Lookahead<[f64; 2]>,
     glides: Glides,
     detect: super::oversample::Interpolator,
-    /// The gains asked for over the lookahead, least first: (sample, gain), each later and larger.
-    held: [std::collections::VecDeque<(u64, f64)>; 2],
-    /// The gains to average, a lookahead's worth, and their sum.
-    smooth: [Vec<f64>; 2],
-    sum: [f64; 2],
-    at: usize,
-    /// Where the gain is, letting go.
-    released: [f64; 2],
-    sample: u64,
+    /// The copy's last two samples, for the parabola through them and the next.
+    before: [[f64; 2]; 2],
+    held: [Held; 2],
     last: Option<super::Probe>,
 }
 
 impl Limiter {
     fn new(sample_rate: f64) -> Self {
-        let most = (crate::model::lookahead::MOST as f64 * sample_rate).ceil() as usize + 1;
-        Self {
-            ahead: Lookahead::with_room(sample_rate, super::oversample::DELAY),
-            glides: Glides::new(),
-            detect: Default::default(),
-            held: [std::collections::VecDeque::with_capacity(most + 1), std::collections::VecDeque::with_capacity(most + 1)],
-            smooth: [Vec::with_capacity(most + 1), Vec::with_capacity(most + 1)],
-            sum: [0.0; 2],
-            at: 0,
-            released: [1.0; 2],
-            sample: 0,
-            last: None,
-        }
-    }
-
-    /// Starts over for a lookahead of `delay` samples: the gain at rest, nothing held.
-    fn reset(&mut self, delay: usize) {
-        for side in 0..2 {
-            self.held[side].clear();
-            self.smooth[side].clear();
-            self.smooth[side].resize(delay + 1, 1.0);
-            self.sum[side] = (delay + 1) as f64;
-            self.released[side] = 1.0;
-        }
-        self.at = 0;
+        let mut held = [Held::new(sample_rate), Held::new(sample_rate)];
+        held.iter_mut().for_each(|h| h.start(0));
+        Self { ahead: Lookahead::with_room(sample_rate, super::oversample::DELAY), glides: Glides::new(), detect: Default::default(), before: [[0.0; 2]; 2], held, last: None }
     }
 }
 
@@ -1308,56 +1398,47 @@ impl Effect for Limiter {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         use crate::model::limiter as l;
         let glide = self.glides.begin(params, ctx.len);
-        let release = (-1.0 / (param(params, l::RELEASE, 100.0) / 1000.0 * ctx.sample_rate as f64).max(1.0)).exp();
+        let go = LettingGo::new(param(params, l::RELEASE, 100.0), ctx.sample_rate as f64);
         let lookahead = crate::model::lookahead::samples(param(params, l::LOOKAHEAD, 1.0) as f32, ctx.sample_rate);
         let before = self.ahead.delay;
         self.ahead.hold(lookahead + super::oversample::DELAY);
-        if self.ahead.delay != before || self.smooth[0].is_empty() {
-            self.reset(lookahead);
+        if self.ahead.delay != before {
+            self.held.iter_mut().for_each(|h| h.start(lookahead));
         }
         let link = (param(params, l::LINK, 100.0) / 100.0).clamp(0.0, 1.0);
-        let window = self.smooth[0].len() as u64;
+        // The lookahead, the sample itself, and the one after a peak that lies between two.
+        let window = lookahead as u64 + 2;
         let n = ctx.len;
         let gain: [f64; SLICE] = std::array::from_fn(|i| db_to_gain(glide.at(l::GAIN, i, 0.0)));
         let gained = [&buf.l, &buf.r].map(|side| std::array::from_fn::<f64, SLICE, _>(|i| side[i] as f64 * gain[i]));
         let input = gained[0][..n].iter().chain(&gained[1][..n]).fold(0f64, |m, v| m.max(v.abs())) as f32;
         let f = ctx.oversample.clamp(1, super::oversample::FASTEST);
         self.detect.set(f);
-        let mut between = [[0f64; SLICE * super::oversample::FASTEST]; 2];
-        let [up_l, up_r] = &mut between;
-        self.detect.run([&gained[0][..n], &gained[1][..n]], [&mut up_l[..n * f], &mut up_r[..n * f]]);
+        // Each side's copy, after its last two samples of the block before.
+        let mut copy = [[0f64; 2 + SLICE * super::oversample::FASTEST]; 2];
+        let [up_l, up_r] = &mut copy;
+        self.detect.run([&gained[0][..n], &gained[1][..n]], [&mut up_l[2..2 + n * f], &mut up_r[2..2 + n * f]]);
+        for (up, before) in copy.iter_mut().zip(&mut self.before) {
+            up[..2].copy_from_slice(before);
+            before.copy_from_slice(&up[n * f..n * f + 2]);
+        }
         let mut least = 1f64;
         for i in 0..n {
             let frame = [gained[0][i], gained[1][i]];
             // The highest each side reaches from a sample to the next, `oversample::DELAY` samples ago.
-            let levels = [&*up_l, &*up_r].map(|up| up[i * f..(i + 1) * f].iter().fold(0f64, |m, v| m.max(v.abs())));
+            let levels = copy.each_ref().map(|up| {
+                let period = &up[i * f..(i + 1) * f + 2];
+                let highest = period[2..].iter().fold(0f64, |m, v| m.max(v.abs()));
+                if f > 1 { period.windows(3).fold(highest, |m, w| m.max(summit(w[0], w[1], w[2]))) } else { highest }
+            });
             let louder = levels[0].max(levels[1]);
             let ceiling = db_to_gain(glide.at(l::CEILING, i, -0.3));
-            let mut g = [1.0; 2];
-            for side in 0..2 {
-                // Each side held down for its own peaks, and by the louder side as far as linked.
-                let level = levels[side] + (louder - levels[side]) * link;
-                let asked = if level > ceiling { ceiling / level } else { 1.0 };
-                let held = &mut self.held[side];
-                while held.back().is_some_and(|b| b.1 >= asked) {
-                    held.pop_back();
-                }
-                held.push_back((self.sample, asked));
-                while held.front().is_some_and(|f| f.0 + window <= self.sample) {
-                    held.pop_front();
-                }
-                let hold = held.front().map_or(1.0, |f| f.1);
-                self.released[side] = if hold < self.released[side] { hold } else { hold + release * (self.released[side] - hold) };
-                self.sum[side] += self.released[side] - self.smooth[side][self.at];
-                self.smooth[side][self.at] = self.released[side];
-                g[side] = (self.sum[side] / window as f64).min(1.0);
-            }
-            self.at = (self.at + 1) % self.smooth[0].len();
+            // Each side held down for its own peaks, and by the louder side as far as linked.
+            let g: [f64; 2] = std::array::from_fn(|side| self.held[side].next((levels[side] + (louder - levels[side]) * link) / ceiling, window, &go));
             least = least.min(g[0]).min(g[1]);
             let [left, right] = self.ahead.pass(frame);
             buf.l[i] = (left * g[0]) as f32;
             buf.r[i] = (right * g[1]) as f32;
-            self.sample += 1;
         }
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: least as f32, ..Default::default() });
     }
@@ -1864,6 +1945,20 @@ mod lookahead_tests {
         assert!(peak < -0.2, "{peak:.2} dBTP");
         assert!(peak > -0.6, "and not much under: {peak:.2} dBTP");
         assert!(peak_at(1) > 2.0, "with oversampling off, it hears sample peaks alone");
+        // Tones whose peaks stay at one place between two samples, so between the copy's too, each
+        // place in turn: heard at the copy's samples alone, they came out up to 0.42 dB over at 4x and
+        // 1.23 at 2x; now 0.03 and 0.23.
+        for (oversample, most) in [(4, 0.1), (2, 0.3)] {
+            let mut highest = f32::MIN;
+            for share in [1.0 / 5.0, 1.0 / 3.0, 2.0 / 5.0] {
+                for place in 0..8 {
+                    let input: Vec<f32> = (0..15360).map(|i| (0.9 * (std::f64::consts::TAU * ((share * i as f64).fract() + place as f64 / 16.0)).sin()) as f32).collect();
+                    let out = run_at(oversample, &mut Limiter::new(48000.0), &params, &input);
+                    highest = highest.max(20.0 * super::super::measure::true_peak(&out[7680..]).log10() + 0.3);
+                }
+            }
+            assert!(highest < most, "at {oversample}x: {highest:+.2} dB over");
+        }
     }
 
     #[test]
@@ -2138,7 +2233,7 @@ mod effect_tests {
 #[cfg(test)]
 mod dynamics_tests {
     use super::*;
-    use crate::model::{Device, Uid, compressor as c, makeup, multiband as mb};
+    use crate::model::{Device, Uid, compressor as c, limiter as li, makeup, multiband as mb};
 
     const RATE: f64 = 48000.0;
 
@@ -2275,6 +2370,77 @@ mod dynamics_tests {
         assert!(quiet(0.0).abs() < 0.01, "unlinked, the quiet side passes: {:.2} dB", quiet(0.0));
         assert!(quiet(100.0) < -15.0, "linked, it is held down with the loud one: {:.2} dB", quiet(100.0));
         assert!(quiet(50.0) < quiet(0.0) - 3.0 && quiet(50.0) > quiet(100.0) + 3.0, "half linked, between: {:.2} dB", quiet(50.0));
+    }
+
+    /// The Limiter's gain at each sample of `input` in `out`, `late` samples later; none where `input`
+    /// is too near nothing to tell.
+    fn limited_by(input: &[f32], out: &[f32], late: usize) -> Vec<Option<f64>> {
+        input.iter().zip(&out[late..]).map(|(x, y)| (x.abs() > 0.1).then(|| *y as f64 / *x as f64)).collect()
+    }
+
+    #[test]
+    fn the_limiter_turns_a_low_tone_down_without_bending_it() {
+        // 6 dB over the ceiling at 40 Hz. It let go between the tone's peaks and was pulled down again
+        // at each: what came out besides the tone was 19, 25 and 36 dB under it at 5, 20 and 100 ms.
+        for ahead in [1.0, 2.0] {
+            for release in [5.0, 20.0, 100.0] {
+                let params = values("Limiter", &[(li::CEILING, -6.0), (li::RELEASE, release), (li::LOOKAHEAD, ahead)]);
+                let out = run(&mut Limiter::new(RATE), &params, &tone(40.0, 1.0, 2.0));
+                let (amplitude, rest) = fit(&out[48000..], 40.0, 48000);
+                assert!((20.0 * amplitude.log10() + 6.0).abs() < 0.05, "it comes out at the ceiling: {amplitude}");
+                assert!(rest < -70.0, "lookahead {ahead}, release {release}: the rest {rest:.1} dB under the tone");
+            }
+        }
+        // A dying one, as an 808: its gain follows it up and isn't pulled down again on the way (at a
+        // 20 ms release it fell by up to 2.3 dB at a peak).
+        let dying: Vec<f32> = tone(40.0, 1.0, 0.6).iter().enumerate().map(|(i, x)| x * db_to_gain(-20.0 * i as f64 / RATE) as f32).collect();
+        let params = values("Limiter", &[(li::CEILING, -12.0), (li::RELEASE, 20.0)]);
+        let out = run(&mut Limiter::new(RATE), &params, &dying);
+        let (mut highest, mut fell) = (0f64, 1f64);
+        for g in limited_by(&dying, &out, 60).into_iter().skip(4800).flatten() {
+            highest = highest.max(g);
+            fell = fell.min(g / highest);
+        }
+        assert!(20.0 * fell.log10() > -0.3, "its gain fell by {:.2} dB on the way up", 20.0 * fell.log10());
+    }
+
+    #[test]
+    fn the_limiter_lets_go_quickly_after_a_hit_and_slowly_after_holding_down_for_long() {
+        // A level it leaves alone, before it one sample 12 dB over, or two seconds of a tone as loud:
+        // how long until the gain is back by 1 - 1/e. At a 100 ms release both took 100 ms.
+        let back = |loud: Vec<f32>, release: f32| {
+            let params = values("Limiter", &[(li::CEILING, 0.0), (li::RELEASE, release)]);
+            let input: Vec<f32> = loud.iter().copied().chain(std::iter::repeat_n(0.25, 3 * 48000)).collect();
+            let out = run(&mut Limiter::new(RATE), &params, &input);
+            let after = loud.len() + 60;
+            let from = 1.0 - out[after + 1] as f64 / 0.25;
+            out[after + 1..].iter().position(|y| 1.0 - *y as f64 / 0.25 <= from * (-1f64).exp()).unwrap() as f64 / RATE * 1000.0
+        };
+        let (hit, long) = (back(vec![0.25, 4.0], 100.0), back(tone(1000.0, 4.0, 2.0), 100.0));
+        assert!((45.0..56.0).contains(&hit), "after a hit {hit:.1} ms");
+        assert!((400.0..600.0).contains(&long), "after two seconds {long:.1} ms");
+        // The slowest release isn't slowed down five times.
+        let slowest = back(tone(1000.0, 4.0, 2.0), 1000.0);
+        assert!(slowest < 1600.0, "{slowest:.1} ms");
+    }
+
+    #[test]
+    fn the_limiters_gain_moves_less_at_every_beat() {
+        // A kick 12 dB over the ceiling every half second, a quiet tone with it, at a 100 ms release:
+        // how far the tone goes up and down with it (one standard deviation of its gain over every
+        // 20 ms), 2.9 dB where it let go at one pace, and how far down it is on average, then 2.1 dB.
+        let kick = |t: f64| 4.0 * (std::f64::consts::TAU * (50.0 * t + 1.6 * (1.0 - (-t * 40.0).exp()))).sin() * (-t * 40.0).exp();
+        let input: Vec<f32> = (0..6 * 48000).map(|i| (kick((i % 24000) as f64 / RATE) + 0.2 * (std::f64::consts::TAU * 3000.0 * i as f64 / RATE).sin()) as f32).collect();
+        let params = values("Limiter", &[(li::CEILING, 0.0), (li::RELEASE, 100.0)]);
+        let out = run(&mut Limiter::new(RATE), &params, &input);
+        let gain: Vec<f64> = limited_by(&input, &out, 60)[2 * 48000..]
+            .chunks(960)
+            .map(|c| 20.0 * (c.iter().flatten().sum::<f64>() / c.iter().flatten().count() as f64).log10())
+            .collect();
+        let mean = gain.iter().sum::<f64>() / gain.len() as f64;
+        let swing = (gain.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / gain.len() as f64).sqrt();
+        assert!(swing < 2.6, "it moves {swing:.2} dB");
+        assert!(mean > -2.7, "and isn't kept down instead: {mean:.2} dB");
     }
 
     /// A fresh `name`, as the engine makes it.

@@ -18,7 +18,8 @@ use super::dsp::{Biquad, Block, Context, Effect, Glides, SLICE, STRETCH, db_to_g
 use super::filter::{Pole, warped};
 use super::hysteresis::Magnet;
 use super::makeup::AutoMakeup;
-use super::shaping::{self, Core, Held, SOFT, Shape, Shaper, Swing, TAPE, TRIODE};
+use super::oversample::Held;
+use super::shaping::{self, Core, SOFT, Shape, Shaper, Swing, TAPE, TRIODE};
 use super::wow::{self, Motion, Wow};
 use crate::model::saturator as s;
 

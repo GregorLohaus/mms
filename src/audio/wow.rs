@@ -12,7 +12,7 @@
 use std::f64::consts::TAU;
 
 use super::dsp::{Context, SLICE};
-use super::lfo::{Lfo, Rate};
+use super::lfo::{Lfo, Rate, wave_at};
 use crate::model::lfo::Wave;
 
 /// How late what it plays is with nothing wandering, in samples: a read between samples reaches as far
@@ -38,9 +38,10 @@ impl Motion {
         [bend * (1.0 - WANDER) / (TAU * self.hz), bend * WANDER / (STEEPEST * PACE * self.hz)]
     }
 
-    /// How late it makes the sound at most, in seconds.
-    fn latest(&self) -> f64 {
-        2.0 * self.reach().iter().sum::<f64>()
+    /// How late it makes the sound where its sine and its wander are at `sine` and `wander`, in seconds.
+    fn late(&self, sine: f64, wander: f64) -> f64 {
+        let [swung, wandered] = self.reach();
+        swung * (1.0 + sine) + wandered * (1.0 + wander)
     }
 }
 
@@ -60,22 +61,14 @@ impl Pair {
 
     /// How late they make the sound there, in seconds.
     fn late(&self, motion: &Motion) -> f64 {
-        let [swung, wandered] = motion.reach();
-        swung * (1.0 + self.sine.at(Wave::Sine, 0.0)) + wandered * (1.0 + self.wander.at(Wave::Wander, 0.0))
+        motion.late(self.sine.at(Wave::Sine, 0.0), self.wander.at(Wave::Wander, 0.0))
     }
 }
 
 /// How far the two motions bend the pitch, in cents, at each `step` seconds from the song's start: for
 /// an editor's picture.
 pub fn bends(motions: [Motion; 2], step: f64, count: usize) -> Vec<f64> {
-    let late = |seconds: f64| {
-        let ctx = Context { sample_rate: 48000.0, beat: seconds, position: seconds, beats_per_sample: 1.0 / 48000.0, behind: 0.0, len: 1, tempo: 60.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 1 };
-        motions.iter().map(|motion| {
-            let mut pair = Pair::default();
-            pair.place(&ctx, 0, motion);
-            pair.late(motion)
-        }).sum::<f64>()
-    };
+    let late = |seconds: f64| motions.iter().map(|m| m.late(wave_at(Wave::Sine, seconds * m.hz), wave_at(Wave::Wander, seconds * m.hz * PACE))).sum::<f64>();
     const WITHIN: f64 = 1e-4;
     (0..count).map(|k| k as f64 * step).map(|t| 1200.0 * (1.0 - (late(t + WITHIN) - late(t)) / WITHIN).log2()).collect()
 }
@@ -92,7 +85,7 @@ pub struct Wow {
 impl Wow {
     /// With room for motions as far as each of `most` at once.
     pub fn new(rate: f64, most: [Motion; 2]) -> Self {
-        let latest = most.iter().map(Motion::latest).sum::<f64>() * rate;
+        let latest = most.iter().map(|motion| motion.late(1.0, 1.0)).sum::<f64>() * rate;
         // A power of two, so a place in the line is found by masking.
         Self { line: vec![[0.0; 2]; (latest as usize + 128).next_power_of_two()], write: 0, pairs: Default::default(), was: LATENCY as f64 }
     }

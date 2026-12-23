@@ -424,29 +424,6 @@ impl Shaper {
     }
 }
 
-/// Holds a sound back as long as its shaping takes, or longer, so the two can be mixed without
-/// combing.
-#[derive(Clone, Copy)]
-pub struct Held<const N: usize> {
-    frames: [[f64; 2]; N],
-    at: usize,
-}
-
-impl<const N: usize> Default for Held<N> {
-    fn default() -> Self {
-        Self { frames: [[0.0; 2]; N], at: 0 }
-    }
-}
-
-impl<const N: usize> Held<N> {
-    /// Takes a frame in and gives back the one `N` before.
-    pub fn pass(&mut self, frame: [f64; 2]) -> [f64; 2] {
-        let out = std::mem::replace(&mut self.frames[self.at], frame);
-        self.at = (self.at + 1) % N;
-        out
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

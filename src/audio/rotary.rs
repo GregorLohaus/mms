@@ -15,7 +15,8 @@ use std::f64::consts::{PI, TAU};
 use super::dsp::{Biquad, Block, Context, Eased, Effect, Glides, SLICE, db_to_gain, param, peak};
 use super::filter::Pole;
 use super::line::{self, Line};
-use super::shaping::{self, Held, Shape, Shaper};
+use super::oversample::Held;
+use super::shaping::{self, Shape, Shaper};
 use super::split::Splitter;
 use crate::model::rotary as r;
 use crate::model::split::MOST;
@@ -340,11 +341,11 @@ impl Effect for Rotary {
         }
         let mut heard = [[0.0; SLICE]; 2];
         self.cabinet.run(ctx, params.get(r::BASE..).unwrap_or(&[]), &sound[0], &mut heard);
-        for i in 0..n {
-            let dry = self.dry.pass([buf.l[i] as f64, buf.r[i] as f64]);
+        for (i, (left, right)) in buf.l[..n].iter_mut().zip(&mut buf.r[..n]).enumerate() {
+            let dry = self.dry.pass([*left as f64, *right as f64]);
             let (mix, output) = (glide.at(r::MIX, i, 100.0) / 100.0, db_to_gain(glide.at(r::OUTPUT, i, 0.0)));
             let [l, r] = std::array::from_fn(|side| (dry[side] + (heard[side][i] - dry[side]) * mix) * output);
-            (buf.l[i], buf.r[i]) = (l as f32, r as f32);
+            (*left, *right) = (l as f32, r as f32);
         }
         self.last = Some(super::Probe { input, output: peak(buf, n), gain: 1.0, turns: self.cabinet.turns(), ..Default::default() });
     }
@@ -482,8 +483,8 @@ mod tests {
         assert!(speed(2.9, 0) > 0.88 * 6.67 && speed(2.1, 0) < 0.75 * 6.67, "the horn: {:.2} and then {:.2} Hz", speed(2.1, 0), speed(2.9, 0));
         assert!(speed(3.0, 1) < 0.6 * 5.70 && speed(7.5, 1) > 0.93 * 5.70, "the drum: {:.2} and then {:.2} Hz", speed(3.0, 1), speed(7.5, 1));
         for (i, pair) in way.windows(2).enumerate().skip((14.0 / block) as usize) {
-            for k in 0..2 {
-                let moved = (pair[1][k] - pair[0][k] + 0.5).rem_euclid(1.0) - 0.5;
+            for (k, (was, now)) in pair[0].iter().zip(pair[1]).enumerate() {
+                let moved = (now - was + 0.5).rem_euclid(1.0) - 0.5;
                 assert!(moved > -1e-9, "rotor {k} turns back at {:.2} s", i as f64 * block);
             }
         }

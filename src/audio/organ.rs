@@ -19,8 +19,9 @@ use std::f64::consts::TAU;
 
 use super::dsp::{Block, Context, Eased, Expression, Glides, Instrument, NoteOn, Route, Routes, SLICE, db_to_gain, note_seed, param, peak, soft_clip};
 use super::filter::Pole;
+use super::oversample::Held;
 use super::rotary::{Cabinet, Clock, amplifier};
-use super::shaping::{self, Held, Shape, Shaper};
+use super::shaping::{self, Shape, Shaper};
 use super::voices::{Keys, Note, Took, Voice, random};
 use super::{Probe, rotary};
 use crate::model::organ::{self as o, BARS};
@@ -947,7 +948,6 @@ mod tests {
             let params = values("Organ", &[&bars([8; BARS])[..], edits, &[(o::VOLUME, -6.0)]].concat());
             let x = play(&params, &keys.map(|key| (0.0, 1.5, key, 1.0)), 3.0);
             let peak = 2.0 * x.iter().fold(0f32, |m, x| m.max(x.abs()));
-            println!("{edits:?} {peak:.2}");
             assert!(peak < 1.8, "{edits:?} peaks at {peak:.2}");
             assert!(rms(&x[at(1.6)..at(1.7)]) < 1e-3 && x[at(2.5)..].iter().all(|x| x.abs() < 1e-6), "{edits:?} goes on after its keys");
         }

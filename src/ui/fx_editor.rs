@@ -771,7 +771,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
             let (painter, graph) = table.graph("Motion", table.width(), Sense::hover());
             let rect = graph.rect;
             chorus_loop(&painter, rect, shape, depth, voices, spread, phase, [color, right]);
-            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{} · {rate:.2} Hz", ch::SHAPES[shape.min(1)]), FontId::monospace(10.0), theme::text_dim());
+            painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("{} · {rate:.2} Hz", ch::SHAPES[shape.min(ch::SHAPES.len() - 1)]), FontId::monospace(10.0), theme::text_dim());
         });
         row.block(|table| {
             table.title("Copies", "how late each is over two turns; drag for the Delay and Depth");
@@ -801,7 +801,9 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
                 let align = if turn == 2.0 { Align2::RIGHT_BOTTOM } else { Align2::CENTER_BOTTOM };
                 painter.text(pos2(x, rect.bottom() - 2.0), align, format!("{:.2} s", turn / rate.max(1e-3)), FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
             }
-            let (high, low) = (to_y(ch::late(delay, depth, 1.0)), to_y(ch::late(delay, depth, -1.0)));
+            // From the soonest any of them comes to the latest.
+            let high = (0..voices).map(|v| to_y(ch::late(delay, depth, v, 1.0))).fold(f32::INFINITY, f32::min);
+            let low = (0..voices).map(|v| to_y(ch::late(delay, depth, v, -1.0))).fold(f32::NEG_INFINITY, f32::max);
             painter.rect_filled(Rect::from_x_y_ranges(plot.x_range(), high..=low), 0.0, color.gamma_multiply(0.08));
             painter.add(Shape::dashed_line(&[pos2(plot.left(), to_y(delay)), pos2(plot.right(), to_y(delay))], Stroke::new(1.0_f32, theme::text_dim()), 4.0, 3.0));
             // The right's under the left's, wider, so where they are the same both show.
@@ -809,7 +811,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
                 for voice in 0..voices {
                     let line: Vec<Pos2> = (0..=240).map(|i| {
                         let turns = i as f64 / 120.0;
-                        pos2(to_x(turns), to_y(ch::late(delay, depth, ch::wave(ch::phase(turns, voice, voices as f64, side, spread), shape))))
+                        pos2(to_x(turns), to_y(ch::late(delay, depth, voice, ch::wave(ch::phase(turns, voice, voices as f64, side, spread), shape))))
                     }).collect();
                     painter.add(Shape::line(line, stroke));
                 }
@@ -820,14 +822,16 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
             }
             for side in 0..2 {
                 for voice in 0..voices {
-                    let y = to_y(ch::late(delay, depth, ch::wave(ch::phase(phase, voice, voices as f64, side, spread), shape)));
+                    let y = to_y(ch::late(delay, depth, voice, ch::wave(ch::phase(phase, voice, voices as f64, side, spread), shape)));
                     painter.circle_filled(pos2(to_x(phase), y), 3.0, if side == 0 { color } else { right });
                 }
             }
-            let held = handles(&painter, &response, &[Handle::new(ch::DELAY, "Delay", pos2(to_x(0.5), to_y(delay)), theme::text()), Handle::new(ch::DEPTH, "Depth", pos2(to_x(0.25), high), color)]);
+            let held = handles(&painter, &response, &[Handle::new(ch::DELAY, "Delay", pos2(to_x(0.5), to_y(delay)), theme::text()), Handle::new(ch::DEPTH, "Depth", pos2(to_x(0.25), to_y(ch::late(delay, depth, 0, 1.0))), color)]);
             if let Some((index, pos)) = held.dragged() {
                 let ms = (plot.bottom() - pos.y) as f64 / plot.height() as f64 * top;
-                let real = if index == ch::DELAY { ms.clamp(1.0, 40.0) } else { (ms - delay).clamp(0.0, 12.0) };
+                // The Depth's is where the first copy swings to: past the Delay, or twice as far from
+                // the soonest where the swing sits later for it.
+                let real = if index == ch::DELAY { ms.clamp(1.0, 40.0) } else { (ms - delay).min((ms - ch::SOONEST_MS) / 2.0).clamp(0.0, 12.0) };
                 set(track, device, index, real as f32);
                 session.action_label = Some("Chorus".into());
             }
@@ -835,7 +839,11 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
             table.heading_with("Voices", |ui| choice(ui, track, device, ch::VOICES, &ch::COUNTS, color));
             table.heading_with("Shape", |ui| {
                 choice(ui, track, device, ch::SHAPE, &ch::SHAPES, color);
-                let about = if shape == ch::TRIANGLE { "bends the pitch up and down evenly" } else { "eases in and out of each bend" };
+                let about = match shape {
+                    ch::ENSEMBLE => "a slow sine with a fast one on it, as a string machine's",
+                    ch::TRIANGLE => "bends the pitch up and down evenly",
+                    _ => "eases in and out of each bend",
+                };
                 widgets::note_cell(ui, about);
             });
         });
@@ -847,9 +855,12 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
     let (low_cut, high_cut, mix) = (get(track, ch::LOW_CUT), get(track, ch::HIGH_CUT), get(track, ch::MIX) / 100.0);
     // From 0 dB near the top down to -30 at the bottom.
     let to_y = |gain: f64| rect.top() + 8.0 + ((-20.0 * gain.max(1e-4).log10()) / 30.0).clamp(0.0, 1.0) as f32 * (rect.height() - 20.0);
-    // The crossover's halves (Linkwitz-Riley, fourth order), the High Cut's Butterworth.
-    let below = |f: f64| 1.0 / (1.0 + (f / low_cut).powi(4));
-    let copies = |f: f64| (1.0 - below(f)) / (1.0 + (f / high_cut).powi(4)).sqrt() * (mix * std::f64::consts::FRAC_PI_2).sin();
+    // How much of the power at `f` the copies get, above the Low Cut; what they bring is taken off
+    // the sound itself. Then the High Cut's Butterworth.
+    let above = |f: f64| 1.0 - 1.0 / (1.0 + (f / low_cut).powi(8));
+    let (loud, dry) = (mix * std::f64::consts::FRAC_PI_2).sin_cos();
+    let itself = |f: f64| (1.0 - above(f) * (1.0 - dry * dry)).sqrt();
+    let copies = |f: f64| (above(f) / (1.0 + (f / high_cut).powi(4))).sqrt() * loud;
     let along = |gain: &dyn Fn(f64) -> f64| -> Vec<Pos2> {
         (0..=160).map(|i| {
             let x = rect.left() + i as f32 / 160.0 * rect.width();
@@ -861,9 +872,9 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
         painter.add(Shape::convex_polygon(vec![pair[0], pair[1], pos2(pair[1].x, rect.bottom() - 12.0), pos2(pair[0].x, rect.bottom() - 12.0)], color.gamma_multiply(0.18), Stroke::NONE));
     }
     painter.add(Shape::line(band, Stroke::new(2.0_f32, color)));
-    painter.add(Shape::line(along(&below), Stroke::new(1.4_f32, theme::text_dim())));
+    painter.add(Shape::line(along(&itself), Stroke::new(1.4_f32, theme::text_dim())));
     painter.text(pos2(rect.left() + 6.0, to_y(1.0) + 4.0), Align2::LEFT_TOP, "as it was", FontId::proportional(9.0), theme::text_dim());
-    let low = Handle::new(ch::LOW_CUT, "Low Cut", pos2(log_x(rect, low_cut as f32), to_y(below(low_cut))), theme::text());
+    let low = Handle::new(ch::LOW_CUT, "Low Cut", pos2(log_x(rect, low_cut as f32), to_y(itself(low_cut))), theme::text());
     let high = Handle::new(ch::HIGH_CUT, "High Cut", pos2(log_x(rect, high_cut as f32), to_y(copies(high_cut).max(1e-4))), color);
     if let Some((index, pos)) = handles(&painter, &response, &[low, high]).dragged() {
         let (least, most) = if index == ch::LOW_CUT { (20.0, 1000.0) } else { (1000.0, 20000.0) };

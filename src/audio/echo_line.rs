@@ -117,7 +117,7 @@ impl Head {
 }
 
 /// The line, both sides of it, and the heads along it.
-pub struct Line {
+pub struct EchoLine {
     rate: f64,
     /// Both sides of what was sent round, and how many samples were since the start (counted from
     /// the line's length, so there is always as much behind).
@@ -135,7 +135,7 @@ pub struct Line {
     settle: f64,
 }
 
-impl Line {
+impl EchoLine {
     /// One with room for `seconds`.
     pub fn new(seconds: f64, rate: f64) -> Self {
         let stretches = (rate * (seconds + 0.1)) as usize / STRETCH + 1;

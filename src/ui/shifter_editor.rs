@@ -1,14 +1,16 @@
-//! The Frequency Shifter's editor: how far each side is moved over a turn of the LFO, where a tone's
+//! The Frequency Shifter's editor: how far each side is moved over two turns of the LFO, where a tone's
 //! partials go, and the spectrum before and after.
 
-use eframe::egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
+use eframe::egui::{Align2, Color32, FontId, Rect, Sense, Shape, Stroke, pos2, vec2};
 
 use super::devices::sidechain_row;
 use super::fx_editor::{PLOT_H, SIDE_W, latest, set, wave_phase};
+use super::lfo_editor::waves;
 use super::spectrum::{self, frequency_grid, log_x, x_hz};
 use super::synth_editor::{choice, knobs, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles};
+use crate::audio::lfo::wave_at;
 use crate::model::frequency_shifter as f;
 use crate::model::{Sidechain, Track, Uid, beats_to_seconds};
 use crate::session::Session;
@@ -17,8 +19,6 @@ use crate::session::Session;
 const TONE: f32 = 100.0;
 const PARTIALS: usize = 24;
 const HELD: f32 = 1000.0;
-/// What a wave with random turns is drawn from.
-const DRAWN: [f64; 2] = [0.7, -0.5];
 
 /// `values`' parameter `index` as its knob says it.
 fn said(track: &Track, device: Uid, values: &[f32], index: usize) -> String {
@@ -35,7 +35,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let keyed = ring && picked(f::CARRIER) == f::KEY;
     table.blocks(2, |row| {
         row.block_of(SIDE_W, |table| {
-            table.title("Shift", "over a turn of the LFO");
+            table.title("Shift", "over two turns of the LFO");
             motion(table, track, device, session, &values, tempo, [color, right]);
         });
         row.block(|table| {
@@ -106,57 +106,22 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     knobs(table, track, device, session, color, &list);
 }
 
-/// How far each side is moved over a turn of the LFO, with where it is now as it plays; the LFO's Depth
-/// to drag.
-fn motion(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, values: &[f32], tempo: f64, colors: [Color32; 2]) {
-    let (painter, response) = table.graph("Shift", table.width(), Sense::drag());
-    let rect = response.rect;
-    let plot = Rect::from_min_max(rect.min + vec2(8.0, 22.0), rect.max - vec2(8.0, 18.0));
+/// How far each side is moved over two turns of the LFO, with where it is now.
+fn motion(table: &mut Table<'_>, track: &Track, device: Uid, session: &Session, values: &[f32], tempo: f64, colors: [Color32; 2]) {
     let (shift, spread, depth) = (values[f::SHIFT] as f64, values[f::SPREAD] as f64, values[f::LFO_DEPTH] as f64);
     let wave = f::WAVES[(values[f::LFO_SHAPE].round() as usize).min(f::WAVES.len() - 1)];
     let apart = values[f::LFO_PHASE] as f64 / 360.0;
-    let at = |turn: f64| f::sides(shift, spread, depth, [0.0, apart].map(|offset| wave.at((turn + offset).fract(), DRAWN)));
-    // The scale holds still while a handle is dragged: it follows how far they go, which the drag changes.
-    let far_key = Id::new(("shifter_far", device));
-    let natural = ((shift.abs() + spread + depth) * 1.25).max(1.0);
-    let far = if response.dragged() { table.ui().data(|d| d.get_temp::<f64>(far_key)).unwrap_or(natural) } else { natural };
-    table.ui().data_mut(|d| d.insert_temp(far_key, far));
-    let to_x = |turn: f64| plot.left() + turn as f32 * plot.width();
-    let to_y = |hz: f64| plot.center().y - (hz / far).clamp(-1.0, 1.0) as f32 * plot.height() * 0.5;
-    for turn in [0.25, 0.5, 0.75] {
-        painter.line_segment([pos2(to_x(turn), plot.top()), pos2(to_x(turn), plot.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
-    }
-    painter.line_segment([pos2(plot.left(), to_y(0.0)), pos2(plot.right(), to_y(0.0))], Stroke::new(1.0_f32, theme::grid_beat()));
-    painter.text(pos2(plot.left(), to_y(0.0) - 2.0), Align2::LEFT_BOTTOM, "0 Hz", FontId::proportional(9.0), theme::text_dim());
-    // The right's under the left's, wider, so where they are the same both show.
-    for (side, stroke) in [(1, Stroke::new(3.2_f32, colors[1].gamma_multiply(0.55))), (0, Stroke::new(1.5_f32, colors[0]))] {
-        let line: Vec<Pos2> = (0..=160).map(|i| i as f64 / 160.0).map(|turn| pos2(to_x(turn), to_y(at(turn.min(0.9999))[side]))).collect();
-        painter.add(Shape::line(line, stroke));
-    }
-    let phase = wave_phase(table.ui(), session, device);
-    if let Some(p) = latest(session, device) {
-        painter.line_segment([pos2(to_x(phase), plot.top()), pos2(to_x(phase), plot.bottom())], Stroke::new(1.0_f32, theme::text().gamma_multiply(0.3)));
-        for side in [1, 0] {
-            painter.circle_filled(pos2(to_x(phase), to_y(p.swept[side] as f64)), if side == 0 { 3.0 } else { 4.5 }, colors[side]);
-        }
-    }
-    let handle = Handle::new((), "LFO Depth", pos2(to_x(0.25), to_y((shift - spread + depth).clamp(-far, far))), theme::text());
-    if let Some((_, pos)) = handles(&painter, &response, &[handle]).dragged() {
-        let hz = (plot.center().y - pos.y) as f64 / (plot.height() as f64 * 0.5) * far;
-        set(track, device, f::LFO_DEPTH, (hz - shift + spread).clamp(0.0, 2000.0) as f32);
-        session.action_label = Some("Frequency Shifter".into());
-    }
+    // From nothing in the middle to a little further than either goes.
+    let far = ((shift.abs() + spread + depth) * 1.25).max(1.0);
+    let at = |turns: f64| f::sides(shift, spread, depth, [0.0, apart].map(|offset| wave_at(wave, turns + offset))).map(|hz| hz / far);
+    let now = wave_phase(table.ui(), session, device);
+    let (painter, rect) = waves(table, table.width(), 1.0, at, now, colors);
     painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, said(track, device, values, f::SHIFT), FontId::monospace(10.0), theme::text_dim());
     if depth > 0.0 {
         painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("± {}", said(track, device, values, f::LFO_DEPTH)), FontId::monospace(10.0), theme::text_dim());
     }
     let turn = if values[f::LFO_SYNC] >= 0.5 { beats_to_seconds(crate::model::lfo::beats(values[f::LFO_DIVISION].round() as usize, values[f::LFO_FEEL].round() as usize), tempo) } else { 1.0 / values[f::LFO_RATE].max(1e-3) as f64 };
-    painter.text(rect.right_bottom() + vec2(-6.0, -3.0), Align2::RIGHT_BOTTOM, format!("{turn:.2} s"), FontId::proportional(9.0), theme::text_dim());
-    for (x, side, name) in [(6.0, 0, "left"), (44.0, 1, "right")] {
-        let at = rect.left_bottom() + vec2(x + 4.0, -8.0);
-        painter.circle_filled(at, 3.0, colors[side]);
-        painter.text(at + vec2(7.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(9.0), theme::text_dim());
-    }
+    painter.text(rect.right_bottom() + vec2(-6.0, -3.0), Align2::RIGHT_BOTTOM, format!("{:.2} s", turn * 2.0), FontId::proportional(9.0), theme::text_dim());
 }
 
 /// Where the partials of a tone go: each a line from where it is to where it comes out, on each side,

@@ -1,5 +1,5 @@
 //! The Delay: echoes of the sound, each as late as its Time, or as a note value at the song's tempo.
-//! They are on a tape's line (see `line`), which keeps an echo to the beat it was due on whatever the
+//! They are on a tape's line (see `echo_line`), which keeps an echo to the beat it was due on whatever the
 //! time and the tempo do. What its heads read is rounded off (Saturation) and cut below and above,
 //! and heard and sent round again like that, each time round a little more.
 
@@ -7,7 +7,7 @@ use std::f64::consts::TAU;
 
 use super::dsp::{Block, Context, Effect, Glides, param, peak};
 use super::stereo;
-use super::line::{Cuts, HIGHEST, LOWEST, SETTLE, Line, contain};
+use super::echo_line::{Cuts, EchoLine, HIGHEST, LOWEST, SETTLE, contain};
 use crate::model::delay as d;
 
 /// How long switching Ping-Pong on or off takes to get most of the way, in seconds.
@@ -21,7 +21,7 @@ const DRIVE: f64 = 2.5;
 
 pub struct Delay {
     rate: f64,
-    tape: Line,
+    tape: EchoLine,
     /// How far Ping-Pong is on.
     bounce: f64,
     /// The wobble's depth as it settles, in samples, and its phase.
@@ -39,7 +39,7 @@ impl Delay {
     pub fn new(rate: f64) -> Self {
         Self {
             rate,
-            tape: Line::new(d::MAX_SECONDS as f64, rate),
+            tape: EchoLine::new(d::MAX_SECONDS as f64, rate),
             bounce: 0.0,
             depth: 0.0,
             phase: 0.0,

@@ -14,9 +14,9 @@
 use std::f64::consts::{FRAC_PI_2, SQRT_2, TAU};
 
 use super::dsp::{Block, Context, Effect, Glides, NoteOn, db_to_gain, param, peak};
+use super::echo_line::{Cuts, EchoLine, HIGHEST, LOWEST, STRETCH, contain};
 use super::hilbert::{Pair, Quarter};
 use super::lfo::{Lfo, Rate};
-use super::line::{Cuts, HIGHEST, LOWEST, Line, STRETCH, contain};
 use super::oversample::{self, Decimator, Interpolator};
 use super::synth::{band_limited_square, band_limited_triangle, level_for};
 use crate::model::frequency_shifter as f;
@@ -81,7 +81,7 @@ pub struct FrequencyShifter {
     lfo: Lfo,
     /// How many samples late what reaches it is, by the devices before it.
     late: f64,
-    line: Line,
+    line: EchoLine,
     cuts: Cuts,
     /// What came out over the last stretch, not on the line yet; the sound held back to meet what is
     /// made of it; and the sample they are at.
@@ -113,7 +113,7 @@ impl FrequencyShifter {
             next: None,
             lfo: Lfo::default(),
             late: 0.0,
-            line: Line::new(LONGEST, rate),
+            line: EchoLine::new(LONGEST, rate),
             cuts: Cuts::default(),
             made: [[0.0; 2]; STRETCH],
             dry: [[0.0; 2]; LATENCY],
@@ -301,7 +301,7 @@ impl Effect for FrequencyShifter {
             *from = from.saturating_sub(n);
         }
         self.ways = Some(ways);
-        self.last = Some(super::Probe { input, output: peak(buf, n), gain: 1.0, phase: self.lfo.phase(), swept: sides.map(|hz| hz as f32), ..Default::default() });
+        self.last = Some(super::Probe { input, output: peak(buf, n), gain: 1.0, phase: self.lfo.phase(), turn: self.lfo.turn(), swept: sides.map(|hz| hz as f32), ..Default::default() });
     }
 
     fn probe(&self) -> Option<super::Probe> {

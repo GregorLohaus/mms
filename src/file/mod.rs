@@ -297,7 +297,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             return Ok(None);
         };
         device.enabled = d.parse_or("enabled", true)?;
-        device.sidechain = d.get("sidechain").and_then(crate::model::Sidechain::parse);
+        device.sidechain = d.get("sidechain").and_then(crate::model::AudioSource::from_key);
         device.preset = d.get("preset").map(str::to_string);
         device.branch = branch;
         device.stands_in_for = stands_in_for;
@@ -363,7 +363,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         folded,
         modulators_folded,
         samples: Vec::new(),
-        sidechain: d.get("sidechain").and_then(crate::model::Sidechain::parse),
+        sidechain: d.get("sidechain").and_then(crate::model::AudioSource::from_key),
         inputs,
         extras,
         modulators: Vec::new(),
@@ -1322,7 +1322,7 @@ mod tests {
         let send = project.tracks[1].send_mut(reverb).unwrap();
         (send.amount.value, send.pre) = (0.75, true);
         project.track_mut(delay).unwrap().send_mut(reverb).unwrap().amount.value = 0.5;
-        project.fit_sends();
+        project.fit_routing();
         let lane = project.tracks[2].ensure_lane(ParamTarget::Send(delay));
         project.tracks[2].automation[lane].points.push(AutomationPoint::new(3.0, 0.25));
         let at = project.tracks[1].devices[0].add_modulator(crate::model::Modulator::new(4.0));
@@ -1402,6 +1402,17 @@ mod tests {
         project.tracks[1].input = crate::model::TrackInput::System;
         project.tracks[1].monitor = crate::model::Monitor::In;
         project.tracks[2].input = crate::model::TrackInput::Mono(5);
+        use crate::model::{AudioSource, Branch, TrackInput};
+        let (track, device) = (project.tracks[0].id, project.new_id());
+        project.tracks[1].devices.push(Device::create("Drum Machine", device).unwrap());
+        let sources = [AudioSource::Track(track), AudioSource::Fader(track), AudioSource::Device(device), AudioSource::Output(Branch { source: device, output: 3 })];
+        let mut comp = Device::create("Compressor", project.new_id()).unwrap();
+        comp.sidechain = Some(sources[3]);
+        project.tracks[2].devices.push(comp);
+        for source in sources {
+            let track = project.add_track("Takes");
+            project.track_mut(track).unwrap().input = TrackInput::Source(source);
+        }
         let dir = crate::media_store::store_dir().unwrap().join("takes-round-trip");
         std::fs::create_dir_all(&dir).unwrap();
         let (own, take) = (dir.join("Voice.wav"), dir.join("Voice 2.wav"));
@@ -1444,7 +1455,7 @@ mod tests {
         project.tracks[1].devices.push(Device {
             id,
             samples: Vec::new(),
-            sidechain: Some(crate::model::Sidechain::Track(source)),
+            sidechain: Some(crate::model::AudioSource::Track(source)),
             inputs: Vec::new(),
             extras: Vec::new(),
             modulators: Vec::new(),

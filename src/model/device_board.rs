@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::{fits, Branch, Device, ParamTarget, Project, Sidechain, Track, Uid};
+use super::{fits, Branch, Device, ParamTarget, Project, Track, Uid};
 
 /// Devices copied, in their track's order: those picked, and with each what goes along with it,
 /// what stands in for it and the devices in the parallel chains on its outputs. Those are still
@@ -107,10 +107,7 @@ impl Project {
                 d.id = fresh[&original.id];
                 d.branch = if picked { None } else { d.branch.and_then(|b| Some(Branch { source: follow(b.source)?, ..b })) };
                 d.stands_in_for = if picked { None } else { d.stands_in_for.and_then(follow) };
-                d.sidechain = d.sidechain.filter(|s| match s {
-                    Sidechain::Track(t) => !here(*t),
-                    Sidechain::Chain(b) => !here(b.source),
-                });
+                d.sidechain = d.sidechain.filter(|s| !here(s.of()));
                 for input in &mut d.inputs {
                     input.source = input.source.filter(|t| *t != track);
                 }
@@ -193,7 +190,7 @@ mod tests {
         m.targets.push(crate::model::Modulation { target: ParamTarget::Device { device: ids[1], param: 0 }, amount: 0.5 });
         m.targets.push(crate::model::Modulation { target: ParamTarget::Volume, amount: 0.25 });
         t.devices[3].modulators.push(m);
-        t.devices[3].sidechain = Some(Sidechain::Track(target));
+        t.devices[3].sidechain = Some(AudioSource::Track(target));
         t.devices[1].params[0].value = 0.123;
         (p, source, target)
     }
@@ -292,7 +289,7 @@ mod tests {
         let t = p.track(source).unwrap();
         let eq_copy = t.devices.iter().find(|d| d.id == made[1]).unwrap();
         assert_eq!(eq_copy.modulators[0].targets[0].target, ParamTarget::Device { device: made[0], param: 0 });
-        assert_eq!(eq_copy.sidechain, Some(Sidechain::Track(target)), "from another track, kept");
+        assert_eq!(eq_copy.sidechain, Some(AudioSource::Track(target)), "from another track, kept");
         assert_eq!(t.devices.iter().find(|d| d.id == made[0]).unwrap().params[0].value, 0.123, "with its parameters");
     }
 

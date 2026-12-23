@@ -758,9 +758,7 @@ impl App {
 
     /// Has what stands in for `devices` take their place for everyone.
     pub(super) fn keep_replacements(&mut self, devices: &[Uid]) {
-        for track in self.project.tracks.iter_mut().chain(std::iter::once(&mut self.project.master)) {
-            devices.iter().for_each(|id| track.keep_stand_in(*id));
-        }
+        devices.iter().for_each(|id| self.project.keep_stand_in(*id));
         self.session.action_label = Some("Replace Plugin for Everyone".into());
     }
 

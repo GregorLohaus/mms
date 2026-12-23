@@ -17,7 +17,7 @@ use crate::audio::dynamics::compressor_curve;
 use crate::audio::eq::{EqBand, eq_curves};
 use crate::audio::gate::gate_curve;
 use crate::media_cache::MediaCache;
-use crate::model::{ParamTarget, Sidechain, Track, Uid, compressor as c, eq, gate as g, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};
+use crate::model::{Outlet, ParamTarget, Track, Uid, compressor as c, eq, gate as g, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};
 use crate::session::Session;
 
 const WIDTH: f32 = 640.0;
@@ -298,7 +298,7 @@ fn in_db(level: f32) -> f32 {
     20.0 * level.max(1e-5).log10()
 }
 
-fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[(Sidechain, String)]) {
+fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[Outlet]) {
     let playhead = session.transport.playhead;
     let color = theme::clip_loop();
     table.blocks(2, |row| {
@@ -414,7 +414,7 @@ fn limiter(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut 
 
 /// The Gate: its curve, the way up (where it opens) and the way down (where it closes), each to be
 /// dragged, beside its levels and what it hears against both.
-fn gate(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[(Sidechain, String)]) {
+fn gate(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[Outlet]) {
     const FLOOR: f32 = -80.0;
     let playhead = session.transport.playhead;
     let color = theme::clip_loop();
@@ -1006,7 +1006,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 pub const EFFECTS: [&str; 12] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb"];
 
 #[allow(clippy::too_many_arguments)]
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[(Sidechain, String)]) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[Outlet]) {
     table.set_width(WIDTH);
     match name {
         "EQ" => eq(table, track, device, session),

@@ -983,6 +983,29 @@ pub fn menu_choice(ui: &mut Ui, selected: bool, text: impl Into<String>) -> Resp
     response
 }
 
+/// A `menu_choice` with more of them further in, which `content` adds in a submenu beside it while it
+/// is pointed at; `holds` marks it as well when the one chosen is there.
+pub fn menu_choice_into(ui: &mut Ui, selected: bool, holds: bool, text: impl Into<String>, content: impl FnOnce(&mut Ui)) -> Response {
+    let text = text.into();
+    let keyed = if ui.is_enabled() { keyed_choice(ui.ctx(), &text, selected) } else { Keyed::default() };
+    let mut response = menu_row(ui, text.into(), selected || holds, keyed.lit, MenuEnd::Submenu);
+    if let Some(align) = keyed.shown {
+        response.scroll_to_me(align);
+    }
+    // The keys go through the list it is in, not on into the submenu.
+    let list = ui.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Option<ListDrawn>>(list_drawn_id())));
+    egui::containers::menu::SubMenu::new().show(ui, &response, content);
+    ui.data_mut(|d| d.insert_temp(list_drawn_id(), list));
+    if keyed.picked {
+        response.flags.insert(egui::response::Flags::FAKE_PRIMARY_CLICKED);
+    }
+    // A click on what opens a submenu closes nothing by itself.
+    if response.clicked() {
+        ui.close();
+    }
+    response
+}
+
 /// A `menu_choice` that sets `current` to `value` when picked.
 pub fn menu_value<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, text: impl Into<String>) -> Response {
     let mut response = menu_choice(ui, *current == value, text);

@@ -11,7 +11,7 @@ use super::theme;
 use super::widgets::{self, Handle, Table, handles};
 use crate::audio::filter_bank::{Layout, MOST};
 use crate::audio::vocoder::BandView;
-use crate::model::{ParamTarget, Sidechain, Track, Uid, vocoder as v};
+use crate::model::{Outlet, ParamTarget, Track, Uid, vocoder as v};
 use crate::session::Session;
 
 const WIDTH: f32 = 720.0;
@@ -116,7 +116,7 @@ fn synth(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
     knobs(table, track, device, session, color, &list);
 }
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &[(Sidechain, String)]) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &[Outlet]) {
     table.set_width(WIDTH);
     let playhead = session.transport.playhead;
     let get = |track: &Track, index: usize| value(track, device, index, playhead);

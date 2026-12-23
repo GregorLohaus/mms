@@ -1,6 +1,6 @@
-use eframe::egui::{self, Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
-use super::devices::{duck_graph, sidechain_picker};
+use super::devices::{duck_graph, sidechain_row};
 use super::synth_editor::knobs;
 use super::theme;
 use super::widgets::{self, Table};
@@ -11,11 +11,23 @@ use crate::session::Session;
 const WIDTH: f32 = 720.0;
 const SCOPE_H: f32 = 190.0;
 
-fn db(level: f32) -> f32 {
-    if level <= 1e-6 {
-        return 0.0;
+/// What a device hears, below what comes in and goes out in its `scope`: in dB, from `floor` to 0.
+pub(super) struct Lane<'a> {
+    pub name: &'a str,
+    pub height: f32,
+    pub floor: f32,
+    /// Levels it is measured against, in dB, each a line across it.
+    pub marks: &'a [(f32, Color32)],
+}
+
+/// A Ducker's: its sidechain.
+const SIDECHAIN: Lane<'static> = Lane { name: "SIDECHAIN", height: 34.0, floor: -48.0, marks: &[] };
+
+impl Lane<'_> {
+    /// How far up it `db` is, 0 to 1.
+    fn share(&self, db: f32) -> f32 {
+        (1.0 - db / self.floor).clamp(0.0, 1.0)
     }
-    ((20.0 * level.log10() + 48.0) / 48.0).clamp(0.0, 1.0)
 }
 
 /// The scope's own clock. Probes arrive in audio-callback bursts, so the picture scrolls on a steady
@@ -60,20 +72,26 @@ impl Clock {
 /// A device's input and output across `table`, scrolling by as it plays, optionally with the
 /// sidechain below and the gain it applied drawn on top. Effect editors share it.
 pub(super) fn scope(table: &mut Table<'_>, device: Uid, session: &Session, height: f32, sidechain: bool, gain_line: bool) {
+    let hint = if sidechain { "Play the song or a note to see the sidechain and the ducked result" } else { "Play the song or a note to see what comes in and goes out" };
+    scope_over(table, device, session, height, sidechain.then_some(SIDECHAIN), gain_line, hint);
+}
+
+/// A `scope` with what the device hears in a lane of its own below; `hint` is what it says before
+/// there is anything to see.
+pub(super) fn scope_over(table: &mut Table<'_>, device: Uid, session: &Session, height: f32, heard: Option<Lane<'_>>, gain_line: bool, hint: &str) {
     let (history, playing) = (session.probes.get(&device), session.hearing(device));
     let seen = session.probes_seen.get(&device).copied().unwrap_or(0);
     let (painter, graph) = table.graph("Levels", height, Sense::hover());
     let (ui, rect) = (table.ui(), graph.rect);
     let inner = rect.shrink2(vec2(8.0, 8.0));
-    let lane = if sidechain { Rect::from_min_max(pos2(inner.left(), inner.bottom() - 34.0), inner.max) } else { Rect::from_min_max(pos2(inner.left(), inner.bottom()), inner.max) };
-    let plot = Rect::from_min_max(inner.min, pos2(inner.right(), if sidechain { lane.top() - 8.0 } else { inner.bottom() }));
+    let lane = Rect::from_min_max(pos2(inner.left(), inner.bottom() - heard.as_ref().map_or(0.0, |h| h.height)), inner.max);
+    let plot = Rect::from_min_max(inner.min, pos2(inner.right(), if heard.is_some() { lane.top() - 8.0 } else { inner.bottom() }));
     let mid = plot.center().y;
     painter.line_segment([pos2(plot.left(), mid), pos2(plot.right(), mid)], Stroke::new(1.0_f32, theme::grid_sub()));
-    if sidechain {
+    if heard.is_some() {
         painter.line_segment([pos2(lane.left(), lane.top() - 4.0), pos2(lane.right(), lane.top() - 4.0)], Stroke::new(1.0_f32, theme::separator()));
     }
     let Some(history) = history.filter(|h| !h.is_empty()) else {
-        let hint = if sidechain { "Play the song or a note to see the sidechain and the ducked result" } else { "Play the song or a note to see what comes in and goes out" };
         widgets::placeholder(&painter, plot, hint);
         return;
     };
@@ -116,8 +134,11 @@ pub(super) fn scope(table: &mut Table<'_>, device: Uid, session: &Session, heigh
     let clipped = painter.with_clip_rect(plot);
     super::waveform::paint(&clipped, band(plot), bars(&|p| [-lin(p.input), lin(p.input)]), theme::text_dim().gamma_multiply(0.7));
     super::waveform::paint(&clipped, band(plot), bars(&|p| [-lin(p.output), lin(p.output)]), theme::solo().gamma_multiply(0.9));
-    if sidechain {
-        super::waveform::paint(&painter.with_clip_rect(lane), band(lane), bars(&|p| [-1.0, -1.0 + 2.0 * db(p.key)]), theme::arm().gamma_multiply(0.8));
+    if let Some(heard) = &heard {
+        super::waveform::paint(&painter.with_clip_rect(lane), band(lane), bars(&|p| [-1.0, -1.0 + 2.0 * heard.share(20.0 * p.key.max(1e-6).log10())]), theme::arm().gamma_multiply(0.8));
+        for (level, color) in heard.marks {
+            painter.hline(lane.x_range(), lane.bottom() - heard.share(*level) * lane.height(), Stroke::new(1.0_f32, *color));
+        }
     }
     let gain: Vec<_> = buckets
         .iter()
@@ -142,14 +163,14 @@ pub(super) fn scope(table: &mut Table<'_>, device: Uid, session: &Session, heigh
             if latest.gain < 0.98 { theme::text() } else { theme::text_dim() },
         );
     }
-    if sidechain {
-        painter.text(lane.left_top() + vec2(2.0, -2.0), Align2::LEFT_TOP, "SIDECHAIN", FontId::proportional(9.0), theme::arm().gamma_multiply(0.8));
+    if let Some(heard) = heard {
+        painter.text(lane.left_top() + vec2(2.0, -2.0), Align2::LEFT_TOP, heard.name, FontId::proportional(9.0), theme::arm().gamma_multiply(0.8));
     }
 }
 
 /// What the colours in the scope are, from the last to the first: at the end of its row.
-fn legend(ui: &mut Ui) {
-    for (color, label) in [(theme::text(), "Gain"), (theme::solo(), "Output"), (theme::text_dim(), "Input"), (theme::arm(), "Sidechain")] {
+pub(super) fn legend(ui: &mut Ui, heard: &str) {
+    for (color, label) in [(theme::text(), "Gain"), (theme::solo(), "Output"), (theme::text_dim(), "Input"), (theme::arm(), heard)] {
         widgets::caption_cell_of(ui, color, label);
     }
 }
@@ -157,11 +178,8 @@ fn legend(ui: &mut Ui) {
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &[(crate::model::Sidechain, String)]) {
     table.set_width(WIDTH);
     let color = theme::solo();
-    table.heading_with("Sidechain", |ui| {
-        widgets::at_end(ui, legend);
-        if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
-            sidechain_picker(ui, d, sources);
-        }
+    sidechain_row(table, track, device, sources, |ui, _| {
+        widgets::at_end(ui, |ui| legend(ui, "Sidechain"));
     });
     scope(table, device, session, SCOPE_H, true, true);
     let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device));

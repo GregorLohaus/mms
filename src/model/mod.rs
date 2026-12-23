@@ -1,3 +1,4 @@
+pub mod auto_filter;
 mod automation;
 mod bank;
 mod clip;

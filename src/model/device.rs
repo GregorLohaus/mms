@@ -1618,6 +1618,15 @@ impl Device {
         Vec::new()
     }
 
+    /// Whether it listens to a key, so a sidechain can be picked for it: an audio plugin may (what
+    /// it does with one is its own affair), of the built-in devices those here do.
+    pub fn takes_key(&self) -> bool {
+        match self.plugin {
+            Some(_) => matches!(self.kind, DeviceKind::AudioFx | DeviceKind::Instrument),
+            None => matches!(self.name.as_str(), "Compressor" | "Ducker" | "Auto Filter"),
+        }
+    }
+
     /// The parameter that sets how late it makes its sound, which neither automation nor a
     /// modulator moves: a compressor's lookahead.
     pub fn latency_param(&self) -> Option<usize> {
@@ -1639,6 +1648,7 @@ impl Device {
             match self.name.as_str() {
                 "Polysynth" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
+                "Auto Filter" => return crate::audio::auto_filter::LATENCY as u32,
                 // It hears two of the lowest periods it finds before it knows the pitch.
                 "Pitch Correct" => return crate::audio::pitch_correct::latency(sample_rate as f64) as u32,
                 "Acid Synth" => return crate::audio::oversample::DELAY as u32,
@@ -1716,7 +1726,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Auto Filter", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -1750,6 +1760,7 @@ impl Device {
                     Param::with_curve("Clean Lows", 20.0, 500.0, 20.0, "Hz", Curve::Log),
                 ],
             ),
+            "Auto Filter" => (DeviceKind::AudioFx, super::auto_filter::params()),
             "Chorus" => (
                 DeviceKind::AudioFx,
                 vec![

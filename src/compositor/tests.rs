@@ -1,6 +1,6 @@
 use super::*;
 
-fn compositor() -> Option<Compositor> {
+pub(super) fn compositor() -> Option<Compositor> {
     match Gpu::headless() {
         Ok(gpu) => Some(Compositor::new(gpu)),
         Err(e) => {
@@ -10,16 +10,16 @@ fn compositor() -> Option<Compositor> {
     }
 }
 
-fn image(slot: u64, pixel: [u8; 4], size: [u32; 2]) -> Image {
+pub(super) fn image(slot: u64, pixel: [u8; 4], size: [u32; 2]) -> Image {
     Image::raw(slot, Arc::new(pixel.repeat((size[0] * size[1]) as usize)), size)
 }
 
-fn layer(image: Image) -> Layer {
+pub(super) fn layer(image: Image) -> Layer {
     let aspect = image.size[0] as f32 / image.size[1] as f32;
     Layer { image, blend: None, aspect, effects: Vec::new(), opacity: 1.0 }
 }
 
-fn scene(size: [u32; 2], layers: Vec<Layer>) -> Scene {
+pub(super) fn scene(size: [u32; 2], layers: Vec<Layer>) -> Scene {
     Scene { size, camera: Camera::default(), layers }
 }
 
@@ -215,7 +215,7 @@ fn the_device_starts_as_the_key_does() {
     let d = crate::model::Device::create("Chroma Key", crate::model::Uid(1)).unwrap();
     let mut track = crate::model::Track::new(crate::model::Uid(2), "Key", eframe::egui::Color32::WHITE);
     track.devices.push(d);
-    let Some(Effect::Key(key)) = look(&track, 0.0).effects.first().copied() else { panic!("a Chroma Key keys") };
+    let Some(Effect::Key(key)) = look(&track, 0.0).effects.first().cloned() else { panic!("a Chroma Key keys") };
     let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
     let want = Key::default();
     assert!(key.color.iter().zip(want.color).all(|(a, b)| close(*a, b)) && close(key.strength, want.strength) && close(key.balance, want.balance));
@@ -272,7 +272,7 @@ fn effects_run_in_the_order_of_the_chain() {
         let out = c.read(&scene([width, 5], vec![layer(image(1, [255, 0, 0, 255], [width, 5])), picture])).unwrap();
         ([out[(2 * 10 + 2) * 4], out[(2 * 10 + 2) * 4 + 1]], [out[(2 * 10 + 7) * 4], out[(2 * 10 + 7) * 4 + 1], out[(2 * 10 + 7) * 4 + 2]])
     };
-    let (screen, person) = run(&mut c, vec![key, grey]);
+    let (screen, person) = run(&mut c, vec![key.clone(), grey.clone()]);
     assert_eq!(screen, [255, 0], "keyed first, the screen goes");
     assert!(person[0].abs_diff(person[1]) <= 2 && person[1].abs_diff(person[2]) <= 2, "and what stays is greyed: {person:?}");
     let (screen, _) = run(&mut c, vec![grey, key]);
@@ -304,9 +304,9 @@ fn an_effect_after_a_move_works_on_the_moved_picture() {
         let out = c.read(&scene([w, h], vec![Layer { effects, ..layer(image(1, [200, 200, 200, 255], [w, h])) }])).unwrap();
         out.chunks(4).filter(|p| p[0] > 100).count()
     };
-    let whole = lit(&mut c, vec![right]);
+    let whole = lit(&mut c, vec![right.clone()]);
     assert!(whole > 0);
-    assert_eq!(lit(&mut c, vec![right, crop]), whole, "cropped after the move: nothing of it lies in the left half");
+    assert_eq!(lit(&mut c, vec![right.clone(), crop.clone()]), whole, "cropped after the move: nothing of it lies in the left half");
     assert!(lit(&mut c, vec![crop, right]) < whole, "cropped before the move: it lost its left half");
 }
 

@@ -48,10 +48,10 @@ paper offered it:
    Hann, which adds back up exactly.
 4. **What rose is gained by its own amount** (eq. 10–11). Instead of 20 steps of δ = 0.1, each bin's
    rise over a follower catching up behind it (12 ms) is turned into a share of the Attack directly:
-   none up to 1.5 dB (a steady sound's flicker, the role of the paper's β), all of it from 9 dB. Its
-   fall under a follower dying away over 250 ms takes the Sustain the same way. So Attack and Sustain
-   are now gains in dB (−24 to 24), what the onset and the tail get, instead of percentages of how
-   far the followers were apart.
+   none up to 3 dB (a steady sound's flicker, the role of the paper's β), all of it from 9 dB. Its
+   fall under a follower dying away over 500 ms takes the Sustain the same way, from 1.5 dB on. So
+   Attack and Sustain are now gains in dB (−24 to 24), what the onset and the tail get, instead of
+   percentages of how far the followers were apart.
 5. **A floor relative to the loudest** (p. 206, the 5% energy floor). A bin 80 dB under the frame's
    loudest is only that one's spill and shapes nothing.
 
@@ -70,7 +70,50 @@ Two things the paper doesn't cover had to be added for a shaper that must leave 
   white noise came out 5 dB up. Each bin's neighbourhood level is held at its highest over 25 ms (as
   the device before held its one level), which brings that to 0.5 dB.
 
-## Measured, before and after
+## What the frames got wrong, and what was added for it
+
+A frame has one gain for its 21 ms, and the followers know a level's past but not what it was. Four
+things came of that, found with a second probe and fixed without more latency:
+
+- *What sounds before a hit was lifted with it.* The frames a hit starts in reach up to 17 ms back.
+  The hit's start is now found within the frame: what rose is turned back into sound (the paper's P),
+  and the first piece of it 3 dB over the loudest of the frame's first part is the start, if it comes
+  to 12 dB over that at all. Up to there, what rose keeps the gain it had before the hit; from there
+  on (over the millisecond before) it has the hit's. A frame's sound can still be added to for three
+  more frames before it is heard, so this waits until the hit has been seen whole, and the frames that
+  only had its start in their end, and hardly heard it, are made up for. Equal hits thus get equal
+  gains wherever they fall against the frames, and a hit in another's tail starts without that one's
+  Sustain. What swells up without a clear start is shaped by whole frames, as before.
+- *A soft hit after a loud one was the loud one's tail.* The follower behind a rise comes down in
+  10 ms (it was 40), so the soft hit is a rise again, and any attack takes the follower behind the
+  fall down with it, so each tail is measured from its own hit.
+- *A long tail hardly took the Sustain.* An 808 or a piano string dies away about as fast as the
+  follower behind it did (35 dB a second). That follower is now half as fast.
+- *Beating was a tail.* Detuned voices, and noise low down where a bin has few neighbours, dip by
+  10 dB and come back, and each dip took the Sustain. A fall now counts where its bin was struck, for
+  as long as it goes on falling (that wears off over 350 ms while it holds), or where four fifths of
+  what is around it, up to three times its frequency either way in even steps of hearing, falls along
+  with it, as when a pad is let go: the paper's rule that a change counts by how much of its
+  neighbourhood takes part, for tails.
+
+| at ±12 dB, 48 kHz | before | after |
+|---|---|---|
+| A noise pad under a snare, 10–5 ms and 5–2 ms before it, Attack | +4.1, +7.8 dB | +0.2, +0.3 dB |
+| Second of two snares in a room, its first ms: Sustain +12 / −12 | +4.4 / −1.9 dB, over up to 2.1 dB as it falls against the frames | +0.1 / 0.0 dB, over up to 0.8 dB |
+| Same, Attack +12 | +10.0 dB, over 1.5 dB | +11.6 dB, over 0.5 dB |
+| Snares in 16ths at 120, their first 5 ms, Attack +12 | +6.4 dB | +9.9 dB |
+| A hi-hat 15 dB softer 125 ms after a loud one: Attack +12 / Sustain −12 | 0.0 / −12.0 dB | +9.4 / −0.1 dB |
+| 45 Hz dying over 0.7 s, 1.6–2.4 s in, Sustain +12 | +3.8 dB | +10.2 dB |
+| Seven-voice saws held on a chord, 400–800 Hz, Sustain +12: the gain's mean and deviation in their first second / after it | +4.6, 3.8 / +3.8, 3.6 dB | +2.9, 2.6 / +0.5, 0.6 dB |
+| Steady white noise, 200–400 Hz, the same | +1.5, 1.7 / +1.7, 1.6 dB | +0.7, 0.7 / +0.2, 0.2 dB |
+| CPU | 1 | 1.1–1.25 times |
+
+What it still can't do: a hit that hardly stands over what still rings of the one before it (a snare
+15 dB softer, 125 ms after a loud one) isn't a hit to it, and takes that one's Sustain;
+a low hit over a tail in the same frequencies is placed only as well as so few bins can tell when; and
+hits less than 16 ms apart are shaped as one.
+
+## Measured, before and after the first change
 
 At 48 kHz; Attack/Sustain at ±12 dB after, ±100% before (about ±22 dB on this hit's onset).
 

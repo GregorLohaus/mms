@@ -14,12 +14,23 @@
 //! over its neighbours, a third of an octave around it (the paper's ±3 bins, 75 Hz, at the least),
 //! and held at its highest over `HOLD`, so a noise's flicker from frame to frame holds still. A bin's
 //! attack is how far that stands above a follower rising slowly behind it, its tail how far it has
-//! fallen below one falling slowly behind it; each, past `THRESHOLD` (a steady sound's flicker) and
+//! fallen below one falling slowly behind it; each, past a threshold (a steady sound's flicker) and
 //! up to `FULL`, takes that much of the Attack or the Sustain, in dB. A bin far under the frame's
 //! loudest is only that one's spill and shapes nothing. The gains multiply the frame's spectrum (both
 //! sides by the same, so the picture doesn't move) and the frames are added back together. A hi-hat
 //! over a bass is shaped where it is and the bass under it isn't moved; a steady tone, or Attack and
 //! Sustain at 0, comes out as it went in.
+//!
+//! Each hit's tail is measured from that hit: an attack brings the follower behind the fall down to
+//! it, so a soft hit after a loud one isn't taken for the loud one's tail. And only a tail is taken
+//! for one: voices beating against each other, or a noise, fall and come back with nothing struck. So
+//! what falls counts where an attack came before it, and hasn't been held since (a drum, a plucked
+//! string), or where everything around it falls along (a pad let go).
+//!
+//! A frame is far longer than a hit's start, and a gain for the whole frame would lift what sounds
+//! before the hit too. So where a hit starts is found within the frame, in what rose turned back
+//! into sound, and up to there the frames that have it are given what rose at the gain it had before
+//! the hit, from there on at the gain the hit gets once it is seen whole.
 //!
 //! That takes a frame: the device is `latency` samples late, which it says so the mix lines up.
 
@@ -41,12 +52,22 @@ const REACH: f64 = 75.0;
 /// The slow followers: the one behind a rise catches up over `RISE` and comes down over
 /// `RISE_FALL`; the one behind a fall comes down over `FALL`.
 const RISE: f64 = 0.012;
-const RISE_FALL: f64 = 0.04;
-const FALL: f64 = 0.25;
+const RISE_FALL: f64 = 0.01;
+const FALL: f64 = 0.5;
 /// A bin's rise (or fall) of this many dB counts for nothing, a steady sound's flicker; by `FULL` it
 /// takes the whole Attack (or Sustain).
-const THRESHOLD: f64 = 1.5;
+const RISEN: f64 = 3.0;
+const FALLEN: f64 = 1.5;
 const FULL: f64 = 9.0;
+/// What falls counts for a hit's tail where it took more than half of an Attack before, all of it
+/// where it took the whole, for as long as it falls; that wears off over `WEAR` while it holds. Or
+/// where, of what is within `AROUND` times its frequency, more than `ALONG` falls with it.
+const WEAR: f64 = 0.35;
+const AROUND: f64 = 3.0;
+const ALONG: f64 = 0.8;
+/// Frequencies count for that as they are spaced in hearing: evenly up to about this (Hz), by octaves
+/// above.
+const EVEN: f64 = 229.0;
 /// How long a level holds its highest.
 const HOLD: f64 = 0.025;
 /// Under this (against a full-scale sine) is silence.
@@ -58,6 +79,16 @@ const QUIET: f64 = 80.0;
 /// enough from its mirror image below zero that its level holds still anyway.
 const IN_PHASE: [f64; 3] = [38.91, 308.23, 3347.56];
 const QUADRATURE: [f64; 3] = [9.41, 112.07, 856.98];
+
+/// A hit is looked for in a frame where some bin's share of the Attack has risen by this much, in it
+/// or the one before (where the hit was at the very end, too little of it to find its start). It
+/// starts where what rose first comes `STANDS` dB over the loudest of the frame's first part, if it
+/// gets `CLEAR` dB over that at all (what swells up has no start, and is shaped by whole frames); its
+/// gain comes in over the `STEP` seconds before.
+const STRUCK: f64 = 0.2;
+const STANDS: f64 = 3.0;
+const CLEAR: f64 = 12.0;
+const STEP: f64 = 0.001;
 
 /// How many samples late the shaper is at `sample_rate`.
 pub fn latency(sample_rate: f32) -> usize {
@@ -104,6 +135,50 @@ struct Bin {
     /// The follower behind a rise and the one behind a fall.
     rise: f64,
     fall: f64,
+    /// How much of the Attack it takes, 0 to 1.
+    attack: f64,
+    /// How far it has fallen, 0 to 1, and how far that is the tail of a hit in it; and how much of the
+    /// Sustain it takes.
+    fallen: f64,
+    struck: f64,
+    tail: f64,
+    /// Its gain.
+    gain: f64,
+    /// Its share of the Attack and its gain a frame ago and two ago, and before the last hit.
+    past: [(f64, f64); 2],
+    before: (f64, f64),
+    /// How much of it is the last hit's.
+    hit: f64,
+}
+
+impl Bin {
+    /// Its share of the Attack and its gain before it began to rise in the last two frames.
+    fn calm(&self) -> (f64, f64) {
+        let [last, older] = self.past;
+        if older.0 < last.0 { older } else { last }
+    }
+
+    /// How far its share of the Attack has risen from before the last hit, of how far it could.
+    fn risen(&self) -> f64 {
+        let calm = self.before.0;
+        ((self.attack - calm) / (1.0 - calm).max(1e-9)).max(0.0)
+    }
+}
+
+/// The last hit.
+#[derive(Clone, Copy)]
+struct Hit {
+    /// Where it starts, in samples from the newest frame's first; not above 0 once it is past.
+    at: isize,
+    /// How many frames ago it was found.
+    ago: usize,
+}
+
+impl Hit {
+    /// How far sample `j` of the frame is into the hit: 0 before it, 1 from its start on.
+    fn begun(&self, j: usize, step: usize) -> f64 {
+        (1.0 - (self.at - j as isize) as f64 / step as f64).clamp(0.0, 1.0)
+    }
 }
 
 pub struct TransientShaper {
@@ -112,8 +187,12 @@ pub struct TransientShaper {
     fft: Arc<dyn Fft<f64>>,
     ifft: Arc<dyn Fft<f64>>,
     scratch: Vec<Complex<f64>>,
-    /// The frame (left real, right imaginary) through `window`: what is shaped.
+    /// The frame (left real, right imaginary) through `window`: what is shaped; and the two frames
+    /// before it, the last first.
     spectrum: Vec<Complex<f64>>,
+    past: [Vec<Complex<f64>>; 2],
+    /// A frame as it is turned back into sound.
+    work: Vec<Complex<f64>>,
     /// Each side's frame made complex, through `look`: what is listened to.
     heard: [Vec<Complex<f64>>; 2],
     /// The square root of a Hann window, for taking a frame and for putting it back; a
@@ -138,16 +217,25 @@ pub struct TransientShaper {
     bins: Vec<Bin>,
     /// How many bins either side each bin's neighbours reach.
     reach: Vec<usize>,
-    /// The bins' levels summed up to each.
+    /// The bins' levels summed up to each; then what falls, and all there is.
     sums: Vec<f64>,
+    falling: Vec<(f64, f64)>,
+    /// From and up to which bin it is asked whether what is around each falls with it, and how much
+    /// each counts.
+    around: Vec<(usize, usize)>,
+    counts: Vec<f64>,
     /// Each bin's neighbourhood's level over the last `hold` frames, a ring for each.
     held: Vec<f64>,
     hold: usize,
     frame: usize,
-    /// Each bin's gain: in dB, then as it multiplies.
-    gain: Vec<f64>,
-    /// How far the followers move each frame: (rise up, rise down, fall down).
+    hit: Hit,
+    /// What rose, its energy a quarter of `step` at a time.
+    energy: Vec<f64>,
+    /// How many samples a hit's gain comes in over.
+    step: usize,
+    /// How far the followers move each frame: (rise up, rise down, fall down), and how a hit wears off.
     rates: (f64, f64, f64),
+    wear: f64,
     floor: f64,
     quiet: f64,
     /// The last frame's gain over its whole spectrum.
@@ -173,6 +261,11 @@ impl TransientShaper {
         // 25 Hz bins) at least.
         let bin_hz = sample_rate / n as f64;
         let reach = (0..=n / 2).map(|k| ((k as f64 * (SIXTH - 1.0)).round() as usize).max((REACH / bin_hz).round().max(1.0) as usize)).collect();
+        let hz = |k: usize| k as f64 * bin_hz + EVEN;
+        let bin = |hz: f64| ((hz - EVEN) / bin_hz).round().clamp(0.0, (n / 2) as f64) as usize;
+        let around = (0..=n / 2).map(|k| (bin(hz(k) / AROUND), bin(hz(k) * AROUND) + 1)).collect();
+        let counts = (0..=n / 2).map(|k| 1.0 / hz(k)).collect();
+        let step = ((STEP * sample_rate).round() as usize).max(4);
         let coef = |seconds: f64| (-(hop as f64 / sample_rate) / seconds).exp();
         let hold = (HOLD * sample_rate / hop as f64).round().max(1.0) as usize;
         let chain = [Allpass::new(IN_PHASE, sample_rate), Allpass::new(QUADRATURE, sample_rate)];
@@ -184,6 +277,8 @@ impl TransientShaper {
             ifft,
             scratch,
             spectrum: vec![zero; n],
+            past: [vec![zero; n], vec![zero; n]],
+            work: vec![zero; n],
             heard: [vec![zero; n], vec![zero; n]],
             window,
             look,
@@ -195,14 +290,20 @@ impl TransientShaper {
             at: 0,
             count: 0,
             shaped: 0,
-            bins: vec![Bin::default(); n / 2 + 1],
+            bins: vec![Bin { gain: 1.0, past: [(0.0, 1.0); 2], ..Default::default() }; n / 2 + 1],
             reach,
             sums: vec![0.0; n / 2 + 2],
+            falling: vec![(0.0, 0.0); n / 2 + 2],
+            around,
+            counts,
             held: vec![0.0; hold * (n / 2 + 1)],
             hold,
             frame: 0,
-            gain: vec![1.0; n / 2 + 1],
+            hit: Hit { at: 0, ago: 3 },
+            energy: vec![0.0; n / (step / 4)],
+            step,
             rates: (coef(RISE), coef(RISE_FALL), coef(FALL)),
+            wear: coef(WEAR),
             floor,
             quiet: 10f64.powf(-QUIET / 20.0),
             overall: 1.0,
@@ -211,9 +312,9 @@ impl TransientShaper {
         }
     }
 
-    /// Follows the frame of the last `n` samples (the oldest at `start` in the rings), shapes it by
-    /// `attack` and `sustain` in dB at `mix`, and adds it to what comes out.
-    fn frame(&mut self, start: usize, attack: f64, sustain: f64, mix: f64) {
+    /// Hears the frame of the last `n` samples (the oldest at `start` in the rings): each bin's level,
+    /// its neighbours' with it, as held.
+    fn listen(&mut self, start: usize) {
         let n = self.n;
         for (side, heard) in self.heard.iter_mut().enumerate() {
             for (j, h) in heard.iter_mut().enumerate() {
@@ -233,7 +334,6 @@ impl TransientShaper {
         }
         let slot = self.frame % self.hold;
         self.frame += 1;
-        let mut loudest = 0f64;
         for k in 0..bins {
             let (from, to) = (k.saturating_sub(self.reach[k]), (k + self.reach[k] + 1).min(bins));
             let ring = &mut self.held[k * self.hold..(k + 1) * self.hold];
@@ -241,17 +341,30 @@ impl TransientShaper {
             // The highest over the last `HOLD`: a noise's level, which flickers frame by frame, held
             // steady, and up at once when a hit comes.
             self.bins[k].level = ring.iter().fold(0f64, |m, v| m.max(*v)) / (to - from) as f64;
-            loudest = loudest.max(self.bins[k].level);
         }
+    }
+
+    /// How much of the Attack and of the Sustain each bin takes, by how its level moves.
+    fn follow(&mut self) {
+        let loudest = self.bins.iter().fold(0f64, |m, bin| m.max(bin.level));
         let floor = (loudest * self.quiet).max(self.floor);
-        let share = |by: f64| ((by - THRESHOLD) / (FULL - THRESHOLD)).clamp(0.0, 1.0);
+        let share = |by: f64, from: f64| ((by - from) / (FULL - from)).clamp(0.0, 1.0);
         let db = |x: f64| 20.0 * x.max(floor * 1e-3).log10();
         let (up, rise_down, down) = self.rates;
-        let mut any = false;
-        for (bin, gain) in self.bins.iter_mut().zip(&mut self.gain) {
+        for (k, bin) in self.bins.iter_mut().enumerate() {
             let level = bin.level;
-            *gain = if level > floor { (attack * share(db(level) - db(bin.rise)) + sustain * share(db(bin.fall) - db(level))).clamp(-24.0, 24.0) } else { 0.0 };
-            any |= *gain != 0.0;
+            let heard = level > floor;
+            bin.past = [(bin.attack, bin.gain), bin.past[0]];
+            bin.attack = if heard { share(db(level) - db(bin.rise), RISEN) } else { 0.0 };
+            // A tail is measured from its own hit: an attack takes the follower behind the fall down
+            // to it, or a soft hit after a loud one would be taken for the loud one's tail.
+            if bin.attack > 0.0 && bin.fall > level {
+                bin.fall = level * (bin.fall / level).powf(1.0 - bin.attack);
+            }
+            let fallen = if heard { share(db(bin.fall) - db(level), FALLEN) } else { 0.0 };
+            let wear = if fallen > 0.0 { 1.0 } else { self.wear };
+            bin.struck = (bin.struck * wear).max(2.0 * bin.attack - 1.0);
+            bin.fallen = fallen;
             bin.rise = if level > bin.rise { level + up * (bin.rise - level) } else { level + rise_down * (bin.rise - level) };
             bin.fall = if level > bin.fall { level } else { level + down * (bin.fall - level) };
             for f in [&mut bin.rise, &mut bin.fall] {
@@ -259,8 +372,84 @@ impl TransientShaper {
                     *f = 0.0;
                 }
             }
+            let (falling, all) = self.falling[k];
+            let counts = if heard { self.counts[k] } else { 0.0 };
+            self.falling[k + 1] = (falling + counts * fallen, all + counts);
         }
-        if !any || mix == 0.0 {
+        for (bin, (from, to)) in self.bins.iter_mut().zip(&self.around) {
+            let ((a, b), (c, d)) = (self.falling[*from], self.falling[*to]);
+            let along = if d > b { ((c - a) / (d - b) - ALONG) / (1.0 - ALONG) } else { 0.0 };
+            bin.tail = bin.fallen * bin.struck.max(along);
+        }
+    }
+
+    /// Where in the newest frame the hit starts, found in what rose in it turned back into sound.
+    fn find_hit(&mut self) -> Option<usize> {
+        if !self.bins.iter().any(|bin| bin.attack - bin.calm().0 > STRUCK) {
+            return None;
+        }
+        self.turn_back(0, |bin| (bin.attack - bin.calm().0).max(0.0));
+        let piece = self.step / 4;
+        let mut most = 0f64;
+        for (i, energy) in self.energy.iter_mut().enumerate() {
+            // The window evened out, as far as what is at its very ends can be told.
+            *energy = (i * piece..(i + 1) * piece).map(|j| self.work[j].norm_sqr() / self.window[j].powi(2).max(0.02)).sum();
+            most = most.max(*energy);
+        }
+        // The frame before didn't have the hit, or hardly, so it is past the first part.
+        let first = self.energy.len() * 2 / 5;
+        let before = self.energy[..first].windows(4).map(|e| e.iter().sum::<f64>() / 4.0).fold(0.0, f64::max);
+        let over = |db: f64| before * 10f64.powf(db / 10.0);
+        if most <= over(CLEAR) {
+            return None;
+        }
+        // Out of silence, what is turned back into sound rings a little before the hit.
+        let stands = over(STANDS).max(most * 0.003);
+        let loud = (first..self.energy.len() - 3).find(|i| self.energy[*i..*i + 4].iter().sum::<f64>() / 4.0 > stands)?;
+        (loud..loud + 4).find(|i| self.energy[*i] > stands).map(|i| i * piece)
+    }
+
+    /// The frame of `back` frames ago turned back into sound in `work`, each bin times its `gain`.
+    fn turn_back(&mut self, back: usize, gain: impl Fn(&Bin) -> f64) {
+        let n = self.n;
+        let frame = if back == 0 { &self.spectrum } else { &self.past[back - 1] };
+        for (k, bin) in self.bins.iter().enumerate() {
+            let (g, mirror) = (gain(bin), (n - k) % n);
+            self.work[k] = frame[k] * g;
+            self.work[mirror] = frame[mirror] * g;
+        }
+        self.ifft.process_with_scratch(&mut self.work, &mut self.scratch);
+    }
+
+    /// Adds the frame of `back` frames ago to what comes out, each bin times its `gain`, as much of it
+    /// as `fade` gives for each sample of the newest frame (the oldest at `start` in the rings).
+    fn put(&mut self, start: usize, back: usize, gain: impl Fn(&Bin) -> f64, fade: impl Fn(usize) -> f64) {
+        self.turn_back(back, gain);
+        let (n, gone) = (self.n, back * self.hop);
+        for j in 0..n - gone {
+            let y = self.work[j + gone] * (fade(j) * self.window[j + gone] / self.norm);
+            let i = (start + j) % n;
+            self.output[0][i] += y.re;
+            self.output[1][i] += y.im;
+        }
+    }
+
+    /// Follows the frame of the last `n` samples (the oldest at `start` in the rings), shapes it by
+    /// `attack` and `sustain` in dB at `mix`, and adds it to what comes out.
+    fn frame(&mut self, start: usize, attack: f64, sustain: f64, mix: f64) {
+        let n = self.n;
+        self.listen(start);
+        self.follow();
+        let gain = |rise: f64, tail: f64| 1.0 + mix * (db_to_gain((attack * rise + sustain * tail).clamp(-24.0, 24.0)) - 1.0);
+        for bin in &mut self.bins {
+            bin.gain = gain(bin.attack, bin.tail);
+        }
+        self.hit.at -= self.hop as isize;
+        self.hit.ago += 1;
+        let [last, older] = &mut self.past;
+        std::mem::swap(last, older);
+        std::mem::swap(&mut self.spectrum, last);
+        if (attack == 0.0 && sustain == 0.0) || mix == 0.0 {
             // Nothing to shape: the frame goes back as it came.
             for (output, input) in self.output.iter_mut().zip(&self.input) {
                 for j in 0..n {
@@ -268,6 +457,7 @@ impl TransientShaper {
                     output[i] += input[i] * self.window[j] * self.window[j] * n as f64 / self.norm;
                 }
             }
+            self.spectrum.fill(Complex::new(0.0, 0.0));
             self.overall = 1.0;
             return;
         }
@@ -278,25 +468,47 @@ impl TransientShaper {
         }
         self.fft.process_with_scratch(&mut self.spectrum, &mut self.scratch);
         let (mut before, mut after) = (0.0, 0.0);
-        for k in 0..=n / 2 {
-            let g = 1.0 + mix * (db_to_gain(self.gain[k]) - 1.0);
-            self.gain[k] = g;
-            let (a, c) = (self.spectrum[k], self.spectrum[(n - k) % n]);
-            let energy = a.norm_sqr() + c.norm_sqr();
+        for (k, bin) in self.bins.iter().enumerate() {
+            let energy = self.spectrum[k].norm_sqr() + self.spectrum[(n - k) % n].norm_sqr();
             before += energy;
-            after += g * g * energy;
+            after += bin.gain * bin.gain * energy;
         }
         self.overall = if before > 0.0 { (after / before).sqrt() } else { 1.0 };
-        for k in 0..n {
-            self.spectrum[k] *= self.gain[k.min(n - k)];
+        let step = self.step;
+        // A hit goes on rising in the frames after the one it was found in: that isn't another.
+        if self.hit.ago > 2
+            && let Some(at) = self.find_hit()
+        {
+            let hit = Hit { at: at as isize, ago: 0 };
+            self.hit = hit;
+            let mut late = false;
+            for bin in &mut self.bins {
+                bin.before = bin.calm();
+                bin.hit = bin.risen();
+                late |= bin.before != bin.past[0] && bin.hit > 0.0;
+            }
+            if late {
+                // The frame before had begun to give the hit its gain.
+                self.put(start, 1, |bin| bin.hit * (bin.before.1 - bin.past[0].1), |j| 1.0 - hit.begun(j, step));
+            }
         }
-        self.ifft.process_with_scratch(&mut self.spectrum, &mut self.scratch);
-        for j in 0..n {
-            let i = (start + j) % n;
-            let y = self.spectrum[j] * (self.window[j] / self.norm);
-            self.output[0][i] += y.re;
-            self.output[1][i] += y.im;
+        let hit = self.hit;
+        if hit.at > 0 {
+            for bin in &mut self.bins {
+                bin.hit = bin.hit.max(bin.risen());
+            }
+            if hit.ago == 1 {
+                // The hit is seen whole now. The two frames before had only its start, in their end,
+                // and there they get the gain it takes.
+                let whole = |bin: &Bin| gain(bin.attack.max(bin.past[0].0), bin.tail);
+                for back in [1, 2] {
+                    self.put(start, back, |bin| bin.hit * (whole(bin) - bin.past[back - 1].1), |j| hit.begun(j, step));
+                }
+            }
+            // What is the hit's has the gain from before it up to its start.
+            self.put(start, 0, |bin| bin.hit * (bin.before.1 - bin.gain), |j| 1.0 - hit.begun(j, step));
         }
+        self.put(start, 0, |bin| bin.gain, |_| 1.0);
         self.shaped = n;
     }
 }
@@ -490,6 +702,22 @@ mod tests {
             .collect()
     }
 
+    /// A snare: noise from 300 Hz to 9 kHz over 190 Hz, dying over 60 ms, from `start`.
+    fn snare(len: usize, start: usize) -> Vec<f32> {
+        let high = band(&noise(len, 99), 300.0, 9000.0);
+        (0..len)
+            .map(|i| {
+                let t = i as f32 / RATE - start as f32 / RATE;
+                if t < 0.0 { 0.0 } else { (high[i] * 1.4 + 0.4 * (std::f32::consts::TAU * 190.0 * t).sin()) * (-t / 0.06).exp() }
+            })
+            .collect()
+    }
+
+    /// The least and the most of `gain` over where a hit falls against the frames.
+    fn wherever_it_falls(gain: impl Fn(usize) -> f32) -> (f32, f32) {
+        (0..8).map(|k| gain(k * 32)).fold((f32::MAX, f32::MIN), |(least, most), g| (least.min(g), most.max(g)))
+    }
+
     #[test]
     fn a_steady_tone_passes_as_it_came() {
         // It shapes a frame at a time; a tone's level in a frame shorter than its cycle rises and
@@ -532,7 +760,8 @@ mod tests {
     fn a_steady_noise_is_left_nearly_alone() {
         // Each bin's level is summed over its neighbours and held over 25 ms: one bin's level from
         // frame to frame flickers by several dB, which with Attack and Sustain at +12 took white
-        // noise up 5 dB.
+        // noise up 5 dB. Low in it, where the neighbours are few, that wasn't enough: its dips took
+        // the Sustain, its level between 200 and 400 Hz moving by 1.5 dB (rms).
         let x: Vec<f32> = noise(at(3.0), 11).iter().map(|v| v * 0.2).collect();
         let y = mono(&params(12.0, 12.0), &x);
         let mut i = at(1.0);
@@ -540,6 +769,140 @@ mod tests {
             let moved = gain(&x[i..], &y[i..], 0.0, 0.02);
             assert!(moved.abs() < 0.6, "{moved:+.2} dB at {:.2} s", i as f32 / RATE);
             i += at(0.02);
+        }
+        let moves = moves(&x, &mono(&params(0.0, 12.0), &x), 200.0, 400.0);
+        assert!(moves < 0.6, "200 to 400 Hz moves by {moves:.2} dB");
+    }
+
+    /// How much the gain from `x` to `y` between `low` and `high` Hz moves about its mean, from 1.2 s
+    /// on, in dB.
+    fn moves(x: &[f32], y: &[f32], low: f32, high: f32) -> f32 {
+        let (x, y) = (band(x, low, high), band(y, low, high));
+        let step = at(0.01);
+        let gains: Vec<f32> = x[at(1.2)..].chunks_exact(step).zip(y[at(1.2)..].chunks_exact(step)).map(|(x, y)| db(rms(y)) - db(rms(x))).collect();
+        let mean = gains.iter().sum::<f32>() / gains.len() as f32;
+        (gains.iter().map(|g| (g - mean).powi(2)).sum::<f32>() / gains.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn voices_beating_against_each_other_are_no_tail() {
+        // Two saws a few Hz apart fall and come back with nothing struck. Before, every dip took the
+        // Sustain, their level moving by 4 dB (rms) more than it does.
+        let x: Vec<f32> = (0..at(3.0))
+            .map(|i| {
+                let t = i as f64 / RATE as f64;
+                (1..20).map(|h| h as f64).map(|h| ((std::f64::consts::TAU * 220.0 * h * t).sin() + 0.7 * (std::f64::consts::TAU * 221.5 * h * t).sin()) / h).sum::<f64>() as f32 * 0.15
+            })
+            .collect();
+        for sustain in [12.0, -12.0] {
+            let moves = moves(&x, &mono(&params(0.0, sustain), &x), 200.0, 400.0);
+            assert!(moves < 1.0, "Sustain {sustain:+}: moves by {moves:.2} dB");
+        }
+    }
+
+    #[test]
+    fn a_long_tail_takes_the_sustain_too() {
+        // An 808 dying over 0.7 s. The follower behind it came down nearly as fast as it does: it
+        // never took more than 3.8 of 12 dB.
+        let x: Vec<f32> = (0..at(2.5))
+            .map(|i| {
+                let t = i as f32 / RATE;
+                (std::f32::consts::TAU * 45.0 * t).sin() * (-t / 0.7).exp() * 0.7
+            })
+            .collect();
+        for sustain in [12.0, -12.0] {
+            let late = gain(&x, &mono(&params(0.0, sustain), &x), 1.6, 2.4);
+            assert!(late.abs() > 9.0 && late.signum() == sustain.signum(), "Sustain {sustain:+}: {late:+.2} dB");
+        }
+    }
+
+    #[test]
+    fn a_hit_lifts_nothing_before_it() {
+        // The pad on the right gets the gains of the snare over it on the left. A gain is a whole
+        // frame's, 21 ms: before, the pad came up by 4.7 to 7.1 dB from 10 to 2 ms before the snare.
+        let len = at(0.6);
+        let pad: Vec<f32> = band(&noise(len, 31), 100.0, 14000.0).iter().map(|v| v * 0.06).collect();
+        for attack in [12.0, -12.0] {
+            let (least, most) = wherever_it_falls(|later| {
+                let start = at(0.4) + later;
+                let l: Vec<f32> = snare(len, start).iter().zip(&pad).map(|(a, b)| a + b).collect();
+                let (_, r) = run(&params(attack, 0.0), &l, &pad);
+                let before = start - at(0.01)..start - at(0.002);
+                db(rms(&r[before.clone()])) - db(rms(&pad[before]))
+            });
+            assert!(least > -1.0 && most < 1.0, "Attack {attack:+}: {least:+.2} to {most:+.2} dB");
+        }
+    }
+
+    #[test]
+    fn a_hit_in_anothers_tail_keeps_its_start() {
+        // Hits 200 ms apart in a room. Before, the second still had the first one's Sustain in the
+        // frames its start fell in: 4.4 dB at +12 in its first millisecond, over 2 dB as it fell
+        // against the frames; and its Attack came to anything from 9.2 to 10.6. Where its start is
+        // found a little late it still has up to 1.4 dB of that Sustain.
+        let len = at(0.6);
+        let room = band(&noise(len, 5), 100.0, 12000.0);
+        let both = |later: usize| -> (Vec<f32>, usize) {
+            let (first, second) = (at(0.2), at(0.4) + later);
+            let (a, b) = (snare(len, first), snare(len, second));
+            let tail = |i: usize| if i < first { 0.0 } else { room[i] * 0.1 * (-((i - first) as f32 / RATE) / 0.116).exp() };
+            ((0..len).map(|i| a[i] + b[i] + tail(i)).collect(), second)
+        };
+        for (attack, sustain) in [(12.0, 0.0), (0.0, 12.0), (0.0, -12.0)] {
+            let (least, most) = wherever_it_falls(|later| {
+                let (x, second) = both(later);
+                let start = second..second + at(0.001);
+                let y = mono(&params(attack, sustain), &x);
+                db(rms(&y[start.clone()])) - db(rms(&x[start]))
+            });
+            assert!(least > attack - 1.0 && most < attack + 2.0, "{attack:+}/{sustain:+}: {least:+.2} to {most:+.2} dB");
+        }
+    }
+
+    #[test]
+    fn a_soft_hit_after_a_loud_one_is_a_hit() {
+        // A hi-hat 15 dB softer, 125 ms after a loud one and far over what is left of it. Before, it
+        // was taken for the loud one's tail: nothing of the Attack, and all of the Sustain.
+        let len = at(0.5);
+        let high = band(&noise(len, 7), 5000.0, 16000.0);
+        let (first, second) = (at(0.2), at(0.325) + 77);
+        let hit = |i: usize, start: usize| if i < start { 0.0 } else { high[i] * (-((i - start) as f32 / RATE) / 0.025).exp() };
+        let x: Vec<f32> = (0..len).map(|i| hit(i, first) + 0.178 * hit(i, second)).collect();
+        let start = second as f64 / RATE as f64;
+        let own = |attack: f32, sustain: f32| gain(&x, &mono(&params(attack, sustain), &x), start, start + 0.01);
+        assert!(own(12.0, 0.0) > 8.0, "Attack: {:+.2} dB", own(12.0, 0.0));
+        for sustain in [12.0, -12.0] {
+            assert!(own(0.0, sustain).abs() < 1.0, "Sustain {sustain:+}: {:+.2} dB", own(0.0, sustain));
+        }
+    }
+
+    #[test]
+    fn it_shapes_the_same_at_every_rate() {
+        // A frame is 1024 samples at 44.1 and 48 kHz and 2048 at 96.
+        for rate in [44100.0, 96000.0] {
+            let mut shaper = TransientShaper::new(rate as f64);
+            let (late, start) = (latency(rate), (0.1 * rate) as usize);
+            let x: Vec<f32> = (0..(0.5 * rate) as usize)
+                .map(|i| {
+                    let t = (i as f32 - start as f32) / rate;
+                    if t < 0.0 { 0.0 } else { (std::f32::consts::TAU * 200.0 * t).sin() * (-t / 0.05).exp() }
+                })
+                .collect();
+            let mut y = Vec::new();
+            for (k, chunk) in x.as_chunks::<SLICE>().0.iter().enumerate() {
+                let mut b = Block::default();
+                b.l.copy_from_slice(chunk);
+                b.r.copy_from_slice(chunk);
+                let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: (k * SLICE) as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
+                shaper.process(&ctx, &params(12.0, -12.0), &mut b);
+                y.extend_from_slice(&b.l);
+            }
+            let part = |a: f32, b: f32| {
+                let r = start + (a * rate) as usize..start + (b * rate) as usize;
+                db(rms(&y[r.start + late..r.end + late])) - db(rms(&x[r]))
+            };
+            let (attack, tail) = (part(0.0, 0.005), part(0.2, 0.3));
+            assert!((attack - 12.0).abs() < 1.0 && (tail + 12.0).abs() < 0.5, "at {rate}: {attack:+.2} and {tail:+.2} dB");
         }
     }
 

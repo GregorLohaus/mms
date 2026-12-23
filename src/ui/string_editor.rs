@@ -176,7 +176,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.heading("String");
             knobs(table, track, device, session, string, &[(s::POSITION, "Position"), (s::DECAY, "Decay"), (s::DAMPING, "Damping"), (s::RELEASE, "Release"), (s::STIFFNESS, "Stiffness"), (s::FINGER, "Finger")]);
             table.heading_with("Touch", |ui| choice(ui, track, device, s::TOUCH, &s::TOUCHES, string));
-            table.note("Position from the bridge; Decay is its lowest harmonic's, Damping takes the highs sooner. Stiffness stretches the upper partials sharp, as a piano's; Finger dulls the nut end, as on a fretless; a Touch at a node sounds that harmonic");
+            table.note("Position from the bridge; Decay is how long C3 rings, longer down the keys and shorter up them, Damping takes the highs sooner. Stiffness stretches the upper partials sharp, as a piano's; Finger dulls the nut end, as on a fretless; a Touch at a node sounds that harmonic");
         });
         row.block(|table| {
             table.heading("Strings");

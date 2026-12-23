@@ -65,7 +65,7 @@ cost the same within the noise (7–15 ns each on a loaded machine). A note's co
 about 0.4 % of real time for a plucked voice and 0.5–2 % for three strings or a bow (best of seven
 2 s renders, the machine shared with other builds).
 
-**Considered, not changed:**
+**Considered, not changed** (then; the loss filter and the stiffness are others now, see below):
 
 - *Linear-phase loss filter (p. 12).* At high Damping the Butterworth's phase flattens the 2nd
   and 3rd partials, by 8.6 and 12 cents at Damping 90, at every note. Those partials then ring
@@ -83,6 +83,72 @@ about 0.4 % of real time for a plucked voice and 0.5–2 % for three strings or 
   the filtering. The present one is tested and calibrated as a piano's spread, so it stays.
 - *Tuning.* Already within ±0.11 cent from C1 to C7 at 44.1/48 kHz and ±0.5 cent at 96 kHz, with
   or without stiffness and damping, so nothing to do.
+
+## String Synth: how it dies away, stretches, is bowed and resounds
+
+Measured again after the Butterworth loss filter had given way to a one-pole, the single stiffness
+allpass to four and the bodies to sixteen modes and a small feedback delay network. Every number is
+from notes rendered offline at 48 kHz, before and after.
+
+**Losses.** A string's harmonics each ring for about as many cycles as its material lets them
+(constant Q), so they die about as much faster as they are higher. The one-pole took too much from
+the highs: the tenth harmonic of the Steel Guitar's C4 fell 60 dB in 0.3 s, and lay 46 dB under the
+note 50 to 390 ms in. The loop now has two first-order shelves, at harmonics 3 and 21, that together
+follow 1/Q within about a quarter up to the 40th: Q 7400 at Damping 0, 32 at 100. The same harmonic
+now rings 0.6 s, 24 dB under. (At Damping 0 the highs do die sooner than the note, as they didn't: that
+harmonic in 2 s, not 4.5.)
+
+**Two stages.** A string moves up and down, which the bridge takes most of, and along the bridge,
+which it takes less of (Weinreich 1977). The loop along it was fed by the other through the bridge, and
+C4 at a 4 s Decay fell 16.5 dB a second at first and 11 later. It is now excited by the pluck or the
+hammer itself, by a fifth and an eighth of what the other gets, and rings on after it: 21.5 dB a second
+at first and 12 later, 20 dB in the first second and the next 40 in three.
+
+**Along the keys.** Decay was every key's, so C7 rang as long as C2. It is C4's now, others' going as
+the pitch to the −0.6: at 4 s, C3 rings 5.9 s, C5 2.6, C6 1.75, C7 1.24. (A piano's falls faster
+than that, about as the pitch, a guitar's slower.)
+
+**Stiffness.** Partial n is at n f₀ √(1 + B n²). Four first-order allpasses, their coefficient solved
+from B so that the phase they turn matches it at low partials, follow that within about a third up to
+where they run out of string: at full, B is 0.0015 at C4 (C4's eighth partial 57 cents sharp, C2's 22),
+growing as f^1.5 above it and falling as f^0.8 below, about a piano's at half. Before, the Grand
+Piano's C4 had its eighth partial 3 cents sharp; now 20.
+
+**The bow.** The friction curve was as steep at any speed, so a slow start or a soft note could let
+the string slip twice a round, and a harder bow was only louder (a little duller). The curve is now
+steeper for a slower bow (by the root of how much), its hair grips within 4 ms, what it sends back is
+capped at 0.82 (the string rolls under it), and the filter that rounds its push off opens with speed.
+These were chosen together by a random search over some 250 settings, scored on the eight solo bowed
+presets across their instruments' ranges and then on every semitone at six velocities:
+
+| 1758 notes, 48 kHz | before | after |
+|---|---|---|
+| more than 4 dB off a sawtooth (harmonics 2 to 5) after 0.7 s | 6 % | 2 % |
+| of the Double Bass's | 30 % | 1 % |
+| time until one, median / 85 % of notes | 210 / 527 ms | 140 / 350 ms |
+| centroid over the note at velocity 0.25 / 1 | 2.60 / 2.15 | 2.01 / 2.43 |
+
+Tried and left: rounding the bow off outside the loop, where it is heard, in place of inside (at
+best 29 % of notes off a sawtooth where this had 17, on a harder set of positions); a slope that
+follows the speed whole (slower to settle). Near a seventh of the string from the bridge many notes
+still slip twice, so the Viola, the String Section and the Hurdy-Gurdy are bowed at 13 % now, not 14
+and 15 (6 of 57 of the Viola's notes, then none).
+
+**The bodies.** Modes that overlap cancel between their peaks where their signs are alike or not, as
+their phases have it; with signs that alternate, C♯6 to D6 on the Violin, Cello and Guitar fell 20 to
+28 dB into a hole next to a loud semitone. The gains, signs and sides of the modes (their frequencies
+and Q kept) were fitted so that no semitone from C2 to C8 lies far under its octave, left and right are
+as loud in each band, and the whole is as loud as it was:
+
+| | Guitar | Violin | Cello | Piano | Harp | Banjo | Koto | Bass |
+|---|---|---|---|---|---|---|---|---|
+| deepest semitone, mono, dB, before | −20 | −21 | −28 | −22 | −18 | −13 | −9 | −10 |
+| after | −7 | −6 | −8 | −15 | −8 | −6 | −6 | −10 |
+| right over left at most, dB, before | 4.5 | 5.7 | 3.7 | 6.5 | 3.5 | 7.1 | 5.3 | 4.2 |
+| after | 1.1 | 1.1 | 1.6 | 2.1 | 1.7 | 0.9 | 1.1 | 0.5 |
+
+CPU (best of seven 2 s renders on a busy machine, % of real time): a pluck 0.42 to 0.47, three struck
+strings 0.86 to 0.93, a bow 0.47 to 0.52, eight notes of the Grand Piano 5.9 to 6.4.
 
 ## Wind Synth: changed
 

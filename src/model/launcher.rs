@@ -58,7 +58,7 @@ impl Project {
 
     /// The fewest rows it can have: one empty below the last filled, and at least `MIN_ROWS`.
     fn rows_needed(&self) -> usize {
-        let shown = |s: &&Slot| self.track(s.track).is_some_and(|t| !t.group);
+        let shown = |s: &&Slot| self.track(s.track).is_some_and(|t| t.takes_clips());
         self.slots.iter().filter(shown).map(|s| s.row + 2).max().unwrap_or(0).max(MIN_ROWS)
     }
 
@@ -82,9 +82,9 @@ impl Project {
         can
     }
 
-    /// Puts `clip` in the slot at `row` of `track`, in place of what it held. Not on a group.
+    /// Puts `clip` in the slot at `row` of `track`, in place of what it held. Not on a group or a return.
     pub fn set_slot(&mut self, track: Uid, row: usize, clip: Clip) -> Option<Uid> {
-        if self.track(track).is_none_or(|t| t.group) {
+        if self.track(track).is_none_or(|t| !t.takes_clips()) {
             return None;
         }
         let clip = Clip { start: 0.0, link: None, muted: false, ..clip };
@@ -97,7 +97,7 @@ impl Project {
     /// Puts the clip of the bank's entry `entry` in the slot at `row` of `track`. Gives the slot
     /// clip's id.
     pub fn fill_slot(&mut self, track: Uid, row: usize, entry: Uid) -> Option<Uid> {
-        if self.track(track).is_none_or(|t| t.group) {
+        if self.track(track).is_none_or(|t| !t.takes_clips()) {
             return None;
         }
         let clip = self.clip_from_bank(entry, 0.0)?;
@@ -134,7 +134,7 @@ impl Project {
         if to - from < 1e-6 {
             return None;
         }
-        let index = self.track_index(track).filter(|t| !self.tracks[*t].group)?;
+        let index = self.track_index(track).filter(|t| self.tracks[*t].takes_clips())?;
         let mut piece = looped(clip, origin, from, to);
         piece.id = self.new_id();
         let id = piece.id;

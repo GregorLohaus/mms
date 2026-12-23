@@ -135,7 +135,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                     if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
                         super::devices::input_pickers(table, d, &shown.sources);
                     }
-                    table.row("By its", |ui| choice(ui, track, device, d::MAP, &d::MAPS, color));
+                    table.line(|ui| choice(ui, track, device, d::MAP, &d::MAPS, color));
                     knobs(table, track, device, session, color, &[(d::SOFTEN, "Soften")]);
                     let chosen = track.devices.iter().any(|d| d.id == device && d.inputs.iter().any(|i| i.source.is_some()));
                     table.note(match setting(track, d::MAP) {

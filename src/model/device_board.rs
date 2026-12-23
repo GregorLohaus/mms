@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::{fits, Branch, ChainKind, Device, ParamTarget, Project, Sidechain, Track, Uid};
+use super::{fits, Branch, Device, ParamTarget, Project, Sidechain, Track, Uid};
 
 /// Devices copied, in their track's order: those picked, and with each what goes along with it,
 /// what stands in for it and the devices in the parallel chains on its outputs. Those are still
@@ -62,10 +62,11 @@ impl Track {
 
     /// Where a device of `device`'s kind goes when nothing says where: the last place in the
     /// track's own chain that its kind keeps in order (note effects, instruments, audio effects,
-    /// video effects).
-    fn end_of_kind(&self, device: &Device) -> usize {
+    /// video effects). None where the chain doesn't take it, as an instrument on a return.
+    fn end_of_kind(&self, device: &Device) -> Option<usize> {
         let kinds: Vec<_> = self.chain(None).iter().map(|i| self.devices[*i].kind).collect();
-        (0..=kinds.len()).rev().find(|at| fits(&kinds, ChainKind::Track, *at, device.kind, None)).unwrap_or(kinds.len())
+        let chain = self.chain_kind(None);
+        chain.takes(device.kind).then(|| (0..=kinds.len()).rev().find(|at| fits(&kinds, chain, *at, device.kind, None)).unwrap_or(kinds.len()))
     }
 
     /// The place in its chain right after `device` and what stands in for it.
@@ -83,7 +84,8 @@ impl Project {
     /// their order. A device picked goes right after the device `after`, or after the one put
     /// there before it, where its kind keeps that chain in order (in a parallel chain, only what
     /// the chain takes and no device with chains of its own); else, and with no `after`, at the
-    /// end of its kind in the track's own chain. What went along with each comes along.
+    /// end of its kind in the track's own chain. What went along with each comes along. What the
+    /// track doesn't take, as a return no instruments, is left out with that.
     /// What a copy took from its track (a sidechain from it or a video input of its picture) and
     /// modulator mappings to devices not pasted with it are left off. Gives the ids of the copies
     /// of the devices picked.
@@ -91,6 +93,7 @@ impl Project {
         let Some(on_track) = self.track(track).map(|t| t.devices.iter().map(|d| d.id).collect::<BTreeSet<Uid>>()) else {
             return Vec::new();
         };
+        let sends: Vec<Uid> = self.track(track).map_or(Vec::new(), |t| t.sends.iter().map(|s| s.to).collect());
         let fresh: HashMap<Uid, Uid> = board.devices.iter().map(|d| (d.id, self.new_id())).collect();
         let follow = |id: Uid| fresh.get(&id).copied();
         let here = |id: Uid| id == track || on_track.contains(&id) || fresh.contains_key(&id);
@@ -121,6 +124,7 @@ impl Project {
                             None => false,
                         },
                         ParamTarget::Volume | ParamTarget::Pan => true,
+                        ParamTarget::Send(to) => sends.contains(&to),
                     });
                 }
                 (picked, d)
@@ -132,6 +136,9 @@ impl Project {
         let mut pasted = Vec::new();
         for (picked, device) in copies {
             if !picked {
+                if ![device.stands_in_for, device.branch.map(|b| b.source)].iter().flatten().all(|on| t.devices.iter().any(|d| d.id == *on)) {
+                    continue;
+                }
                 // What stands in for a device follows it; a parallel chain's devices end its chain.
                 match device.stands_in_for.and_then(|o| t.after(o)) {
                     Some((branch, at)) => t.insert_in_chain(device, branch, at),
@@ -152,7 +159,10 @@ impl Project {
                     last = Some(id);
                     place
                 }
-                None => (None, t.end_of_kind(&device)),
+                None => match t.end_of_kind(&device) {
+                    Some(at) => (None, at),
+                    None => continue,
+                },
             };
             t.insert_in_chain(device, branch, at);
             pasted.push(id);

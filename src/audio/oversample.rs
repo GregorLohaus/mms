@@ -179,6 +179,29 @@ impl Interpolator {
     }
 }
 
+/// A stereo sound held back for as long as going up and down again takes, or for `N` samples where more
+/// is done to it, to be mixed with what was made of it there.
+#[derive(Clone, Copy)]
+pub struct Held<const N: usize = { 2 * DELAY }> {
+    frames: [[f64; 2]; N],
+    at: usize,
+}
+
+impl<const N: usize> Default for Held<N> {
+    fn default() -> Self {
+        Self { frames: [[0.0; 2]; N], at: 0 }
+    }
+}
+
+impl<const N: usize> Held<N> {
+    /// Takes a frame and gives the one that came `N` before it.
+    pub fn pass(&mut self, frame: [f64; 2]) -> [f64; 2] {
+        let held = std::mem::replace(&mut self.frames[self.at], frame);
+        self.at = (self.at + 1) % self.frames.len();
+        held
+    }
+}
+
 /// `x` at half its rate: lowpassed below its new Nyquist frequency, every other sample kept.
 pub fn halve(x: &[f32]) -> Vec<f32> {
     static TAPS: OnceLock<Vec<f64>> = OnceLock::new();

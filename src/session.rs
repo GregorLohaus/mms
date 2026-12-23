@@ -710,6 +710,8 @@ pub struct Session {
     pub taps: HashMap<Uid, crate::audio::Tap>,
     /// What each open Polysynth's Granular oscillators were last doing, and when it came.
     pub grains: HashMap<(Uid, usize), (crate::audio::synth::GrainView, std::time::Instant)>,
+    /// What each open Vocoder's bands were last doing, and when it came.
+    pub bands: HashMap<Uid, (crate::audio::vocoder::BandView, std::time::Instant)>,
     /// The sample rate the taps were recorded at.
     pub tap_rate: f32,
     /// Each track's plugin latency and how long it is held back for slower ones, and how late the
@@ -911,6 +913,7 @@ impl Default for Session {
             probes_heard: HashMap::new(),
             taps: HashMap::new(),
             grains: HashMap::new(),
+            bands: HashMap::new(),
             tap_rate: 48000.0,
             latency: HashMap::new(),
             inputs: None,

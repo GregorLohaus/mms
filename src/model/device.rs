@@ -45,8 +45,11 @@ impl DeviceKind {
 /// The note values a note effect steps on, a whole note to a 32nd, picked by index with a Feel
 /// choice beside it.
 fn note_values() -> Vec<super::division::Value> {
-    super::division::notes(1, 32)
+    super::division::notes(LONGEST, SHORTEST)
 }
+
+const LONGEST: u32 = 1;
+const SHORTEST: u32 = 32;
 
 pub(super) fn note_value_names() -> Vec<String> {
     note_values().into_iter().map(|v| v.name).collect()
@@ -79,10 +82,7 @@ pub fn seconds_to_beats(seconds: f64, tempo: f64) -> f64 {
 
 /// The beats of a note value chosen by its index among the note values and its feel's.
 pub fn note_value(index: f32, feel: f32) -> f64 {
-    let values = note_values();
-    let value = &values[(index.round().max(0.0) as usize).min(values.len() - 1)];
-    let feel = super::division::Feel::ALL[(feel.round().max(0.0) as usize).min(2)];
-    value.beats * feel.factor()
+    super::division::beats(LONGEST, SHORTEST, index.round().max(0.0) as usize, feel.round().max(0.0) as usize)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -156,9 +156,19 @@ pub struct Param {
     pub unit: &'static str,
     pub curve: Curve,
     pub labels: Arc<[String]>,
+    /// How loud something is, down to not at all: its least reads as off.
+    pub level: bool,
 }
 
 impl Param {
+    /// The dB a `level` is off at.
+    pub const OFF: f32 = -60.0;
+
+    /// How loud a track is or what it sends, from off to +6 dB.
+    pub fn level(name: &str, default: f32) -> Self {
+        Self { level: true, ..Self::new(name, Self::OFF, 6.0, default, "dB") }
+    }
+
     pub fn new(name: &str, min: f32, max: f32, default: f32, unit: &'static str) -> Self {
         Self::with_curve(name, min, max, default, unit, Curve::Linear)
     }
@@ -181,6 +191,7 @@ impl Param {
             unit,
             curve,
             labels: Arc::from(Vec::new()),
+            level: false,
         };
         param.default = param.normalize(default);
         param.value = param.default;
@@ -240,6 +251,9 @@ impl Param {
 
     pub fn format(&self, value: f32) -> String {
         let v = self.denormalize(value);
+        if self.level && v < Self::OFF + 0.05 {
+            return "Off".into();
+        }
         if !self.labels.is_empty() {
             return self.labels[(v.round().max(0.0) as usize).min(self.labels.len() - 1)].clone();
         }
@@ -771,6 +785,45 @@ pub mod distortion {
     pub const MODES: [&str; 6] = ["Soft", "Hard", "Tube", "Fold", "Rectify", "Crush"];
 }
 
+/// The Saturator: the colour of tape, a console or a tube, how hard it is driven into that, and what
+/// comes with it: a tape's speed, head bump, wow and flutter, a console's crosstalk, and noise.
+pub mod saturator {
+    pub const MODE: usize = 0;
+    pub const DRIVE: usize = 1;
+    /// How much bias tape is recorded with: with less its loop is wider and quiet sounds sink into
+    /// it, with more it is cleaner and duller. How lopsided a console or a tube is.
+    pub const BIAS: usize = 2;
+    /// A tilt round 1 kHz: darker or brighter.
+    pub const TONE: usize = 3;
+    /// Tape's.
+    pub const SPEED: usize = 4;
+    pub const HEAD_BUMP: usize = 5;
+    /// A console's: how loud each side is in the other at 1 kHz (at its least, not at all).
+    pub const CROSSTALK: usize = 6;
+    /// How far the pitch wanders at most, in cents, and how often: slowly, and quickly.
+    pub const WOW: usize = 7;
+    pub const WOW_RATE: usize = 8;
+    pub const FLUTTER: usize = 9;
+    pub const FLUTTER_RATE: usize = 10;
+    /// How loud the hiss is (at its least, there is none).
+    pub const NOISE: usize = 11;
+    pub const MAKEUP_MODE: usize = 12;
+    pub const OUTPUT: usize = 13;
+    pub const MIX: usize = 14;
+    pub const MODES: [&str; 3] = ["Tape", "Console", "Tube"];
+    pub const TAPE: usize = 0;
+    pub const CONSOLE: usize = 1;
+    pub const TUBE: usize = 2;
+    pub const SPEEDS: [&str; 3] = ["7.5 ips", "15 ips", "30 ips"];
+    pub const NO_CROSSTALK: f64 = -80.0;
+    pub const NO_NOISE: f64 = -100.0;
+    /// The most and the slowest it wanders: they set how much of the sound it keeps.
+    pub const MOST_WOW: f64 = 50.0;
+    pub const SLOWEST_WOW: f64 = 0.3;
+    pub const MOST_FLUTTER: f64 = 25.0;
+    pub const SLOWEST_FLUTTER: f64 = 4.0;
+}
+
 /// The Chorus: copies of the sound sung with it, each a little late, a slow wave moving how late.
 /// Voice `k` of the copies is a `k`th of the way round the wave from the first; each side has its
 /// own, the right's moved round from the left's by the Spread, at its whole halfway between them.
@@ -1264,6 +1317,68 @@ pub mod pitch_correct {
     pub const MIX: usize = 6;
 }
 
+/// The Vocoder: the shape a voice's spectrum has, given to another sound (see `audio::vocoder`).
+pub mod vocoder {
+    use super::super::pattern::note_name;
+
+    /// What is given the voice's shape (`CARRIERS`), the other of the two being the voice.
+    pub const CARRIER: usize = 0;
+    /// The built-in carrier's: its wave, what sets its pitch (`PITCHES`), the note and the chord on it
+    /// (one of `chord::choices`), how far it is tuned from there, how wide a pulse is, how far apart in pitch
+    /// its two sides are, and how long it takes to another pitch.
+    pub const WAVE: usize = 1;
+    pub const PITCH: usize = 2;
+    pub const NOTE: usize = 3;
+    pub const CHORD: usize = 4;
+    pub const TUNE: usize = 5;
+    pub const PULSE_WIDTH: usize = 6;
+    pub const DETUNE: usize = 7;
+    pub const GLIDE: usize = 8;
+    /// How many bands there are, from where to where, and how wide each is against meeting the next.
+    pub const BANDS: usize = 9;
+    pub const LOW: usize = 10;
+    pub const HIGH: usize = 11;
+    pub const BANDWIDTH: usize = 12;
+    /// How fast the bands follow the voice.
+    pub const ATTACK: usize = 13;
+    pub const RELEASE: usize = 14;
+    /// How far up or down the carrier's bands the voice's are given.
+    pub const FORMANT: usize = 15;
+    /// How far the carrier's own tone is evened out first.
+    pub const FLATTEN: usize = 16;
+    /// How much of what the voice hisses is noise rather than the carrier.
+    pub const SIBILANCE: usize = 17;
+    pub const DEPTH: usize = 18;
+    pub const FREEZE: usize = 19;
+    pub const OUTPUT: usize = 20;
+    pub const MIX: usize = 21;
+
+    pub const CARRIERS: [&str; 3] = ["Built-in", "Sidechain", "Input"];
+    pub const BUILT_IN: usize = 0;
+    pub const SIDECHAIN: usize = 1;
+    pub const INPUT: usize = 2;
+    pub const WAVES: [&str; 3] = ["Saw", "Pulse", "Noise"];
+    pub const SAW: usize = 0;
+    pub const PULSE: usize = 1;
+    pub const NOISE: usize = 2;
+    /// The Note, the pitch of the voice, or the note of the song's scale nearest it.
+    pub const PITCHES: [&str; 3] = ["Note", "Voice", "Scale"];
+    pub const NOTE_SET: usize = 0;
+    pub const FOLLOW: usize = 1;
+    pub const IN_SCALE: usize = 2;
+
+    pub const LEAST_BANDS: usize = 8;
+    pub const MOST_BANDS: usize = 40;
+
+    /// The lowest note the Note goes to, C0, and how many there are from it.
+    pub const LOWEST_NOTE: u8 = 24;
+    const NOTES: u8 = 49;
+
+    pub fn notes() -> Vec<String> {
+        (LOWEST_NOTE..LOWEST_NOTE + NOTES).map(note_name).collect()
+    }
+}
+
 pub mod limiter {
     pub const GAIN: usize = 0;
     pub const CEILING: usize = 1;
@@ -1712,7 +1827,7 @@ impl Device {
     pub fn takes_key(&self) -> bool {
         match self.plugin {
             Some(_) => matches!(self.kind, DeviceKind::AudioFx | DeviceKind::Instrument),
-            None => matches!(self.name.as_str(), "Compressor" | "Ducker" | "Gate"),
+            None => matches!(self.name.as_str(), "Compressor" | "Ducker" | "Gate" | "Vocoder" | "Auto Filter"),
         }
     }
 
@@ -1738,6 +1853,8 @@ impl Device {
             match self.name.as_str() {
                 "Polysynth" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
+                "Saturator" => return crate::audio::saturator::LATENCY as u32,
+                "Auto Filter" => return crate::audio::auto_filter::LATENCY as u32,
                 // It hears two of the lowest periods it finds before it knows the pitch.
                 "Pitch Correct" => return crate::audio::pitch_correct::latency(sample_rate as f64) as u32,
                 "Acid Synth" => return crate::audio::oversample::DELAY as u32,
@@ -1834,8 +1951,8 @@ impl Device {
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
-            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct"],
+            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Strum", "Transpose"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask", "Displace"],
         }
     }
@@ -1869,6 +1986,8 @@ impl Device {
                     Param::with_curve("Clean Lows", 20.0, 500.0, 20.0, "Hz", Curve::Log),
                 ],
             ),
+            "Saturator" => (DeviceKind::AudioFx, saturator_params()),
+            "Auto Filter" => (DeviceKind::AudioFx, super::auto_filter::params()),
             "Chorus" => (
                 DeviceKind::AudioFx,
                 vec![
@@ -1913,6 +2032,7 @@ impl Device {
                 DeviceKind::NoteFx,
                 vec![Param::choice("Mode", &["Nearest", "Up", "Down", "Remove"], 0)],
             ),
+            "Strum" => (DeviceKind::NoteFx, super::strum::params()),
             "Transpose" => (
                 DeviceKind::NoteFx,
                 vec![Param::new("Semitones", -24.0, 24.0, 0.0, "st")],
@@ -2035,6 +2155,7 @@ impl Device {
                     Param::new("Mix", 0.0, 100.0, 100.0, "%"),
                 ],
             ),
+            "Vocoder" => (DeviceKind::AudioFx, vocoder_params()),
             "Reverb" => (
                 DeviceKind::AudioFx,
                 vec![
@@ -2392,6 +2513,55 @@ fn key_params() -> Vec<Param> {
         Param::new("Crop Top", 0.0, 50.0, 0.0, "%"),
         Param::new("Crop Bottom", 0.0, 50.0, 0.0, "%"),
         Param::choice("View", &key::VIEWS, 0),
+    ]
+}
+
+fn saturator_params() -> Vec<Param> {
+    use saturator as s;
+    vec![
+        Param::choice("Mode", &s::MODES, s::TAPE),
+        Param::new("Drive", -12.0, 36.0, 6.0, "dB"),
+        Param::new("Bias", -100.0, 100.0, 0.0, "%"),
+        Param::new("Tone", -100.0, 100.0, 0.0, "%"),
+        Param::choice("Speed", &s::SPEEDS, 1),
+        Param::new("Head Bump", 0.0, 6.0, 2.0, "dB"),
+        Param::new("Crosstalk", s::NO_CROSSTALK as f32, -20.0, -50.0, "dB"),
+        Param::with_curve("Wow", 0.0, s::MOST_WOW as f32, 0.0, "ct", Curve::Square),
+        Param::with_curve("Wow Rate", s::SLOWEST_WOW as f32, 4.0, 0.8, "Hz", Curve::Log),
+        Param::with_curve("Flutter", 0.0, s::MOST_FLUTTER as f32, 0.0, "ct", Curve::Square),
+        Param::with_curve("Flutter Rate", s::SLOWEST_FLUTTER as f32, 40.0, 9.0, "Hz", Curve::Log),
+        Param::new("Noise", s::NO_NOISE as f32, -30.0, s::NO_NOISE as f32, "dB"),
+        Param::choice("Makeup Mode", &makeup::MODES, makeup::AUTO),
+        Param::new("Output", -24.0, 12.0, 0.0, "dB"),
+        Param::new("Mix", 0.0, 100.0, 100.0, "%"),
+    ]
+}
+
+/// The built-in carrier, a saw's minor chord, to start.
+fn vocoder_params() -> Vec<Param> {
+    vec![
+        Param::choice("Carrier", &vocoder::CARRIERS, vocoder::BUILT_IN),
+        Param::choice("Wave", &vocoder::WAVES, vocoder::SAW),
+        Param::choice("Pitch", &vocoder::PITCHES, vocoder::NOTE_SET),
+        Param::choice("Note", &vocoder::notes(), (45 - vocoder::LOWEST_NOTE) as usize),
+        Param::choice("Chord", &super::chord::choices("Off"), 13),
+        Param::new("Tune", -24.0, 24.0, 0.0, "st"),
+        Param::new("Pulse Width", 4.0, 50.0, 25.0, "%"),
+        Param::with_curve("Detune", 0.0, 50.0, 8.0, "ct", Curve::Square),
+        Param::with_curve("Glide", 0.0, 500.0, 20.0, "ms", Curve::Square),
+        Param::with_curve("Bands", vocoder::LEAST_BANDS as f32, vocoder::MOST_BANDS as f32, 20.0, "", Curve::Steps),
+        Param::with_curve("Low", 50.0, 1000.0, 100.0, "Hz", Curve::Log),
+        Param::with_curve("High", 2000.0, 18000.0, 12000.0, "Hz", Curve::Log),
+        Param::with_curve("Bandwidth", 25.0, 200.0, 100.0, "%", Curve::Log),
+        Param::with_curve("Attack", 0.5, 200.0, 2.0, "ms", Curve::Log),
+        Param::with_curve("Release", 5.0, 2000.0, 15.0, "ms", Curve::Log),
+        Param::new("Formant", -12.0, 12.0, 0.0, "st"),
+        Param::new("Flatten", 0.0, 100.0, 100.0, "%"),
+        Param::new("Sibilance", 0.0, 100.0, 60.0, "%"),
+        Param::new("Depth", 0.0, 100.0, 100.0, "%"),
+        Param::choice("Freeze", &["Off", "On"], 0),
+        Param::new("Output", -24.0, 12.0, 0.0, "dB"),
+        Param::new("Mix", 0.0, 100.0, 100.0, "%"),
     ]
 }
 

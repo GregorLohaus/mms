@@ -1,6 +1,6 @@
 //! The Chord: each note plays a chord, built by `model::chord`.
 
-use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn};
+use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, Score};
 use super::note_fx::Played;
 use crate::model::chord::{self, Settings};
 
@@ -12,12 +12,13 @@ pub struct Chord {
 }
 
 impl NoteEffect for Chord {
-    fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
-        let settings = Settings::read(params, ctx.scale);
+    fn process_in(&mut self, ctx: &Context, score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        self.played.heed(score);
         for n in input.as_slice() {
             if self.played.ends(ctx, n) {
                 continue;
             }
+            let settings = Settings::read(params, score.scale(ctx, n));
             let chord = settings.chord(n.pitch, self.last.as_ref());
             for tone in chord.tones() {
                 // On the key's channel, so what is bent or pressed is the whole chord.

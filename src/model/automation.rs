@@ -4,6 +4,8 @@ use super::Uid;
 pub enum ParamTarget {
     Volume,
     Pan,
+    /// How much goes to a return.
+    Send(Uid),
     Device { device: Uid, param: usize },
 }
 

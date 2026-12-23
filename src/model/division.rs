@@ -67,6 +67,13 @@ pub fn notes(longest: u32, shortest: u32) -> Vec<Value> {
     out
 }
 
+/// The beats of the value `index` of `notes(longest, shortest)`, with the feel `feel` of `Feel::ALL`:
+/// for the audio thread, where no list can be made.
+pub fn beats(longest: u32, shortest: u32, index: usize, feel: usize) -> f64 {
+    let n = (longest.max(1) << index.min(16)).min(shortest);
+    4.0 / n as f64 * Feel::ALL[feel.min(2)].factor()
+}
+
 /// Bars of `beats_per_bar` from one to `most`, doubling.
 pub fn bars(most: u32, beats_per_bar: u32) -> Vec<Value> {
     let mut out = Vec::new();

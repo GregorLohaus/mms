@@ -1,5 +1,6 @@
 mod automation;
 mod bank;
+pub mod beat_repeat;
 pub mod chord;
 mod clip;
 mod device;

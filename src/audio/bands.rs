@@ -228,10 +228,11 @@ pub(super) struct Contrast {
 impl Contrast {
     /// Tunes the edges to where the crossovers are now.
     pub(super) fn follow(&mut self, crossovers: &Crossovers) {
-        if self.at == crossovers.at {
+        let at = crossovers.at.at();
+        if self.at == at {
             return;
         }
-        self.at = crossovers.at;
+        self.at = at;
         let [lower, upper] = self.at;
         self.under.tune(lower / 2.0);
         self.within[0].tune(lower / REACH);
@@ -273,10 +274,11 @@ pub(super) struct Span {
 impl Span {
     /// Tunes it to where the crossovers are now.
     pub(super) fn follow(&mut self, crossovers: &Crossovers) {
-        if self.at == crossovers.at {
+        let at = crossovers.at.at();
+        if self.at == at {
             return;
         }
-        self.at = crossovers.at;
+        self.at = at;
         let (middle, width) = span(self.at);
         self.width = width;
         for ((pole, tunings), damping) in self.poles.iter_mut().zip(&mut self.tunings).zip(BUTTERWORTH) {

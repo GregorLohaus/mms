@@ -13,7 +13,7 @@
 //! (`bands::Span`) or in the whole sound.
 
 use super::bands::{Contrast, Crossovers, Span};
-use super::dsp::{Block, Context, Effect, Glides, db_to_gain, param, peak};
+use super::dsp::{Block, Context, Eased, Effect, Glides, db_to_gain, param, peak};
 use super::dynamics::{KeyCuts, Lookahead, Mean, PeakHold, Smooth, Times, reduction_db};
 use crate::model::de_esser as d;
 
@@ -29,8 +29,8 @@ const FLOOR: f64 = 1e-9;
 /// How long something has to hiss before it is an ess, in seconds: a voice setting in is heard hissing
 /// for a moment, as its highs come through the filters first, and its start would be turned down.
 const LASTS: f64 = 0.002;
-/// How long it takes from one mode, or what is listened to, to another, in seconds.
-const SWITCH: f64 = 0.02;
+/// How soon it is most of the way from one mode, or what is listened to, to another, in seconds.
+const SWITCH: f64 = 0.005;
 
 pub struct DeEsser {
     crossovers: Crossovers,
@@ -46,8 +46,8 @@ pub struct DeEsser {
     ahead: Lookahead<[[f64; 2]; 2]>,
     span: Span,
     /// How much of what it turns down it turns down in the whole sound, and how much of what comes
-    /// out is what was taken out, and the band; None before the first block, which starts where they are.
-    shares: Option<[f64; 3]>,
+    /// out is what was taken out, and the band.
+    shares: Eased<3>,
     glides: Glides,
     last: Option<super::Probe>,
 }
@@ -77,7 +77,7 @@ impl DeEsser {
             smooth: Default::default(),
             ahead: Lookahead::new(sample_rate),
             span: Span::default(),
-            shares: None,
+            shares: Eased::new(SWITCH, sample_rate),
             glides: Glides::new(),
             last: None,
         }
@@ -107,9 +107,8 @@ impl Effect for DeEsser {
         let relative = chosen(d::DETECT) != d::LEVEL;
         let times = Times::new(param(params, d::ATTACK, 1.0), param(params, d::RELEASE, 25.0), false, sr);
         self.ahead.set(param(params, d::LOOKAHEAD, 2.0), sr);
-        let shares = [chosen(d::MODE) == d::WHOLE, chosen(d::LISTEN) == d::TAKEN, chosen(d::LISTEN) == d::BAND].map(|on| on as usize as f64);
-        let (fade, lasts) = (1.0 / (SWITCH * sr), (LASTS * sr) as u64);
-        let [mut whole, mut taken, mut band] = self.shares.unwrap_or(shares);
+        self.shares.ask([chosen(d::MODE) == d::WHOLE, chosen(d::LISTEN) == d::TAKEN, chosen(d::LISTEN) == d::BAND].map(|on| on as usize as f64));
+        let lasts = (LASTS * sr) as u64;
         // Where an ess starts, in dB, and as a ratio of powers under which nothing is asked for.
         let threshold = |i: usize| {
             let db = if relative { d::over(glide.at(d::SENSITIVITY, i, 50.0)) } else { glide.at(d::THRESHOLD, i, -30.0) };
@@ -146,8 +145,8 @@ impl Effect for DeEsser {
             let louder = asked[0].max(asked[1]);
             let link = (glide.at(d::LINK, i, 100.0) / 100.0).clamp(0.0, 1.0);
             let down: [f64; 2] = std::array::from_fn(|side| self.smooth[side].next(asked[side] + (louder - asked[side]) * link, &times));
-            let toward = |at: f64, to: f64| at + (to - at).clamp(-fade, fade);
-            (whole, taken, band) = (toward(whole, shares[0]), toward(taken, shares[1]), toward(band, shares[2]));
+            self.shares.step();
+            let [whole, taken, band] = self.shares.at();
             let gain = |db: f64| if db == 0.0 { 1.0 } else { db_to_gain(-db) };
             let [frame, heard] = self.ahead.pass([frame, heard]);
             let turned = self.span.turn(frame, down.map(|db| gain(db * (1.0 - whole))));
@@ -158,8 +157,7 @@ impl Effect for DeEsser {
             least = least.min(gain(down[0].max(down[1])));
             (buf.l[i], buf.r[i]) = (out[0] as f32, out[1] as f32);
         }
-        self.shares = Some([whole, taken, band]);
-        let rest = 1.0 + (least - 1.0) * whole;
+        let rest = 1.0 + (least - 1.0) * self.shares.at()[0];
         self.last = Some(super::Probe {
             key: most.sqrt() as f32,
             input,

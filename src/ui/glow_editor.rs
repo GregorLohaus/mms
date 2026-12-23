@@ -122,7 +122,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     });
     table.heading_with("Color", |ui| {
         widgets::caption_cell_of(ui, color, "White's glow");
-        widgets::note_cell(ui, "the glow is in the light's own colors, as much of it as the Tint says in the Tint Hue");
+        widgets::note_cell(ui, "the glow is in the light's own colours, as much of it as the Tint says in the Tint Hue");
     });
     knobs(table, track, device, session, accent, &[(g::SATURATION, "Saturation"), (g::TINT, "Tint"), (g::TINT_HUE, "Tint Hue")]);
 }

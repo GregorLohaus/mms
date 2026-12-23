@@ -273,7 +273,7 @@ impl App {
     }
 
     /// A MIDI clip's notes, takes, slices and layers.
-    fn midi_mut(&mut self, clip: Uid) -> Result<&mut crate::model::MidiData, String> {
+    pub(super) fn midi_mut(&mut self, clip: Uid) -> Result<&mut crate::model::MidiData, String> {
         match self.project.clip_mut(clip).map(|c| &mut c.content) {
             Some(crate::model::ClipContent::Midi(m)) => Ok(m),
             Some(_) => Err("not a MIDI clip".into()),
@@ -351,6 +351,42 @@ impl App {
                 (crate::model::ParamTarget::Device { device: d.id, param }, 2)
             }
         })
+    }
+
+    /// Has an oscillator of the Polysynth `id` on track `t` play a wavetable.
+    pub(super) fn set_table(&mut self, t: usize, id: Uid, osc: usize, table: &str) -> Result<(), String> {
+        use crate::model::poly;
+        if osc >= poly::OSC_COUNT {
+            return Err("oscillator is 0, 1 or 2".into());
+        }
+        let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
+        let index = poly::TABLES.iter().position(|n| n.eq_ignore_ascii_case(table)).ok_or_else(|| format!("expected one of {}", poly::TABLES.join(", ")))?;
+        for (param, v) in [(poly::MODE, 1.0), (poly::TABLE, index as f32)] {
+            let p = &mut device.params[poly::osc(osc, param)];
+            p.value = p.normalize(v);
+        }
+        self.session.action_label = Some("Wavetable".into());
+        Ok(())
+    }
+
+    /// Has an oscillator of the Polysynth `id` on track `t` play a file.
+    pub(super) fn load_oscillator(&mut self, t: usize, id: Uid, osc: usize, path: PathBuf) -> Result<(), String> {
+        if osc >= crate::model::poly::OSC_COUNT {
+            return Err("oscillator is 0, 1 or 2".into());
+        }
+        let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
+        device.load_oscillator_sample(osc, path);
+        Ok(())
+    }
+
+    /// Gives the Kick Synth `id` on track `t` a file as its click.
+    pub(super) fn load_click(&mut self, t: usize, id: Uid, path: PathBuf) -> Result<(), String> {
+        if !path.is_file() {
+            return Err(format!("no file {}", path.display()));
+        }
+        crate::ui::kick_editor::load_click(&mut self.project.tracks[t], id, path);
+        self.session.action_label = Some("Load Click Sample".into());
+        Ok(())
     }
 
     /// Whether a device of `kind` goes in the chain of the track at `t`, or why not.
@@ -1262,40 +1298,23 @@ impl App {
             "synth-table" => {
                 let t = self.track_index(args, 1)?;
                 let osc: usize = arg(args, 2, "oscillator")?;
-                if osc >= crate::model::poly::OSC_COUNT {
-                    return Err("oscillator is 0, 1 or 2".into());
-                }
-                let name = args.get(3).ok_or("missing table")?.to_lowercase();
-                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.name == "Polysynth" && d.plugin.is_none()).ok_or("no Polysynth on that track")?;
-                let index = crate::model::poly::TABLES.iter().position(|n| n.to_lowercase() == name).ok_or_else(|| format!("expected one of {}", crate::model::poly::TABLES.join(", ")))?;
-                for (param, v) in [(crate::model::poly::MODE, 1.0), (crate::model::poly::TABLE, index as f32)] {
-                    let p = &mut device.params[crate::model::poly::osc(osc, param)];
-                    p.value = p.normalize(v);
-                }
-                self.session.action_label = Some("Wavetable".into());
+                let name = args.get(3).ok_or("missing table")?.clone();
+                let id = self.project.tracks[t].devices.iter().find(|d| d.name == "Polysynth" && d.plugin.is_none()).map(|d| d.id).ok_or("no Polysynth on that track")?;
+                self.set_table(t, id, osc, &name)?;
                 ok("")
             }
             "kick-sample" => {
                 let t = self.track_index(args, 1)?;
-                let path = PathBuf::from(args[2..].join(" "));
-                if !path.is_file() {
-                    return Err(format!("no file {}", path.display()));
-                }
-                let track = &mut self.project.tracks[t];
-                let id = track.devices.iter().find(|d| d.name == "Kick Synth" && d.plugin.is_none()).map(|d| d.id).ok_or("no Kick Synth on that track")?;
-                crate::ui::kick_editor::load_click(track, id, path);
-                self.session.action_label = Some("Load Click Sample".into());
+                let id = self.project.tracks[t].devices.iter().find(|d| d.name == "Kick Synth" && d.plugin.is_none()).map(|d| d.id).ok_or("no Kick Synth on that track")?;
+                self.load_click(t, id, PathBuf::from(args[2..].join(" ")))?;
                 ok("")
             }
             "synth-sample" => {
                 let t = self.track_index(args, 1)?;
                 let osc: usize = arg(args, 2, "oscillator")?;
                 let path = PathBuf::from(args.get(3).ok_or("missing path")?);
-                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.name == "Polysynth" && d.plugin.is_none()).ok_or("no Polysynth on that track")?;
-                if osc >= crate::model::poly::OSC_COUNT {
-                    return Err("oscillator is 0, 1 or 2".into());
-                }
-                device.load_oscillator_sample(osc, path);
+                let id = self.project.tracks[t].devices.iter().find(|d| d.name == "Polysynth" && d.plugin.is_none()).map(|d| d.id).ok_or("no Polysynth on that track")?;
+                self.load_oscillator(t, id, osc, path)?;
                 ok("")
             }
             "fm-algorithm" | "fm-voice" => {

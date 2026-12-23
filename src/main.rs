@@ -17,6 +17,7 @@ mod history;
 mod keyboard_midi;
 mod keymap;
 mod launch;
+mod mcp;
 mod midi_file;
 mod midi_input;
 mod model;

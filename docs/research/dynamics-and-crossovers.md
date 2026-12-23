@@ -109,11 +109,39 @@ Also S. H. Linkwitz, "Active Crossover Networks for Noncoincident Drivers", *J. 
   the input within 0.01 dB (in fact under 1e-5 dB) from 20 Hz to 20 kHz for 2 to 5 bands at every
   slope [`the_bands_add_up_to_the_input_at_every_frequency`], as they already did at 24 dB before
   this work. The sum is an allpass: its group delay, with crossovers at 200 and 2500 Hz, peaks round
-  the low one at about 1.7 ms (12 dB), 2.8 ms (24 dB) and 6.2 ms (48 dB).
+  the low one at about 1.8 ms (12 dB), 3.0 ms (24 dB) and 6.7 ms (48 dB).
 - *Design detail.* Every section is the bilinear transform of its analog prototype, warped at the
   crossover, so the digital halves and allpasses keep the analog identities exactly. The first-order
   sections of the 12 dB slope are first-order (not a biquad with a pole at Nyquist cancelled by a
-  zero, which never decays numerically).
+  zero, which never decays numerically). As the halves add up to the allpass exactly, the high one is
+  what the low one leaves of it, which takes fewer sections; it falls as steeply as one filtered on its
+  own [`each_slope_parts_the_bands_as_steeply_as_it_says`].
+
+**A. Wishnick, "Time-Varying Filters for Musical Applications", *Proc. DAFx-14*, Erlangen, 2014.**
+<https://dafx.de/paper-archive/details/yfd4LbdXr2Cywsqxfby8ug> Only a summary of the abstract could be
+read. The filters themselves are V. Zavalishin's (*The Art of VA Filter Design*, not read for
+this), as in the Polysynth.
+
+- Argues for the state-variable filter where a filter is moved while it plays, with a proof that it
+  stays stable. The crossovers were biquads (transposed direct form II), whose state is weighed by the
+  coefficients it was made with, set anew every 16 samples: moved, they ticked and could blow up. They
+  are now state-variable filters on the trapezoidal rule, moved sample by sample through two smoothing
+  stages of 5 ms each.
+- *Measured.* What is over 2 kHz under a full-scale 100 Hz sine through three bands at 24 dB, the lower
+  crossover moved and the upper half again above it: dragged from 60 to 2000 Hz in 60 steps a second
+  −42 dB before, now under −120 dB; by an LFO from 50 to 3200 Hz at 10 Hz −33 dB, now under −100;
+  thrown between 100 and 1000 Hz −18 dB, now under −80 [`a_crossover_moves_without_ticking`]. All four
+  crossovers of five bands somewhere else every 64 samples, under noise peaking at 1: it came out
+  peaking at 600 (24 dB) to 3200 (48 dB), now at 2.8 at most [`crossovers_thrown_about_never_blow_up`].
+- *Why the sum holds while it moves.* All of a crossover's sections share its frequency at every sample,
+  so to them a moving crossover is time running faster or slower: the halves add up to the allpass on
+  the way as they do at rest. A high half filtered on its own and one taken from the allpass measured
+  the same to 0.1 dB, moving or not.
+- *Another number of bands or slope* takes other filters. Starting them over, or taking up again what
+  they held from before, popped at −4 to −7 dB (over 2 kHz, as above); now the new ones start from rest
+  under the old and fade in over 30 ms, −106 dB [`another_number_of_bands_or_slope_fades_in`]. The two
+  are turned differently in phase, so a tone where they are half a turn apart dips by up to 11 dB for
+  some milliseconds of the fade.
 
 **S. Cecchi, V. Bruschi, S. Nobili, A. Terenzi, V. Välimäki, "Crossover Networks: A Review",
 *J. Audio Eng. Soc.* 71(9), 526–551, 2023.** <https://doi.org/10.17743/jaes.2022.0100> (open access

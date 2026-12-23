@@ -8,13 +8,14 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui
 
 use std::path::PathBuf;
 
+use super::fx_editor::set;
 use super::synth_editor::{choice, knob, load_row, toggle, value};
 use super::theme;
 use super::widgets::{self, Handle, Table};
 use crate::audio::kick::{amp_at, pitch_at, preview};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
-use crate::model::{ClipKind, MediaRef, ParamTarget, Track, Uid, kick};
+use crate::model::{ClipKind, MediaRef, Track, Uid, kick};
 use crate::session::Session;
 
 const T_MAX: f32 = 3.6;
@@ -58,12 +59,6 @@ fn read(track: &Track, device: Uid, playhead: f64) -> Envelope {
         sweep_curve: v(kick::SWEEP_CURVE) / 100.0,
         bend: v(kick::BEND),
         bend_time: v(kick::BEND_TIME) / 1000.0,
-    }
-}
-
-fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
-    if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
-        p.value = p.normalize(real);
     }
 }
 

@@ -12,6 +12,7 @@ pub mod drum_machine;
 pub mod draw;
 pub mod dsp;
 pub mod dynamics;
+mod echo_line;
 pub mod eq;
 pub mod filter;
 pub mod filter_bank;
@@ -21,6 +22,7 @@ pub mod hysteresis;
 pub mod lfo;
 pub mod phaser;
 mod denormal;
+pub mod fm;
 pub mod gate;
 pub mod input;
 mod capture;
@@ -36,6 +38,7 @@ pub mod note_fx;
 pub mod offline;
 pub mod oversample;
 pub mod pitch_correct;
+pub mod pitch_shifter;
 pub mod psola;
 pub mod reverb;
 mod render;
@@ -560,6 +563,9 @@ impl AudioEngine {
     }
 
     fn open(&mut self) -> Result<(), String> {
+        if cfg!(test) {
+            return Err("Tests make no sound".into());
+        }
         let host = match self.settings.host {
             Some(id) => cpal::host_from_id(id).map_err(|e| e.to_string())?,
             None => cpal::default_host(),

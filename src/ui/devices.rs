@@ -200,6 +200,10 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::poly;
         return vec![poly::VOLUME, poly::CUTOFF, poly::RESONANCE, poly::FILTER_ENV, poly::ATTACK, poly::RELEASE];
     }
+    if device.plugin.is_none() && device.name == "FM Synth" {
+        use crate::model::fm;
+        return vec![fm::VOLUME, fm::BRIGHTNESS, fm::UNISON, fm::DETUNE, fm::LFO_PITCH, fm::LFO_LEVEL];
+    }
     if device.plugin.is_none() && device.name == "Kick Synth" {
         use crate::model::kick;
         return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
@@ -286,10 +290,27 @@ pub fn param_row(table: &mut Table<'_>, track: &mut Track, target: ParamTarget, 
     let mods = super::modulators::ranges(track, target);
     // While modulators are being mapped, clicks and drags map the parameter or set how far they move it.
     let modulating = super::modulators::takes_over(table.ui(), track, session);
-    let on = On::Param(track.id, target);
     let Some(param) = track.param_mut(target) else { return };
-    let mut response = widgets::param_row(table, param, automated, accent, &mods, !modulating);
-    let ui = table.ui();
+    let response = widgets::param_row(table, param, automated, accent, &mods, !modulating);
+    param_bar(table.ui(), response, track, target, session);
+}
+
+/// A parameter as a bar across a cell of `columns`, all its row and column say it is but for `name`.
+pub(super) fn param_cell(ui: &mut Ui, track: &mut Track, target: ParamTarget, name: &str, accent: Color32, session: &mut Session) {
+    let automated = track.live_value(target, session.transport.playhead);
+    let mods = super::modulators::ranges(track, target);
+    let modulating = super::modulators::takes_over(ui, track, session);
+    let Some(param) = track.param_mut(target) else { return };
+    let mut response = widgets::param_cell(ui, param, name, automated, accent, &mods, !modulating);
+    if !modulating {
+        response = response.on_hover_text(param.name.clone());
+    }
+    param_bar(ui, response, track, target, session);
+}
+
+/// What the bar of a parameter does besides setting it: who else is at it, its modulators and its menu.
+fn param_bar(ui: &mut Ui, mut response: Response, track: &mut Track, target: ParamTarget, session: &mut Session) {
+    let on = On::Param(track.id, target);
     session.people.place_whole(ui, on, response.rect, ui.clip_rect());
     if super::modulators::interact(ui, &response, track, target, session, response.rect.width()) {
         response.mark_changed();

@@ -570,23 +570,7 @@ fn polysynth_body(table: &mut Table<'_>, track: &mut Track, device: Uid, session
         let pitch = theme::violet();
         row.block(|table| {
             table.heading("Pitch");
-            table.row("Tuning", |ui| combo(ui, track, device, poly::TUNING));
-            table.line(|ui| {
-                if widgets::segment(ui, false, "Load scale…").on_hover_text("A Scala .scl file: its degrees from the root").clicked()
-                    && let Some(path) = rfd::FileDialog::new().add_filter("Scala scale", &["scl"]).set_title("Load scale").pick_file()
-                    && let Ok(text) = std::fs::read_to_string(&path)
-                    && let Some(tuning) = crate::model::Tuning::parse_scl(&path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned()), &text)
-                    && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)
-                {
-                    d.tuning = Some(tuning);
-                    if let Some(p) = d.params.get_mut(poly::TUNING) {
-                        p.value = p.normalize(poly::SCALE_FILE as f32);
-                    }
-                    session.action_label = Some("Load Scale".into());
-                }
-                let name = track.devices.iter().find(|d| d.id == device).and_then(|d| d.tuning.as_ref()).map_or("No scale file".to_string(), |t| format!("{} ({} notes)", t.name, t.cents.len()));
-                widgets::note_cell(ui, name);
-            });
+            tuning(table, track, device, session, poly::TUNING);
             knobs(table, track, device, session, pitch, &[(poly::TUNING_ROOT, "Root"), (poly::DRIFT, "Drift")]);
             table.heading("Macros");
             let macros: Vec<(usize, String)> = (0..poly::MACRO_COUNT).map(|m| (poly::MACRO_BASE + m, format!("Macro {}", m + 1))).collect();
@@ -601,6 +585,27 @@ fn polysynth_body(table: &mut Table<'_>, track: &mut Track, device: Uid, session
             mpe(table, track, device, session);
             table.note("Right-click a knob to automate it. Drop audio files from the browser onto an oscillator to sample them.");
         });
+    });
+}
+
+/// The tuning a device plays in, its parameter `index`, and a scale file to read one from.
+pub(super) fn tuning(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, index: usize) {
+    table.row("Tuning", |ui| combo(ui, track, device, index));
+    table.line(|ui| {
+        if widgets::segment(ui, false, "Load scale…").on_hover_text("A Scala .scl file: its degrees from the root").clicked()
+            && let Some(path) = rfd::FileDialog::new().add_filter("Scala scale", &["scl"]).set_title("Load scale").pick_file()
+            && let Ok(text) = std::fs::read_to_string(&path)
+            && let Some(tuning) = crate::model::Tuning::parse_scl(&path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned()), &text)
+            && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)
+        {
+            d.tuning = Some(tuning);
+            if let Some(p) = d.params.get_mut(index) {
+                p.value = p.normalize(poly::SCALE_FILE as f32);
+            }
+            session.action_label = Some("Load Scale".into());
+        }
+        let name = track.devices.iter().find(|d| d.id == device).and_then(|d| d.tuning.as_ref()).map_or("No scale file".to_string(), |t| format!("{} ({} notes)", t.name, t.cents.len()));
+        widgets::note_cell(ui, name);
     });
 }
 
@@ -634,7 +639,7 @@ pub(super) fn mpe(table: &mut Table<'_>, track: &mut Track, device: Uid, session
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && (device.kind == crate::model::DeviceKind::NoteFx || matches!(device.name.as_str(), "Polysynth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Glow" | "Vocoder" | "Mask") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
+    device.plugin.is_none() && (device.kind == crate::model::DeviceKind::NoteFx || matches!(device.name.as_str(), "Polysynth" | "FM Synth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Glow" | "Vocoder" | "Mask") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
 }
 
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
@@ -687,6 +692,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Time" => super::time_editor::body(table, track, device, session, &time, beats_per_bar),
                         "Beat Repeat" => super::repeat_editor::body(table, track, device, session, &time),
                         "Pitch Correct" => super::pitch_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),
+                        "FM Synth" => super::fm_editor::body(table, track, device, session),
                         "Humanize" => super::humanize_editor::body(table, track, device, session, tempo),
                         "Strum" => super::strum_editor::body(table, track, device, session, tempo),
                         "Kick Synth" => super::kick_editor::body(table, track, device, session, media),

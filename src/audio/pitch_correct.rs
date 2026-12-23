@@ -1,7 +1,8 @@
 //! Pitch Correct: pulls a sung (or any one-voiced) line to the notes of a scale.
 //!
-//! It finds the pitch with YIN (see `yin`). Where there is none (breath, consonants, noise, silence)
-//! the sound passes as it is.
+//! It finds the pitch, and moves it, as `psola` does: by YIN, and by laying a voice's pulses down again
+//! closer or further apart, its formants where they were. Where there is no pitch, and where it moves
+//! nothing, the sound passes as it is.
 //!
 //! What pitch it makes of it follows Dynamic Pitch Warping (Perrotin and d'Alessandro, ACM TOCHI
 //! 23(3), 2016): the pitch is warped toward the nearest note of the scale by a curve through that
@@ -15,47 +16,15 @@
 //! the pitch itself; here the curve moves the pitch as it is on average over the Humanize time,
 //! and the pitch with it, so a vibrato or a scoop, faster than that, is kept as it was sung around
 //! a centre that is put on the note.
-//!
-//! It moves the pitch by pitch-synchronous overlap-add (TD-PSOLA): two-period grains taken a
-//! period of the voice apart and laid down a corrected period apart. Each is taken about the
-//! voice's pulse (where it is loudest each period), so it keeps the shape a period of the voice
-//! has: its formants (the throat and mouth) stay where they were and only the note moves. How far
-//! apart they are taken is where the waveform is most like itself a period on, between samples, so
-//! they go together without a seam. Where there is no pitch the grains are 5 ms apart and laid
-//! down where they were taken, which gives the input back exactly, as does a correction of nothing.
-//!
-//! It is late by the YIN frame's reach past the middle it finds a pitch for, a grain's reach past
-//! that, and a quarter period to find the pulse in, all of the longest period it finds (that of
-//! 70 Hz): 1548 samples at 48 kHz. It says so (`latency`) so the mix lines up.
 
 use std::collections::VecDeque;
 
 use super::dsp::{Block, Context, Effect, Glides, param};
-use super::yin::{HOP, Yin, longest, note};
+use super::psola::{Found, Grains, Voice};
+use super::shift::Shift;
 use crate::model::{nearest_note, pitch_correct as pc};
 
-/// How far apart grains are where there is no pitch, in seconds.
-const UNVOICED: f64 = 0.005;
-/// How many found pitches are kept: what a grain may still reach back to, and more.
-const KEPT: usize = 96;
-/// Room for the marks kept (six of the longest periods at the shortest period, and more), so none
-/// is made while it plays.
-const MARKS: usize = 256;
-/// How far from the period found the next pulse is looked for, as a share of it.
-const SEARCH: f64 = 0.1;
-/// How many grains without a pitch are laid down as late as the voice before them was, before they
-/// go back to where they were taken: a pitch lost for a moment is not such a stretch.
-const UNVOICED_HELD: usize = 3;
-/// How many samples a read between samples goes through.
-const TAPS: usize = 16;
-
-/// How late it is at `rate`: two and a quarter of the longest periods (the YIN frame past the
-/// middle it finds a pitch for, a grain's reach past that, and a quarter period to look for the
-/// voice's pulse in), and four samples more for reading between them.
-pub fn latency(rate: f64) -> usize {
-    let longest = longest(rate);
-    2 * longest + longest.div_ceil(4) + 4
-}
+pub use super::psola::latency;
 
 /// What the correction is asked for.
 #[derive(Clone, Copy)]
@@ -273,389 +242,62 @@ impl Dpw {
     }
 }
 
-/// A pitch found, at the middle of what it was found in.
-#[derive(Clone, Copy, Debug, Default)]
-struct Found {
-    at: f64,
-    /// The period in samples, 0 for no pitch.
-    period: f64,
-    /// The pitch found, what is made of it, and the note it is pulled to, as MIDI note numbers.
-    pitch: f64,
-    out: f64,
-    target: f64,
-}
-
-/// A period of the voice.
-#[derive(Clone, Copy, Debug)]
-struct Mark {
-    /// The same moment of every period (its waveform there is what the last one's was at its own),
-    /// between samples.
-    at: f64,
-    /// How far from there it is loudest: the voice's pulse, which a grain is centred on.
-    pulse: f64,
-    /// The period.
-    period: f64,
-}
-
-/// A grain laid down.
-#[derive(Clone, Copy, Debug, Default)]
-struct Laid {
-    /// Where it went, and how much later that is than where it was taken.
-    at: f64,
-    late: f64,
-    /// How far from there its pulse was, the period it was taken from (0 for no pitch), and how
-    /// many grains with no pitch there were up to it.
-    pulse: f64,
-    period: f64,
-    unvoiced: usize,
-}
-
 pub struct PitchCorrect {
-    rate: f64,
-    latency: usize,
-    hop: usize,
-    unvoiced: f64,
-    /// What came in, both sides and mixed to one, by sample (a ring, a power of two long).
-    input: [Vec<f64>; 3],
-    /// The grains laid down and their windows summed, by sample (a ring).
-    sum: [Vec<f64>; 3],
-    ring: usize,
-    /// Samples taken in.
-    n: i64,
-    since: usize,
-    yin: Yin,
-    frame: Vec<f64>,
-    found: VecDeque<Found>,
-    /// The last period there was.
-    lag: f64,
+    voice: Voice,
+    grains: Grains,
     dpw: Dpw,
-    /// The voice's periods, one after the other, as far as they are followed.
-    marks: VecDeque<Mark>,
-    /// The grain laid down last, and the sample the next one is due at.
-    laid: Laid,
-    due: i64,
     /// A shift in semitones that replaces the correction, for tests.
     fixed: Option<f64>,
     glides: Glides,
     last: Option<super::Probe>,
 }
 
+/// How far, in semitones, the pitch is moved at `t`.
+fn shift(voice: &Voice, fixed: Option<f64>, t: f64) -> f64 {
+    if let Some(shift) = fixed {
+        return if voice.period(t) > 0.0 { shift } else { 0.0 };
+    }
+    let moved = |f: &Found| (f.period > 0.0).then_some(f.out - f.pitch);
+    voice.about(t).map_or(0.0, |(a, b, k)| match (moved(&a), moved(&b)) {
+        (Some(a), Some(b)) => a + (b - a) * k,
+        (a, b) => a.or(b).unwrap_or(0.0),
+    })
+}
+
 impl PitchCorrect {
     pub fn new(rate: f64) -> Self {
-        let yin = Yin::new(rate);
-        let ring = (8 * longest(rate) + 1024).next_power_of_two();
         Self {
-            rate,
-            latency: latency(rate),
-            hop: ((rate * HOP).round() as usize).max(1),
-            unvoiced: (rate * UNVOICED).round().max(8.0),
-            input: [vec![0.0; ring], vec![0.0; ring], vec![0.0; ring]],
-            sum: [vec![0.0; ring], vec![0.0; ring], vec![0.0; ring]],
-            ring,
-            n: 0,
-            since: 0,
-            frame: vec![0.0; yin.frame()],
-            yin,
-            found: VecDeque::with_capacity(KEPT + 1),
-            lag: 0.0,
+            voice: Voice::new(rate),
+            grains: Grains::new(rate, 0..2, true),
             dpw: Dpw { heard: VecDeque::with_capacity(HEARD), ..Dpw::default() },
-            marks: VecDeque::with_capacity(MARKS),
-            laid: Laid::default(),
-            due: 0,
             fixed: None,
             glides: Glides::new(),
             last: None,
         }
     }
 
-    fn slot(&self, i: i64) -> usize {
-        (i & (self.ring as i64 - 1)) as usize
-    }
-
-    /// What was found about `t` (in samples taken in), between the two either side.
-    fn about(&self, t: f64) -> Option<(Found, Found, f64)> {
-        let (first, last) = (self.found.front()?, self.found.back()?);
-        if t <= first.at {
-            return Some((*first, *first, 0.0));
-        }
-        if t >= last.at {
-            return Some((*last, *last, 0.0));
-        }
-        let i = self.found.partition_point(|f| f.at <= t);
-        let (a, b) = (self.found[i - 1], self.found[i]);
-        Some((a, b, (t - a.at) / (b.at - a.at)))
-    }
-
-    /// The period at `t`: between the two found either side when both are pitches, else the
-    /// nearer's; 0 for no pitch.
-    fn period(&self, t: f64) -> f64 {
-        match self.about(t) {
-            Some((a, b, k)) if a.period > 0.0 && b.period > 0.0 => a.period + (b.period - a.period) * k,
-            Some((a, b, k)) => if k < 0.5 { a.period } else { b.period },
-            None => 0.0,
-        }
-    }
-
-    /// How far, in semitones, the pitch is moved at `t`.
-    fn shift(&self, t: f64) -> f64 {
-        if let Some(shift) = self.fixed {
-            return if self.period(t) > 0.0 { shift } else { 0.0 };
-        }
-        let moved = |f: &Found| (f.period > 0.0).then_some(f.out - f.pitch);
-        self.about(t).map_or(0.0, |(a, b, k)| match (moved(&a), moved(&b)) {
-            (Some(a), Some(b)) => a + (b - a) * k,
-            (a, b) => a.or(b).unwrap_or(0.0),
-        })
-    }
-
-    /// Finds the pitch of the frame that ends with the newest sample, and what to make of it.
-    fn find(&mut self, settings: &Settings) {
-        let len = self.frame.len();
-        for (k, v) in self.frame.iter_mut().enumerate() {
-            *v = self.input[2][(self.n - len as i64 + k as i64).rem_euclid(self.ring as i64) as usize];
-        }
-        let last = self.found.back().copied().unwrap_or_default();
-        let period = self.yin.period(&self.frame, last.period).unwrap_or(0.0);
-        // The difference compares the window with itself a period on: its middle is half of both on
-        // (with no pitch, half of the period there was; never before what was found last).
-        self.lag = if period > 0.0 { period } else { self.lag };
-        let at = ((self.n - len as i64) as f64 + (self.yin.window as f64 + self.lag) * 0.5).max(last.at + 1.0);
-        let pitch = (period > 0.0).then(|| note(self.rate / period));
-        let out = self.dpw.step(pitch, self.hop as f64 / self.rate, settings);
-        let target = if pitch.is_some() { self.dpw.target } else { 0.0 };
-        self.found.push_back(Found { at, period, pitch: pitch.unwrap_or(0.0), out, target });
-        while self.found.len() > KEPT {
-            self.found.pop_front();
-        }
-    }
-
-    /// Lays down a grain centred at `at`, `late` samples later than it is taken, with half-width
-    /// `half`, from sample `first` on (what is before has come out). Every sample of it is read as
-    /// far between two, so the windowed sinc it is read through is made once.
-    fn grain(&mut self, at: f64, late: f64, half: f64, first: i64) {
-        let (lo, hi) = (((at - half).floor() as i64 + 1).max(first), (at + half).ceil() as i64 - 1);
-        let whole = (-late).floor();
-        let part = -late - whole;
-        let whole = whole as i64;
-        let exact = !(1e-9..1.0 - 1e-9).contains(&part);
-        let mut taps: [f64; TAPS] = std::array::from_fn(|i| {
-            let x = std::f64::consts::PI * (i as f64 - (TAPS / 2 - 1) as f64 - part);
-            if exact { 1.0 } else { x.sin() / x * (0.5 + 0.5 * (x / (TAPS / 2) as f64).cos()) }
+    /// One sample: takes in `x` and gives what comes out `latency` samples later.
+    fn tick(&mut self, x: [f64; 2], settings: &Settings) -> [f64; 2] {
+        let dpw = &mut self.dpw;
+        self.voice.take(x, |pitch, dt| {
+            let out = dpw.step(pitch, dt, settings);
+            [out, if pitch.is_some() { dpw.target } else { 0.0 }]
         });
-        let all: f64 = taps.iter().sum();
-        taps.iter_mut().for_each(|t| *t /= all);
-        let step = std::f64::consts::PI / half;
-        for k in lo..=hi {
-            let w = 0.5 + 0.5 * ((k as f64 - at) * step).cos();
-            let s = self.slot(k);
-            for c in 0..2 {
-                let v = if exact {
-                    self.input[c][self.slot(k + whole + (part > 0.5) as i64)]
-                } else {
-                    let from = k + whole - (TAPS / 2 - 1) as i64;
-                    taps.iter().enumerate().map(|(i, t)| t * self.input[c][self.slot(from + i as i64)]).sum()
-                };
-                self.sum[c][s] += v * w;
-            }
-            self.sum[2][s] += w;
-        }
-    }
-
-    /// Where within `reach` of `t` the sound is a tenth of a `period` past where it is loudest over
-    /// a quarter of one: a voice's pulse, where each period starts, and the throat ringing after
-    /// it. Grains taken there hold one pulse each, so laid down closer or further apart they give
-    /// pulses that close or far apart and nothing between.
-    fn pulse(&self, t: f64, reach: f64, period: f64) -> f64 {
-        let span = ((0.125 * period).round() as i64).max(1);
-        let past = (0.1 * period).round() as i64;
-        let power = |k: i64| self.input[2][self.slot(k - past)].powi(2);
-        let (lo, hi) = ((t - reach).ceil() as i64, (t + reach).floor() as i64);
-        let mut energy: f64 = (lo - span..=lo + span).map(power).sum();
-        let mut best = (t, energy);
-        for c in lo..=hi {
-            if energy > best.1 || c == lo {
-                best = (c as f64, energy);
-            }
-            energy += power(c + span + 1) - power(c - span);
-        }
-        best.0
-    }
-
-    /// How far after `t` the sound is most like it is about `t`, near a `period` on: the period
-    /// there, between samples, as the waveform has it.
-    fn next(&self, t: f64, period: f64) -> f64 {
-        let half = (0.5 * period).ceil() as i64;
-        let t = t.round() as i64;
-        let reach = (SEARCH * period).ceil().max(2.0);
-        let (lo, hi) = ((period - reach).floor() as i64, (period + reach).ceil() as i64);
-        // A long period is compared in about 200 places, which is as good.
-        let every = (half / 100).max(1) as usize;
-        let like = |lag: i64| {
-            let (mut both, mut all) = (0.0, 1e-12);
-            for k in (t - half..=t + half).step_by(every) {
-                let (a, b) = (self.input[2][self.slot(k)], self.input[2][self.slot(k + lag)]);
-                both += a * b;
-                all += a * a + b * b;
-            }
-            // Of two as like, the one nearer the period found.
-            2.0 * both / all - 0.5 * ((lag as f64 - period) / period).powi(2)
-        };
-        let mut best = (lo, f64::MIN);
-        let (mut before, mut last) = (0.0, f64::MIN);
-        let mut about = (0.0, 0.0);
-        for lag in lo..=hi {
-            let r = like(lag);
-            if last > best.1 {
-                best = (lag - 1, last);
-                about = (before, r);
-            }
-            (before, last) = (last, r);
-        }
-        let bend = about.0 - 2.0 * best.1 + about.1;
-        if best.0 <= lo || best.0 >= hi || bend >= 0.0 { period } else { best.0 as f64 + (0.5 * (about.0 - about.1) / bend).clamp(-0.5, 0.5) }
-    }
-
-    /// Follows the voice's periods up to the first at `t` or later, as far as a grain on them can
-    /// be read.
-    fn follow(&mut self, t: f64) {
-        while let Some(last) = self.marks.back().copied().filter(|m| m.at < t) {
-            let period = self.period(last.at + last.period);
-            let newest = self.n as f64 - (TAPS / 2) as f64 - 2.0;
-            if period <= 0.0 || last.at + (1.5 + SEARCH) * period > newest {
-                break;
-            }
-            let at = last.at + self.next(last.at, period);
-            // The pulse is where it was, and moves no faster than a tenth of a period a period as
-            // the voice's sound changes; past half a period it is the next one's.
-            let there = at + last.pulse;
-            if there + period > newest {
-                break;
-            }
-            let moved = self.pulse(there, 0.25 * period, period) - there;
-            let mut pulse = last.pulse + moved.clamp(-0.1 * period, (0.1 * period).min(newest - there - period));
-            if pulse.abs() > 0.5 * period {
-                pulse -= period * pulse.signum();
-            }
-            self.marks.push_back(Mark { at, pulse, period });
-        }
-    }
-
-    /// The period nearest `t`.
-    fn nearest_mark(&self, t: f64) -> Option<Mark> {
-        let i = self.marks.partition_point(|m| m.at < t);
-        let after = self.marks.get(i).copied();
-        let before = i.checked_sub(1).map(|j| self.marks[j]);
-        match (before, after) {
-            (Some(b), Some(a)) => Some(if t - b.at <= a.at - t { b } else { a }),
-            (b, a) => b.or(a),
-        }
-    }
-
-    /// Lays down the grain after the last, if it reaches sample `m`; says whether it did.
-    fn lay(&mut self, m: i64) -> bool {
-        let last = self.laid;
-        let voiced = |period: f64| period > 0.0;
-        // Where it goes: a period of the pitch it is moved to after the last.
-        let shift = self.shift(last.at);
-        let still = shift.abs() < 0.005;
-        let step = if voiced(last.period) {
-            let period = self.period(last.at);
-            (if voiced(period) { period } else { last.period }) / if still { 1.0 } else { 2f64.powf(shift / 12.0) }
-        } else {
-            self.unvoiced
-        };
-        let mut at = last.at + step;
-        let period = self.period(at);
-        if !voiced(period) {
-            // No pitch: 5 ms after the last, as late as the voice was until it is clear that it is
-            // over, then where it was taken.
-            let half = self.unvoiced;
-            let at = last.at + if voiced(last.period) { step.min(half) } else { half };
-            if at - half > m as f64 {
-                self.due = (at - half).ceil() as i64;
-                return false;
-            }
-            self.marks.clear();
-            let unvoiced = last.unvoiced + 1;
-            let late = if unvoiced > UNVOICED_HELD { 0.0 } else { last.late };
-            self.grain(at, late, half, m);
-            self.laid = Laid { at, late, unvoiced, ..Laid::default() };
-            return true;
-        }
-        // A grain a period either side of the voice's pulse; laid down a little before the first
-        // sample it reaches comes out, as its pulse may be a tenth of a period off the last's.
-        let pulse = self.marks.back().map_or(0.0, |m| m.pulse);
-        if at + pulse - 1.1 * period > m as f64 {
-            self.due = (at + pulse - 1.1 * period).ceil() as i64;
-            return false;
-        }
-        if self.marks.is_empty() {
-            // The voice starts: on its first pulse.
-            let newest = self.n as f64 - (TAPS / 2) as f64 - 2.0;
-            let from = self.pulse(at - last.late, 0.5 * period.min(self.unvoiced), period).min(newest - period);
-            self.marks.push_back(Mark { at: from, pulse: 0.0, period });
-            at = from + last.late;
-        }
-        self.follow(at - last.late.min(0.0));
-        let mark = if still && voiced(last.period) {
-            // Moving nothing, each period follows the last as it was sung.
-            let before = last.at - last.late;
-            let next = self.marks.iter().find(|k| k.at > before + 0.5 * last.period).copied();
-            if let Some(next) = next {
-                at = next.at + last.late;
-            }
-            next.or_else(|| self.nearest_mark(at))
-        } else {
-            self.nearest_mark(at)
-        };
-        let Some(mark) = mark else { return false };
-        let late = at - mark.at;
-        self.grain(at + mark.pulse, late, mark.period, m);
-        if voiced(last.period) && mark.pulse > last.pulse + 0.5 * mark.period {
-            // The pulse has become the next period's: that one's before it too, so none is left out.
-            self.grain(at + mark.pulse - mark.period, late, mark.period, m);
-        }
-        self.laid = Laid { at, late, pulse: mark.pulse, period: mark.period, unvoiced: 0 };
-        true
-    }
-
-    /// One sample: takes in `l` and `r` and gives what comes out `latency` samples later.
-    fn tick(&mut self, l: f64, r: f64, settings: &Settings) -> [f64; 2] {
-        let s = self.slot(self.n);
-        (self.input[0][s], self.input[1][s], self.input[2][s]) = (l, r, 0.5 * (l + r));
-        self.n += 1;
-        self.since += 1;
-        if self.since >= self.hop && self.n >= self.frame.len() as i64 {
-            self.since = 0;
-            self.find(settings);
-        }
-        let m = self.n - 1 - self.latency as i64;
-        if m < 0 {
-            return [0.0, 0.0];
-        }
-        while self.marks.len() > 1 && self.marks[0].at < m as f64 - 4.0 * self.yin.longest as f64 {
-            self.marks.pop_front();
-        }
-        while m >= self.due && self.lay(m) {}
-        let s = self.slot(m);
-        let dry = [self.input[0][s], self.input[1][s]];
-        let weight = self.sum[2][s];
-        let wet = if weight > 1e-9 { [self.sum[0][s] / weight, self.sum[1][s] / weight] } else { dry };
-        (self.sum[0][s], self.sum[1][s], self.sum[2][s]) = (0.0, 0.0, 0.0);
-        wet
+        let fixed = self.fixed;
+        self.grains.next(&self.voice, |voice, t| Shift { pitch: shift(voice, fixed, t), formant: 0.0 })
     }
 
     /// The pitch found, what is made of it and the note it is pulled to as they are heard now (MIDI
     /// note numbers, 0 for no pitch).
     fn heard(&self) -> [f32; 3] {
-        let t = (self.n - 1 - self.latency as i64) as f64;
-        match self.about(t) {
+        let t = self.voice.now() as f64;
+        match self.voice.about(t) {
             Some((a, b, k)) => {
                 let f = if k < 0.5 { a } else { b };
                 if f.period <= 0.0 {
                     return [0.0; 3];
                 }
-                let shift = self.shift(t);
+                let shift = shift(&self.voice, self.fixed, t);
                 let pitch = if a.period > 0.0 && b.period > 0.0 { a.pitch + (b.pitch - a.pitch) * k } else { f.pitch };
                 [pitch as f32, (pitch + shift) as f32, f.target as f32]
             }
@@ -674,17 +316,15 @@ impl Effect for PitchCorrect {
         let glide = self.glides.begin(params, ctx.len);
         let choice = |i: usize| param(params, i, 0.0).round().max(0.0) as usize;
         let settings = Settings {
-            mask: pc::mask(choice(pc::SCALE), choice(pc::ROOT), ctx.scale),
+            mask: crate::model::scale::mask(choice(pc::SCALE), choice(pc::ROOT), ctx.scale),
             speed: param(params, pc::SPEED, 60.0) / 1000.0,
             humanize: param(params, pc::HUMANIZE, 300.0) / 1000.0,
             tolerance: param(params, pc::TOLERANCE, 15.0) / 100.0,
             amount: (param(params, pc::AMOUNT, 100.0) / 100.0).clamp(0.0, 1.0),
         };
         for i in 0..ctx.len {
-            let (l, r) = (buf.l[i] as f64, buf.r[i] as f64);
-            let wet = self.tick(l, r, &settings);
-            let m = self.n - 1 - self.latency as i64;
-            let dry = if m < 0 { [0.0; 2] } else { [self.input[0][self.slot(m)], self.input[1][self.slot(m)]] };
+            let wet = self.tick([buf.l[i] as f64, buf.r[i] as f64], &settings);
+            let dry = self.voice.dry();
             let mix = (glide.at(pc::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
             buf.l[i] = (dry[0] + (wet[0] - dry[0]) * mix) as f32;
             buf.r[i] = (dry[1] + (wet[1] - dry[1]) * mix) as f32;
@@ -694,8 +334,9 @@ impl Effect for PitchCorrect {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::audio::psola::{Yin, note};
     use rustfft::FftPlanner;
     use rustfft::num_complex::Complex;
 
@@ -703,7 +344,7 @@ mod tests {
 
     /// A voice-like source at `hz` with a vibrato of `depth` cents at `rate` Hz: a band-limited
     /// pulse train, its phase kept exactly, and the pitch it has at each sample.
-    fn source(hz: f64, seconds: f64, depth: f64, rate: f64) -> (Vec<f64>, Vec<f64>) {
+    pub fn source(hz: f64, seconds: f64, depth: f64, rate: f64) -> (Vec<f64>, Vec<f64>) {
         sung(seconds, |t| hz * 2f64.powf(depth / 1200.0 * (std::f64::consts::TAU * rate * t).sin()), 1.0)
     }
 
@@ -725,7 +366,7 @@ mod tests {
 
     /// The same through three formants (two-pole resonators at a vowel's F1–F3), as a voice's
     /// throat and mouth shape its pulses.
-    fn vowel(x: &[f64]) -> Vec<f64> {
+    pub fn vowel(x: &[f64]) -> Vec<f64> {
         let mut out = x.to_vec();
         for (f, bw) in [(700.0, 110.0), (1220.0, 120.0), (2600.0, 160.0)] {
             let r = (-std::f64::consts::PI * bw / RATE).exp();
@@ -862,7 +503,7 @@ mod tests {
         let hz = 440.0 * 2f64.powf(35.0 / 1200.0);
         let (saw, _) = source(hz, 1.5, 0.0, 5.5);
         let x = vowel(&saw);
-        let a_minor = (pc::scales().iter().position(|s| *s == "Minor").unwrap() as f32, 9.0);
+        let a_minor = (crate::model::scale::choices().iter().position(|s| *s == "Minor").unwrap() as f32, 9.0);
         for (name, p) in [
             ("hard", params(&[(pc::SCALE, a_minor.0), (pc::ROOT, a_minor.1), (pc::SPEED, 0.0), (pc::HUMANIZE, 0.0), (pc::TOLERANCE, 1.0)])),
             ("natural", params(&[(pc::SCALE, a_minor.0), (pc::ROOT, a_minor.1)])),
@@ -907,7 +548,7 @@ mod tests {
 
     /// The vowel's three formants' response at `f`, in dB, with the sawtooth's fall of 6 dB an
     /// octave: what a voice's harmonics at `f` are as loud as, wherever its pitch.
-    fn shape(f: f64) -> f64 {
+    pub fn shape(f: f64) -> f64 {
         let z = Complex::from_polar(1.0, -std::f64::consts::TAU * f / RATE);
         let h: f64 = [(700.0, 110.0), (1220.0, 120.0), (2600.0, 160.0)].iter().map(|(c, bw): &(f64, f64)| {
             let r = (-std::f64::consts::PI * bw / RATE).exp();
@@ -919,7 +560,7 @@ mod tests {
 
     /// How far, in dB on average, the harmonics of `x` (at `hz`) from 300 Hz to 3.5 kHz are from
     /// following `want` (each level against the mean of both, so loudness doesn't count).
-    fn off(x: &[f64], hz: f64, want: impl Fn(f64) -> f64) -> f64 {
+    pub fn off(x: &[f64], hz: f64, want: impl Fn(f64) -> f64) -> f64 {
         let n = 16384;
         let mid = x.len() / 2 - n / 2;
         let mut s: Vec<Complex<f64>> = (0..n).map(|i| Complex::new(x[mid + i] * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos()), 0.0)).collect();
@@ -964,7 +605,7 @@ mod tests {
     /// from, 200 cents off, for as long as it lasted.
     #[test]
     fn a_note_short_of_the_next_is_pulled_to_that_one() {
-        let major = pc::scales().iter().position(|s| *s == "Major").unwrap() as f32;
+        let major = crate::model::scale::choices().iter().position(|s| *s == "Major").unwrap() as f32;
         for (from, to, off) in [(60.0, 62.0, -0.3), (62.0, 60.0, 0.3), (60.0, 64.0, -0.3)] {
             let (saw, _) = sung(1.6, |t| 440.0 * 2f64.powf((from + (to + off - from) * ((t - 0.6) / 0.07).clamp(0.0, 1.0) - 69.0) / 12.0), 1.0);
             for (name, p) in [("hard", params(&[(pc::SCALE, major), (pc::SPEED, 0.0), (pc::HUMANIZE, 0.0), (pc::TOLERANCE, 1.0)])), ("natural", params(&[(pc::SCALE, major)]))] {

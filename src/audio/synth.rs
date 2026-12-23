@@ -979,8 +979,8 @@ impl Polysynth {
 
     /// The keys `note` plays: itself and its chord's notes over it.
     fn chord_keys(note: u8, params: &[f32]) -> impl Iterator<Item = u8> {
-        let chord = (param(params, poly::CHORD, 0.0).round() as usize).min(poly::CHORDS.len() - 1);
-        std::iter::once(note).chain(poly::CHORD_NOTES[chord].iter().map(move |i| (note as i32 + i).clamp(0, 127) as u8))
+        let chord = crate::model::chord::named(param(params, poly::CHORD, 0.0).round().max(0.0) as usize);
+        std::iter::once(note).chain(chord.iter().map(move |(over, _)| (note as i32 + over).clamp(0, 127) as u8))
     }
 
     /// The arpeggiator's step `step` among its `count` held notes over `octaves`: which held note,

@@ -28,9 +28,9 @@
 use super::dsp::{Biquad, Block, Context, Effect, Glide, Glides, Ramp, db_to_gain, midi_hz, param, peak};
 use super::dynamics::{Smooth, Times};
 use super::filter_bank::{Design, FilterBank, Layout, MOST};
+use super::psola::Voice;
 use super::synth::{Level, square_level, tables};
-use super::yin::Listener;
-use crate::model::{nearest_note, pitch_correct, poly, vocoder as v};
+use crate::model::{chord, nearest_note, scale, vocoder as v};
 
 /// How often the bands' levels are looked at and their gains set, a second: every 16 samples at 48 kHz.
 /// In between the gains glide.
@@ -66,8 +66,8 @@ const UNSHAPED: f64 = 0.1;
 /// How long it takes to go quiet before another carrier or number of bands is taken up, and to come back.
 const FADE_OUT: f64 = 0.004;
 const FADE_IN: f64 = 0.015;
-/// The most notes the built-in carrier plays: a chord's and the one it is on.
-const NOTES: usize = 5;
+/// The most notes the built-in carrier plays: the one it is on and a chord's.
+const NOTES: usize = 1 + chord::MOST;
 /// How long a note of its chord takes to come in or go, in seconds.
 const NOTE_FADE: f64 = 0.01;
 /// How much nearer another note of the scale the voice has to be than the one it is on, in semitones.
@@ -127,7 +127,7 @@ impl Settings {
         Self {
             pitch: choice(v::PITCH),
             note: v::LOWEST_NOTE as f64 + choice(v::NOTE) as f64,
-            chord: choice(v::CHORD).min(poly::CHORD_NOTES.len() - 1),
+            chord: choice(v::CHORD),
             tune: glide.at(v::TUNE, i, 0.0),
             pulse_width: percent(v::PULSE_WIDTH, 25.0),
             detune: glide.at(v::DETUNE, i, 0.0) / 100.0,
@@ -166,7 +166,8 @@ struct Note {
 /// or noise.
 struct Synth {
     rate: f64,
-    listener: Listener,
+    /// What passes for the voice, for its pitch.
+    voice: Voice,
     /// The voice's pitch last found, and the note it is on when it is put on the scale's.
     found: Option<f64>,
     held: Option<f64>,
@@ -176,13 +177,15 @@ struct Synth {
 
 impl Synth {
     fn new(rate: f64) -> Self {
-        Self { rate, listener: Listener::new(rate), found: None, held: None, notes: [Note::default(); NOTES], pulse: 0.0 }
+        Self { rate, voice: Voice::new(rate), found: None, held: None, notes: [Note::default(); NOTES], pulse: 0.0 }
     }
 
     fn hear(&mut self, voice: f64) {
-        if let Some(Some(pitch)) = self.listener.hear(voice) {
-            self.found = Some(pitch);
-        }
+        let found = &mut self.found;
+        self.voice.take([voice; 2], |pitch, _| {
+            *found = pitch.or(*found);
+            [0.0; 2]
+        });
     }
 
     /// The note it is on: the one set until the voice has had a pitch.
@@ -201,12 +204,12 @@ impl Synth {
     /// Moves each note toward where it is asked to be, `dt` on; at once the `first` time.
     fn aim(&mut self, s: &Settings, dt: f64, first: bool) {
         let root = self.root(s) + s.tune;
-        let chord = poly::CHORD_NOTES[s.chord];
+        let chord = chord::named(s.chord);
         let loud = 0.25 / (1.0 + chord.len() as f64).sqrt();
         // The Glide is the time it takes nearly all the way (95%).
         let (moved, faded) = if first { (1.0, 1.0) } else { (share(s.glide / 3.0, dt), share(NOTE_FADE, dt)) };
         for (k, note) in self.notes.iter_mut().enumerate() {
-            let over = if k == 0 { Some(0.0) } else { chord.get(k - 1).map(|n| *n as f64) };
+            let over = if k == 0 { Some(0.0) } else { chord.get(k - 1).map(|(semitones, _)| *semitones as f64) };
             if let Some(over) = over {
                 let to = root + over;
                 note.pitch += (to - note.pitch) * if note.level < 1e-4 { 1.0 } else { moved };
@@ -535,7 +538,7 @@ impl Effect for Vocoder {
         let choice = |index: usize| param(params, index, 0.0).round().max(0.0) as usize;
         let carrier = choice(v::CARRIER);
         let asked = Kind { carrier, wave: if carrier == v::BUILT_IN { choice(v::WAVE) } else { v::SAW }, bands: choice(v::BANDS).clamp(v::LEAST_BANDS, v::MOST_BANDS) };
-        let scale = pitch_correct::mask(0, 0, ctx.scale);
+        let scale = scale::mask(0, 0, ctx.scale);
         let settings = |i: usize, bands: usize| Settings::at(&glide, i, params, bands, scale);
         // Where in the song it is, in samples. After a jump the built-in carrier goes on as it was, but
         // where nothing of it is heard: there it starts as if it had played from the song's start, so
@@ -766,7 +769,7 @@ mod tests {
         let loud: Vec<f64> = pad.iter().map(|v| v * 4.0).collect();
         for formants in [AH, EE] {
             let x = vowel(RATE, 130.0, &formants, 1.5);
-            for (wave, chord) in [(v::SAW, 0.0), (v::SAW, 11.0), (v::PULSE, 0.0), (v::NOISE, 0.0)] {
+            for (wave, chord) in [(v::SAW, 0.0), (v::SAW, 24.0), (v::PULSE, 0.0), (v::NOISE, 0.0)] {
                 let level = db(rms(&run(&x, None, &params(&[(v::WAVE, wave as f32), (v::CHORD, chord)]))[24000..]) / rms(&x[24000..]));
                 assert!(level.abs() < 1.5, "wave {wave}, chord {chord}: {level:+.1} dB");
             }
@@ -891,8 +894,14 @@ mod tests {
         let x = vowel(RATE, hz, &AH, 1.5);
         let found = |pitch: usize, tune: f32| {
             let out = run(&x, None, &params(&[(v::PITCH, pitch as f32), (v::CHORD, 0.0), (v::DETUNE, 0.0), (v::TUNE, tune)]));
-            let mut listener = Listener::new(RATE);
-            out.iter().filter_map(|v| listener.hear(*v)).last().flatten().unwrap()
+            let (mut voice, mut found) = (Voice::new(RATE), None);
+            for v in &out {
+                voice.take([*v; 2], |pitch, _| {
+                    found = pitch;
+                    [0.0; 2]
+                });
+            }
+            found.unwrap()
         };
         assert!((found(v::FOLLOW, 0.0) - 57.3).abs() < 0.05);
         assert!((found(v::FOLLOW, 7.0) - 64.3).abs() < 0.05);

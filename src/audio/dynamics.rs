@@ -565,7 +565,7 @@ pub(super) struct PeakHold {
 }
 
 /// Long enough to hold through half a cycle of 20 Hz, where a rectified tone peaks again.
-const HOLD: f64 = 0.025;
+pub(super) const HOLD: f64 = 0.025;
 
 impl PeakHold {
     /// Room for `HOLD` at `sample_rate`, so it never grows on the audio thread.

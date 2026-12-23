@@ -79,6 +79,11 @@ impl NoteBuffer {
         }
     }
 
+    /// How many more it takes; those past it are left out.
+    pub fn room(&self) -> usize {
+        self.notes.len() - self.len
+    }
+
     /// Takes out the note at `index`; the last one takes its place.
     pub fn remove(&mut self, index: usize) -> NoteOn {
         let note = self.as_slice()[index];
@@ -303,6 +308,9 @@ pub trait Effect: Send {
     /// The device's cycle, for an effect shaped by one, and how many samples late what reaches it
     /// is, so it can keep to the song all the same; given before each block.
     fn follow(&mut self, _cycle: &crate::model::Cycle, _late: u32) {}
+    /// How many samples late what reaches it is, by the devices before it, for an effect that keeps to
+    /// the song without a cycle (an LFO synced to it); given before each block.
+    fn comes_late(&mut self, _samples: u32) {}
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, _key: Option<&Block>) {
         self.process(ctx, params, buf);
     }
@@ -329,9 +337,10 @@ pub trait Effect: Send {
 pub trait NoteEffect: Send {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer);
     fn reset(&mut self);
-    fn release_timed(&mut self) {
-        self.reset();
-    }
+    /// The song goes round its loop: a clip's notes start over, what the keys hold stays.
+    fn release_timed(&mut self) {}
+    /// Ends, into `output`, what it still sounds for the keys held: it is switched off or taken away.
+    fn let_go(&mut self, _output: &mut NoteBuffer) {}
     fn lookahead(&self, _params: &[f32]) -> f64 {
         0.0
     }
@@ -370,10 +379,10 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
         "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
-        "Transpose" => Processor::NoteEffect(Box::new(super::note_fx::Transpose)),
+        "Transpose" => Processor::NoteEffect(Box::<super::note_fx::Transpose>::default()),
         "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
-        "Quantize" => Processor::NoteEffect(Box::new(super::note_fx::Quantize::new())),
-        "Key Filter" => Processor::NoteEffect(Box::new(super::note_fx::KeyFilter::default())),
+        "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
+        "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),
@@ -396,7 +405,12 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
 /// falls in the song and its pitch, so every copy of an instrument plays it the same, whatever it
 /// played before, and a render as it played live. Never 0, which xorshift would keep.
 pub fn note_seed(note: &NoteOn) -> u32 {
-    let mut h = note.beat.to_bits() ^ ((note.pitch as u64) << 56) ^ 0x9E37_79B9_7F4A_7C15;
+    scrambled(note.beat.to_bits() ^ ((note.pitch as u64) << 56))
+}
+
+/// A random number that is `h`'s alone, never 0.
+pub fn scrambled(h: u64) -> u32 {
+    let mut h = h ^ 0x9E37_79B9_7F4A_7C15;
     h ^= h >> 33;
     h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
     h ^= h >> 33;
@@ -495,6 +509,35 @@ impl Glide<'_> {
     /// Whether any of `indices` moves in this block.
     pub(super) fn moved(&self, indices: impl IntoIterator<Item = usize>) -> bool {
         indices.into_iter().any(|i| self.to.get(i).is_some_and(|to| i < MOST_PARAMS && *to as f64 != self.from[i]))
+    }
+}
+
+/// A value gliding to where it is asked to be, a sample at a time.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Ramp {
+    pub(super) at: f64,
+    pub(super) step: f64,
+}
+
+impl Ramp {
+    /// To reach `to` in `samples`, or, with none given, there at once.
+    pub(super) fn aim(&mut self, to: f64, samples: Option<usize>) {
+        match samples {
+            Some(n) => self.step = (to - self.at) / n as f64,
+            None => *self = Self { at: to, step: 0.0 },
+        }
+    }
+
+    pub(super) fn next(&mut self) -> f64 {
+        self.at += self.step;
+        self.at
+    }
+
+    /// The way to `to` over `samples` (or all at once), for a stretch to be worked out by; it is there
+    /// itself then.
+    pub(super) fn stretch(&mut self, to: f64, samples: Option<usize>) -> Self {
+        self.aim(to, samples);
+        std::mem::replace(self, Self { at: to, step: 0.0 })
     }
 }
 

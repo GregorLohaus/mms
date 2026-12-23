@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use std::sync::Arc;
 
-use super::dsp::{self, Block, NoteOn, Processor};
+use super::dsp::{self, Block, NoteBuffer, NoteOn, Processor};
 use super::stretch::{self, Stretcher};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
@@ -131,6 +131,8 @@ pub struct TrackState {
     pub bus: Block,
     pub out: Block,
     pub ahead: Option<f64>,
+    /// The ends of notes a note effect made of keys still held, when it was taken away.
+    pub let_go: NoteBuffer,
 }
 
 /// A take of a comped clip as it plays: its id, its buffer and reversed buffer, and how much later

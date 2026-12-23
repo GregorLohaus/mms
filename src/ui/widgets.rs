@@ -284,7 +284,13 @@ pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32
 /// choice to click where it has names for its values, else a bar to drag. `automated`, `mods` and
 /// `editable` are as for `knob_labeled`, each modulator's reach a line along the row's foot.
 pub fn param_row(table: &mut Table<'_>, param: &mut Param, automated: Option<f32>, accent: Color32, mods: &[(f32, Color32)], editable: bool) -> Response {
-    let ui = table.ui();
+    let name = param.name.clone();
+    param_cell(table.ui(), param, &name, automated, accent, mods, editable)
+}
+
+/// The same across the rest of `ui`'s row (a cell of `columns`), going by `name` there, or by none
+/// where its row and column say what it is: a number is a whole one then, in the middle, and none a dot.
+pub fn param_cell(ui: &mut Ui, param: &mut Param, name: &str, automated: Option<f32>, accent: Color32, mods: &[(f32, Color32)], editable: bool) -> Response {
     let choices = param.labels.len();
     let sense = if choices >= 2 && editable { Sense::click() } else { Sense::click_and_drag() };
     let (rect, mut response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), sense);
@@ -343,8 +349,14 @@ pub fn param_row(table: &mut Table<'_>, param: &mut Param, automated: Option<f32
             rect.right() - 5.0
         }
     };
-    painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
-    painter.text(pos2(end, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), color);
+    painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(10.5), theme::text());
+    if name.is_empty() && choices == 0 {
+        let value = param.denormalize(shown).round();
+        let (text, color) = if value == 0.0 { ("·".into(), color) } else { (format!("{value:.0}"), theme::text()) };
+        painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::monospace(10.0), color);
+    } else {
+        painter.text(pos2(end, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), color);
+    }
     let x = |v: f32| rect.left() + rect.width() * v.clamp(0.0, 1.0);
     for (k, (amount, tint)) in mods.iter().enumerate() {
         let y = rect.bottom() - 1.5 - k as f32 * 2.5;

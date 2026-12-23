@@ -654,6 +654,8 @@ pub struct Session {
     pub preview_file: Option<FilePreview>,
     pub preview_command: Option<PreviewCommand>,
     pub show_settings: bool,
+    /// How agents reach mms, and which did.
+    pub agents: crate::mcp::server::Shown,
     pub show_render: bool,
     pub render_request: Option<PathBuf>,
     pub bounce_request: bool,
@@ -876,6 +878,7 @@ impl Default for Session {
             preview_file: None,
             preview_command: None,
             show_settings: false,
+            agents: Default::default(),
             show_render: false,
             render_request: None,
             bounce_request: false,

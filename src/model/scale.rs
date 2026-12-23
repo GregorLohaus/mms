@@ -122,6 +122,26 @@ impl Scale {
     }
 }
 
+/// The note nearest `x` (a MIDI note number, between notes) of those in `mask`, a bit for each of the
+/// twelve; the nearest of all where it has none.
+pub fn nearest_note(mask: u16, x: f64) -> f64 {
+    let base = x.round();
+    let inside = |note: &f64| mask & 1 << (*note as i64).rem_euclid(12) != 0;
+    (0..=12).flat_map(|d| [base - d as f64, base + d as f64]).filter(inside).min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs())).unwrap_or(base)
+}
+
+/// How many semitones over `note` the scale's `steps`th note over it is, or under it for fewer than
+/// none, of those in `mask`. Every note being in it, there is no scale to count in: a step is a major
+/// scale's on `note`, so two are a third and seven an octave all the same.
+pub fn steps_from(mask: u16, note: i64, steps: i32) -> i32 {
+    let (mask, note) = match mask & 0xFFF {
+        0 | 0xFFF => (Scale { root: 0, kind: ScaleKind::Major }.mask(), 0),
+        mask => (mask, note),
+    };
+    let inside = |by: i32| mask & 1 << (note + by as i64).rem_euclid(12) != 0;
+    (0..steps.abs()).fold(0, |from, _| (1..=12).map(|d| from + d * steps.signum()).find(|by| inside(*by)).unwrap_or(from))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +156,31 @@ mod tests {
         assert!(a_minor.is_root(57));
         assert_eq!(Scale::parse("F# dorian"), Some(Scale { root: 6, kind: ScaleKind::Dorian }));
         assert_eq!(Scale::parse("d harmonic minor"), Some(Scale { root: 2, kind: ScaleKind::HarmonicMinor }));
+    }
+
+    #[test]
+    fn the_nearest_note_is_one_of_the_scales() {
+        let c_major = Scale { root: 0, kind: ScaleKind::Major }.mask();
+        assert_eq!(nearest_note(c_major, 60.4), 60.0);
+        assert_eq!(nearest_note(c_major, 61.2), 62.0);
+        assert_eq!(nearest_note(c_major, 60.9), 60.0);
+        assert_eq!(nearest_note(1 << 9, 60.0), 57.0);
+        assert_eq!(nearest_note(0, 60.4), 60.0);
+    }
+
+    #[test]
+    fn steps_are_counted_in_the_scale() {
+        let c_major = Scale { root: 0, kind: ScaleKind::Major }.mask();
+        // A third over each note of C major, and a fourth under it.
+        assert_eq!([60, 62, 64, 65, 67, 69, 71].map(|n| steps_from(c_major, n, 2)), [4, 3, 3, 4, 4, 3, 3]);
+        assert_eq!([60, 62, 64, 65, 67, 69, 71].map(|n| steps_from(c_major, n, -3)), [-5, -5, -5, -5, -5, -5, -6]);
+        assert_eq!([7, -7, 0, 14].map(|k| steps_from(c_major, 62, k)), [12, -12, 0, 24]);
+        let a_minor_pentatonic = Scale { root: 9, kind: ScaleKind::MinorPentatonic }.mask();
+        assert_eq!([57, 60, 62, 64, 67].map(|n| steps_from(a_minor_pentatonic, n, 2)), [5, 4, 5, 5, 5]);
+        // From a note that isn't in it, the scale's first over or under it.
+        assert_eq!([1, -1].map(|k| steps_from(c_major, 61, k)), [1, -1]);
+        for none in [0, 0xFFF] {
+            assert_eq!([2, 4, -2, -3, 7].map(|k| steps_from(none, 61, k)), [4, 7, -3, -5, 12], "without a scale, a major scale's");
+        }
     }
 }

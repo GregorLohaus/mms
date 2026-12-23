@@ -11,6 +11,7 @@ pub mod dynamics;
 pub mod eq;
 pub mod filter;
 mod follower;
+pub mod harmonizer;
 mod lfo;
 pub mod phaser;
 mod denormal;
@@ -26,6 +27,7 @@ pub mod meter;
 pub mod modal;
 pub mod note_fx;
 pub mod offline;
+mod on_note;
 pub mod oversample;
 pub mod pitch_correct;
 pub mod psola;
@@ -182,6 +184,9 @@ pub struct Probe {
     pub swept: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
+    /// Where each of a Harmonizer's voices is, as MIDI note numbers between notes (0 for one that is
+    /// silent, or on no pitch).
+    pub voices: [f32; crate::model::harmonizer::COUNT],
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],

@@ -7,6 +7,7 @@ pub mod division;
 pub mod drum_machine;
 mod drawing;
 pub mod filter;
+pub mod harmonizer;
 pub mod ids;
 mod input;
 mod join;
@@ -38,7 +39,7 @@ pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
 pub use modulator::{MAP_AMOUNT, Modulation, Modulator, Source as ModSource, lengths as mod_lengths, length_label as mod_length_label, parse_length as parse_mod_length};
 pub use ranges::{Material, SliceBoard};
 pub use time_ranges::{TimeBoard, View};
-pub use scale::{NOTE_NAMES, Scale, ScaleKind};
+pub use scale::{NOTE_NAMES, Scale, ScaleKind, nearest_note, steps_from};
 pub use settings::{AudioExport, Settings, default_roots};
 pub use slices::{Segment, Slice, Slices, Voice};
 

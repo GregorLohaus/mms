@@ -166,6 +166,13 @@ impl Shifter {
         let Engine::Voice(voice, _) = &self.engine else { return None };
         voice.pitch()
     }
+
+    /// What the Voice way found of the pitch last, a little before it is heard: for what is to be made
+    /// of it to be known by then.
+    pub fn found(&self) -> Option<&psola::Found> {
+        let Engine::Voice(voice, _) = &self.engine else { return None };
+        voice.last()
+    }
 }
 
 /// How many times as strong as a hop before a partial must be to have started anew.

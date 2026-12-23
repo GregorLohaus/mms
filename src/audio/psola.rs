@@ -306,6 +306,11 @@ impl Voice {
         (period > 0.0).then(|| note(self.rate / period))
     }
 
+    /// What was found last, which is heard a little later; none before there was any.
+    pub fn last(&self) -> Option<&Found> {
+        self.found.back()
+    }
+
     /// Takes in a sample of each side. Each pitch found (a MIDI note number, between notes; none for
     /// no pitch), so many seconds after the last, is given to `make` for what to make of it and the
     /// note it is pulled to.

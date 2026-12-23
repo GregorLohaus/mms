@@ -1627,6 +1627,7 @@ impl Device {
             "Multiband" => Some(multiband::LOOKAHEAD),
             "Limiter" => Some(limiter::LOOKAHEAD),
             "Reverb" => Some(reverb::MODE),
+            "Harmonizer" => Some(super::harmonizer::MODE),
             "String Synth" => Some(strings::BODY),
             _ => None,
         }
@@ -1641,6 +1642,8 @@ impl Device {
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
                 // It hears two of the lowest periods it finds before it knows the pitch.
                 "Pitch Correct" => return crate::audio::pitch_correct::latency(sample_rate as f64) as u32,
+                // As late as what moves its voices, which is another thing for a chord.
+                "Harmonizer" => return crate::audio::harmonizer::latency(self.params.get(super::harmonizer::MODE).map_or(0, |p| p.denormalize(p.value).round() as usize), sample_rate as f64) as u32,
                 "Acid Synth" => return crate::audio::oversample::DELAY as u32,
                 // It shapes a frame at a time.
                 "Transient Shaper" => return crate::audio::transient::latency(sample_rate) as u32,
@@ -1716,7 +1719,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Pitch Correct"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Pitch Correct", "Harmonizer"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -1769,6 +1772,7 @@ impl Device {
                 ],
             ),
             "Phaser" => (DeviceKind::AudioFx, super::phaser::params()),
+            "Harmonizer" => (DeviceKind::AudioFx, super::harmonizer::params()),
             "Arpeggiator" => (
                 DeviceKind::NoteFx,
                 vec![

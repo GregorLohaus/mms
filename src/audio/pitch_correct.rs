@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 use super::dsp::{Block, Context, Effect, Glides, param};
 use super::psola::{Found, Grains, Voice};
 use super::shift::Shift;
-use crate::model::pitch_correct as pc;
+use crate::model::{nearest_note, pitch_correct as pc};
 
 pub use super::psola::latency;
 
@@ -47,8 +47,7 @@ impl Settings {
 
     /// The note of the scale nearest `x`.
     fn nearest(&self, x: f64) -> f64 {
-        let base = x.round();
-        (0..=12).flat_map(|d| [base - d as f64, base + d as f64]).filter(|p| self.has(*p)).min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs())).unwrap_or(base)
+        nearest_note(self.mask, x)
     }
 
     /// The scale's notes below and above `note`.
@@ -350,7 +349,7 @@ pub(super) mod tests {
     }
 
     /// The same at the pitch `hz` has at each moment, the lowest partial `first` times as loud.
-    fn sung(seconds: f64, hz: impl Fn(f64) -> f64, first: f64) -> (Vec<f64>, Vec<f64>) {
+    pub fn sung(seconds: f64, hz: impl Fn(f64) -> f64, first: f64) -> (Vec<f64>, Vec<f64>) {
         let n = (RATE * seconds) as usize;
         let (mut phase, mut x, mut f) = (0.0f64, Vec::with_capacity(n), Vec::with_capacity(n));
         for i in 0..n {
@@ -385,7 +384,7 @@ pub(super) mod tests {
         out.iter().map(|v| v / peak * 0.5).collect()
     }
 
-    fn detect(x: &[f64]) -> Vec<(f64, Option<f64>)> {
+    pub fn detect(x: &[f64]) -> Vec<(f64, Option<f64>)> {
         let mut yin = Yin::new(RATE);
         let frame = yin.frame();
         let hop = 192;
@@ -400,7 +399,7 @@ pub(super) mod tests {
             .collect()
     }
 
-    fn cents(a: f64, b: f64) -> f64 {
+    pub fn cents(a: f64, b: f64) -> f64 {
         1200.0 * (a / b).log2()
     }
 

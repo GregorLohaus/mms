@@ -370,6 +370,7 @@ pub enum Processor {
 pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
     Some(match name {
         "Polysynth" => Processor::Instrument(Box::new(super::synth::Polysynth::new(sample_rate as f64))),
+        "FM Synth" => Processor::Instrument(Box::new(super::fm::FmSynth::new(sample_rate as f64))),
         "Kick Synth" => Processor::Instrument(Box::new(super::kick::KickSynth::new())),
         "Drum Synth" => Processor::Instrument(Box::new(super::drum::DrumSynth::new())),
         "Acid Synth" => Processor::Instrument(Box::new(super::acid::AcidSynth::new())),
@@ -453,7 +454,7 @@ pub(super) fn blep(t: f64, dt: f64) -> f64 {
     }
 }
 
-pub(super) fn midi_hz(pitch: f64) -> f64 {
+pub fn midi_hz(pitch: f64) -> f64 {
     440.0 * 2f64.powf((pitch - 69.0) / 12.0)
 }
 

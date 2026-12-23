@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense,
 
 use super::spectrum::{self, frequency_grid, log_x, x_hz};
 use super::duck_editor::scope;
-use super::synth_editor::{choice, knob, knobs, load_row, value};
+use super::synth_editor::{choice, knob, knobs, load_row, set, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles, name_area};
 use crate::audio::dynamics::compressor_curve;
@@ -24,12 +24,6 @@ const SCOPE_H: f32 = 120.0;
 const SIDE_W: f32 = 220.0;
 /// How far from its middle an EQ band's dot takes the pointer.
 const HIT: f32 = 9.0;
-
-fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
-    if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
-        p.value = p.normalize(real);
-    }
-}
 
 /// The most recent probe while playing.
 fn latest(session: &Session, device: Uid) -> Option<crate::audio::Probe> {

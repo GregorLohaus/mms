@@ -14,6 +14,7 @@ pub mod duck_editor;
 pub mod time_editor;
 pub mod pitch_editor;
 pub mod editor;
+pub mod fm_editor;
 pub mod fx_editor;
 pub mod hints;
 pub mod history_panel;

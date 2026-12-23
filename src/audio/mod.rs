@@ -13,6 +13,7 @@ pub mod filter;
 mod follower;
 mod lfo;
 mod denormal;
+pub mod fm;
 pub mod input;
 mod capture;
 #[cfg(target_os = "macos")]

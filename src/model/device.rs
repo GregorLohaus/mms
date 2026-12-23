@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{ParamTarget, Uid, filter};
+use super::{ParamTarget, Uid, filter, fm};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum DeviceKind {
@@ -528,7 +528,12 @@ impl Device {
 
     /// Whether it plays each note's MPE expressions into its own parameters, note by note.
     pub fn takes_expression(&self) -> bool {
-        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "String Synth" | "Wind Synth")
+        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "FM Synth" | "String Synth" | "Wind Synth")
+    }
+
+    /// Whether it plays in a tuning, and so in a scale file's (`tuning`).
+    pub fn takes_tuning(&self) -> bool {
+        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "FM Synth")
     }
 
     /// Whether a note's expression can move its parameter `param` for that note alone: any of its
@@ -537,6 +542,7 @@ impl Device {
     pub fn moves_per_note(&self, param: usize) -> bool {
         let together: &[usize] = match self.name.as_str() {
             "Polysynth" => &[poly::CHORUS, poly::CHORUS_RATE, poly::DELAY_FEEDBACK, poly::DELAY_MIX, poly::REVERB_SIZE, poly::REVERB_DECAY, poly::REVERB_DAMPING, poly::REVERB_MIX, poly::ARP_GATE, poly::ARP_OCTAVES, poly::MACRO_BASE, poly::MACRO_BASE + 1, poly::MACRO_BASE + 2, poly::MACRO_BASE + 3],
+            "FM Synth" => &[fm::UNISON, fm::TUNING_ROOT],
             "String Synth" => &[strings::BODY_AMOUNT, strings::MIC_POSITION, strings::MIC_WIDTH, strings::MIC_MIX, strings::VOLUME, strings::SYMPATHY, strings::GLIDE, strings::STRUM],
             _ => &[winds::VOLUME, winds::GLIDE],
         };
@@ -1637,7 +1643,7 @@ impl Device {
     pub fn builtin_latency(&self, sample_rate: f32) -> u32 {
         if self.plugin.is_none() {
             match self.name.as_str() {
-                "Polysynth" => return crate::audio::oversample::DELAY as u32,
+                "Polysynth" | "FM Synth" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
                 // It hears two of the lowest periods it finds before it knows the pitch.
                 "Pitch Correct" => return crate::audio::pitch_correct::latency(sample_rate as f64) as u32,
@@ -1714,7 +1720,7 @@ impl Device {
 
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
+            DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
@@ -1731,6 +1737,7 @@ impl Device {
     pub fn create(name: &str, id: Uid) -> Option<Self> {
         let (kind, params) = match name {
             "Polysynth" => (DeviceKind::Instrument, polysynth_params()),
+            "FM Synth" => (DeviceKind::Instrument, fm::params()),
             "Kick Synth" => (DeviceKind::Instrument, kick_params()),
             "Drum Synth" => (DeviceKind::Instrument, drum_params()),
             "Acid Synth" => (DeviceKind::Instrument, acid_params()),
@@ -1964,6 +1971,8 @@ impl Device {
                 use super::ModSource::{Pressure, Timbre};
                 match name {
                     "Polysynth" => vec![expression(Pressure, &[(poly::CUTOFF, 0.2)]), expression(Timbre, &[(poly::CUTOFF, 0.2)])],
+                    // An electric piano: pressing makes it tremble, sliding brightens it.
+                    "FM Synth" => vec![expression(Pressure, &[(fm::LFO_PITCH, 0.15), (fm::BRIGHTNESS, 0.1)]), expression(Timbre, &[(fm::BRIGHTNESS, 0.25)])],
                     // A plucked string: pressing brightens it, sliding moves where it is plucked.
                     "String Synth" => vec![expression(Pressure, &[(strings::DAMPING, -0.3)]), expression(Timbre, &[(strings::POSITION, 0.3)])],
                     // A clarinet: pressing blows harder with vibrato, sliding brightens it.

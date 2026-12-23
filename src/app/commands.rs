@@ -134,6 +134,8 @@ kick-sample <track> <path>
 synth-table <track> <osc> basic|pulse|harmonic|formant|sync|fm|sample
 synth-editor <track> [close]
 synth-sample <track> <osc> <path>
+fm-algorithm <device> [<1-32>]   (joins an FM Synth's operators as that algorithm of a DX7 has them; without a number, says which it is)
+fm-voice <device> <voice from 1>|list <path.syx>   (sets an FM Synth as a voice of a DX7's .syx file, or lists the file's)
 reverb-impulse <device> <path>
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
 browse [dir]
@@ -1238,6 +1240,33 @@ impl App {
                 }
                 device.load_oscillator_sample(osc, path);
                 ok("")
+            }
+            "fm-algorithm" | "fm-voice" => {
+                let (t, d) = self.device(args, 1)?;
+                if d.name != "FM Synth" || d.plugin.is_some() {
+                    return Err(format!("device {} is no FM Synth", d.id.0));
+                }
+                let id = d.id;
+                if command == "fm-algorithm" {
+                    let Some(_) = args.get(2) else {
+                        return Ok(ok(crate::model::fm::algorithm_of(&d.params).map_or("its own".into(), |i| (i + 1).to_string())));
+                    };
+                    let n: usize = arg(args, 2, "algorithm")?;
+                    if !(1..=crate::model::fm::ALGORITHMS.len()).contains(&n) {
+                        return Err("algorithm is 1 to 32".into());
+                    }
+                    crate::ui::fm_editor::load_algorithm(&mut self.project.tracks[t], id, n - 1, &mut self.session);
+                    return Ok(ok(""));
+                }
+                let path = PathBuf::from(args.get(3..).filter(|a| !a.is_empty()).ok_or("missing path")?.join(" "));
+                let voices = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|bytes| crate::model::dx7::read(&bytes))?;
+                if args[2] == "list" {
+                    return Ok(ok(voices.iter().enumerate().map(|(i, v)| format!("{} {}", i + 1, v.name)).collect::<Vec<_>>().join("\n")));
+                }
+                let n: usize = arg(args, 2, "voice")?;
+                let voice = n.checked_sub(1).and_then(|i| voices.get(i)).ok_or_else(|| format!("voice is 1 to {}", voices.len()))?;
+                crate::ui::fm_editor::load_voice(&mut self.project.tracks[t], id, voice, &mut self.session);
+                ok(voice.name.clone())
             }
             "reverb-impulse" => {
                 let (t, d) = self.device(args, 1)?;

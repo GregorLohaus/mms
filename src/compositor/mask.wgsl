@@ -65,7 +65,6 @@ fn outside_path(p: vec2<f32>) -> f32 {
     return select(sqrt(nearest), -sqrt(nearest), inside);
 }
 
-
 fn shape_at(at: vec2<f32>) -> f32 {
     let shape = i32(mask.what.x);
     if shape == 4 {

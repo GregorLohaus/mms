@@ -113,12 +113,14 @@ fn flattened(points: &[([f32; 2], f32)]) -> Vec<([f32; 2], usize)> {
             [a, [a[0] + ways[i][0] * out, a[1] + ways[i][1] * out], [b[0] - ways[j][0] * back, b[1] - ways[j][1] * back], b]
         })
         .collect();
-    // Enough lines for each to keep near its curve, all of them within what there is room for.
-    let bend = |c: &[[f32; 2]; 4]| {
-        let at = |i: usize| len([c[i][0] - 2.0 * c[i + 1][0] + c[i + 2][0], c[i][1] - 2.0 * c[i + 1][1] + c[i + 2][1]]);
-        at(0).max(at(1))
+    // Enough lines for each to keep near its curve, all of them within what there is room for. A
+    // side between two corners is one.
+    let bend = |i: usize| {
+        let (c, straight) = (&curves[i], points[i].1 <= 0.0 && points[(i + 1) % n].1 <= 0.0);
+        let at = |k: usize| len([c[k][0] - 2.0 * c[k + 1][0] + c[k + 2][0], c[k][1] - 2.0 * c[k + 1][1] + c[k + 2][1]]);
+        if straight { 0.0 } else { at(0).max(at(1)) }
     };
-    let steps = |flat: f32| curves.iter().map(|c| (0.75 * bend(c) / flat).sqrt().ceil().max(1.0) as usize).collect::<Vec<_>>();
+    let steps = |flat: f32| (0..n).map(|i| (0.75 * bend(i) / flat).sqrt().ceil().max(1.0) as usize).collect::<Vec<_>>();
     let mut flat = FLAT;
     let mut counts = steps(flat);
     while counts.iter().sum::<usize>() > LINES {
@@ -127,8 +129,6 @@ fn flattened(points: &[([f32; 2], f32)]) -> Vec<([f32; 2], usize)> {
     }
     let mut out = Vec::new();
     for (i, (c, count)) in curves.iter().zip(counts).enumerate() {
-        // A straight side is one line, whatever its handles.
-        let count = if points[i].1 <= 0.0 && points[(i + 1) % n].1 <= 0.0 { 1 } else { count };
         for k in 0..count {
             let t = k as f32 / count as f32;
             let r = 1.0 - t;
@@ -149,7 +149,9 @@ impl Mask {
     pub fn half(&self, aspect: f32, lines: f32) -> [f32; 2] {
         let size = match &self.shape {
             Shape::Ellipse | Shape::Rectangle(_) => self.size,
-            _ => [1.0, 1.0],
+            // The whole of the canvas the other track is on.
+            Shape::Track(_) => covered(aspect, crate::model::FRAME_ASPECT).map(|c| 1.0 / c),
+            Shape::Line | Shape::Path(_) => [1.0, 1.0],
         };
         [size[0] * self.scale * lines * aspect * 0.5, size[1] * self.scale * lines * 0.5]
     }
@@ -268,6 +270,11 @@ impl Mask {
     }
 }
 
+/// How much of a canvas a picture covers at rest, across and down, by how wide each is.
+fn covered(picture: f32, canvas: f32) -> [f32; 2] {
+    [(picture / canvas).min(1.0), (canvas / picture).min(1.0)]
+}
+
 /// How big a matte over a picture `size` pixels big is made that is then softened by `soften` of
 /// them, and by how much smaller: nothing fine is left in a far softened one.
 fn softened(size: [u32; 2], soften: f32) -> ([u32; 2], f32) {
@@ -361,7 +368,7 @@ impl Compositor {
         let width = lines * picture.aspect;
         let wide = canvas[0] as f32 / canvas[1] as f32;
         let scale = mask.scale.max(1e-4);
-        let fit = [(picture.aspect / wide).min(1.0), (wide / picture.aspect).min(1.0)];
+        let fit = covered(picture.aspect, wide);
         // How many of the matte's pixels go into one drawn here.
         let fine = (canvas[1] as f32 * fit[1] / (size[1] as f32 * scale)).ceil().clamp(1.0, 8.0);
         let mut values = vec![(mask.position[0] + 1.0) * 0.5 * width, (1.0 - mask.position[1]) * 0.5 * lines, c, s];

@@ -832,7 +832,7 @@ fn key_filter_snaps_notes_to_the_project_scale() {
     };
     let timed = |pitch| NoteOn { pitch, velocity: 0.8, beat: 0.0, end: 1.0, channel: 0 };
     let mut fx = KeyFilter::default();
-    assert_eq!(run(0.0, &[timed(60), timed(61), timed(66)], &mut fx), vec![(60, false), (60, false), (65, false)]);
+    assert_eq!(run(0.0, &[timed(60), timed(61), timed(66)], &mut fx), vec![(60, false), (65, false)], "two on one note at once are one");
     assert_eq!(run(1.0, &[timed(61), timed(70)], &mut fx), vec![(62, false), (71, false)]);
     assert_eq!(run(2.0, &[timed(61)], &mut fx), vec![(60, false)]);
     assert_eq!(run(3.0, &[timed(61), timed(64)], &mut fx), vec![(64, false)]);
@@ -1191,6 +1191,34 @@ fn live_chords_through_note_effects_keep_their_level_and_let_go() {
     }
 }
 
+#[test]
+fn a_note_effect_switched_off_or_taken_away_ends_what_it_made_of_held_keys() {
+    for take_away in [false, true] {
+        let (mut project, keys, _) = synth_project();
+        let id = project.new_id();
+        let mut device = Device::create("Transpose", id).unwrap();
+        device.params[0].value = device.params[0].normalize(7.0);
+        project.track_mut(keys).unwrap().devices.insert(0, device);
+        let mut live = LiveRig::new(&project, Some(keys), false);
+        live.note(60, 0.8);
+        assert!(live.rig.run(0.3).0 > 0.01);
+        let track = project.track_mut(keys).unwrap();
+        if take_away {
+            track.devices.remove(0);
+        } else {
+            track.devices[0].enabled = false;
+        }
+        live.rig.sync(&project, false);
+        live.rig.run(1.0);
+        assert!(live.rig.run(0.2).0 < 1e-3, "taken away {take_away}: nothing sounds on");
+        live.note(60, 0.0);
+        live.note(62, 0.8);
+        assert!(live.rig.run(0.3).0 > 0.01, "and what is played next does");
+        live.note(62, 0.0);
+        live.rig.run(1.0);
+        assert!(live.rig.run(0.2).0 < 1e-3);
+    }
+}
 
 #[test]
 fn stopped_live_playing_hears_automation_at_the_playhead() {

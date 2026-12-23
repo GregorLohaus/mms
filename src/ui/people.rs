@@ -311,7 +311,7 @@ fn holds(on: On, what: On) -> bool {
     on == what
         || match (on, what) {
             (On::Device(device), On::Window(of) | On::Param(_, ParamTarget::Device { device: of, .. })) => device == of,
-            (On::Strip(track), On::Param(of, ParamTarget::Volume | ParamTarget::Pan)) => track == of,
+            (On::Strip(track), On::Param(of, ParamTarget::Volume | ParamTarget::Pan | ParamTarget::Send(_))) => track == of,
             _ => false,
         }
 }

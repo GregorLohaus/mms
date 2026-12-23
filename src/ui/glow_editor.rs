@@ -57,7 +57,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             knobs(table, track, device, session, accent, &[(g::THRESHOLD, "Threshold"), (g::KNEE, "Knee")]);
         });
         row.block(|table| {
-            table.title("How far", "a light in the middle of a picture: drag its ring for the radius and angle, its side for the stretch");
+            table.title("How far", "one light in a picture: drag its end for radius and angle, its side for stretch");
             let (painter, response) = table.graph("Reach", PLOT_H, Sense::drag());
             let area = response.rect.shrink(10.0);
             // The picture's frame, 1080 of its pixels tall.
@@ -72,9 +72,9 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             };
             // Rings from the outside in, each a little brighter: most of it is near the light.
             let shown = painter.with_clip_rect(frame);
-            let strength = (0.05 + 0.05 * glow.intensity.min(4.0)).min(0.2) * glow.intensity.min(1.0);
-            for k in 0..16 {
-                let out = 0.72f32.powi(k);
+            let strength = (0.025 + 0.025 * glow.intensity.min(4.0)).min(0.1) * glow.intensity.min(1.0);
+            for k in 0..32 {
+                let out = 0.86f32.powi(k);
                 shown.add(Shape::convex_polygon(ring(far * out, near * out), color.gamma_multiply(strength), Stroke::NONE));
             }
             shown.add(Shape::closed_line(ring(far, near), Stroke::new(1.0_f32, accent.gamma_multiply(0.7))));
@@ -98,7 +98,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 session.action_label = Some("Glow".into());
             }
             let reading = if glow.stretch > 0.0 { format!("{:.0} × {:.0} px  {:.0}°", glow.reach()[0], glow.reach()[1], glow.angle) } else { format!("{:.0} px", glow.radius) };
-            painter.text(response.rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, reading, FontId::monospace(10.0), theme::text_dim());
+            painter.text(frame.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, reading, FontId::monospace(10.0), theme::text_dim());
             knobs(table, track, device, session, accent, &[(g::RADIUS, "Radius"), (g::STRETCH, "Stretch"), (g::ANGLE, "Angle"), (g::INTENSITY, "Intensity")]);
         });
     });
@@ -120,9 +120,9 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         }
         widgets::note_cell(ui, "the glow over the picture, or without it, over what is behind");
     });
-    table.heading_with("Colour", |ui| {
+    table.heading_with("Color", |ui| {
         widgets::caption_cell_of(ui, color, "White's glow");
-        widgets::note_cell(ui, "the glow is in the light's own colours, as much of it as the Tint says in the Tint Hue");
+        widgets::note_cell(ui, "the glow is in the light's own colors, as much of it as the Tint says in the Tint Hue");
     });
     knobs(table, track, device, session, accent, &[(g::SATURATION, "Saturation"), (g::TINT, "Tint"), (g::TINT_HUE, "Tint Hue")]);
 }

@@ -1161,9 +1161,10 @@ struct Vst3Processor {
 
 unsafe impl Send for Vst3Processor {}
 
-/// Notes on member channels get the channel as their VST3 note id so expression can address them.
-fn note_id(channel: u8) -> int32 {
-    if channel > 0 { channel as int32 } else { -1 }
+/// Notes on member channels get a VST3 note id of their channel and pitch, so expression can address
+/// each of those on it.
+fn note_id(channel: u8, pitch: u8) -> int32 {
+    if channel > 0 { (channel as int32) << 7 | pitch as int32 } else { -1 }
 }
 
 fn midi_map(controller: Option<&ComPtr<IEditController>>) -> [Option<u32>; 130] {
@@ -1239,14 +1240,14 @@ impl PluginProcessor for Vst3Processor {
                         tuning: 0.0,
                         velocity: v,
                         length: 0,
-                        noteId: note_id(ch),
+                        noteId: note_id(ch, p),
                     };
                 } else {
                     e.__field0.noteOff = NoteOffEvent {
                         channel: ch as int16,
                         pitch: p as int16,
                         velocity: 0.0,
-                        noteId: note_id(ch),
+                        noteId: note_id(ch, p),
                         tuning: 0.0,
                     };
                 }
@@ -1255,17 +1256,16 @@ impl PluginProcessor for Vst3Processor {
         };
         self.notes.offs(ctx.beat, |p, ch| push(false, p, 0.0, ch));
         self.notes.ons(notes, |p, ch| push(false, p, 0.0, ch), |p, v, ch| push(true, p, v, ch));
-        for x in self.expressions.as_slice() {
+        for (x, pitch) in self.expressions.as_slice().iter().flat_map(|x| self.notes.pitches_on(x.channel).map(move |p| (x, p))) {
             let list = unsafe { &mut *events.events.get() };
             if list.len() >= list.capacity() {
                 break;
             }
             let mut e: Event = unsafe { std::mem::zeroed() };
-            let id = note_id(x.channel);
+            let id = note_id(x.channel, pitch);
             match x.kind {
                 ExpressionKind::Pressure => {
                     e.r#type = kPolyPressureEvent as uint16;
-                    let pitch = self.notes.pitch_on(x.channel).unwrap_or(0);
                     e.__field0.polyPressure = PolyPressureEvent { channel: x.channel as int16, pitch: pitch as int16, pressure: x.value, noteId: id };
                 }
                 kind => {

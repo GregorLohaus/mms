@@ -345,7 +345,7 @@ what should. Chords are triads of saws, close, on C3 and on A2.
 | Beside a saw at 220 Hz | −83 dB | −50 dB | −50 dB |
 | Beside a chord, −12 / +7 st, C3 | −27 / −29 dB | not for chords | −9 / −6 dB |
 | the same, A2 | −25 / −17 dB | | −7 / −3 dB |
-| Before a snare's hit (−32 dB as it came), ±7 st | −25 dB | −26 dB | −31 dB |
+| Before a hit (−32 dB as it came), ±7 st | −25 dB | −27 dB, −19 at worst | −31 dB |
 | Formants kept, ±12 st, 110–330 Hz: off by | 1.1–4.9 dB | 0.3–5.1 dB | go along |
 | Moved by nothing | −138 dB off the input | the input | the input |
 | A core's time at rest / a fifth up | 0.7 / 0.8% (1.4% with formants kept) | 1.0 / 1.3% | 0.1 / 0.7% |

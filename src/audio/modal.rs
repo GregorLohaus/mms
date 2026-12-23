@@ -18,6 +18,8 @@ const HARD: f64 = 0.00005;
 /// The most a strike is made up for what the mallet leaves still, in power (13 dB): so a mallet far
 /// too soft for the pitch is quiet, as it would be, but its level doesn't hang on its hardness.
 const MAKE_UP: f64 = 20.0;
+/// A mode this quiet (120 dB under full scale) is over.
+const STILL: f64 = 1e-6;
 /// The plate's sides: the golden ratio, so no two of its modes ring at one frequency.
 const PLATE: f64 = 1.618_034;
 
@@ -56,6 +58,10 @@ impl Shape {
 const SHELL: [(f64, f64); 8] = [(1.0, 1.0), (1.52, 0.6), (2.0, 0.5), (2.48, 0.35), (3.01, 0.3), (3.55, 0.2), (4.1, 0.15), (4.6, 0.1)];
 const BELL: [(f64, f64); 8] = [(1.0, 0.7), (2.0, 1.0), (2.4, 0.8), (3.0, 0.6), (4.0, 0.9), (5.0, 0.4), (6.0, 0.3), (8.0, 0.3)];
 const BOWL: [(f64, f64); 6] = [(1.0, 1.0), (2.71, 0.6), (4.96, 0.4), (7.7, 0.25), (10.9, 0.15), (14.5, 0.1)];
+/// A bell's and a bowl's modes come in pairs, as no casting is quite round: the second of each this
+/// much higher (as a share of its frequency) and quieter, so the two beat as they ring.
+const BELL_PAIRS: (f64, f64) = (0.0022, 0.5);
+const BOWL_PAIRS: (f64, f64) = (0.0045, 0.75);
 
 /// How one mode moves.
 #[derive(Clone, Copy)]
@@ -77,6 +83,8 @@ enum Form {
 struct Mode {
     ratio: f64,
     form: Form,
+    /// Whether it is the one before it again, a little higher: the two start as one, then beat.
+    pair: bool,
 }
 
 impl Mode {
@@ -123,12 +131,18 @@ fn bar_shape(beta: f64, x: f64) -> f64 {
 /// The first `MODES` modes of each shape, lowest first.
 fn modes(shape: Shape) -> &'static [Mode] {
     static TABLES: OnceLock<[Vec<Mode>; 6]> = OnceLock::new();
-    let tables = TABLES.get_or_init(|| [membrane_modes(), plate_modes(), bar_modes(), fixed_modes(&SHELL), fixed_modes(&BELL), fixed_modes(&BOWL)]);
+    let tables = TABLES.get_or_init(|| [membrane_modes(), plate_modes(), bar_modes(), fixed_modes(&SHELL, None), fixed_modes(&BELL, Some(BELL_PAIRS)), fixed_modes(&BOWL, Some(BOWL_PAIRS))]);
     &tables[shape as usize]
 }
 
-fn fixed_modes(table: &[(f64, f64)]) -> Vec<Mode> {
-    table.iter().enumerate().map(|(index, (ratio, peak))| Mode { ratio: *ratio, form: Form::Fixed { peak: *peak, index } }).collect()
+/// A table's modes, each with its pair (how much higher, how loud) when they come in pairs.
+fn fixed_modes(table: &[(f64, f64)], pairs: Option<(f64, f64)>) -> Vec<Mode> {
+    let mode = |index: usize, ratio: f64, peak: f64, pair: bool| Mode { ratio, form: Form::Fixed { peak, index }, pair };
+    table
+        .iter()
+        .enumerate()
+        .flat_map(|(index, (ratio, peak))| std::iter::once(mode(index, *ratio, *peak, false)).chain(pairs.map(|(up, loud)| mode(index, ratio * (1.0 + up), peak * loud, true))))
+        .collect()
 }
 
 /// Builds the tables, so the first note doesn't on the audio thread.
@@ -196,7 +210,7 @@ fn bar_modes() -> Vec<Mode> {
 fn lowest(mut all: Vec<(f64, Form)>) -> Vec<Mode> {
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
     let first = all[0].0;
-    all.into_iter().take(MODES).map(|(f, form)| Mode { ratio: f / first, form }).collect()
+    all.into_iter().take(MODES).map(|(f, form)| Mode { ratio: f / first, form, pair: false }).collect()
 }
 
 /// The frequencies of a shape's modes, from its lowest, as multiples of it.
@@ -313,14 +327,19 @@ impl Body {
         self.count = 0;
         self.shape = strike.shape;
         let (mut power, mut struck) = (0.0, 0.0);
+        let mut before = [0.0; 2];
         for mode in modes(strike.shape) {
             if pitch * mode.ratio >= top || self.count == MODES {
                 break;
             }
             let k = self.count;
             let heard = mode.weight(strike.position);
-            power += heard * heard;
-            struck += (heard * mallet(pitch * mode.ratio, contact)).powi(2);
+            let loud = [heard, heard * mallet(pitch * mode.ratio, contact)];
+            // A pair is as loud as the two at once.
+            let with = if mode.pair { before } else { [0.0; 2] };
+            power += loud[0] * (loud[0] + 2.0 * with[0]);
+            struck += loud[1] * (loud[1] + 2.0 * with[1]);
+            before = loud;
             self.ratio[k] = mode.ratio;
             self.weight[k] = heard;
             self.z[k] = Complex64::new(0.0, 0.0);
@@ -382,6 +401,10 @@ impl Body {
         }
         let bend = strike.bend * (moving / self.full).min(1.0);
         self.tune(strike, strike.pitch, bend);
+        // The highest die first, and play no more once they have.
+        while self.count > 1 && (self.weight[self.count - 1] * self.z[self.count - 1].norm()).abs() < STILL {
+            self.count -= 1;
+        }
     }
 
     /// The sample `t` seconds after the strike began, moving the modes on to the next.
@@ -488,7 +511,8 @@ mod tests {
                 let high = ring(&s, 96000.0, 0.2);
                 let peak = low.iter().fold(0.0f64, |m, v| m.max(v.abs()));
                 let apart = low.iter().zip(high.iter().step_by(2)).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
-                assert!(apart < 1e-9 * peak.max(1.0), "{shape:?} at hardness {hardness}: {apart} apart, of {peak}");
+                // Exactly, but for when a mode that has died stops.
+                assert!(apart < 5.0 * STILL * peak.max(1.0), "{shape:?} at hardness {hardness}: {apart} apart, of {peak}");
             }
         }
     }

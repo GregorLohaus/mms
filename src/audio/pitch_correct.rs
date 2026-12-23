@@ -1,11 +1,7 @@
 //! Pitch Correct: pulls a sung (or any one-voiced) line to the notes of a scale.
 //!
-//! It finds the pitch with YIN (de Cheveigné and Kawahara): the difference of the sound with itself
-//! a period later is least at the period, and the first lag where it dips (as a share of its mean
-//! so far) about as deep as at any up to four times as long is taken, so neither a strong second
-//! harmonic nor twice the period of a breathy voice passes for the note. Where nothing dips far
-//! enough (breath, consonants, noise) or it is silent, there is no pitch and the sound passes as
-//! it is.
+//! It finds the pitch with YIN (see `yin`). Where there is none (breath, consonants, noise, silence)
+//! the sound passes as it is.
 //!
 //! What pitch it makes of it follows Dynamic Pitch Warping (Perrotin and d'Alessandro, ACM TOCHI
 //! 23(3), 2016): the pitch is warped toward the nearest note of the scale by a curve through that
@@ -33,36 +29,11 @@
 //! 70 Hz): 1548 samples at 48 kHz. It says so (`latency`) so the mix lines up.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
-
-use rustfft::num_complex::Complex;
-use rustfft::{Fft, FftPlanner};
 
 use super::dsp::{Block, Context, Effect, Glides, param};
-use crate::model::pitch_correct as pc;
+use super::yin::{HOP, Yin, longest, note};
+use crate::model::{nearest_note, pitch_correct as pc};
 
-/// The lowest and highest pitch it finds, in Hz: under a bass's low D to over a soprano's top C.
-pub const LOWEST: f64 = 70.0;
-pub const HIGHEST: f64 = 1100.0;
-/// How far above the deepest dip of the difference (as a share of its mean) a shorter lag's may be
-/// and still be taken as the period: as many times as deep, and this much more near the period
-/// before, elsewhere, and an octave or more over it, which the second harmonic would pass for.
-const DEEPER: f64 = 1.8;
-const NEAR: f64 = 0.08;
-const ABOVE: f64 = 0.04;
-const LEAP: f64 = 0.02;
-/// How far it may stay above nothing at the period and still be a pitch: to start one, to go on,
-/// and to go on near where it was (a fast glide is less like itself a period on).
-const VOICED: f64 = 0.25;
-const STILL_VOICED: f64 = 0.35;
-const STILL_THERE: f64 = 0.5;
-/// Mean square under which it is silence (−60 dBFS).
-const SILENT: f64 = 1e-6;
-/// How long the window the difference sums over is, against the longest period.
-const WINDOW_NUM: usize = 3;
-const WINDOW_DEN: usize = 2;
-/// How often the pitch is found, in seconds.
-const HOP: f64 = 0.004;
 /// How far apart grains are where there is no pitch, in seconds.
 const UNVOICED: f64 = 0.005;
 /// How many found pitches are kept: what a grain may still reach back to, and more.
@@ -78,141 +49,12 @@ const UNVOICED_HELD: usize = 3;
 /// How many samples a read between samples goes through.
 const TAPS: usize = 16;
 
-/// The longest period it finds, in samples at `rate`.
-pub fn longest(rate: f64) -> usize {
-    (rate / LOWEST).ceil() as usize
-}
-
 /// How late it is at `rate`: two and a quarter of the longest periods (the YIN frame past the
 /// middle it finds a pitch for, a grain's reach past that, and a quarter period to look for the
 /// voice's pulse in), and four samples more for reading between them.
 pub fn latency(rate: f64) -> usize {
     let longest = longest(rate);
     2 * longest + longest.div_ceil(4) + 4
-}
-
-/// A MIDI note number as a frequency's pitch, and back.
-fn note(hz: f64) -> f64 {
-    69.0 + 12.0 * (hz / 440.0).log2()
-}
-
-/// Finds a frame's period by YIN, its difference function computed through FFTs.
-struct Yin {
-    /// The shortest and longest lag looked at, and the window the difference sums over.
-    shortest: usize,
-    longest: usize,
-    window: usize,
-    forward: Arc<dyn Fft<f64>>,
-    inverse: Arc<dyn Fft<f64>>,
-    /// The window's weights (a Hann).
-    weights: Vec<f64>,
-    a: Vec<Complex<f64>>,
-    scratch: Vec<Complex<f64>>,
-    /// The difference at each lag, and its share of its mean so far.
-    raw: Vec<f64>,
-    d: Vec<f64>,
-}
-
-impl Yin {
-    fn new(rate: f64) -> Self {
-        let longest = longest(rate);
-        let window = longest * WINDOW_NUM / WINDOW_DEN;
-        let size = (window + longest).next_power_of_two();
-        let mut planner = FftPlanner::new();
-        let forward = planner.plan_fft_forward(size);
-        let inverse = planner.plan_fft_inverse(size);
-        let scratch = vec![Complex::new(0.0, 0.0); forward.get_inplace_scratch_len().max(inverse.get_inplace_scratch_len())];
-        let weights: Vec<f64> = (0..window).map(|j| 0.5 - 0.5 * (std::f64::consts::TAU * (j as f64 + 0.5) / window as f64).cos()).collect();
-        Self {
-            shortest: ((rate / HIGHEST).floor() as usize).max(2),
-            longest,
-            window,
-            forward,
-            inverse,
-            weights,
-            a: vec![Complex::new(0.0, 0.0); size],
-            scratch,
-            raw: vec![0.0; longest + 2],
-            d: vec![0.0; longest + 2],
-        }
-    }
-
-    /// How long a frame it takes.
-    fn frame(&self) -> usize {
-        self.window + self.longest
-    }
-
-    /// The period of `x` (a frame long) in samples, between samples; none for no pitch. `before` is
-    /// the period a frame earlier (0 for none).
-    fn period(&mut self, x: &[f64], before: f64) -> Option<f64> {
-        let (w, most) = (self.window, self.longest);
-        if x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64 <= SILENT {
-            return None;
-        }
-        // The difference d(τ) = Σ h[j]·(x[j] − x[j+τ])² over the window, weighted by a Hann h so
-        // what enters and leaves its edges doesn't sway it: Σ h·x² + Σ h[j]·x[j+τ]² − 2 Σ h[j]·x[j]·x[j+τ].
-        // The last is a correlation through FFTs, h·x and x as the real and imaginary parts of one.
-        for (i, v) in self.a.iter_mut().enumerate() {
-            *v = Complex::new(if i < w { self.weights[i] * x[i] } else { 0.0 }, x.get(i).copied().unwrap_or(0.0));
-        }
-        self.forward.process_with_scratch(&mut self.a, &mut self.scratch);
-        let n = self.a.len();
-        for k in 0..=n / 2 {
-            let (z, y) = (self.a[k], self.a[(n - k) % n].conj());
-            let (a, b) = ((z + y) * 0.5, (z - y) * Complex::new(0.0, -0.5));
-            let both = a.conj() * b;
-            (self.a[k], self.a[(n - k) % n]) = (both, both.conj());
-        }
-        self.inverse.process_with_scratch(&mut self.a, &mut self.scratch);
-        // The one before it from one lag to the next: a Hann is an even weight less a cosine, and
-        // both slide a sample on by taking one in and letting one go.
-        let turn = Complex::from_polar(1.0, -std::f64::consts::TAU / w as f64);
-        let first = Complex::from_polar(1.0, 0.5 * std::f64::consts::TAU / w as f64);
-        let mut even = 0.0;
-        let mut wave = Complex::new(0.0, 0.0);
-        for v in x[..w].iter().rev() {
-            // Σ x[j]²·e^{iθ(j+½)}, by Horner from the last on.
-            let p = v * v;
-            even += p;
-            wave = wave * turn.conj() + p;
-        }
-        wave *= first;
-        let e0 = 0.5 * (even - wave.re);
-        // d(τ), and its share of its mean up to τ (the cumulative mean normalised difference).
-        let mut sum = 0.0;
-        self.d[0] = 1.0;
-        for tau in 1..=most {
-            let (gone, come) = (x[tau - 1] * x[tau - 1], x[tau - 1 + w] * x[tau - 1 + w]);
-            even += come - gone;
-            wave = (wave + first * (come - gone)) * turn;
-            let lagged = 0.5 * (even - wave.re);
-            let d = (e0 + lagged - 2.0 * self.a[tau].re / n as f64).max(0.0);
-            self.raw[tau] = d;
-            sum += d;
-            self.d[tau] = if sum > 0.0 { d * tau as f64 / sum } else { 1.0 };
-        }
-        // The first dip near as deep as any up to four times as long: twice the period dips as deep
-        // as the period does (deeper by chance, in a breathy voice), and half of it nearly where
-        // the second harmonic is strong. What is near the period before is taken more readily, a
-        // leap of an octave up less.
-        let d = &self.d;
-        let tau = (self.shortest + 1..most).find(|&t| {
-            let from = t as f64 / before;
-            let (voiced, over) = if before <= 0.0 {
-                (VOICED, ABOVE)
-            } else if (from - 1.0).abs() < 0.15 {
-                (STILL_THERE, NEAR)
-            } else {
-                (STILL_VOICED, if from < 0.6 { LEAP } else { ABOVE })
-            };
-            d[t] < voiced && d[t] < d[t - 1] && d[t] <= d[t + 1] && d[t..most.min(4 * t)].iter().all(|v| d[t] <= v * DEEPER + over)
-        })?;
-        // Between samples: a parabola through the difference about the dip.
-        let (p, c, q) = (self.raw[tau - 1], self.raw[tau], self.raw[tau + 1]);
-        let bend = p - 2.0 * c + q;
-        let shift = if bend > 0.0 { (0.5 * (p - q) / bend).clamp(-1.0, 1.0) } else { 0.0 };
-        Some(tau as f64 + shift)
-    }
 }
 
 /// What the correction is asked for.
@@ -236,8 +78,7 @@ impl Settings {
 
     /// The note of the scale nearest `x`.
     fn nearest(&self, x: f64) -> f64 {
-        let base = x.round();
-        (0..=12).flat_map(|d| [base - d as f64, base + d as f64]).filter(|p| self.has(*p)).min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs())).unwrap_or(base)
+        nearest_note(self.mask, x)
     }
 
     /// The scale's notes below and above `note`.
@@ -855,6 +696,8 @@ impl Effect for PitchCorrect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustfft::FftPlanner;
+    use rustfft::num_complex::Complex;
 
     const RATE: f64 = 48000.0;
 

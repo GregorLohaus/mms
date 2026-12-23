@@ -313,6 +313,10 @@ pub trait Effect: Send {
     fn probe(&self) -> Option<super::Probe> {
         None
     }
+    /// What its bands are doing, for the picture of one with many: a vocoder.
+    fn bands(&self) -> Option<super::vocoder::BandView> {
+        None
+    }
     /// Splits `input` into its outputs, for the parallel chains on them; an effect with one output
     /// gives the first what it makes of it.
     fn split(&mut self, ctx: &Context, params: &[f32], input: &Block, outs: &mut [Block]) {
@@ -385,6 +389,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
         "Pitch Correct" => Processor::Effect(Box::new(super::pitch_correct::PitchCorrect::new(sample_rate as f64))),
+        "Vocoder" => Processor::Effect(Box::new(super::vocoder::Vocoder::new(sample_rate as f64))),
         "Multiband" => Processor::Effect(Box::new(super::dynamics::Multiband::new(sample_rate as f64))),
         "Band Split" => Processor::Effect(Box::new(super::split::BandSplit::new(sample_rate as f64))),
         _ => return None,

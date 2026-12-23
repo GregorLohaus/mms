@@ -9,6 +9,7 @@ pub mod drum_machine;
 pub mod dsp;
 pub mod dynamics;
 pub mod eq;
+pub mod filter_bank;
 mod denormal;
 pub mod input;
 mod capture;
@@ -32,10 +33,12 @@ mod split;
 pub mod strings;
 mod wind_body;
 pub mod winds;
+mod yin;
 pub mod synth;
 mod thiran;
 pub mod time;
 pub mod transient;
+pub mod vocoder;
 pub use snapshot::Snapshot;
 pub mod stretch;
 #[cfg(test)]
@@ -324,6 +327,7 @@ struct Running {
     probes: rtrb::Consumer<(Uid, Probe)>,
     taps: rtrb::Consumer<(Uid, f32, f32)>,
     grains: rtrb::Consumer<(Uid, usize, synth::GrainView)>,
+    bands: rtrb::Consumer<(Uid, vocoder::BandView)>,
     sample_rate: f32,
     /// Writes what is recorded to files.
     writer: recording::Writer,
@@ -569,6 +573,8 @@ impl AudioEngine {
         renderer.connect_taps(taps_tx);
         let (grains_tx, grains_rx) = rtrb::RingBuffer::new(256);
         renderer.connect_grains(grains_tx);
+        let (bands_tx, bands_rx) = rtrb::RingBuffer::new(128);
+        renderer.connect_bands(bands_tx);
         // Three seconds of sixteen channels in, for the writer to keep up with.
         let (samples_tx, samples_rx) = rtrb::RingBuffer::new(16 * config.sample_rate as usize * 3);
         let (pieces_tx, pieces_rx) = rtrb::RingBuffer::new(1 << 15);
@@ -607,6 +613,7 @@ impl AudioEngine {
             probes: probes_rx,
             taps: taps_rx,
             grains: grains_rx,
+            bands: bands_rx,
             sample_rate: config.sample_rate as f32,
             writer: recording::Writer::start(samples_rx, pieces_rx),
             readers: readers_rx,
@@ -774,6 +781,15 @@ impl AudioEngine {
         if let Some(running) = &mut self.running {
             while let Ok((id, osc, view)) = running.grains.pop() {
                 out.insert((id, osc), (view, std::time::Instant::now()));
+            }
+        }
+    }
+
+    /// The watched effects' bands since last asked, each one's latest into `out` with when it came.
+    pub fn take_bands(&mut self, out: &mut HashMap<Uid, (vocoder::BandView, std::time::Instant)>) {
+        if let Some(running) = &mut self.running {
+            while let Ok((id, view)) = running.bands.pop() {
+                out.insert(id, (view, std::time::Instant::now()));
             }
         }
     }

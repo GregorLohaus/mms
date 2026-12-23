@@ -122,6 +122,14 @@ impl Scale {
     }
 }
 
+/// The note nearest `x` (a MIDI note number, between notes) of those in `mask`, a bit for each of the
+/// twelve; the nearest of all where it has none.
+pub fn nearest_note(mask: u16, x: f64) -> f64 {
+    let base = x.round();
+    let inside = |note: &f64| mask & 1 << (*note as i64).rem_euclid(12) != 0;
+    (0..=12).flat_map(|d| [base - d as f64, base + d as f64]).filter(inside).min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs())).unwrap_or(base)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +144,15 @@ mod tests {
         assert!(a_minor.is_root(57));
         assert_eq!(Scale::parse("F# dorian"), Some(Scale { root: 6, kind: ScaleKind::Dorian }));
         assert_eq!(Scale::parse("d harmonic minor"), Some(Scale { root: 2, kind: ScaleKind::HarmonicMinor }));
+    }
+
+    #[test]
+    fn the_nearest_note_is_one_of_the_scales() {
+        let c_major = Scale { root: 0, kind: ScaleKind::Major }.mask();
+        assert_eq!(nearest_note(c_major, 60.4), 60.0);
+        assert_eq!(nearest_note(c_major, 61.2), 62.0);
+        assert_eq!(nearest_note(c_major, 60.9), 60.0);
+        assert_eq!(nearest_note(1 << 9, 60.0), 57.0);
+        assert_eq!(nearest_note(0, 60.4), 60.0);
     }
 }

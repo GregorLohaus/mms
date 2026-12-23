@@ -1177,6 +1177,68 @@ pub mod pitch_correct {
     }
 }
 
+/// The Vocoder: the shape a voice's spectrum has, given to another sound (see `audio::vocoder`).
+pub mod vocoder {
+    use super::super::pattern::note_name;
+
+    /// What is given the voice's shape (`CARRIERS`), the other of the two being the voice.
+    pub const CARRIER: usize = 0;
+    /// The built-in carrier's: its wave, what sets its pitch (`PITCHES`), the note and the chord on it
+    /// (`poly::CHORDS`), how far it is tuned from there, how wide a pulse is, how far apart in pitch
+    /// its two sides are, and how long it takes to another pitch.
+    pub const WAVE: usize = 1;
+    pub const PITCH: usize = 2;
+    pub const NOTE: usize = 3;
+    pub const CHORD: usize = 4;
+    pub const TUNE: usize = 5;
+    pub const PULSE_WIDTH: usize = 6;
+    pub const DETUNE: usize = 7;
+    pub const GLIDE: usize = 8;
+    /// How many bands there are, from where to where, and how wide each is against meeting the next.
+    pub const BANDS: usize = 9;
+    pub const LOW: usize = 10;
+    pub const HIGH: usize = 11;
+    pub const BANDWIDTH: usize = 12;
+    /// How fast the bands follow the voice.
+    pub const ATTACK: usize = 13;
+    pub const RELEASE: usize = 14;
+    /// How far up or down the carrier's bands the voice's are given.
+    pub const FORMANT: usize = 15;
+    /// How far the carrier's own tone is evened out first.
+    pub const FLATTEN: usize = 16;
+    /// How much of what the voice hisses is noise rather than the carrier.
+    pub const SIBILANCE: usize = 17;
+    pub const DEPTH: usize = 18;
+    pub const FREEZE: usize = 19;
+    pub const OUTPUT: usize = 20;
+    pub const MIX: usize = 21;
+
+    pub const CARRIERS: [&str; 3] = ["Built-in", "Sidechain", "Input"];
+    pub const BUILT_IN: usize = 0;
+    pub const SIDECHAIN: usize = 1;
+    pub const INPUT: usize = 2;
+    pub const WAVES: [&str; 3] = ["Saw", "Pulse", "Noise"];
+    pub const SAW: usize = 0;
+    pub const PULSE: usize = 1;
+    pub const NOISE: usize = 2;
+    /// The Note, the pitch of the voice, or the note of the song's scale nearest it.
+    pub const PITCHES: [&str; 3] = ["Note", "Voice", "Scale"];
+    pub const NOTE_SET: usize = 0;
+    pub const FOLLOW: usize = 1;
+    pub const IN_SCALE: usize = 2;
+
+    pub const LEAST_BANDS: usize = 8;
+    pub const MOST_BANDS: usize = 40;
+
+    /// The lowest note the Note goes to, C0, and how many there are from it.
+    pub const LOWEST_NOTE: u8 = 24;
+    const NOTES: u8 = 49;
+
+    pub fn notes() -> Vec<String> {
+        (LOWEST_NOTE..LOWEST_NOTE + NOTES).map(note_name).collect()
+    }
+}
+
 pub mod limiter {
     pub const GAIN: usize = 0;
     pub const CEILING: usize = 1;
@@ -1724,7 +1786,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
+            DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
         }
     }
@@ -1902,6 +1964,7 @@ impl Device {
                     Param::new("Mix", 0.0, 100.0, 100.0, "%"),
                 ],
             ),
+            "Vocoder" => (DeviceKind::AudioFx, vocoder_params()),
             "Reverb" => (
                 DeviceKind::AudioFx,
                 vec![
@@ -2236,6 +2299,34 @@ fn key_params() -> Vec<Param> {
         Param::new("Crop Top", 0.0, 50.0, 0.0, "%"),
         Param::new("Crop Bottom", 0.0, 50.0, 0.0, "%"),
         Param::choice("View", &key::VIEWS, 0),
+    ]
+}
+
+/// The built-in carrier, a saw's minor chord, to start.
+fn vocoder_params() -> Vec<Param> {
+    vec![
+        Param::choice("Carrier", &vocoder::CARRIERS, vocoder::BUILT_IN),
+        Param::choice("Wave", &vocoder::WAVES, vocoder::SAW),
+        Param::choice("Pitch", &vocoder::PITCHES, vocoder::NOTE_SET),
+        Param::choice("Note", &vocoder::notes(), (45 - vocoder::LOWEST_NOTE) as usize),
+        Param::choice("Chord", &poly::CHORDS, 9),
+        Param::new("Tune", -24.0, 24.0, 0.0, "st"),
+        Param::new("Pulse Width", 4.0, 50.0, 25.0, "%"),
+        Param::with_curve("Detune", 0.0, 50.0, 8.0, "ct", Curve::Square),
+        Param::with_curve("Glide", 0.0, 500.0, 20.0, "ms", Curve::Square),
+        Param::with_curve("Bands", vocoder::LEAST_BANDS as f32, vocoder::MOST_BANDS as f32, 20.0, "", Curve::Steps),
+        Param::with_curve("Low", 50.0, 1000.0, 100.0, "Hz", Curve::Log),
+        Param::with_curve("High", 2000.0, 18000.0, 12000.0, "Hz", Curve::Log),
+        Param::with_curve("Bandwidth", 25.0, 200.0, 100.0, "%", Curve::Log),
+        Param::with_curve("Attack", 0.5, 200.0, 2.0, "ms", Curve::Log),
+        Param::with_curve("Release", 5.0, 2000.0, 15.0, "ms", Curve::Log),
+        Param::new("Formant", -12.0, 12.0, 0.0, "st"),
+        Param::new("Flatten", 0.0, 100.0, 100.0, "%"),
+        Param::new("Sibilance", 0.0, 100.0, 60.0, "%"),
+        Param::new("Depth", 0.0, 100.0, 100.0, "%"),
+        Param::choice("Freeze", &["Off", "On"], 0),
+        Param::new("Output", -24.0, 12.0, 0.0, "dB"),
+        Param::new("Mix", 0.0, 100.0, 100.0, "%"),
     ]
 }
 

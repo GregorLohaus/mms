@@ -10,17 +10,17 @@ use super::widgets::Table;
 pub(super) struct Transfer {
     pub painter: Painter,
     pub response: Response,
-    pub rect: Rect,
+    rect: Rect,
     low: f32,
     high: f32,
 }
 
 impl Transfer {
-    /// From `low` to `high` each way, a line across and up at each of `lines`.
-    pub fn new(table: &mut Table<'_>, [low, high]: [f32; 2], lines: impl IntoIterator<Item = f32>) -> Self {
+    /// From `low` to `high` each way, with a line at every `step` between.
+    pub fn new(table: &mut Table<'_>, [low, high]: [f32; 2], step: f32) -> Self {
         let (painter, response) = table.graph("Curve", table.width(), Sense::drag());
         let graph = Self { painter, rect: response.rect, response, low, high };
-        for at in lines {
+        for at in (1..).map(|k| ((low / step).floor() + k as f32) * step).take_while(|at| *at < high) {
             let stroke = Stroke::new(1.0_f32, theme::grid_sub());
             graph.painter.line_segment([graph.at(at, high), graph.at(at, low)], stroke);
             graph.painter.line_segment([graph.at(low, at), graph.at(high, at)], stroke);
@@ -47,8 +47,10 @@ impl Transfer {
     }
 
     /// What each value coming in goes out at; none for what doesn't.
-    pub fn curve(&self, stroke: Stroke, out: impl Fn(f32) -> Option<f32>) {
-        self.painter.add(Shape::line(self.across().filter_map(|v| Some(self.at(v, out(v)?))).collect(), stroke));
+    pub fn curve<O: Into<Option<f32>>>(&self, stroke: Stroke, out: impl Fn(f32) -> O) {
+        // No further under the graph than it is high.
+        let least = 2.0 * self.low - self.high;
+        self.painter.add(Shape::line(self.across().filter_map(|v| Some(self.at(v, out(v).into()?.max(least)))).collect(), stroke));
     }
 
     /// From the least to the most each value coming in goes out at.
@@ -58,8 +60,13 @@ impl Transfer {
         }
     }
 
-    /// What it says at its top.
-    pub fn reading(&self, text: String) {
-        self.painter.text(self.rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, text, FontId::monospace(10.0), theme::text_dim());
+    /// Where what comes in is now.
+    pub fn now(&self, input: f32, output: f32) {
+        self.painter.circle_filled(self.at(input.clamp(self.low, self.high), output.clamp(self.low, self.high)), 3.5, theme::text());
+    }
+
+    /// The `line`th line of what it says at its top.
+    pub fn reading(&self, line: usize, text: String) {
+        self.painter.text(self.rect.left_top() + vec2(6.0, 4.0 + 14.0 * line as f32), Align2::LEFT_TOP, text, FontId::monospace(10.0), theme::text_dim());
     }
 }

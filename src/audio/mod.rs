@@ -7,14 +7,17 @@ pub mod delay;
 pub mod distortion;
 pub mod drum;
 pub mod drum_machine;
+pub mod draw;
 pub mod dsp;
 pub mod dynamics;
 pub mod eq;
 pub mod filter;
 mod follower;
+pub mod humanize;
 mod lfo;
 pub mod phaser;
 mod denormal;
+pub mod gate;
 pub mod input;
 mod capture;
 #[cfg(target_os = "macos")]

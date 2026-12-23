@@ -6,8 +6,9 @@
 //! Graphics Gems IV, 1994): unlike a power it leaves both of its ends at a slope, so the softest notes
 //! stay apart however far it is driven, and what one drive does the opposite one takes back.
 
-use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, param};
-use super::note_fx::{Played, drawn};
+use super::draw::Draw;
+use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, Score, param};
+use super::note_fx::Played;
 use crate::model::velocity as v;
 
 const HARDEST: f64 = v::HARDEST as f64;
@@ -128,10 +129,13 @@ impl Settings {
         if bent.is_finite() { (bent * 100.0).clamp(-100.0, 100.0) } else { 0.0 }
     }
 
-    /// How hard `note` plays; none where it is dropped.
-    pub fn plays(&self, note: &NoteOn) -> Option<f32> {
+    /// How hard `note` plays, struck at `place` in the song; none where it is dropped.
+    pub fn plays(&self, note: &NoteOn, place: f64) -> Option<f32> {
         let velocity = (note.velocity as f64 * HARDEST).clamp(1.0, HARDEST);
-        self.takes(velocity).then(|| (self.out(velocity, note.pitch as f64, drawn(note)) / HARDEST) as f32)
+        // By its velocity too: of two of these in a row the next, where this one moved it, draws
+        // another.
+        let chance = 2.0 * Draw::new(0).of(note.velocity.to_bits()).at(place).on(note.pitch).even() - 1.0;
+        self.takes(velocity).then(|| (self.out(velocity, note.pitch as f64, chance) / HARDEST) as f32)
     }
 }
 
@@ -141,13 +145,14 @@ pub struct Velocity {
 }
 
 impl NoteEffect for Velocity {
-    fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+    fn process_in(&mut self, ctx: &Context, score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        self.played.heed(score);
         let settings = Settings::read(params);
         for n in input.as_slice() {
             if self.played.ends(ctx, n) {
                 continue;
             }
-            if let Some(velocity) = settings.plays(n) {
+            if let Some(velocity) = settings.plays(n, score.place(n.beat)) {
                 self.played.play(ctx, n, NoteOn { velocity, ..*n });
             }
         }
@@ -300,6 +305,17 @@ mod tests {
         assert!(top.iter().all(|x| (79.99..=100.001).contains(x)));
         assert_eq!(Settings::read(&params(&[(v::RANDOM, 20.0), (v::OUT_HIGH, 100.0)])).spread(127.0, 60.0), [80.0, 100.0]);
         assert!(top.iter().filter(|x| **x > 99.0).count() < 200, "{}", top.iter().filter(|x| **x > 99.0).count());
+        // One known ahead, past the end of the loop, is the one at its start.
+        let bars = crate::model::Bars::new(&[]);
+        let known = |now: f64, beat: f64, round: Option<(f64, f64)>| {
+            let (mut input, mut output) = (NoteBuffer::default(), NoteBuffer::default());
+            input.push(NoteOn { beat, end: beat + 0.05, ..notes[20] });
+            let score = Score { bars: &bars, scales: &[], round, lap: 1, known: 1.0, wanted: 1.0 };
+            Velocity::default().process_in(&context(now, 64, 0), &score, &params(&set), &input, &mut output);
+            output.as_slice()[0].velocity.to_bits()
+        };
+        assert_eq!(known(7.6, 8.5, Some((0.0, 8.0))), known(0.5, 0.5, Some((0.0, 8.0))));
+        assert_ne!(known(7.6, 8.5, None), known(0.5, 0.5, None));
         // Two in a row each draw their own.
         let two = play(&set, &heard, 64);
         let more: Vec<f64> = steps(&two).iter().zip(&steps(&heard)).map(|(a, b)| a - b).collect();

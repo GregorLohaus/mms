@@ -335,8 +335,55 @@ pub trait Effect: Send {
     fn mix_output(&mut self, _ctx: &Context, _params: &[f32], _output: usize, _block: &mut Block) {}
 }
 
+/// More of the song than its block, for a note effect: a clip's notes can be known before they play.
+#[derive(Clone, Copy)]
+pub struct Score<'a> {
+    /// The song's bars, as written.
+    pub bars: &'a crate::model::Bars,
+    /// From where which notes are in the song's scale, a bit for each of the twelve.
+    pub scales: &'a [(f64, u16)],
+    /// The loop the song goes round: past its end comes what is at its start.
+    pub round: Option<(f64, f64)>,
+    /// How often it has gone round since playback started.
+    pub lap: u32,
+    /// How far past the block's end all there is of a clip's notes has been given, in beats; and how
+    /// far past it the note effects after this one want to have what it makes.
+    pub known: f64,
+    pub wanted: f64,
+}
+
+impl Score<'_> {
+    /// Where in the song `beat` is, which may be ahead of the playhead and round the loop.
+    pub fn place(&self, beat: f64) -> f64 {
+        match self.round {
+            Some((start, end)) if beat >= end - 1e-9 => beat - (end - start),
+            _ => beat,
+        }
+    }
+
+    /// The scale `n` is played in: the block's, or for a note given ahead of it the one there.
+    pub fn scale(&self, ctx: &Context, n: &NoteOn) -> u16 {
+        if n.beat < ctx.beat + ctx.len as f64 * ctx.beats_per_sample || !n.beat.is_finite() {
+            return ctx.scale;
+        }
+        let at = self.place(n.beat);
+        self.scales[..self.scales.partition_point(|s| s.0 <= at + 1e-9)].last().map_or(ctx.scale, |s| s.1)
+    }
+}
+
+/// A note effect: it has a `process`, or a `process_in` where it needs to know more of the song.
 pub trait NoteEffect: Send {
-    fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer);
+    fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        static BARS: std::sync::LazyLock<crate::model::Bars> = std::sync::LazyLock::new(|| crate::model::Bars::new(&[]));
+        self.process_in(ctx, &Score { bars: &BARS, scales: &[], round: None, lap: 0, known: 0.0, wanted: 0.0 }, params, input, output);
+    }
+    /// As `process`, told more of the song than the block.
+    fn process_in(&mut self, ctx: &Context, score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        if let Some(played) = self.played() {
+            played.heed(score);
+        }
+        self.process(ctx, params, input, output);
+    }
     /// What keeps the notes it plays, for one that has it: all below is done with that.
     fn played(&mut self) -> Option<&mut super::note_fx::Played> {
         None
@@ -358,7 +405,10 @@ pub trait NoteEffect: Send {
             played.let_go(output);
         }
     }
-    fn lookahead(&self, _params: &[f32]) -> f64 {
+    /// How far ahead it wants to hear a clip's notes, in beats. Those before it that keep their notes
+    /// (`played`) let them out as much sooner; one without makes its own only as they fall, so there
+    /// is nothing to hear ahead after it.
+    fn lookahead(&self, _params: &[f32], _tempo: f64) -> f64 {
         0.0
     }
 }
@@ -400,11 +450,13 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
         "Chord" => Processor::NoteEffect(Box::<super::chord::Chord>::default()),
         "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
+        "Humanize" => Processor::NoteEffect(Box::<super::humanize::Humanize>::default()),
         "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
         "Velocity" => Processor::NoteEffect(Box::<super::velocity::Velocity>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),
+        "Gate" => Processor::Effect(Box::new(super::gate::Gate::new(sample_rate as f64))),
         "Transient Shaper" => Processor::Effect(Box::new(super::transient::TransientShaper::new(sample_rate as f64))),
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
         "Ducker" => Processor::Effect(Box::new(super::dynamics::Ducker::default())),
@@ -722,6 +774,26 @@ mod effect_tests {
         move |t| {
             let v = (std::f32::consts::TAU * hz * t).sin() * amplitude;
             (v, v)
+        }
+    }
+
+    /// Every built-in effect that a key makes a difference to says that it takes one, so a sidechain can
+    /// be picked for it.
+    #[test]
+    fn what_listens_to_a_key_can_be_given_one() {
+        let mut keyed = Vec::new();
+        for name in crate::model::Device::catalog(crate::model::DeviceKind::AudioFx) {
+            let play = |key: Option<&dyn Fn(f32) -> f32>| match create(name, RATE) {
+                Some(Processor::Effect(mut fx)) => through(&mut *fx, &values(name, &[]), 0.3, sine(300.0, 0.2), key).0,
+                _ => Vec::new(),
+            };
+            if play(None) != play(Some(&|t| (t * 500.0).sin() * (t * 20.0).sin().max(0.0))) {
+                keyed.push(*name);
+                assert!(crate::model::Device::create(name, crate::model::Uid(1)).unwrap().takes_key(), "{name} listens to a key it can't be given");
+            }
+        }
+        for name in ["Compressor", "Gate", "Ducker"] {
+            assert!(keyed.contains(&name), "{name} takes no notice of its key");
         }
     }
 

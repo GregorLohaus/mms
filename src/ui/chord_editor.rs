@@ -1,10 +1,10 @@
 //! The Chord's editor: the chord a key plays on a keyboard to play it with, the notes sounding over
 //! it, and under it which chord it is, how it is laid out and how loud each of its notes is.
 
-use eframe::egui::{self, Color32, Ui};
+use eframe::egui::{Color32, Ui};
 
 use super::devices::param_row;
-use super::piano::{Mark, Piano};
+use super::piano::{Mark, Piano, Shown};
 use super::piano_roll::note_name;
 use super::synth_editor::{choice, combo, knob, value};
 use super::theme;
@@ -55,13 +55,8 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let read = |track: &Track| Settings::read(&(0..chord::params().len()).map(|i| value(track, device, i, playhead)).collect::<Vec<_>>(), song);
     let settings = read(track);
 
-    // The key shown: the one played, as long as it is, or the last one that was.
-    let shown = egui::Id::new(("chord_key", device));
-    let [down, sounding] = session.flows.get(&device).map_or([0; 2], |f| f.sounding());
-    let mut key: u8 = table.ui().data(|d| d.get_temp(shown)).unwrap_or(60);
-    if down != 0 && down & 1 << key == 0 {
-        key = down.trailing_zeros() as u8;
-    }
+    let mut shown = Shown::new(table, device, session);
+    let Shown { key, down, sounding } = shown;
     let of_key = settings.chord(key, None);
     let live = sounding != 0;
     // One key's chord is written as it sounds, led on from the one before.
@@ -70,7 +65,6 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let names: Vec<String> = pitches.iter().map(|p| note_name(*p)).collect();
     table.title("Keys", &format!("{} plays {named}{}", note_name(key), names.join(" ")));
     let piano = Piano::new(table, "Keys", OCTAVES, of_key.tones().iter().map(|t| t.pitch).chain([key]));
-    let held = piano.held();
     piano.paint(settings.scale(), |pitch| {
         // A note led to another octave is the same part of the chord.
         let part = |same: &dyn Fn(u8) -> bool| of_key.tones().iter().find(|t| same(t.pitch)).map(|t| t.part);
@@ -82,17 +76,8 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         };
         Some(Mark { color, label: NOTE_NAMES[pitch as usize % 12].into() })
     });
+    piano.play(table, device, session, &mut shown);
     piano.response.on_hover_text("Click a key to see and hear the chord it plays");
-    if let Some(pitch) = held {
-        key = pitch;
-    }
-    // Held down with the mouse, a key is one of the keyboard live notes come from.
-    let playing = held.map(|pitch| (device, pitch));
-    if playing != session.key_play.filter(|(d, _)| *d == device) {
-        session.key_play = playing;
-        table.ui().ctx().request_repaint();
-    }
-    table.ui().data_mut(|d| d.insert_temp(shown, key));
 
     let color = theme::accent();
     let own = value(track, device, chord::CHORD, playhead).round() as usize == 0;

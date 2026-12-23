@@ -673,6 +673,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                     match name.as_str() {
                         "Time" => super::time_editor::body(table, track, device, session, &time, beats_per_bar),
                         "Pitch Correct" => super::pitch_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),
+                        "Humanize" => super::humanize_editor::body(table, track, device, session, tempo),
                         "Kick Synth" => super::kick_editor::body(table, track, device, session, media),
                         "Drum Synth" => super::drum_editor::body(table, track, device, session),
                         "String Synth" => super::string_editor::body(table, track, device, session),
@@ -682,7 +683,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Ducker" => super::duck_editor::body(table, track, device, session, &keys),
                         "Polysynth" => polysynth_body(table, track, device, session, media),
                         name if note_effect => super::note_fx_editor::body(table, track, device, session, name, scale.map_or(0, |s| s.mask())),
-                        name if super::fx_editor::EFFECTS.contains(&name) => super::fx_editor::body(table, track, device, session, name, tempo, media),
+                        name if super::fx_editor::EFFECTS.contains(&name) => super::fx_editor::body(table, track, device, session, name, tempo, media, &keys),
                         _ => {}
                     }
                 });

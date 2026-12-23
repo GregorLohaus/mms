@@ -4,6 +4,7 @@
 use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 
 use super::fx_editor::set;
+use super::piano::{Mark, Piano, Shown};
 use super::synth_editor::{choice, knobs, value};
 use super::theme;
 use super::transfer::Transfer;
@@ -14,9 +15,12 @@ use crate::audio::velocity::{COMPAND_AT, DRIVE_AT, Settings};
 use crate::model::{Track, Uid, pattern::note_name, velocity as v};
 use crate::session::Session;
 
+const WIDTH: f32 = 740.0;
 const CURVE_W: f32 = 300.0;
 const KEYS_H: f32 = 112.0;
-/// How long a note's dot takes to fade, in beats.
+/// How many octaves the keyboard has.
+const OCTAVES: u8 = 5;
+/// How long a note's dot takes to fade once it has ended, in beats.
 const FADE: f64 = 4.0;
 /// How many octaves from the centre key the tilt's handle is.
 const TILT_AT: f32 = 2.0;
@@ -28,9 +32,10 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let color = theme::accent();
     let params: Vec<f32> = (0..=v::AMOUNT).map(|i| value(track, device, i, playhead)).collect();
     let settings = Settings::read(&params);
-    let notes: Vec<Shown> = session.flows.get(&device).filter(|f| f.live()).map_or(Vec::new(), shown);
+    let notes = session.flows.get(&device).filter(|f| f.live()).map_or(Vec::new(), played);
     let fixed = params[v::MODE].round() as usize == v::FIXED;
     let mut dragged = None;
+    table.set_width(WIDTH);
     table.blocks(2, |row| {
         row.block_of(CURVE_W, |table| {
             table.title("Curve", "how hard it comes in, across, and goes out, up");
@@ -57,6 +62,26 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         set(track, device, index, real);
         session.action_label = Some("Velocity".into());
     }
+    keyboard(table, device, session, &notes, color);
+}
+
+/// The keys down and what they sound, each with how hard it plays, to be played with the mouse.
+fn keyboard(table: &mut Table<'_>, device: Uid, session: &mut Session, notes: &[Played], color: Color32) {
+    let mut shown = Shown::new(table, device, session);
+    let Shown { key, down, sounding } = shown;
+    table.title("Play", "how hard each key down plays, from 1 to 127");
+    let piano = Piano::new(table, "Play", OCTAVES, (0..128).filter(|p| (down | sounding) & 1 << p != 0).chain([key]));
+    piano.paint(0, |pitch| {
+        if (down | sounding) & 1 << pitch == 0 {
+            return None;
+        }
+        let went = notes.iter().rev().find(|n| n.pitch == pitch).and_then(|n| n.went);
+        let label = went.map_or(String::new(), |went| format!("{went:.0}"));
+        let color = if sounding & 1 << pitch != 0 { color } else { theme::arm().gamma_multiply(0.5) };
+        Some(Mark { color, label })
+    });
+    piano.play(table, device, session, &mut shown);
+    piano.response.on_hover_text("Click a key to hear how hard it plays; one in red is down but dropped");
 }
 
 /// What a handle sets as it is dragged: a parameter or two.
@@ -64,20 +89,22 @@ type Dragged = Option<[Option<(usize, f32)>; 2]>;
 
 /// A note that lately came in, how hard it went out (none where it was dropped), and how much of it
 /// is still to be seen, from 1 to 0.
-struct Shown {
+struct Played {
     pitch: u8,
     came: f32,
     went: Option<f32>,
     left: f32,
 }
 
-fn shown(flow: &Flow) -> Vec<Shown> {
+fn played(flow: &Flow) -> Vec<Played> {
     let steps = |n: &NoteOn| (n.velocity * v::HARDEST).clamp(1.0, v::HARDEST);
-    let recent = |out: bool| flow.notes.iter().filter(move |(o, n)| *o == out && flow.now - n.beat < FADE).map(|(_, n)| n);
+    let left = |n: &NoteOn| 1.0 - ((flow.now - n.end).max(0.0) / FADE) as f32;
+    // Some are known before they play.
+    let recent = |out: bool| flow.notes.iter().filter(move |(o, n)| *o == out && n.beat <= flow.now && left(n) > 0.0).map(|(_, n)| n);
     recent(false)
         .map(|n| {
             let went = recent(true).find(|o| o.pitch == n.pitch && (o.beat - n.beat).abs() < 1e-6).map(steps);
-            Shown { pitch: n.pitch, came: steps(n), went, left: (1.0 - ((flow.now - n.beat) / FADE) as f32).clamp(0.0, 1.0) }
+            Played { pitch: n.pitch, came: steps(n), went, left: left(n) }
         })
         .collect()
 }
@@ -96,8 +123,8 @@ fn dot(painter: &Painter, at: Pos2, played: bool, left: f32) {
 
 /// How hard notes on the centre key come in and go out. The ends of the curve are dragged about, the
 /// rings on it bend it.
-fn curve(table: &mut Table<'_>, params: &[f32], settings: &Settings, notes: &[Shown], color: Color32) -> Dragged {
-    let graph = Transfer::new(table, [0.0, 128.0], [32.0, 64.0, 96.0]);
+fn curve(table: &mut Table<'_>, params: &[f32], settings: &Settings, notes: &[Played], color: Color32) -> Dragged {
+    let graph = Transfer::new(table, [0.0, 128.0], 32.0);
     let center = params[v::KEY_CENTER] as f64;
     let heard = |came: f32| Some(came.clamp(1.0, v::HARDEST) as f64).filter(|came| settings.takes(*came));
     if settings.random > 0.0 {
@@ -125,7 +152,7 @@ fn curve(table: &mut Table<'_>, params: &[f32], settings: &Settings, notes: &[Sh
         1 => format!("{:.0}", params[v::VELOCITY]),
         _ => format!("{low:.0}–{high:.0} to {:.0}–{:.0}", params[v::OUT_LOW], params[v::OUT_HIGH]),
     };
-    graph.reading(reading);
+    graph.reading(0, reading);
     let (index, pos) = handles(&graph.painter, &graph.response, &list).dragged()?;
     let (came, to) = graph.levels(pos);
     // The curve is drawn with the amount: at the full one it goes that much further.
@@ -144,7 +171,7 @@ fn curve(table: &mut Table<'_>, params: &[f32], settings: &Settings, notes: &[Sh
 
 /// How hard a note from the middle of the input range goes out on each key, and the notes on theirs,
 /// each from where it came in. The dot is the centre, the ring tilts the line about it.
-fn keys(table: &mut Table<'_>, params: &[f32], settings: &Settings, notes: &[Shown], color: Color32) -> Dragged {
+fn keys(table: &mut Table<'_>, params: &[f32], settings: &Settings, notes: &[Played], color: Color32) -> Dragged {
     let (painter, response) = table.graph("Keys", KEYS_H, Sense::drag());
     let rect = response.rect;
     let at = |pitch: f32, velocity: f32| pos2(rect.left() + (pitch + 0.5) / 128.0 * rect.width(), rect.bottom() - velocity / 128.0 * rect.height());
@@ -182,4 +209,27 @@ fn keys(table: &mut Table<'_>, params: &[f32], settings: &Settings, notes: &[Sho
         ((to - line(center)) / octaves / (params[v::AMOUNT] / 100.0).max(0.05)).clamp(-24.0, 24.0)
     };
     Some([Some((index, real)), None])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::note_fx::{Seen, rig::*};
+
+    #[test]
+    fn a_note_shows_where_it_went_and_fades_once_it_has_ended() {
+        let mut flow = Flow::default();
+        let loud = |n: NoteOn| NoteOn { velocity: 1.0, ..n };
+        // One held, one of a clip, one dropped and one that is known but still to come.
+        for seen in [Seen::Now(1.0), Seen::In(down(1.0, 60)), Seen::Out(loud(down(1.0, 60))), Seen::In(timed(1.0, 0.5, 64)), Seen::Out(timed(1.0, 0.5, 64)), Seen::In(timed(1.0, 0.5, 67)), Seen::In(timed(4.0, 0.5, 72))] {
+            flow.take(seen);
+        }
+        [1.6, 2.5, 3.5].map(|now| flow.take(Seen::Now(now)));
+        let shown: Vec<(u8, f32, Option<f32>, f32)> = played(&flow).iter().map(|n| (n.pitch, n.came.round(), n.went.map(f32::round), n.left)).collect();
+        assert_eq!(shown, [(60, 102.0, Some(127.0), 1.0), (64, 102.0, Some(102.0), 0.5), (67, 102.0, None, 0.5)]);
+        // Let go, it fades as the others do.
+        flow.take(Seen::In(up(3.5, 60)));
+        [4.4, 5.3, 6.2, 7.1, 7.6].map(|now| flow.take(Seen::Now(now)));
+        assert_eq!(played(&flow).iter().map(|n| n.pitch).collect::<Vec<_>>(), [72]);
+    }
 }

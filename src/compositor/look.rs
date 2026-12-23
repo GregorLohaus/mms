@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::mask::{Combine, Mask, Shape, Source};
 use super::other::{Matte, Other};
-use super::{Camera, Displace, Effect, Grade, Key, Plane, Transform};
+use super::{Camera, Displace, Effect, Glow, Grade, Key, Plane, Transform};
 use crate::model::{Device, ParamTarget, PluginFormat, Track, Uid, displace, key, mask};
 use crate::ofx::Step;
 
@@ -36,8 +36,12 @@ fn chain(track: &Track) -> (Vec<&Device>, usize) {
     (devices, before)
 }
 
-/// A built-in video device's effect at `beat`, with the opacity it gives (a Transform's).
+/// A built-in video device's effect at `beat`, with the opacity it gives (a Transform's). A plugin
+/// has none, whatever its name.
 fn effect(track: &Track, d: &Device, beat: f64) -> Option<(Effect, f32)> {
+    if d.plugin.is_some() {
+        return None;
+    }
     let value = |name: &str, fallback: f32| {
         let Some(index) = d.params.iter().position(|p| p.name == name) else { return fallback };
         track.device_value(d.id, index, beat)
@@ -62,6 +66,7 @@ fn effect(track: &Track, d: &Device, beat: f64) -> Option<(Effect, f32)> {
         ),
         "Blur" => (Effect::Blur(value("Radius", 0.0)), 1.0),
         "Chroma Key" => (Effect::Key(chroma_key(track, d, beat)), 1.0),
+        "Glow" => (Effect::Glow(glowing(track, d, beat)), 1.0),
         "Mask" => (Effect::Mask(mask_of(track, d, beat)?), 1.0),
         "Displace" => (Effect::Displace(displace_of(track, d, beat)?), 1.0),
         _ => return None,
@@ -82,6 +87,10 @@ fn chroma_key(track: &Track, d: &Device, beat: f64) -> Key {
         crop: [value(key::CROP_LEFT), value(key::CROP_RIGHT), value(key::CROP_TOP), value(key::CROP_BOTTOM)].map(|c| c / 100.0),
         matte: value(key::VIEW).round() as usize == 1,
     }
+}
+
+fn glowing(track: &Track, d: &Device, beat: f64) -> Glow {
+    Glow::new(|index| track.device_value(d.id, index, beat))
 }
 
 /// A Displace as it is at `beat`; none for one moved by a track that none is chosen for.

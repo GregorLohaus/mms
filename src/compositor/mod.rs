@@ -6,6 +6,7 @@
 //! export renders on its own headless device and reads the frames back for the encoder.
 
 pub mod displace;
+pub mod glow;
 pub mod look;
 pub mod mask;
 pub mod other;
@@ -23,6 +24,7 @@ use other::Other;
 use passes::{Depth, Fragment, Frame, Passes, Texture};
 
 pub use displace::Displace;
+pub use glow::Glow;
 pub use look::{Look, look};
 pub use plane::Plane;
 pub use screen::Screen;
@@ -75,6 +77,7 @@ pub enum Effect {
     Grade(Grade),
     Blur(f32),
     Key(Key),
+    Glow(Glow),
     Mask(mask::Mask),
     Displace(Displace),
     /// The picture in one colour (straight RGBA), its shape kept: an onion skin.
@@ -443,6 +446,7 @@ pub struct Compositor {
     blur: Fragment,
     key: Fragment,
     tint: Fragment,
+    glow: glow::Shader,
     masks: mask::Fragments,
     displaces: displace::Fragments,
     textures: HashMap<u64, Cached>,
@@ -577,6 +581,7 @@ impl Compositor {
         // The effects' passes, each from a picture's two images (or one image twice).
         let effect = |name: &str| passes.fragment(&shader, name, 2, Depth::Picture);
         let (grade, blur, key, tint) = (effect("fs_grade"), effect("fs_blur"), effect("fs_key"), effect("fs_tint"));
+        let glow = glow::Shader::new(&passes);
         let masks = mask::Fragments::new(&passes);
         let displaces = displace::Fragments::new(&passes);
         // Strokes: each a mask of the most any of its segments covers, then filled with its colour.
@@ -591,7 +596,7 @@ impl Compositor {
         let away = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
         let erase_pipeline = pipeline("erase", &fill_layout, "vs_rect", "fs_fill", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: away, alpha: away }));
         let sampler = linear_clamp(device);
-        Self { layer_pipeline, raster_pipeline, segment_pipeline, zero_pipeline, fill_pipeline, erase_pipeline, stroke_layout, fill_layout, layer_layout, sampler, passes, grade, blur, key, tint, masks, displaces, textures: HashMap::new(), target: None, generation: 0, gpu }
+        Self { layer_pipeline, raster_pipeline, segment_pipeline, zero_pipeline, fill_pipeline, erase_pipeline, stroke_layout, fill_layout, layer_layout, sampler, passes, grade, blur, key, tint, glow, masks, displaces, textures: HashMap::new(), target: None, generation: 0, gpu }
     }
 
     fn texture(&self, size: [u32; 2], usage: wgpu::TextureUsages) -> Texture {
@@ -763,6 +768,7 @@ impl Compositor {
                     radius => self.blur(encoder, &picture, radius),
                 },
                 Effect::Key(key) => self.key(encoder, &picture, key),
+                Effect::Glow(glow) if glow.shows() => self.glow.run(&self.passes, encoder, &picture, glow),
                 Effect::Mask(mask) => {
                     // Those right after it make one mask with it.
                     let mut masks = vec![mask];

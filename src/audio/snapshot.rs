@@ -130,7 +130,7 @@ pub struct TrackState {
     pub block: Block,
     pub bus: Block,
     pub out: Block,
-    pub ahead: Option<f64>,
+    pub ahead: Option<super::render::Given>,
     /// The ends of notes a note effect made of keys still held, when it was taken away.
     pub let_go: NoteBuffer,
 }

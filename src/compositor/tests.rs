@@ -2,6 +2,7 @@ use super::*;
 
 mod displace;
 mod displace_presets;
+mod glow;
 
 pub(super) fn compositor() -> Option<Compositor> {
     match Gpu::headless() {

@@ -51,6 +51,7 @@ pub const FEEL: usize = 20;
 pub const HOLD: usize = 21;
 pub const MAP: usize = 22;
 pub const MAPS: [&str; 3] = ["Brightness", "Colour", "Slope"];
+pub const SLOPE: usize = 2;
 pub const SOFTEN: usize = 23;
 
 pub fn params() -> Vec<Param> {

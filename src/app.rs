@@ -77,6 +77,8 @@ pub struct App {
     /// The pattern note held for the drum machine editor's Play, as sent: its track, its note,
     /// and whether the song was playing.
     pattern_note: Option<(crate::model::Uid, u8, bool)>,
+    /// The key held down on a device editor's keyboard, as sent: the track and the pitch.
+    key_note: Option<(crate::model::Uid, u8)>,
     /// One slot per project tab, in order: the projects behind the front one, and `None` where
     /// the front one is (its state is in the fields above).
     parked: Vec<Option<Box<projects::Parked>>>,
@@ -163,6 +165,7 @@ impl App {
             file_error: None,
             allow_close: false,
             pattern_note: None,
+            key_note: None,
             title: String::new(),
             title_bar: crate::ui::title_bar::TitleBar::new(cc),
             parked: vec![None],
@@ -860,6 +863,30 @@ impl App {
         let target = self.midi_target();
         self.audio.set_live_target(target);
         self.sync_pattern_play(target);
+        self.sync_key_play(target);
+    }
+
+    /// Plays the key the mouse holds down in a device's editor as a live note on its track, through
+    /// the track's devices.
+    fn sync_key_play(&mut self, target: Option<crate::model::Uid>) {
+        let wanted = self.session.key_play.filter(|(device, _)| self.session.synth_editors.contains(device)).and_then(|(device, pitch)| {
+            let track = self.project.tracks.iter().find(|t| t.devices.iter().any(|d| d.id == device))?;
+            (target == Some(track.id)).then_some((track.id, pitch))
+        });
+        if wanted == self.key_note {
+            return;
+        }
+        let live = self.audio.live_sender();
+        // Where live notes went to another track, theirs ended with that.
+        if let Some((track, pitch)) = self.key_note
+            && target == Some(track)
+        {
+            live.send(crate::audio::LiveEvent::Note { channel: 0, pitch, velocity: 0.0 });
+        }
+        if let Some((_, pitch)) = wanted {
+            live.send(crate::audio::LiveEvent::Note { channel: 0, pitch, velocity: 100.0 / 127.0 });
+        }
+        self.key_note = wanted;
     }
 
     fn sync_recording(&mut self) {

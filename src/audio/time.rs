@@ -1,8 +1,8 @@
 //! The Time device: plays its input from another moment, as its cycle's shape says (see
 //! `model::Cycle`). It keeps what it has heard and reads it back at the moment the shape gives for
-//! each sample: on as it comes, held, slower, or backwards. Where the shape jumps it is known
-//! before, so the sound fades over to the place jumped to on the way there and has arrived by the
-//! jump: a beat jumped to starts with all of its attack. Held still it falls silent, as a tape
+//! each sample (see `tape`): on as it comes, held, slower, or backwards. Where the shape jumps it is
+//! known before, so the sound fades over to the place jumped to on the way there and has arrived by
+//! the jump: a beat jumped to starts with all of its attack. Held still it falls silent, as a tape
 //! does, rather than leave the sample it stopped on as an offset.
 //!
 //! Around a loop what was heard before is what comes before still. Once the song is started or
@@ -10,53 +10,21 @@
 //! playing keeps then, so what is played live still goes through it.
 
 use super::dsp::{Block, Context, Effect, Glides, param};
+use super::tape::{AHEAD, Clock, Place, Player, QUICK, Tape};
 use crate::model::{AutomationPoint, AutomationShape, Cycle, Groove, time};
 
 /// How late it is, in samples, which it says so the mix lines up: a sound is read between samples
 /// from as many after the place as before it, also where that place is now.
-pub const LATENCY: usize = 16;
+pub const LATENCY: usize = AHEAD;
 /// Seconds of input kept: two cycles of four bars at 60 BPM.
 const KEPT: f64 = 32.0;
 /// Most points a shape is followed with.
 const POINTS: usize = 512;
 /// A line that would be read along more times faster than it came than this is a jump to its end.
 const STEEPEST: f64 = 32.0;
-/// How far, in samples, from where it was heading the place to play is when it jumped.
-const JUMP: f64 = 4.0;
-/// How far it is when it turned round: a low tone that does so at once has a corner there, which
-/// ticks.
-const TURN: f64 = 1.25;
-/// Below this share of the speed it came at the sound sinks with its speed: it is all rumble by
-/// then, four octaves down, and an offset once it is still.
-const SINKS: f64 = 1.0 / 16.0;
-/// How long, in seconds, it takes to fall silent and come back, and at most to turn round.
-const QUICK: f64 = 0.005;
 /// How far past a jump, in beats, it is taken to have happened, so rounding can't leave a sample
 /// of what was before it after it.
 const PAST: f64 = 1e-9;
-
-/// A place the sound is played from.
-#[derive(Clone, Copy)]
-struct Head {
-    /// In samples written, and how far it moves in one.
-    at: f64,
-    speed: f64,
-    /// How loud it is: silent when held still, or at the end of what is kept.
-    level: f64,
-    /// The first sample it may play.
-    first: u64,
-}
-
-/// A jump on its way: the place come from, dying away.
-struct Fade {
-    from: Head,
-    /// Samples until it is gone, and how many it was given.
-    left: f64,
-    all: f64,
-    /// Whether what is jumped to is there from the start rather than coming up as this dies away:
-    /// the song started or stopped.
-    under: bool,
-}
 
 /// A stretch of the song, as written, that the shape runs through without jumping.
 struct Stretch {
@@ -70,196 +38,75 @@ struct Stretch {
 }
 
 pub struct Time {
-    /// What it heard, as it came (32 bit, so kept as it was).
-    buffer: [Vec<f32>; 2],
-    /// Samples written since the device started.
-    written: u64,
-    /// The first sample the shape may reach back to: from when the song was started or stopped.
-    first: u64,
-    /// The song's beat and the frame the next block should start at, while it plays on, and
-    /// whether the song played.
-    expected: Option<(f64, u64)>,
-    playing: bool,
-    /// How many samples behind the clock what comes out is, with the devices before this one.
-    late: usize,
-    /// After the clock jumped, for the samples still to come out from before: how far from it, in
-    /// beats, theirs was, and how many there are.
-    before: (f64, usize),
+    tape: Tape,
+    clock: Clock,
+    player: Player,
     length: f64,
     points: Vec<AutomationPoint>,
-    /// What the shape was read by last: a swing and a tempo (beats a sample).
-    swing: Groove,
-    pace: f64,
     stretch: Option<Stretch>,
-    head: Option<Head>,
-    fade: Option<Fade>,
-    /// Whether the place to play may have jumped away from where the head is going.
-    moved: bool,
     glides: Glides,
     last: Option<super::Probe>,
 }
 
 impl Time {
     pub fn new(sample_rate: f64) -> Self {
-        let len = (sample_rate * KEPT) as usize + 4;
         let straight = Cycle::straight(4.0);
         let mut points = Vec::with_capacity(POINTS);
         points.extend_from_slice(&straight.points);
         Self {
-            buffer: [vec![0.0; len], vec![0.0; len]],
-            written: 0,
-            first: 0,
-            expected: None,
-            playing: false,
-            late: LATENCY,
-            before: (0.0, 0),
+            tape: Tape::new(sample_rate, KEPT, LATENCY),
+            clock: Clock::new(LATENCY, 0),
+            player: Player::default(),
             length: straight.length,
             points,
-            swing: Groove::default(),
-            pace: 0.0,
             stretch: None,
-            head: None,
-            fade: None,
-            moved: false,
             glides: Glides::new(),
             last: None,
         }
     }
 
-    /// The oldest sample kept.
-    fn oldest(&self) -> u64 {
-        self.written.saturating_sub(self.buffer[0].len() as u64 - 4)
-    }
-
-    /// What `head` plays: between samples as clips are read (faster than it came, lowpassed so
-    /// nothing folds back), or silence where it may not reach. Past the newest it holds at the
-    /// newest.
-    fn read(&self, head: &Head) -> [f64; 2] {
-        let (first, last) = (head.first.max(self.oldest()), self.written - 1);
-        if head.level <= 0.0 || !(first as f64..=last as f64).contains(&head.at) {
-            return [0.0, 0.0];
-        }
-        let len = self.buffer[0].len() as u64;
-        super::stretch::sinc(head.at, head.speed.abs(), |k| {
-            if k < first as i64 {
-                return [0.0; 2];
-            }
-            let j = ((k as u64).min(last) % len) as usize;
-            [self.buffer[0][j] as f64, self.buffer[1][j] as f64]
-        })
-        .map(|v| v * head.level)
-    }
-
-    /// Where `head` is a sample on, at `at`, its level on its way to what it should be there.
-    fn step(&self, head: Head, at: f64, sink: f64) -> Head {
-        let speed = at - head.at;
-        let level = self.level(at, speed, head.first, sink);
-        Head { at, speed, level: level.clamp(head.level - sink, head.level + sink), first: head.first }
-    }
-
-    /// How loud a head at `at` moving `speed` samples a sample should be, `sink` of it a sample.
-    fn level(&self, at: f64, speed: f64, first: u64, sink: f64) -> f64 {
-        // Going back faster than the end of what is kept does, it is silent by the time it is there.
-        let oldest = self.oldest();
-        let (end, closing) = if oldest > first { (oldest, 1.0 - speed) } else { (first, -speed) };
-        if closing > 0.0 && at - (end as f64) < closing / sink {
-            return 0.0;
-        }
-        (speed.abs() / SINKS).min(1.0)
+    /// Reads the shape anew for the next sample: something else has it play from elsewhere.
+    fn reread(&mut self) {
+        (self.stretch, self.player.moved) = (None, true);
     }
 
     /// How far back, in samples, the shape plays at `beat` of the song, and how many samples there
     /// are to its next jump once it is on its way there: within `smooth` samples of it, or from the
     /// last one when that is nearer.
     fn place(&mut self, beat: f64, smooth: f64) -> (f64, Option<f64>) {
-        let written = self.swing.written(beat) + PAST;
+        let written = self.clock.swing.written(beat) + PAST;
         if !self.stretch.as_ref().is_some_and(|s| (s.from..s.to).contains(&written)) {
             // It jumped with nothing to fade over in.
-            self.moved |= self.stretch.as_ref().is_none_or(|s| !s.landing);
+            self.player.moved |= self.stretch.as_ref().is_none_or(|s| !s.landing);
             self.stretch = Some(match time::jump_after(self.length, &self.points, written) {
-                Some(to) => Stretch { from: written, to, ends: self.swing.heard(to), back: back_at(&self.swing, self.length, &self.points, to + PAST), landing: false },
+                Some(to) => Stretch { from: written, to, ends: self.clock.swing.heard(to), back: back_at(&self.clock.swing, self.length, &self.points, to + PAST), landing: false },
                 None => Stretch { from: written, to: f64::INFINITY, ends: f64::INFINITY, back: 0.0, landing: false },
             });
         }
         if let Some(s) = &mut self.stretch {
-            let left = (s.ends - beat) / self.pace;
-            if s.landing || left <= smooth.min((s.to - s.from) / self.pace) {
-                self.moved |= !s.landing;
+            let left = (s.ends - beat) / self.clock.pace;
+            if s.landing || left <= smooth.min((s.to - s.from) / self.clock.pace) {
+                self.player.moved |= !s.landing;
                 s.landing = true;
-                return (s.back / self.pace, Some(left));
+                return (s.back / self.clock.pace, Some(left));
             }
         }
-        (back_at(&self.swing, self.length, &self.points, written) / self.pace, None)
+        (back_at(&self.clock.swing, self.length, &self.points, written) / self.clock.pace, None)
     }
 
     /// Takes in where the song's clock is for a block.
     fn keep_time(&mut self, ctx: &Context) {
-        let on = self.expected.is_none_or(|(_, frame)| frame == ctx.frame);
-        let ahead = self.expected.map_or(0.0, |(beat, _)| beat - ctx.beat);
-        if !on {
-            // It was off until now, and heard nothing: from the sound as it comes to what the
-            // shape makes of it.
-            self.first = self.written;
-            self.fade = None;
-            self.head = Some(Head { at: self.now(), speed: 1.0, level: 1.0, first: self.first });
-            self.before = (0.0, 0);
-            (self.stretch, self.moved) = (None, true);
-        } else if ctx.playing != self.playing {
-            self.first = self.written.saturating_sub(LATENCY as u64);
-            self.before = (0.0, 0);
-            (self.stretch, self.moved) = (None, true);
-        } else if ahead.abs() > ctx.beats_per_sample * 2.0 + 1e-9 {
-            // What was heard on the way here still comes out by the clock it came by.
-            self.before = (ahead, self.late);
+        let news = self.clock.follow(ctx);
+        if news.woke {
+            // From the sound as it comes to what the shape makes of it.
+            self.tape.first = self.tape.written();
+            self.player.go_on(&self.tape);
+        } else if news.started {
+            self.tape.first = self.tape.written().saturating_sub(LATENCY as u64);
         }
-        let pace = ctx.beats_per_sample.max(1e-12);
-        if ctx.swing != self.swing || pace != self.pace {
-            (self.swing, self.pace) = (ctx.swing, pace);
-            (self.stretch, self.moved) = (None, true);
+        if news.woke || news.started || news.turned {
+            self.reread();
         }
-        self.playing = ctx.playing;
-        self.expected = Some((ctx.beat + ctx.len as f64 * ctx.beats_per_sample, ctx.frame + ctx.len as u64));
-    }
-
-    /// The sample coming out as it came, once the newest is written.
-    fn now(&self) -> f64 {
-        self.written as f64 - 1.0 - LATENCY as f64
-    }
-
-    /// Plays the next sample from `at`, fading over there within `smooth` samples when that is a
-    /// jump from where it was heading, or round the corner when it turns. A jump while another is
-    /// still fading waits for it.
-    fn play(&mut self, at: f64, smooth: f64, sink: f64) -> [f64; 2] {
-        if self.fade.is_none() {
-            self.moved = false;
-            if let Some(from) = self.head {
-                let off = (at - from.at - from.speed).abs();
-                let all = if off > JUMP { smooth } else { smooth.min(1.0 / sink) };
-                if off > TURN && all > 0.0 {
-                    self.fade = Some(Fade { from, left: all, all, under: from.first != self.first });
-                }
-                self.head = (off <= JUMP).then_some(Head { first: self.first, ..from });
-            }
-        }
-        let now = self.now();
-        let head = match self.head {
-            // It jumped with a fade under way: on as it was going until that is over.
-            Some(head) if self.moved => self.step(head, (head.at + head.speed).min(now), sink),
-            Some(head) => self.step(head, at, sink),
-            None => Head { at, speed: 1.0, level: self.level(at, 1.0, self.first, sink), first: self.first },
-        };
-        self.head = Some(head);
-        let mut out = self.read(&head);
-        if let Some(mut fade) = self.fade.take() {
-            fade.from = self.step(fade.from, (fade.from.at + fade.from.speed).min(now), sink);
-            let was = self.read(&fade.from);
-            let old = 0.5 - 0.5 * (std::f64::consts::PI * fade.left / fade.all).cos();
-            let new = if fade.under { 1.0 } else { 1.0 - old };
-            out = [out[0] * new + was[0] * old, out[1] * new + was[1] * old];
-            fade.left -= 1.0;
-            self.fade = (fade.left > 0.0).then_some(fade);
-        }
-        out
     }
 }
 
@@ -281,16 +128,21 @@ fn back_at(swing: &Groove, length: f64, points: &[AutomationPoint], written: f64
 }
 
 impl Effect for Time {
-    fn follow(&mut self, cycle: &Cycle, late: u32) {
-        let late = late as usize + LATENCY;
+    fn comes_late(&mut self, samples: u32) {
+        if self.clock.set_late(samples as usize + LATENCY) {
+            self.reread();
+        }
+    }
+
+    fn follow(&mut self, cycle: &Cycle) {
         let points = followed(&cycle.points, cycle.length);
-        if self.length == cycle.length && self.late == late && self.points.iter().copied().eq(points.clone()) {
+        if self.length == cycle.length && self.points.iter().copied().eq(points.clone()) {
             return;
         }
-        (self.length, self.late) = (cycle.length, late);
+        self.length = cycle.length;
         self.points.clear();
         self.points.extend(points);
-        (self.stretch, self.moved) = (None, true);
+        self.reread();
     }
 
     fn probe(&self) -> Option<super::Probe> {
@@ -299,30 +151,19 @@ impl Effect for Time {
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let input = super::dsp::peak(buf, ctx.len);
-        let len = self.buffer[0].len() as u64;
         self.keep_time(ctx);
         let smooth = param(params, time::SMOOTH, 6.0) / 1000.0 * ctx.sample_rate as f64;
         let sink = 1.0 / (QUICK * ctx.sample_rate as f64);
         let glide = self.glides.begin(params, ctx.len);
         for i in 0..ctx.len {
-            let w = (self.written % len) as usize;
-            self.buffer[0][w] = buf.l[i];
-            self.buffer[1][w] = buf.r[i];
-            self.written += 1;
-            let mut beat = ctx.beat + (i as f64 - self.late as f64) * self.pace;
-            if self.before.1 > 0 {
-                beat += self.before.0;
-            }
-            let (back, coming) = self.place(beat, smooth);
-            let wet = self.play(self.now() - back, coming.unwrap_or(smooth), sink);
-            if self.before.1 > 0 {
-                self.before.1 -= 1;
-                if self.before.1 == 0 {
-                    (self.stretch, self.moved) = (None, true);
-                }
+            self.tape.write([buf.l[i], buf.r[i]]);
+            let (back, coming) = self.place(self.clock.beat(i), smooth);
+            let wet = self.player.play(&self.tape, Place { at: self.tape.now() - back, gain: 1.0 }, coming.unwrap_or(smooth), sink);
+            if self.clock.pass() {
+                self.reread();
             }
             let mix = (glide.at(time::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
-            let dry = if mix < 1.0 { self.read(&Head { at: self.now(), speed: 1.0, level: 1.0, first: 0 }) } else { [0.0; 2] };
+            let dry = self.tape.dry();
             buf.l[i] = (dry[0] * (1.0 - mix) + wet[0] * mix) as f32;
             buf.r[i] = (dry[1] * (1.0 - mix) + wet[1] * mix) as f32;
         }
@@ -332,10 +173,9 @@ impl Effect for Time {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
+    use super::super::measure::{self, rms};
     use super::*;
-    use crate::model::{ClipContent, ClipKind, Device, Note, Project, Uid};
+    use crate::model::{Device, Uid};
 
     fn ctx(beat: f64, frame: u64) -> Context {
         // 120 BPM at 48 kHz.
@@ -365,7 +205,7 @@ mod tests {
     /// how late the device is taken off what comes out.
     fn run_input(cycle: &Cycle, beats: f64, playing: bool, smooth: f32, input: impl Fn(u64) -> f32) -> Vec<f32> {
         let mut time = Time::new(48000.0);
-        time.follow(cycle, 0);
+        time.follow(cycle);
         let params = [smooth, 100.0];
         let (mut out, mut n) = (Vec::new(), 0u64);
         let mut beat = 0.0;
@@ -553,7 +393,7 @@ mod tests {
         // Half speed is half a beat behind when the song stops: that was cut off, 0.5 from one
         // sample to the next.
         let mut time = Time::new(48000.0);
-        time.follow(&shaped("Half Speed"), 0);
+        time.follow(&shaped("Half Speed"));
         let mut out = Vec::new();
         for k in 0..800u64 {
             let playing = k < 400;
@@ -578,7 +418,7 @@ mod tests {
         let mut time = Time::new(8000.0);
         let mut cycle = shaped("Reverse");
         cycle.set_length(16.0);
-        time.follow(&cycle, 0);
+        time.follow(&cycle);
         let pace = 80.0 / 60.0 / 8000.0;
         let mut quiet = 0;
         for k in 0..3000u64 {
@@ -593,27 +433,8 @@ mod tests {
         assert_eq!(quiet, 0);
     }
 
-    /// The left side of a song at 120 BPM with a kick on each of `beats` through `devices`, from its
-    /// start; with `looping`, that range of it over and over.
     fn song(beats: &[f64], devices: Vec<Device>, looping: Option<(f64, f64)>, seconds: f64) -> Vec<f32> {
-        let mut project = Project::empty();
-        project.tempo = 120.0;
-        let drums = project.add_track("Drums");
-        let mut clip = project.new_clip(ClipKind::Midi, 0.0, 16.0);
-        if let ClipContent::Midi(m) = &mut clip.content {
-            for beat in beats {
-                m.add(Note::new(36, *beat, 0.25, 1.0));
-            }
-        }
-        let kick = Device::create("Kick Synth", project.new_id()).unwrap();
-        let track = project.track_mut(drums).unwrap();
-        track.clips.push(clip);
-        track.devices = std::iter::once(kick).chain(devices).collect();
-        project.loop_range = looping.unwrap_or((0.0, 16.0));
-        let snapshot = super::super::snapshot::build(&project, looping.is_some(), None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
-        let mut out = vec![0f32; (seconds * 48000.0) as usize * 2];
-        super::super::offline::Offline::new(snapshot, 48000.0, 0.0).render(&mut out);
-        out.into_iter().step_by(2).collect()
+        measure::song(beats, devices, looping, seconds, |_, _| {})
     }
 
     fn device(name: &str, id: u64, preset: Option<&str>) -> Device {
@@ -622,10 +443,6 @@ mod tests {
             device.cycle = Some(shaped(preset));
         }
         device
-    }
-
-    fn rms(x: &[f32]) -> f64 {
-        (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
     }
 
     #[test]
@@ -655,7 +472,8 @@ mod tests {
                 for i in 0..64 {
                     block.l[i] = (0.5 * (std::f64::consts::TAU * 91.0 * (k * 64 + i as u64) as f64 / 48000.0).sin()) as f32;
                 }
-                time.follow(&cycle, late);
+                time.comes_late(late);
+                time.follow(&cycle);
                 time.process(&ctx(4.0 + (k % 1500) as f64 * 64.0 / 24_000.0, k * 64), &[6.0, 100.0], &mut block);
                 out.extend_from_slice(&block.l);
             }

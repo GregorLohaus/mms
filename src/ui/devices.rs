@@ -74,6 +74,17 @@ pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[(Sid
         .on_hover_text("Sidechain source: a track's audio before its fader, or what comes out of a parallel chain on a device's output, sent to the device's key input");
 }
 
+/// A keyed device's row for its sidechain in its editor; `end` adds what goes at the row's end (see
+/// `at_end`).
+pub(super) fn sidechain_row(table: &mut Table<'_>, track: &mut Track, device: Uid, sources: &[(Sidechain, String)], end: impl FnOnce(&mut Ui)) {
+    table.heading_with("Sidechain", |ui| {
+        end(ui);
+        if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
+            sidechain_picker(ui, d, sources);
+        }
+    });
+}
+
 /// The settings a plugin has that aren't parameters: its curves, texts and files. Whether one changed.
 fn extras_editor(table: &mut Table<'_>, device: &mut Device) -> bool {
     let id = device.id;
@@ -188,6 +199,10 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::kick;
         return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
     }
+    if device.plugin.is_none() && device.name == "Chord" {
+        use crate::model::chord;
+        return vec![chord::CHORD, chord::SCALE, chord::INVERSION, chord::VOICING, chord::LEADING, chord::BASS];
+    }
     // A path's points are moved in the picture, or one at a time in the editor.
     let own = if device.is_mask() { crate::model::mask::POINT_BASE } else { device.params.len() };
     (0..own).filter(|p| in_use(device, *p)).collect()
@@ -243,7 +258,8 @@ fn param_menu(response: Response, track: &mut Track, target: ParamTarget, sessio
     });
 }
 
-fn param_row(table: &mut Table<'_>, track: &mut Track, target: ParamTarget, accent: Color32, session: &mut Session) {
+/// A row for a parameter of a device, on its card or in its editor: see `widgets::param_row`.
+pub fn param_row(table: &mut Table<'_>, track: &mut Track, target: ParamTarget, accent: Color32, session: &mut Session) {
     let automated = track.live_value(target, session.transport.playhead);
     let mods = super::modulators::ranges(track, target);
     // While modulators are being mapped, clicks and drags map the parameter or set how far they move it.
@@ -478,7 +494,8 @@ fn card_width(device: &Device, card_h: f32, bars: bool) -> f32 {
 }
 
 fn own_width(device: &Device, card_h: f32, bars: bool) -> f32 {
-    if matches!(device.name.as_str(), "Ducker" | "Compressor") && device.plugin.is_none() {
+    if device.plugin.is_none() && device.takes_key() {
+        // Room for the sidechain's picker beside its other buttons.
         return 350.0;
     }
     if device.plugin.is_some() || bars {
@@ -899,8 +916,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                 }
                                             }
                                         });
-                                        if matches!(kind, DeviceKind::AudioFx | DeviceKind::Instrument) {
-                                            table.heading_with("Sidechain", |ui| sidechain_picker(ui, &mut track.devices[index], &keys));
+                                        if track.devices[index].takes_key() {
+                                            sidechain_row(table, track, id, &keys, |_| {});
                                         }
                                         if kind == DeviceKind::VideoFx {
                                             if track.devices[index].generator() {
@@ -931,7 +948,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         param_list(table, track, index, accent, session, flow);
                                         return;
                                     }
-                                    let keyed = matches!(name.as_str(), "Ducker" | "Compressor");
+                                    let keyed = track.devices[index].takes_key();
                                     table.title_with(kind.label(), "", |ui| {
                                         if name == "Scope" && widgets::segment(ui, false, "Show").on_hover_text("Show the Scope panel").clicked() {
                                             session.show_view(crate::ui::layout::View::Scope);

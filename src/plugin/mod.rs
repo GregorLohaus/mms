@@ -231,9 +231,9 @@ impl NoteTracker {
         }
     }
 
-    /// The pitch sounding on a member channel.
-    pub fn pitch_on(&self, channel: u8) -> Option<u8> {
-        (0..128).find(|p| self.on[*p] && self.channel[*p] == channel).map(|p| p as u8)
+    /// The pitches sounding on a member channel: a note's own, or all of the chord made of it.
+    pub fn pitches_on(&self, channel: u8) -> impl Iterator<Item = u8> {
+        (0..128).filter(move |p| self.on[*p] && self.channel[*p] == channel).map(|p| p as u8)
     }
 
     /// Feeds note starts and stops; `off` and `on` get the pitch, (velocity) and channel to send.
@@ -247,11 +247,13 @@ impl NoteTracker {
                 }
                 continue;
             }
+            // Struck again while it sounds, it plays on for as long as the longer of the two.
+            let sounding = if self.on[p] { self.end[p] } else { f64::NEG_INFINITY };
             if self.on[p] {
                 off(n.pitch, self.channel[p]);
             }
             self.on[p] = true;
-            self.end[p] = n.end;
+            self.end[p] = n.end.max(sounding);
             self.channel[p] = n.channel;
             on(n.pitch, n.velocity, n.channel);
         }

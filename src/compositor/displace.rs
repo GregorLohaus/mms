@@ -12,6 +12,8 @@ use crate::model::{displace as d, lfo};
 const OCTAVES: usize = 5;
 /// After how many turns the noise is back where it was, as its shader has it.
 const ROUND: f64 = 64.0;
+/// Over how much of the picture a slope of another track's is taken at least, in lines.
+const SHORTEST: f32 = 4.0;
 
 /// The Displace device at a moment. Lengths are in pixels of a 1080-line picture, and shares are 1
 /// for 100%.
@@ -65,7 +67,12 @@ impl Displace {
                 let held = steps - step < share(d::HOLD) as f64 || value(d::HOLD) >= 100.0;
                 Source::Blocks { cut: choice(d::CUT), size, chance: if held { share(d::CHANCE) } else { 0.0 }, step: step.rem_euclid((1u32 << 24) as f64) as u32, pattern }
             }
-            d::TRACK => Source::Track { other: other?, map: choice(d::MAP), soften: value(d::SOFTEN) },
+            d::TRACK => {
+                let map = choice(d::MAP);
+                // A slope is one over some way.
+                let soften = value(d::SOFTEN).max(if map == d::SLOPE { SHORTEST } else { 0.0 });
+                Source::Track { other: other?, map, soften }
+            }
             _ => Source::Noise { size, detail: share(d::DETAIL), turned, drift: share(d::DRIFT), angle, pattern },
         };
         Some(Self { source, amount: [value(d::AMOUNT_X), value(d::AMOUNT_Y)], fringe: share(d::FRINGE), edges: choice(d::EDGES) })
@@ -131,9 +138,9 @@ impl Displace {
             }
             Source::Track { ref other, map: which, soften } => {
                 form = which as f32;
-                let ([across, down], (size, _)) = (other.covered(picture.aspect), softened(picture.size, soften));
-                map = [across, down, size[0] as f32, size[1] as f32];
-                shape[0] = soften.max(SHORTEST);
+                let ([across, down], [w, h]) = (other.covered(picture.aspect), softened(picture.size, soften));
+                map = [across, down, w as f32, h as f32];
+                shape[0] = soften;
                 d::TRACK
             }
         };
@@ -186,17 +193,13 @@ fn wrapped(cell: f64) -> f32 {
     cell.rem_euclid((1u32 << 20) as f64) as f32
 }
 
-/// Over how much of the picture, in lines, a slope of the map is taken at least.
-const SHORTEST: f32 = 4.0;
-/// The furthest a map is softened, in its own pixels: past that it is made smaller.
-const FURTHEST: f32 = 10.0;
-
-/// How big what moves a picture `size` pixels big is made that is softened by `soften` lines, and
-/// how far it is softened in its own pixels: nothing fine is left in a far softened one.
-fn softened(size: [u32; 2], soften: f32) -> ([u32; 2], f32) {
-    let far = soften * size[1] as f32 / 1080.0;
-    let smaller = (far / FURTHEST).max(1.0);
-    (size.map(|s| ((s as f32 / smaller).round() as u32).max(1)), far / smaller)
+/// How big what moves a picture `size` pixels big is made that is softened by `soften` lines:
+/// nothing fine is left in a far softened one.
+fn softened(size: [u32; 2], soften: f32) -> [u32; 2] {
+    /// How far it is softened in its own pixels at most, past which it is made smaller.
+    const FURTHEST: f32 = 3.2;
+    let smaller = (soften * size[1] as f32 / 1080.0 / FURTHEST).max(1.0);
+    size.map(|s| ((s as f32 / smaller).round() as u32).max(1))
 }
 
 /// The Displace's passes.
@@ -230,8 +233,6 @@ impl Compositor {
         // As it is, with smaller copies of it.
         let shown = Picture { a: frame.clone(), b: frame.clone(), mix: 0.0, size: frame.size, aspect: 1.0, premultiplied: true };
         let whole = self.passes.run_shrinking(encoder, &self.displaces.whole, &displace.numbers(&shown), &[&shown.a, &shown.b], frame.size);
-        let (size, far) = softened(picture.size, *soften);
-        let map = self.passes.run(encoder, &self.displaces.map, &displace.numbers(picture), &[&whole], size);
-        Some(if far > 0.0 { self.passes.spread(encoder, &map, far) } else { map })
+        Some(self.passes.run(encoder, &self.displaces.map, &displace.numbers(picture), &[&whole], softened(picture.size, *soften)))
     }
 }

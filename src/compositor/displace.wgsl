@@ -148,36 +148,37 @@ fn block(q: vec2<f32>, tiles: bool) -> vec2<f32> {
     return select(vec2<f32>(0.0), moves.xy * 2.0 - 1.0, moves.z < displace.run.w);
 }
 
-// The other track's picture `off` texels of what moves the picture away from its texel `at`, as
-// large as those are.
-fn shown(at: vec2<f32>, off: vec2<f32>) -> vec4<f32> {
-    let one = displace.map.xy / displace.map.zw;
-    let uv = 0.5 + ((at + off) / displace.map.zw - 0.5) * displace.map.xy;
-    let inside = all(uv == clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)));
-    return textureSampleGrad(image_a, shrunk_clamp, uv, vec2<f32>(one.x, 0.0), vec2<f32>(0.0, one.y)) * select(0.0, 1.0, inside);
-}
-
-fn brightness(c: vec4<f32>) -> f32 {
-    return dot(c.rgb, LUMA);
-}
+// How many of a normal curve's widths nine tenths of it lie within, all round.
+const WITHIN: f32 = 2.146;
 
 // How far the other track's picture moves this one, right and up, at most by 1: what is grey, or
-// clear, moves nothing. Every texel has a 1 in alpha, which tells how much of the map is around one
-// once it is softened.
+// clear, moves nothing. It is softened by a normal curve, five by five reads of the smaller copy
+// whose texels are as wide as they are apart, which leaves no edge in it. Every texel has a 1 in
+// alpha, for how much of the map there is around one it is read at.
 @fragment
 fn fs_map(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = 0.5 + (at.xy / displace.map.zw - 0.5) * displace.map.xy;
+    let apart = displace.shape.x / WITHIN / displace.picture.xy * displace.map.xy;
+    let wide = max(apart, displace.map.xy / displace.map.zw);
+    let reads = select(0, 2, displace.shape.x > 0.0);
     var by = vec2<f32>(0.0);
-    if displace.what.y == 2.0 {
-        // Up its slopes, by how much brighter it gets over the length it is softened by.
-        let x = vec2<f32>(1.0, 0.0);
-        let y = vec2<f32>(0.0, 1.0);
-        let slope = vec2<f32>(brightness(shown(at.xy, x)) - brightness(shown(at.xy, -x)), brightness(shown(at.xy, y)) - brightness(shown(at.xy, -y)));
-        by = vec2<f32>(slope.x, -slope.y) * 0.5 * displace.shape.x * displace.map.w / displace.picture.y;
-    } else {
-        let c = shown(at.xy, vec2<f32>(0.0));
-        by = select(c.rg, vec2<f32>(brightness(c)), displace.what.y == 0.0) * 2.0 - c.a;
+    var all = 0.0;
+    for (var y = -reads; y <= reads; y++) {
+        for (var x = -reads; x <= reads; x++) {
+            let off = vec2<f32>(f32(x), f32(y));
+            let weight = exp(-0.5 * dot(off, off));
+            let c = textureSampleGrad(image_a, shrunk_clamp, uv + off * apart, vec2<f32>(wide.x, 0.0), vec2<f32>(0.0, wide.y));
+            all += weight;
+            let brightness = dot(c.rgb, LUMA);
+            if displace.what.y == 2.0 {
+                // Up its slopes, by how much brighter it gets over the length it is softened by.
+                by += weight * brightness * vec2<f32>(off.x, -off.y) * WITHIN;
+            } else {
+                by += weight * (select(c.rg, vec2<f32>(brightness), displace.what.y == 0.0) * 2.0 - c.a);
+            }
+        }
     }
-    return vec4<f32>(by, 0.0, 1.0);
+    return vec4<f32>(by / all, 0.0, 1.0);
 }
 
 fn moved(q: vec2<f32>) -> vec2<f32> {

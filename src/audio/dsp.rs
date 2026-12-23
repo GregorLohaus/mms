@@ -29,6 +29,7 @@ pub struct NoteOn {
     pub pitch: u8,
     pub velocity: f32,
     pub beat: f64,
+    /// Where a clip's note ends; infinite for a key's, which an end follows.
     pub end: f64,
     /// 0 for an ordinary note. Notes with their own expression (MPE input, slides) each get a member
     /// channel, 1 to 15, that their [`Expression`]s address.
@@ -336,13 +337,33 @@ pub trait Effect: Send {
 
 pub trait NoteEffect: Send {
     fn process(&mut self, ctx: &Context, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer);
-    fn reset(&mut self);
+    /// What keeps the notes it plays, for one that has it: all below is done with that.
+    fn played(&mut self) -> Option<&mut super::note_fx::Played> {
+        None
+    }
+    fn reset(&mut self) {
+        if let Some(played) = self.played() {
+            played.clear();
+        }
+    }
     /// The song goes round its loop: a clip's notes start over, what the keys hold stays.
-    fn release_timed(&mut self) {}
+    fn release_timed(&mut self) {
+        if let Some(played) = self.played() {
+            played.release_timed();
+        }
+    }
     /// Ends, into `output`, what it still sounds for the keys held: it is switched off or taken away.
-    fn let_go(&mut self, _output: &mut NoteBuffer) {}
+    fn let_go(&mut self, output: &mut NoteBuffer) {
+        if let Some(played) = self.played() {
+            played.let_go(output);
+        }
+    }
     fn lookahead(&self, _params: &[f32]) -> f64 {
         0.0
+    }
+    /// The keys down and the pitches they sound, a bit for each, for its picture.
+    fn shown(&mut self) -> [u128; 2] {
+        self.played().map_or([0; 2], |p| p.shown())
     }
 }
 

@@ -91,7 +91,13 @@ pub enum Curve {
     Square,
     Log,
     Steps,
+    /// Finest at zero and by ever larger steps away from it, to either side where the range goes both
+    /// ways: near zero hundredths of a unit, further out about as a logarithm.
+    Fine,
 }
+
+/// How much of a `Curve::Fine` is fine: the size of its steps grows as cosh over this far.
+const FINE: f32 = 9.0;
 
 /// How a parameter's value runs over its knob, from 0 to 1: what it takes to move it by a share of
 /// its range where no `Param` can go (the audio thread).
@@ -112,7 +118,16 @@ impl ParamScale {
             Curve::Linear | Curve::Steps => linear,
             Curve::Square => linear.sqrt(),
             Curve::Log => ((value / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
+            Curve::Fine => {
+                let (least, most) = (self.fine(self.min), self.fine(self.max));
+                ((self.fine(value) - least) / (most - least)).clamp(0.0, 1.0)
+            }
         }
+    }
+
+    /// How far from zero along a `Curve::Fine` `value` is, 1 at the end farther from it.
+    fn fine(&self, value: f32) -> f32 {
+        (value / self.min.abs().max(self.max.abs()) * FINE.sinh()).asinh() / FINE
     }
 
     pub fn denormalize(&self, value: f32) -> f32 {
@@ -121,6 +136,11 @@ impl ParamScale {
             Curve::Steps => (self.min + value * (self.max - self.min)).round(),
             Curve::Square => self.min + value * value * (self.max - self.min),
             Curve::Log => self.min * (self.max / self.min).powf(value),
+            Curve::Fine => {
+                let (least, most) = (self.fine(self.min), self.fine(self.max));
+                let far = least + value * (most - least);
+                (self.min.abs().max(self.max.abs()) * (far * FINE).sinh() / FINE.sinh()).clamp(self.min, self.max)
+            }
         }
     }
 }
@@ -227,6 +247,11 @@ impl Param {
         if self.curve == Curve::Steps {
             let sign = if self.min < 0.0 && v > 0.0 { "+" } else { "" };
             return format!("{sign}{v:.0} {}", self.unit).trim_end().to_string();
+        }
+        if self.curve == Curve::Fine {
+            let sign = if self.min < 0.0 && v > 0.0 { "+" } else { "" };
+            let digits = if v.abs() < 9.995 { 2 } else if v.abs() < 99.95 { 1 } else { 0 };
+            return format!("{sign}{v:.digits$} {}", self.unit);
         }
         if range >= 1000.0 {
             format!("{v:.0} {}", self.unit)
@@ -1717,7 +1742,7 @@ impl Device {
             DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Key Filter", "Quantize", "Transpose"],
             DeviceKind::AudioFx => &["EQ", "Compressor", "Multiband", "Limiter", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Chorus", "Delay", "Reverb", "Time", "Pitch Correct"],
-            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key"],
+            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Chroma Key", "Displace"],
         }
     }
 
@@ -1941,6 +1966,7 @@ impl Device {
                 vec![Param::new("Radius", 0.0, 100.0, 0.0, "px")],
             ),
             "Chroma Key" => (DeviceKind::VideoFx, key_params()),
+            "Displace" => (DeviceKind::VideoFx, super::displace::params()),
             _ => return None,
         };
         Some(Self {

@@ -5,6 +5,7 @@
 //! here is platform specific. The preview renders on egui's device into a texture egui draws; the
 //! export renders on its own headless device and reads the frames back for the encoder.
 
+pub mod displace;
 pub mod look;
 mod passes;
 pub mod screen;
@@ -17,6 +18,7 @@ use eframe::egui_wgpu::wgpu;
 use crate::model::Stroke;
 use passes::{Depth, Fragment, Frame, Passes, Texture};
 
+pub use displace::Displace;
 pub use look::{Look, look};
 pub use screen::Screen;
 
@@ -68,6 +70,7 @@ pub enum Effect {
     Grade(Grade),
     Blur(f32),
     Key(Key),
+    Displace(Displace),
     /// The picture in one colour (straight RGBA), its shape kept: an onion skin.
     Tint([f32; 4]),
 }
@@ -413,6 +416,7 @@ pub struct Compositor {
     blur: Fragment,
     key: Fragment,
     tint: Fragment,
+    displace: displace::Shader,
     textures: HashMap<u64, Cached>,
     target: Option<Texture>,
     /// Bumped whenever the output texture is recreated, so whoever displays it can re-bind.
@@ -445,10 +449,15 @@ fn linear_clamp(device: &wgpu::Device) -> wgpu::Sampler {
 }
 
 fn texture(device: &wgpu::Device, size: [u32; 2], format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> Texture {
+    texture_with(device, size, 1, format, usage)
+}
+
+/// A texture with `levels` of itself, each half the size of the one before.
+fn texture_with(device: &wgpu::Device, size: [u32; 2], levels: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> Texture {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-        mip_level_count: 1,
+        mip_level_count: levels,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
@@ -540,6 +549,7 @@ impl Compositor {
         // The effects' passes, each from a picture's two images (or one image twice).
         let effect = |name: &str| passes.fragment(&shader, name, 2, Depth::Picture);
         let (grade, blur, key, tint) = (effect("fs_grade"), effect("fs_blur"), effect("fs_key"), effect("fs_tint"));
+        let displace = displace::Shader::new(&passes);
         // Strokes: each a mask of the most any of its segments covers, then filled with its colour.
         let stroke_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("stroke"), entries: &[uniform_entry(wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT)] });
         let fill_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fill"), entries: &[uniform_entry(wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT), texture_entry(1)] });
@@ -552,7 +562,7 @@ impl Compositor {
         let away = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
         let erase_pipeline = pipeline("erase", &fill_layout, "vs_rect", "fs_fill", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: away, alpha: away }));
         let sampler = linear_clamp(device);
-        Self { layer_pipeline, raster_pipeline, segment_pipeline, zero_pipeline, fill_pipeline, erase_pipeline, stroke_layout, fill_layout, layer_layout, sampler, passes, grade, blur, key, tint, textures: HashMap::new(), target: None, generation: 0, gpu }
+        Self { layer_pipeline, raster_pipeline, segment_pipeline, zero_pipeline, fill_pipeline, erase_pipeline, stroke_layout, fill_layout, layer_layout, sampler, passes, grade, blur, key, tint, displace, textures: HashMap::new(), target: None, generation: 0, gpu }
     }
 
     fn texture(&self, size: [u32; 2], usage: wgpu::TextureUsages) -> Texture {
@@ -723,6 +733,7 @@ impl Compositor {
                     radius => self.blur(encoder, &picture, radius),
                 },
                 Effect::Key(key) => self.key(encoder, &picture, key),
+                Effect::Displace(displace) if displace.moves() => self.displace.run(&self.passes, encoder, &picture, displace),
                 Effect::Tint([r, g, b, a]) => picture.made(self.run(encoder, &self.tint, &[*r, *g, *b, *a, picture.mix], &picture)),
                 _ => picture,
             };

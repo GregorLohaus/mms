@@ -2,8 +2,8 @@
 //! built-in effects up to its last OFX plugin run with the plugins, before the picture is
 //! composited; those after it run in the compositor.
 
-use super::{Effect, Grade, Key, Transform};
-use crate::model::{Device, ParamTarget, PluginFormat, Track, key};
+use super::{Displace, Effect, Grade, Key, Transform};
+use crate::model::{Device, ParamTarget, PluginFormat, Track, displace, key};
 use crate::ofx::Step;
 
 /// The built-in effects after a track's last OFX plugin, and how opaque its Transforms make it.
@@ -59,6 +59,7 @@ fn effect(track: &Track, d: &Device, beat: f64) -> Option<(Effect, f32)> {
         ),
         "Blur" => (Effect::Blur(value("Radius", 0.0)), 1.0),
         "Chroma Key" => (Effect::Key(chroma_key(track, d, beat)), 1.0),
+        "Displace" => (Effect::Displace(displaced(track, d, beat)), 1.0),
         _ => return None,
     })
 }
@@ -80,6 +81,15 @@ fn chroma_key(track: &Track, d: &Device, beat: f64) -> Key {
         crop: [value(key::CROP_LEFT), value(key::CROP_RIGHT), value(key::CROP_TOP), value(key::CROP_BOTTOM)].map(|c| c / 100.0),
         matte: value(key::VIEW).round() as usize == 1,
     }
+}
+
+fn displaced(track: &Track, d: &Device, beat: f64) -> Displace {
+    let target = |param: usize| ParamTarget::Device { device: d.id, param };
+    let value = |index: usize| {
+        let p = &d.params[index];
+        p.denormalize(track.live_value(target(index), beat).unwrap_or(p.value))
+    };
+    Displace::new(value, track.summed(target(displace::SPEED), beat), beat)
 }
 
 /// The built-in effects the compositor runs (those after the last OFX plugin). Every Transform's

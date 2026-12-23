@@ -590,6 +590,7 @@ pub mod kick {
     /// The click type that plays the loaded sample (sample slot 0).
     pub const SAMPLE_CLICK: usize = 4;
     pub const DRIVES: [&str; 3] = ["Soft", "Hard", "Fold"];
+    pub const FOLD: usize = 2;
 }
 
 /// The Acid Synth's parameters. Its sequencer is off (notes play it, a note held over the next

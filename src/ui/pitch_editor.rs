@@ -7,7 +7,7 @@ use super::duck_editor::Clock;
 use super::synth_editor::{knobs, value};
 use super::theme;
 use super::widgets::{self, Table};
-use crate::model::{ParamTarget, Track, Uid, pattern::note_name, pitch_correct as pc};
+use crate::model::{NOTE_NAMES, ParamTarget, Track, Uid, pattern::note_name, pitch_correct as pc, scale};
 use crate::session::Session;
 
 const WIDTH: f32 = 720.0;
@@ -42,12 +42,12 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     table.set_width(WIDTH);
     let playhead = session.transport.playhead;
     let (scale, root) = (value(track, device, pc::SCALE, playhead).round().max(0.0) as usize, value(track, device, pc::ROOT, playhead).round().max(0.0) as usize);
-    table.row("Scale", |ui| pick(ui, track, device, session, pc::SCALE, &pc::scales(), "Pitch Correct Scale"));
+    table.row("Scale", |ui| pick(ui, track, device, session, pc::SCALE, &scale::choices(), "Pitch Correct Scale"));
     if scale >= 2 {
-        table.row("Root", |ui| pick(ui, track, device, session, pc::ROOT, &pc::roots(), "Pitch Correct Root"));
+        table.row("Root", |ui| pick(ui, track, device, session, pc::ROOT, &NOTE_NAMES, "Pitch Correct Root"));
     }
     table.heading_with("Pitch", |ui| widgets::at_end(ui, legend));
-    plot(table, device, session, pc::mask(scale, root, song));
+    plot(table, device, session, scale::mask(scale, root, song));
     knobs(table, track, device, session, theme::accent(), &[(pc::SPEED, "Speed"), (pc::HUMANIZE, "Humanize"), (pc::TOLERANCE, "Tolerance"), (pc::AMOUNT, "Amount"), (pc::MIX, "Mix")]);
     table.note(
         "The band under the lines is the note each pitch is pulled to. A held note is pulled onto the nearest note of the scale over the Speed, once it has stayed within the Tolerance for a third of the Humanize time, or on average for all of it (one with a vibrato); vibrato and slides faster than that are kept around it. Song follows the song's scale where it is set (all twelve notes where it isn't). Speed and Humanize at 0 snap every pitch to its note",

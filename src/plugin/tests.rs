@@ -630,3 +630,21 @@ fn odin2_library_stays_once_loaded() {
         assert!(!there.is_null(), "{format:?} library was unloaded");
     }
 }
+
+#[test]
+fn a_struck_note_keeps_the_longer_end_and_a_channel_has_all_its_pitches() {
+    let mut tracker = super::NoteTracker::default();
+    let note = |pitch, beat, end, channel| NoteOn { pitch, velocity: 0.8, beat, end, channel };
+    let said = std::cell::RefCell::new(Vec::new());
+    let mut slice = |beat: f64, notes: &[NoteOn]| {
+        let off = |p: u8, _: u8| said.borrow_mut().push((false, p));
+        tracker.offs(beat, off);
+        tracker.ons(notes, off, |p, _, _| said.borrow_mut().push((true, p)));
+        (said.take(), tracker.pitches_on(3).collect::<Vec<_>>())
+    };
+    // Two chords that share a note, the second over before the first is.
+    assert_eq!(slice(0.0, &[note(60, 0.0, 4.0, 3), note(64, 0.0, 4.0, 3), note(67, 0.0, 4.0, 3)]).1, [60, 64, 67]);
+    assert_eq!(slice(1.0, &[note(64, 1.0, 2.0, 2)]), (vec![(false, 64), (true, 64)], vec![60, 67]));
+    assert_eq!(slice(3.0, &[]), (vec![], vec![60, 67]));
+    assert_eq!(slice(4.0, &[]), (vec![(false, 60), (false, 64), (false, 67)], vec![]));
+}

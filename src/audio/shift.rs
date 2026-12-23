@@ -18,8 +18,9 @@
 //!
 //! *Grain* is the sound of the first harmonizers: the sound is read faster or slower than it comes
 //! in, and as the reading runs ahead or falls behind it is taken up anew where it fits best what was
-//! read before (`stretch::fit`, as clips are stretched), one fading over to the other. Its formants
-//! go along with the pitch.
+//! read before (`stretch::fit`, as clips are stretched), one fading over to the other. A hit is heard
+//! once and when it is due: the reading goes over to it just before, and isn't taken up from before it
+//! again. Its formants go along with the pitch.
 
 use super::psola::{self, Grains, Voice};
 use super::stft::{self, Analysis, OVERLAP, Spectra, Synthesis, find_peaks, princarg, turned};
@@ -52,7 +53,7 @@ pub enum Way {
     Grain,
 }
 
-/// How late the Grain way is, in seconds: what a grain an octave up of 59 ms needs, and what lets
+/// How late the Grain way is, in seconds: what a grain an octave up of 55 ms needs, and what lets
 /// it look around for where it fits best.
 const LATE: f64 = 0.04;
 
@@ -87,7 +88,7 @@ impl Sides {
         self.apart = false;
     }
 
-    fn next(&mut self, voice: &mut Voice, shifts: &[Shift; 2]) -> [f64; 2] {
+    fn next(&mut self, voice: &Voice, shifts: &[Shift; 2]) -> [f64; 2] {
         let [left, right] = &mut self.grains;
         if !self.apart && shifts[0] != shifts[1] {
             right.go_on_from(left);
@@ -175,6 +176,12 @@ const RISE: f32 = 4.0;
 const LOOK: f64 = 0.0007;
 const START: f32 = 8.0;
 const BEFORE: f32 = 0.12;
+/// How many times as strong as all there was lately a start must be to be a hit, a drum's and not a
+/// low voice's next pulse, how long what there was is remembered, and how soon another may come, in
+/// seconds.
+const HIT: f32 = 3.0;
+const LATELY: f64 = 0.05;
+const AGAIN: f64 = 0.01;
 /// How far past the middle of a frame, as a share of it, a start still says how its partials are
 /// turned: until then more of what the frame has of them is from before their phases can be told.
 const HOLDS: f32 = 0.125;
@@ -189,13 +196,24 @@ struct Starts {
     last: [f64; 2],
     energy: f32,
     before: f32,
-    /// The sample a start was at last; none so far back that no frame has it.
+    /// The strongest there was lately, sinking by this each stretch.
+    lately: f32,
+    sinks: f32,
+    /// How many samples after a hit there is no other.
+    again: i64,
+    /// The sample a start was at last, and a hit; none before there was one.
     at: Option<i64>,
+    hit: Option<i64>,
 }
 
 impl Starts {
     fn new(rate: f64) -> Self {
-        Self { look: (rate * LOOK).ceil() as usize, last: [0.0; 2], energy: 0.0, before: 0.0, at: None }
+        let look = (rate * LOOK).ceil() as usize;
+        Self { look, last: [0.0; 2], energy: 0.0, before: 0.0, lately: 0.0, sinks: (-(look as f64) / (LATELY * rate)).exp() as f32, again: (AGAIN * rate) as i64, at: None, hit: None }
+    }
+
+    fn clear(&mut self) {
+        (self.last, self.energy, self.before, self.lately, self.at, self.hit) = ([0.0; 2], 0.0, 0.0, 0.0, None, None);
     }
 
     /// Takes in sample `n`.
@@ -204,9 +222,14 @@ impl Starts {
         self.energy += ((x[0] - self.last[0]).powi(2) + (x[1] - self.last[1]).powi(2)) as f32;
         self.last = x;
         if (n + 1).is_multiple_of(self.look) {
+            let from = (n + 1 - self.look) as i64;
             if self.energy > START * self.before + 1e-10 {
-                self.at = Some((n + 1 - self.look) as i64);
+                self.at = Some(from);
             }
+            if self.energy > HIT * self.lately + 1e-7 && self.hit.is_none_or(|hit| from - hit > self.again) {
+                self.hit = Some(from);
+            }
+            self.lately = self.energy.max(self.lately * self.sinks);
             self.before += (self.energy - self.before) * BEFORE;
             self.energy = 0.0;
         }
@@ -279,7 +302,8 @@ impl Tonal {
 
     fn clear(&mut self) {
         self.analysis.clear();
-        (self.taken, self.starts.at) = (0, None);
+        self.taken = 0;
+        self.starts.clear();
         self.was.fill(0.0);
         self.since.fill(i64::MIN);
         self.voices.iter_mut().for_each(Turned::clear);
@@ -367,6 +391,8 @@ fn lay(partials: &[Partial], spectrum: &[Complex<f32>], power: &[f32], turn: &[f
     let whole = |p: &Partial| up(p).round() as i64;
     let shaped = shift.keeps_apart();
     let formant = 2f64.powf(-shift.formant / 12.0) as f32;
+    // Moved apart under formants that stay, there are fewer partials to make them as loud.
+    let fewer = if shaped { 2f64.powf((shift.pitch - shift.formant) / 24.0) as f32 } else { 1.0 };
     for (k, p) in partials.iter().enumerate() {
         let by = whole(p);
         // Moved up, partials leave gaps between them. An attack has none: each of its partials takes
@@ -403,7 +429,7 @@ fn lay(partials: &[Partial], spectrum: &[Complex<f32>], power: &[f32], turn: &[f
         let turned = Complex::from_polar(gain, turn[p.at] + if by % 2 == 0 { 0.0 } else { PI });
         for s in range {
             let m = s + by;
-            let shape = if shaped { envelope.gain(s as f32, m.unsigned_abs() as f32 * formant) } else { 1.0 };
+            let shape = if shaped { envelope.gain(s as f32, m.unsigned_abs() as f32 * formant) * fewer } else { 1.0 };
             let v = spectrum[s as usize] * turned * (limit(s) * shape);
             // Under nothing it is as far over it, the other way around.
             if m < 0 {
@@ -420,7 +446,7 @@ fn lay(partials: &[Partial], spectrum: &[Complex<f32>], power: &[f32], turn: &[f
 /// How many bins the envelope takes the loudest of for each of its points.
 const POOL: usize = 4;
 /// How long a voice's formants ring at the most, in seconds: what comes back later is its pitch.
-const RING: f64 = 0.002;
+const RING: f64 = 0.004;
 /// How often it is brought closer to the peaks at the most.
 const ROUNDS: usize = 12;
 
@@ -483,9 +509,9 @@ impl Envelope {
         self.curve[i] + (self.curve[i + 1] - self.curve[i]) * (x - i as f32)
     }
 
-    /// How much louder it is at bin `to` than at `from`, 30 dB either way at the most.
+    /// How much louder it is at bin `to` than at `from`, 60 dB either way at the most.
     fn gain(&self, from: f32, to: f32) -> f32 {
-        (self.at(to) - self.at(from)).clamp(-3.45, 3.45).exp()
+        (self.at(to) - self.at(from)).clamp(-6.9, 6.9).exp()
     }
 }
 
@@ -495,6 +521,11 @@ const SEARCH: f64 = 0.009;
 const COMPARED: f64 = 0.012;
 /// How many samples past where it is a read reaches at the most.
 const FARTHEST: i64 = 64;
+/// How far under what still fits the new rate a read moved up is cut, for what lies past it not to
+/// fold back: a grain's reads are short, and so not steep.
+pub const UNDER: f64 = 1.12;
+/// How quickly it goes over to where a hit is to be heard from, in seconds.
+const QUICK: f64 = 0.002;
 
 /// The Grain way: the sound read at the pace its pitch asks for, taken up anew twice a grain.
 struct Heads {
@@ -505,7 +536,11 @@ struct Heads {
     input: Vec<[f64; 2]>,
     both: Vec<f32>,
     taken: i64,
+    starts: Starts,
+    /// The last few hits, by sample: each is heard once, when it is due.
+    hits: [i64; 4],
     search: i64,
+    quick: i64,
     /// The weights of what is compared, a Hann.
     window: Vec<f32>,
     voices: Vec<[Reading; 2]>,
@@ -516,8 +551,11 @@ struct Heads {
 struct Reading {
     at: f64,
     old: f64,
-    /// How far it has faded over, from 0 to 1; at 0 before it has begun.
+    /// How far it has faded over, from 0 to 1, whether quickly, and how many samples it is still
+    /// read for after that before it is taken up anew.
     over: f64,
+    quickly: bool,
+    left: f64,
     begun: bool,
 }
 
@@ -532,7 +570,10 @@ impl Heads {
             input: vec![[0.0; 2]; ring],
             both: vec![0.0; ring],
             taken: 0,
+            starts: Starts::new(rate),
+            hits: [i64::MIN / 2; 4],
             search: (rate * SEARCH) as i64,
+            quick: (rate * QUICK) as i64,
             window: (0..compared).map(|i| 0.5 - 0.5 * (TAU * (i as f32 + 0.5) / compared as f32).cos()).collect(),
             voices: vec![Default::default(); voices],
         }
@@ -542,6 +583,8 @@ impl Heads {
         self.input.fill([0.0; 2]);
         self.both.fill(0.0);
         self.taken = 0;
+        self.starts.clear();
+        self.hits = [i64::MIN / 2; 4];
         self.voices.fill(Default::default());
     }
 
@@ -550,35 +593,54 @@ impl Heads {
         self.input[(self.taken & mask) as usize] = x;
         self.both[(self.taken & mask) as usize] = (x[0] + x[1]) as f32;
         let newest = self.taken;
+        self.starts.feed(newest as usize, x);
+        if let Some(hit) = self.starts.hit.filter(|hit| *hit != self.hits[0]) {
+            self.hits.rotate_right(1);
+            self.hits[0] = hit;
+        }
         self.taken += 1;
+        // The sample due now, the last hit there was by then, and the next, with how long until it is
+        // gone over to.
+        let due = newest - self.late;
+        let hit = self.hits.into_iter().find(|hit| *hit <= due);
+        let next = self.hits.into_iter().rev().find(|hit| *hit - self.quick >= due).map(|hit| (hit, hit - self.quick - due));
         let (input, both) = (&self.input, &self.both);
-        let read = |at: f64, pace: f64| stretch::near(at, pace, |i| if i > newest { [0.0; 2] } else { input[(i & mask) as usize] });
+        let read = |at: f64, pace: f64| stretch::near(at, if pace > 1.0 { pace * UNDER } else { pace }, |i| if i > newest { [0.0; 2] } else { input[(i & mask) as usize] });
         for (voice, (shifts, out)) in self.voices.iter_mut().zip(shifts.iter().zip(out)) {
             // Both sides alike are read at once.
             let alike = shifts[0] == shifts[1] && voice[0] == voice[1];
             for (side, (reading, shift)) in voice.iter_mut().zip(shifts).enumerate().take(if alike { 1 } else { 2 }) {
                 let pace = 2f64.powf(shift.pitch / 12.0);
                 if !reading.begun {
-                    *reading = Reading { at: (newest - self.late) as f64, old: (newest - self.late) as f64, over: 0.0, begun: true };
+                    *reading = Reading { at: due as f64, old: due as f64, begun: true, ..Default::default() };
                 }
                 // How long it is read before it is taken up anew: half a grain, or as long as it
                 // neither catches up with the sound nor falls so far back that there is none to compare.
                 let room = (self.late - self.search - if pace > 1.0 { FARTHEST } else { self.window.len() as i64 / 2 }) as f64;
-                let half = (0.5 * self.size).min(room / (pace - 1.0).abs().max(1e-9)).max(16.0);
-                if reading.over >= 1.0 {
+                let half = (0.5 * self.size).min(room / (pace - 1.0).abs().max(1e-9) - self.quick as f64).max(16.0);
+                if next.is_some_and(|(_, until)| until == 0) {
+                    // From here on the hit comes when it is due.
+                    *reading = Reading { at: due as f64, old: reading.at, over: 0.0, quickly: true, left: half, begun: true };
+                } else if reading.over >= 1.0 && reading.left <= 0.0 && next.is_none_or(|(_, until)| until > self.quick) {
                     // Half way through it, it will be as late as it should be.
-                    let target = newest as f64 - self.late as f64 + half * (1.0 - pace);
+                    let target = due as f64 + half * (1.0 - pace);
                     let at = if pace == 1.0 {
                         target
                     } else {
+                        // It neither gets to the next hit before that is due nor plays the last again.
+                        let least = hit.map_or(f64::MIN, |hit| hit as f64 + self.quick as f64);
+                        let most = next.map_or(f64::MAX, |(hit, _)| hit as f64 - (hit - due) as f64 * pace);
+                        let reach = self.search as f64;
+                        let to = (target + reach).max(least).min(most);
+                        let from = (target - reach).max(least).min(to);
                         let natural = reading.at.round();
-                        let fit = stretch::fit(natural as i64, target.round() as i64, self.search, &self.window, true, |i| if i > newest { 0.0 } else { both[(i & mask) as usize] });
+                        let fit = stretch::fit(natural as i64, (0.5 * (from + to)).round() as i64, (0.5 * (to - from)) as i64, &self.window, true, |i| if i > newest { 0.0 } else { both[(i & mask) as usize] });
                         fit + (reading.at - natural)
                     };
-                    *reading = Reading { at, old: reading.at, over: 0.0, begun: true };
+                    *reading = Reading { at, old: reading.at, over: 0.0, quickly: false, left: 0.0, begun: true };
                 }
                 let mut heard = read(reading.at, pace);
-                if reading.at != reading.old {
+                if reading.at != reading.old && reading.over < 1.0 {
                     let fade = 0.5 - 0.5 * (std::f64::consts::PI * reading.over).cos();
                     let old = read(reading.old, pace);
                     heard = [0, 1].map(|c| heard[c] * fade + old[c] * (1.0 - fade));
@@ -586,7 +648,13 @@ impl Heads {
                 if alike { *out = heard } else { out[side] = heard[side] }
                 reading.at += pace;
                 reading.old += pace;
-                reading.over += 1.0 / half;
+                if reading.over < 1.0 {
+                    // Over by the time there is a hit to go to.
+                    let soon = next.map_or(0.0, |(_, until)| (1.0 - reading.over) / until.max(1) as f64);
+                    reading.over += if reading.quickly { 1.0 / self.quick as f64 } else { (1.0 / half).max(soon) };
+                } else {
+                    reading.left -= 1.0;
+                }
             }
             if alike {
                 voice[1] = voice[0];
@@ -645,7 +713,7 @@ mod tests {
             *if near { &mut on } else { &mut beside } += v * v;
         }
         let c = (partials[0] / bin).round() as usize;
-        let k = (c.saturating_sub(8).max(1)..c + 9).max_by(|a, b| level[*a].total_cmp(&level[*b])).unwrap();
+        let k = (c.saturating_sub(3).max(1)..c + 4).max_by(|a, b| level[*a].total_cmp(&level[*b])).unwrap();
         let (a, b, d) = (db(level[k - 1]), db(level[k]), db(level[k + 1]));
         let hz = (k as f64 + 0.5 * (a - d) / (a - 2.0 * b + d)) * bin;
         [1200.0 * (hz / partials[0]).log2(), 10.0 * on.log10(), 10.0 * (beside / on).max(1e-20).log10()]
@@ -686,7 +754,7 @@ mod tests {
     #[test]
     fn what_is_moved_is_in_tune_and_clean() {
         // What is beside the partials at the most for a sine, and for a saw, by how far it is moved.
-        for (way, sine, saw) in [(Way::Tonal, -70.0, -45.0), (Way::Voice, -35.0, -35.0), (Way::Grain, -35.0, -35.0)] {
+        for (way, sine, saw) in [(Way::Tonal, -75.0, -70.0), (Way::Voice, -75.0, -45.0), (Way::Grain, -75.0, -45.0)] {
             for pitch in [-12.0, -5.0, 0.3, 7.0, 12.0] {
                 let ratio = 2f64.powf(pitch / 12.0);
                 let x: Vec<f64> = (0..96000).map(|i| (TAU * 440.0 * i as f64 / 48000.0).sin() * 0.5).collect();
@@ -751,7 +819,7 @@ mod tests {
             if i < every { 0.0 } else { (white(&mut s) * (-t / 0.04).exp() + (TAU * 190.0 * t).sin() * (-t / 0.06).exp()) * 0.4 }
         }).collect();
         let energy = |v: &[f64]| v.iter().map(|v| v * v).sum::<f64>();
-        for (way, most) in [(Way::Tonal, -18.0), (Way::Voice, -20.0)] {
+        for (way, most) in [(Way::Tonal, -18.0), (Way::Voice, -20.0), (Way::Grain, -24.0)] {
             for pitch in [-12.0, -5.0, 5.0, 12.0] {
                 let y = by(way, &x, pitch, pitch);
                 let (before, hit) = (every..96000 - every).step_by(every).fold((0.0, 0.0), |(b, h), at| (b + energy(&y[at - 2400..at - 72]), h + energy(&y[at - 72..at + 6000])));
@@ -773,12 +841,16 @@ mod tests {
                 let [cents, _, beside] = heard(&y, &partials(&[220.0], pitch));
                 assert!(cents.abs() < 0.5 && beside < -40.0, "{way:?}, side {side}: {cents:+.2} ct, {beside:.1} dB beside it");
             }
+            // A low voice whose pitch goes up and down, then hits.
+            let sung = vowel(&source(82.0, 1.0, 100.0, 5.0).0);
+            let mut s = 9;
+            let hits = (0..48000).map(|i| (i % 12000) as f64 / 48000.0).map(|t| white(&mut s) * (-t / 0.04).exp() * 0.4 + (TAU * 190.0 * t).sin() * (-t / 0.06).exp() * 0.4);
             let shifts = [4.0, 7.0].map(|pitch| [Shift { pitch, formant: 0.0 }; 2]);
             let (mut both, mut alone) = (Shifter::new(way, 48000.0, 2), Shifter::new(way, 48000.0, 1));
-            let worst = x[..40000].iter().fold(0.0f64, |m, v| {
+            let worst = sung.iter().copied().chain(hits).fold(0.0f64, |m, v| {
                 let (mut two, mut one) = ([[0.0; 2]; 2], [[0.0; 2]]);
-                both.tick([*v; 2], &shifts, &mut two);
-                alone.tick([*v; 2], &shifts[..1], &mut one);
+                both.tick([v; 2], &shifts, &mut two);
+                alone.tick([v; 2], &shifts[..1], &mut one);
                 m.max((two[0][0] - one[0][0]).abs())
             });
             assert!(worst < 1e-9, "{way:?}: {worst} apart from it alone");

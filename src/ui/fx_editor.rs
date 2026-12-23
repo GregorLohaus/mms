@@ -1003,6 +1003,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 /// The effects with an editor of theirs here.
 pub const EFFECTS: [&str; 11] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Chorus", "Phaser", "Delay", "Reverb"];
 
+#[allow(clippy::too_many_arguments)]
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[(Sidechain, String)]) {
     table.set_width(WIDTH);
     match name {

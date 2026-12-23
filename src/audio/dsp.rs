@@ -372,7 +372,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
         "Ducker" => Processor::Effect(Box::new(Ducker::default())),
         "Chorus" => Processor::Effect(Box::new(super::chorus::Chorus::new(sample_rate as f64))),
-        "Delay" => Processor::Effect(Box::new(Delay::new(sample_rate as f64))),
+        "Delay" => Processor::Effect(Box::new(super::delay::Delay::new(sample_rate as f64))),
         "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
         "Pitch Correct" => Processor::Effect(Box::new(super::pitch_correct::PitchCorrect::new(sample_rate as f64))),
@@ -872,10 +872,8 @@ impl Biquad {
 
 /// How many samples a filter keeps its coefficients while what sets them glides: a quarter of a block.
 pub(super) const STRETCH: usize = 16;
-/// How long the compressor's RMS looks back, in seconds; how long the delay's echoes take to come
-/// back up after the dry stops.
+/// How long the compressor's RMS looks back, in seconds.
 const RMS_WINDOW: f64 = 0.01;
-const DUCK_RELEASE: f64 = 0.15;
 
 /// Peak level of a block, for probes.
 pub(super) fn peak(buf: &Block, len: usize) -> f32 {
@@ -1363,125 +1361,6 @@ impl Effect for Limiter {
     }
 }
 
-pub struct Delay {
-    buffer: [Vec<f64>; 2],
-    glides: Glides,
-    write: usize,
-    time: f64,
-    /// Where each side read last (for the sinc's speed), the loop's cuts' states, the wobble's
-    /// phase and the dry's level the echoes duck under.
-    read_at: [f64; 2],
-    low_cut: [f64; 2],
-    high_cut: [f64; 2],
-    phase: f64,
-    env: f64,
-    last: Option<super::Probe>,
-}
-
-impl Delay {
-    pub(super) fn new(sample_rate: f64) -> Self {
-        let len = (sample_rate * (crate::model::delay::MAX_SECONDS as f64 + 0.1)) as usize + 4;
-        Self {
-            buffer: [vec![0.0; len], vec![0.0; len]],
-            glides: Glides::new(),
-            write: 0,
-            time: -1.0,
-            read_at: [-1.0; 2],
-            low_cut: [0.0; 2],
-            high_cut: [0.0; 2],
-            phase: 0.0,
-            env: 0.0,
-            last: None,
-        }
-    }
-}
-
-impl Effect for Delay {
-    fn probe(&self) -> Option<super::Probe> {
-        self.last
-    }
-
-    fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
-        let input = peak(buf, ctx.len);
-        self.run(ctx, params, buf);
-        self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, ..Default::default() });
-    }
-}
-
-impl Delay {
-    fn run(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
-        use crate::model::delay as d;
-        let len = self.buffer[0].len();
-        let target = (d::seconds(params, ctx.tempo) as f64 * ctx.sample_rate as f64).clamp(1.0, (len - 3) as f64);
-        if self.time < 0.0 {
-            self.time = target;
-        }
-        let ping_pong = param(params, d::MODE, 0.0).round() as usize == d::PING_PONG;
-        let sr = ctx.sample_rate as f64;
-        let glide = self.glides.begin(params, ctx.len);
-        let rate = param(params, d::MOD_RATE, 0.5);
-        let duck_release = (-1.0 / (DUCK_RELEASE * sr)).exp();
-        for i in 0..ctx.len {
-            let feedback = (glide.at(d::FEEDBACK, i, 35.0) / 100.0).clamp(0.0, 0.98);
-            let mix = (glide.at(d::MIX, i, 25.0) / 100.0).clamp(0.0, 1.0);
-            let width = (glide.at(d::WIDTH, i, 100.0) / 100.0).clamp(0.0, 1.0);
-            let low = glide.at(d::LOW_CUT, i, 20.0);
-            let high = glide.at(d::HIGH_CUT, i, 20000.0);
-            let depth = glide.at(d::MOD_DEPTH, i, 0.0) / 1000.0 * sr;
-            let duck = (glide.at(d::DUCK, i, 0.0) / 100.0).clamp(0.0, 1.0);
-            let offset = (glide.at(d::OFFSET, i, 0.0) / 100.0).clamp(-0.5, 0.5);
-            let saturation = (glide.at(d::SATURATION, i, 0.0) / 100.0).clamp(0.0, 1.0);
-            self.time += (target - self.time) * 0.001;
-            self.phase = (self.phase + rate / sr).fract();
-            // Each side's time: the right's later by the offset, both wobbling a quarter turn apart.
-            let times = [self.time + depth * (TAU * self.phase).sin(), self.time * (1.0 + offset) + depth * (TAU * (self.phase + 0.25)).sin()].map(|t| t.clamp(1.0, (len - 3) as f64));
-            let mut wet = [0.0; 2];
-            for side in 0..2 {
-                let read = self.write as f64 - times[side] + len as f64;
-                let speed = if self.read_at[side] < 0.0 { 1.0 } else { (1.0 - (times[side] - self.read_at[side])).abs() };
-                self.read_at[side] = times[side];
-                let line = &self.buffer[side];
-                wet[side] = super::stretch::sinc(read, speed, |k| [line[k.rem_euclid(len as i64) as usize], 0.0])[0];
-            }
-            let [wet_l, wet_r] = wet;
-            let (dry_l, dry_r) = (buf.l[i] as f64, buf.r[i] as f64);
-            // What goes round again: rounded off, and cut below and above.
-            let mut fed = [wet_l, wet_r];
-            for (side, x) in fed.iter_mut().enumerate() {
-                if saturation > 0.0 {
-                    let drive = 1.0 + 4.0 * saturation;
-                    *x = (*x * drive).tanh() / drive * (1.0 + saturation);
-                }
-                if low > 21.0 {
-                    let c = 1.0 - (-TAU * low / sr).exp();
-                    self.low_cut[side] += (*x - self.low_cut[side]) * c;
-                    *x -= self.low_cut[side];
-                }
-                if high < 19999.0 {
-                    let c = 1.0 - (-TAU * high / sr).exp();
-                    self.high_cut[side] += (*x - self.high_cut[side]) * c;
-                    *x = self.high_cut[side];
-                }
-            }
-            if ping_pong {
-                self.buffer[0][self.write] = (dry_l + dry_r) * 0.5 + fed[1] * feedback;
-                self.buffer[1][self.write] = fed[0] * feedback;
-            } else {
-                self.buffer[0][self.write] = dry_l + fed[0] * feedback;
-                self.buffer[1][self.write] = dry_r + fed[1] * feedback;
-            }
-            // The echoes duck under the dry while it plays.
-            let loud = dry_l.abs().max(dry_r.abs());
-            self.env = if loud > self.env { loud } else { self.env * duck_release };
-            let heard = 1.0 - duck * ((20.0 * self.env.max(1e-6).log10() + 40.0) / 30.0).clamp(0.0, 1.0);
-            let (mid, side) = ((wet_l + wet_r) * 0.5 * heard, (wet_l - wet_r) * 0.5 * width * heard);
-            buf.l[i] = (dry_l * (1.0 - mix) + (mid + side) * mix) as f32;
-            buf.r[i] = (dry_r * (1.0 - mix) + (mid - side) * mix) as f32;
-            self.write = (self.write + 1) % len;
-        }
-    }
-}
-
 /// A three-band compressor: Linkwitz-Riley crossovers split the signal (as the Band Split does, at
 /// 24 dB an octave), each band compresses on its own with its own attack and release, and the bands
 /// are summed again. Each band's level is the highest over half a cycle of the lowest it holds, so a
@@ -1662,97 +1541,6 @@ mod editor_dsp_tests {
 }
 
 #[cfg(test)]
-mod delay_tests {
-    use super::*;
-    use crate::model::delay as d;
-
-    fn values(edits: &[(usize, f32)]) -> Vec<f32> {
-        let mut dev = crate::model::Device::create("Delay", crate::model::Uid(1)).unwrap();
-        for (i, v) in edits {
-            dev.params[*i].value = dev.params[*i].normalize(*v);
-        }
-        dev.params.iter().map(|p| p.denormalize(p.value)).collect()
-    }
-
-    /// A click through the delay at `tempo`, only the echoes (no dry), over `seconds`.
-    fn echoes(params: &[f32], tempo: f64, seconds: f32) -> (Vec<f32>, Vec<f32>) {
-        let mut delay = Delay::new(48000.0);
-        let (mut l, mut r) = (Vec::new(), Vec::new());
-        for frame in 0..(seconds * 48000.0 / SLICE as f32) as u64 {
-            let mut buf = Block::default();
-            if frame == 0 {
-                (buf.l[0], buf.r[0]) = (1.0, 1.0);
-            }
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
-            delay.process(&ctx, params, &mut buf);
-            l.extend_from_slice(&buf.l);
-            r.extend_from_slice(&buf.r);
-        }
-        (l, r)
-    }
-
-    #[test]
-    fn an_echo_between_samples_keeps_its_top_end() {
-        // About 12000.5 samples: read by straight lines halfway between two, an echo of 15 kHz came
-        // back 5.1 dB down, and lost as much again on every repeat.
-        let params = values(&[(d::SYNC, 0.0), (d::TIME, 250.0104), (d::FEEDBACK, 0.0), (d::MIX, 100.0)]);
-        let between = params[d::TIME] as f64 / 1000.0 * 48000.0;
-        assert!((between.fract() - 0.5).abs() < 0.05, "{between} samples");
-        let mut delay = Delay::new(48000.0);
-        let mut out = Vec::new();
-        for frame in 0..(1.0 * 48000.0 / SLICE as f32) as u64 {
-            let mut buf = Block::default();
-            for i in 0..SLICE {
-                let n = frame as usize * SLICE + i;
-                buf.l[i] = (0.5 * (std::f64::consts::TAU * 15000.0 * n as f64 / 48000.0).sin()) as f32;
-                buf.r[i] = buf.l[i];
-            }
-            let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: frame * SLICE as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
-            delay.process(&ctx, &params, &mut buf);
-            out.extend_from_slice(&buf.l);
-        }
-        let echo = &out[24000..];
-        let level = (echo.iter().map(|v| v * v).sum::<f32>() / echo.len() as f32).sqrt() * std::f32::consts::SQRT_2;
-        let db = 20.0 * (level / 0.5).log10();
-        assert!(db.abs() < 0.1, "the echo at {db:.2} dB");
-    }
-
-    /// The sample of the loudest echo between `from` and `to` seconds, and its level.
-    fn echo(x: &[f32], from: f32, to: f32) -> (usize, f32) {
-        let (a, b) = ((from * 48000.0) as usize, (to * 48000.0) as usize);
-        x[a..b].iter().enumerate().map(|(i, v)| (a + i, v.abs())).max_by(|p, q| p.1.total_cmp(&q.1)).unwrap()
-    }
-
-    #[test]
-    fn synced_echoes_follow_the_tempo_and_unsynced_ones_the_milliseconds() {
-        let quarter = values(&[(d::DIVISION, 2.0), (d::MIX, 100.0), (d::FEEDBACK, 50.0)]);
-        let (l, _) = echoes(&quarter, 120.0, 1.2);
-        assert!(echo(&l, 0.4, 0.6).0.abs_diff(24000) < 3, "a quarter at 120 bpm is half a second");
-        let (slow, _) = echoes(&quarter, 60.0, 1.2);
-        assert!(echo(&slow, 0.9, 1.1).0.abs_diff(48000) < 3, "and a second at 60");
-        let dotted = values(&[(d::DIVISION, 3.0), (d::FEEL, 1.0), (d::MIX, 100.0)]);
-        assert!(echo(&echoes(&dotted, 120.0, 0.5).0, 0.3, 0.45).0.abs_diff(18000) < 3, "a dotted eighth at 120 is 0.375 s");
-        let free = values(&[(d::SYNC, 0.0), (d::TIME, 100.0), (d::MIX, 100.0)]);
-        assert!(echo(&echoes(&free, 120.0, 0.3).0, 0.05, 0.2).0.abs_diff(4800) < 3, "unsynced it is 100 ms whatever the tempo");
-    }
-
-    #[test]
-    fn ping_pong_bounces_the_echoes_between_the_sides() {
-        let ping = values(&[(d::DIVISION, 2.0), (d::MIX, 100.0), (d::FEEDBACK, 60.0), (d::MODE, d::PING_PONG as f32)]);
-        let (l, r) = echoes(&ping, 120.0, 1.2);
-        let (first, second) = ((0.45, 0.55), (0.95, 1.05));
-        assert!(echo(&l, first.0, first.1).1 > 0.3 && echo(&r, first.0, first.1).1 < 1e-3, "the first echo is on the left");
-        assert!(echo(&r, second.0, second.1).1 > 0.15 && echo(&l, second.0, second.1).1 < 1e-3, "the second on the right");
-        let narrow = values(&[(d::DIVISION, 2.0), (d::MIX, 100.0), (d::FEEDBACK, 60.0), (d::MODE, d::PING_PONG as f32), (d::WIDTH, 0.0)]);
-        let (l, r) = echoes(&narrow, 120.0, 0.6);
-        assert!((echo(&l, first.0, first.1).1 - echo(&r, first.0, first.1).1).abs() < 1e-6, "no width puts them in the middle");
-        let stereo = values(&[(d::DIVISION, 2.0), (d::MIX, 100.0)]);
-        let (l, r) = echoes(&stereo, 120.0, 0.6);
-        assert!(echo(&l, first.0, first.1).1 > 0.5 && echo(&r, first.0, first.1).1 > 0.5, "stereo echoes each side");
-    }
-}
-
-#[cfg(test)]
 mod lookahead_tests {
     use super::*;
     use crate::model::{Device, Uid, compressor as c, multiband as mb};
@@ -1886,7 +1674,7 @@ mod lookahead_tests {
 #[cfg(test)]
 mod effect_tests {
     use super::*;
-    use crate::model::{compressor as c, delay as d, distortion as di, duck, eq, limiter as li, multiband as mb, reverb as r};
+    use crate::model::{compressor as c, distortion as di, duck, eq, limiter as li, multiband as mb, reverb as r};
     use rustfft::FftPlanner;
     use rustfft::num_complex::Complex;
 
@@ -1952,56 +1740,6 @@ mod effect_tests {
             let v = (std::f32::consts::TAU * hz * t).sin() * amplitude;
             (v, v)
         }
-    }
-
-    /// A burst of a sine for `length` seconds from the start.
-    fn burst(hz: f32, amplitude: f32, length: f32) -> impl Fn(f32) -> (f32, f32) {
-        move |t| {
-            let v = if t < length { (std::f32::consts::TAU * hz * t).sin() * amplitude } else { 0.0 };
-            (v, v)
-        }
-    }
-
-    #[test]
-    fn the_delay_loop_cuts_offsets_wobbles_ducks_and_saturates() {
-        let delay = |edits: &[(usize, f32)]| {
-            let mut e = vec![(d::SYNC, 0.0), (d::TIME, 200.0), (d::FEEDBACK, 60.0), (d::MIX, 100.0), (d::WIDTH, 0.0)];
-            e.extend_from_slice(edits);
-            values("Delay", &e)
-        };
-        // The second echo of a low burst is cut by a low cut, of a high one by a high cut.
-        let second = |edits: &[(usize, f32)], hz: f32| {
-            let (l, _) = through(&mut Delay::new(RATE as f64), &delay(edits), 0.7, burst(hz, 0.5, 0.05), None);
-            db(rms(&l[at(0.4)..at(0.45)]))
-        };
-        assert!(second(&[(d::LOW_CUT, 800.0)], 100.0) < second(&[], 100.0) - 12.0, "a low cut thins the echoes of a low note: {:.1} against {:.1} dB", second(&[(d::LOW_CUT, 800.0)], 100.0), second(&[], 100.0));
-        assert!(second(&[(d::HIGH_CUT, 1500.0)], 6000.0) < second(&[], 6000.0) - 12.0, "a high cut dulls the echoes of a high one");
-        // Offset: the right side's echo comes later.
-        let (l, r) = through(&mut Delay::new(RATE as f64), &delay(&[(d::OFFSET, 50.0), (d::FEEDBACK, 0.0), (d::WIDTH, 100.0)]), 0.5, burst(1000.0, 0.5, 0.02), None);
-        let onset = |x: &[f32]| x[at(0.05)..].iter().position(|v| v.abs() > 0.1).unwrap_or(0) as f32 / RATE + 0.05;
-        assert!((onset(&l) - 0.2).abs() < 0.005 && (onset(&r) - 0.3).abs() < 0.005, "left at {:.3} s, right at {:.3}", onset(&l), onset(&r));
-        // Modulation wobbles the echo's pitch; without it the echo is a steady tone.
-        let wobble = |depth: f32| {
-            let (l, _) = through(&mut Delay::new(RATE as f64), &delay(&[(d::MOD_DEPTH, depth), (d::MOD_RATE, 4.0), (d::FEEDBACK, 0.0)]), 0.6, burst(1000.0, 0.5, 0.3), None);
-            let echo = &l[at(0.25)..at(0.5)];
-            let ups: Vec<usize> = (0..echo.len() - 1).filter(|&i| echo[i] <= 0.0 && echo[i + 1] > 0.0).collect();
-            let periods: Vec<f32> = ups.windows(2).map(|w| (w[1] - w[0]) as f32).collect();
-            let (lo, hi) = periods.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
-            hi / lo
-        };
-        assert!(wobble(5.0) > 1.05 && wobble(0.0) < 1.03, "the pitch wobbles {:.2} with it, {:.2} without", wobble(5.0), wobble(0.0));
-        // Ducked, the echoes are held down while the dry plays.
-        let ducked = |duck: f32| {
-            let (l, _) = through(&mut Delay::new(RATE as f64), &delay(&[(d::DUCK, duck)]), 1.0, sine(500.0, 0.5), None);
-            db(rms(&l[at(0.5)..]))
-        };
-        assert!(ducked(100.0) < ducked(0.0) - 15.0, "{:.1} dB ducked against {:.1}", ducked(100.0), ducked(0.0));
-        // Saturated, a loud loop's echoes are rounded off and held under.
-        let loud = |saturation: f32| {
-            let (l, _) = through(&mut Delay::new(RATE as f64), &delay(&[(d::SATURATION, saturation), (d::FEEDBACK, 90.0)]), 0.7, burst(300.0, 0.95, 0.1), None);
-            l[at(0.4)..at(0.5)].iter().fold(0.0f32, |m, v| m.max(v.abs()))
-        };
-        assert!(loud(100.0) < loud(0.0) * 0.8, "{:.2} saturated against {:.2}", loud(100.0), loud(0.0));
     }
 
     #[test]

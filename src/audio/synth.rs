@@ -1022,7 +1022,7 @@ pub struct Polysynth {
     /// Expression per channel; channel 0 applies to every voice, the rest seed new notes.
     channels: [[f64; 4]; 16],
     chorus: Chorus,
-    delay: super::dsp::Delay,
+    delay: super::delay::Delay,
     reverb: super::reverb::Reverb,
     glides: Glides,
     /// Which oscillators played grains in the last block.
@@ -1075,7 +1075,7 @@ impl Polysynth {
             tables: tables(),
             channels: [[0.0; 4]; 16],
             chorus: Chorus::new(),
-            delay: super::dsp::Delay::new(sample_rate),
+            delay: super::delay::Delay::new(sample_rate),
             reverb: super::reverb::Reverb::new(sample_rate),
             glides: Glides::new(),
             granular: [false; poly::OSC_COUNT],

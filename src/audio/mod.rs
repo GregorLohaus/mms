@@ -1,6 +1,7 @@
 pub mod acid;
 mod body;
 mod chorus;
+pub mod delay;
 pub mod distortion;
 pub mod drum;
 pub mod drum_machine;

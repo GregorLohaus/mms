@@ -3,13 +3,14 @@
 
 use eframe::egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 
-use super::fx_editor::{PLOT_H, SIDE_W, latest, wave_phase, set};
+use super::devices::sidechain_row;
+use super::fx_editor::{PLOT_H, SIDE_W, latest, set, wave_phase};
 use super::spectrum::{self, frequency_grid, log_x, x_hz};
 use super::synth_editor::{choice, knobs, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles};
 use crate::model::frequency_shifter as f;
-use crate::model::{Track, Uid, beats_to_seconds};
+use crate::model::{Sidechain, Track, Uid, beats_to_seconds};
 use crate::session::Session;
 
 /// The tone whose partials are drawn, how many of them, and the one to take hold of, in Hz.
@@ -25,7 +26,7 @@ fn said(track: &Track, device: Uid, values: &[f32], index: usize) -> String {
     param.map_or_else(String::new, |p| p.format(p.normalize(values[index])))
 }
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, tempo: f64) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, tempo: f64, keys: &[(Sidechain, String)]) {
     let playhead = session.transport.playhead;
     let (color, right) = (theme::accent(), theme::violet());
     let values: Vec<f32> = (0..=f::MIX).map(|i| value(track, device, i, playhead)).collect();
@@ -67,6 +68,9 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             _ => "its odd partials too, held under what the output holds",
         };
         picks(table, track, "Carrier", f::CARRIER, &f::CARRIERS, about);
+    }
+    if keyed {
+        sidechain_row(table, track, device, keys, |_| {});
     }
     let moved: &[(usize, &str)] = match (ring, keyed) {
         (_, true) => &[(f::KEY_GAIN, "Key Gain"), (f::MIX, "Mix")],

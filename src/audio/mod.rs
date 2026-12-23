@@ -17,6 +17,7 @@ pub mod phaser;
 mod denormal;
 pub mod frequency_shifter;
 mod hilbert;
+pub mod gate;
 pub mod input;
 mod capture;
 #[cfg(target_os = "macos")]

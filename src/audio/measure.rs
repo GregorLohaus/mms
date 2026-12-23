@@ -1,13 +1,16 @@
 //! Measures of a sound for the devices' tests.
 
+use std::collections::HashSet;
+
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
 use super::dsp::Context;
+use crate::model::{ClipContent, ClipKind, Device, Note, Project, Uid};
 
 /// What device `device` works with, its knobs at their defaults but for `edits`, each to a value.
 pub fn values(device: &str, edits: &[(usize, f32)]) -> Vec<f32> {
-    let mut device = crate::model::Device::create(device, crate::model::Uid(1)).unwrap();
+    let mut device = Device::create(device, Uid(1)).unwrap();
     for (i, v) in edits {
         device.params[*i].value = device.params[*i].normalize(*v);
     }
@@ -15,14 +18,10 @@ pub fn values(device: &str, edits: &[(usize, f32)]) -> Vec<f32> {
 }
 
 /// A block of `len` samples at `rate`, from sample `at` of a song playing at 120.
-pub fn song(rate: f32, at: usize, len: usize) -> Context {
+pub fn context(rate: f32, at: usize, len: usize) -> Context {
     let beats_per_sample = 2.0 / rate as f64;
     let beat = at as f64 * beats_per_sample;
     Context { sample_rate: rate, beat, position: beat, beats_per_sample, len, tempo: 120.0, playing: true, frame: at as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }
-}
-
-pub fn rms(x: &[f32]) -> f64 {
-    (x.iter().map(|v| *v as f64 * *v as f64).sum::<f64>() / x.len().max(1) as f64).sqrt()
 }
 
 /// How loud `hz` is in `x` (at `rate`), as the amplitude of a sine there.
@@ -76,4 +75,37 @@ pub fn true_peak(x: &[f32]) -> f32 {
     up[m - n / 2..].copy_from_slice(&s[n / 2..]);
     FftPlanner::new().plan_fft_inverse(m).process(&mut up);
     up.iter().fold(0f64, |a, c| a.max(c.re.abs() / n as f64)) as f32
+}
+
+/// The left side of a song at 120 BPM with a kick on each of `beats` through `devices`, from its
+/// start, `changed` first; with `looping`, that range of it over and over.
+pub fn song(beats: &[f64], devices: Vec<Device>, looping: Option<(f64, f64)>, seconds: f64, changed: impl FnOnce(&mut Project, Uid)) -> Vec<f32> {
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let drums = project.add_track("Drums");
+    let mut clip = project.new_clip(ClipKind::Midi, 0.0, 16.0);
+    if let ClipContent::Midi(m) = &mut clip.content {
+        for beat in beats {
+            m.add(Note::new(36, *beat, 0.25, 1.0));
+        }
+    }
+    let kick = Device::create("Kick Synth", project.new_id()).unwrap();
+    let track = project.track_mut(drums).unwrap();
+    track.clips.push(clip);
+    track.devices = std::iter::once(kick).chain(devices).collect();
+    project.loop_range = looping.unwrap_or((0.0, 16.0));
+    changed(&mut project, drums);
+    let snapshot = super::snapshot::build(&project, looping.is_some(), None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
+    let mut out = vec![0f32; (seconds * 48000.0) as usize * 2];
+    super::offline::Offline::new(snapshot, 48000.0, 0.0).render(&mut out);
+    out.into_iter().step_by(2).collect()
+}
+
+pub fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+}
+
+/// The most `x` moves from one sample to the next.
+pub fn roughest(x: &[f32]) -> f32 {
+    x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
 }

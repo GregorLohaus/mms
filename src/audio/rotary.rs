@@ -414,7 +414,7 @@ impl Effect for Rotary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::measure::{db, level, rms, song, values};
+    use crate::audio::measure::{context, db, level, rms, values};
 
     const RATE: f32 = 48000.0;
 
@@ -437,7 +437,7 @@ mod tests {
                 let [l, r] = input((at + i) as f64 / rate as f64);
                 (block.l[i], block.r[i]) = (l as f32, r as f32);
             }
-            fx.process(&song(rate, at, *len), &params(at as f64 / rate as f64), &mut block);
+            fx.process(&context(rate, at, *len), &params(at as f64 / rate as f64), &mut block);
             out[0].extend_from_slice(&block.l[..*len]);
             out[1].extend_from_slice(&block.r[..*len]);
             at += len;
@@ -520,7 +520,7 @@ mod tests {
         (0..(seconds * RATE as f64) as usize / SLICE)
             .map(|k| {
                 let at = (from * RATE as f64) as usize + k * SLICE;
-                rotors.turn(&song(RATE, at, SLICE), r::rates(speed(at as f64 / RATE as f64), 0.8, 6.67), 1.0, false).map(|[_, end]| end)
+                rotors.turn(&context(RATE, at, SLICE), r::rates(speed(at as f64 / RATE as f64), 0.8, 6.67), 1.0, false).map(|[_, end]| end)
             })
             .collect()
     }

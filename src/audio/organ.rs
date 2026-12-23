@@ -698,7 +698,7 @@ impl Instrument for Organ {
 mod tests {
     use super::*;
     use crate::audio::dsp::ExpressionKind;
-    use crate::audio::measure::{db, level, rms, song, values};
+    use crate::audio::measure::{context, db, level, rms, values};
     use crate::model::rotary as r;
 
     const RATE: f32 = 48000.0;
@@ -734,7 +734,7 @@ mod tests {
                 }
             }
             let mut block = Block::default();
-            organ.render(&song(rate, at, n), params, &[], &mut block);
+            organ.render(&context(rate, at, n), params, &[], &mut block);
             out.extend_from_slice(&block.l[..n]);
             at += n;
         }
@@ -966,7 +966,7 @@ mod tests {
                 organ.expression(Expression { channel: 2, kind: ExpressionKind::Pressure, value: 1.0 });
             }
             let mut block = Block::default();
-            organ.render(&song(RATE, k * SLICE, SLICE), &params, &[], &mut block);
+            organ.render(&context(RATE, k * SLICE, SLICE), &params, &[], &mut block);
             out.extend_from_slice(&block.l);
         }
         let x = &out[at(0.5)..];

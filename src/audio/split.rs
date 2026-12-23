@@ -3,7 +3,7 @@
 //! turns its phase as those crossovers turn the bands above, so the bands add up to the input with
 //! its level at every frequency as it was.
 
-use super::dsp::{Block, Context, Effect, param};
+use super::dsp::{Block, Context, Eased, Effect, param};
 use crate::model::split::{self, MOST};
 use std::f64::consts::{PI, SQRT_2};
 
@@ -29,32 +29,32 @@ const BUTTERWORTH: [&[f64]; split::SLOPES.len()] = [&[], &[SQRT_2], &[0.765_366_
 /// allpass while it moves as they do when it stands.
 #[derive(Clone, Copy)]
 struct Crossover {
-    /// Its frequency, warped as the trapezoidal rule asks (NaN before it has one), the stage before
-    /// it in smoothing its moves, and where it is going.
-    g: f64,
-    lag: f64,
-    to: f64,
+    /// Its frequency, warped as the trapezoidal rule asks.
+    g: Eased<1>,
     /// What each section's input is weighed by, from `g`.
     a: [f64; 2],
 }
 
 impl Crossover {
-    const UNSET: Self = Self { g: f64::NAN, lag: f64::NAN, to: f64::NAN, a: [0.0; 2] };
+    /// Moves it a sample on.
+    fn step(&mut self, sections: &[f64]) {
+        if self.g.step() {
+            self.tune(sections);
+        }
+    }
 
-    /// Moves it a sample on, each stage `follow` of the way to the one before it.
-    fn step(&mut self, follow: f64, sections: &[f64]) {
-        if self.g == self.to {
-            return;
-        }
-        self.lag += (self.to - self.lag) * follow;
-        self.g += (self.lag - self.g) * follow;
-        if self.g.is_nan() || (self.to - self.g).abs().max((self.to - self.lag).abs()) < self.to * 1e-9 {
-            (self.lag, self.g) = (self.to, self.to);
-        }
-        self.a[0] = 1.0 / (1.0 + self.g);
+    /// Has its sections weigh what they take in as they do where it is.
+    fn tune(&mut self, sections: &[f64]) {
+        let g = self.g();
+        self.a[0] = 1.0 / (1.0 + g);
         for (a, d) in self.a.iter_mut().zip(sections) {
-            *a = 1.0 / (1.0 + self.g * (self.g + d));
+            *a = 1.0 / (1.0 + g * (g + d));
         }
+    }
+
+    #[inline]
+    fn g(&self) -> f64 {
+        self.g.at()[0]
     }
 }
 
@@ -69,7 +69,7 @@ impl Section {
     #[inline]
     fn first(&mut self, x: f64, ch: usize, at: &Crossover) -> f64 {
         let held = &mut self.held[ch][0];
-        let low = at.a[0] * (at.g * x + *held);
+        let low = at.a[0] * (at.g() * x + *held);
         *held = 2.0 * low - *held;
         low
     }
@@ -78,8 +78,8 @@ impl Section {
     #[inline]
     fn second(&mut self, x: f64, ch: usize, at: &Crossover, n: usize, d: f64) -> (f64, f64) {
         let [band_held, low_held] = &mut self.held[ch];
-        let band = at.a[n] * (*band_held + at.g * (x - *low_held));
-        let low = *low_held + at.g * band;
+        let band = at.a[n] * (*band_held + at.g() * (x - *low_held));
+        let low = *low_held + at.g() * band;
         *band_held = 2.0 * band - *band_held;
         *low_held = 2.0 * low - *low_held;
         (low, x - 2.0 * d * band)
@@ -93,8 +93,6 @@ impl Section {
 /// each band below the crossover goes through that allpass too.
 pub(super) struct Splitter {
     sample_rate: f64,
-    /// How much of the way a crossover's stages move each sample.
-    follow: f64,
     /// The crossovers asked for (NaN before they are), and the slope.
     freqs: [f64; MOST - 1],
     slope: usize,
@@ -111,10 +109,9 @@ impl Splitter {
     pub(super) fn new(sample_rate: f64) -> Self {
         Self {
             sample_rate,
-            follow: 1.0 - (-1.0 / (FOLLOW * sample_rate)).exp(),
             freqs: [f64::NAN; MOST - 1],
             slope: split::SLOPES.len(),
-            at: [Crossover::UNSET; MOST - 1],
+            at: [Crossover { g: Eased::new(FOLLOW, sample_rate), a: [0.0; 2] }; MOST - 1],
             low: Default::default(),
             turned: Default::default(),
             allpass: Default::default(),
@@ -128,8 +125,8 @@ impl Splitter {
             *self = Self { slope, ..Self::new(self.sample_rate) };
         }
         for ((at, was), f) in self.at.iter_mut().zip(&mut self.freqs).zip(freqs) {
-            if f != *was && f.is_finite() {
-                at.to = (PI * f.clamp(10.0, self.sample_rate * 0.45) / self.sample_rate).tan();
+            if f != *was && f.is_finite() && at.g.ask([(PI * f.clamp(10.0, self.sample_rate * 0.45) / self.sample_rate).tan()]) {
+                at.tune(BUTTERWORTH[slope]);
             }
             *was = f;
         }
@@ -142,7 +139,7 @@ impl Splitter {
         let crossovers = bands - 1;
         if ch == 0 {
             for at in &mut self.at[..crossovers] {
-                at.step(self.follow, sections);
+                at.step(sections);
             }
         }
         let mut rest = x;

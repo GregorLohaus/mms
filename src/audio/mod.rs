@@ -40,6 +40,7 @@ pub mod shift;
 mod snapshot;
 mod split;
 pub mod strings;
+mod strum;
 pub mod voices;
 mod wind_body;
 pub mod winds;

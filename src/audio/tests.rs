@@ -992,6 +992,109 @@ fn a_note_playback_starts_in_the_middle_of_is_drawn_from_where_it_was_struck() {
     }
 }
 
+/// Makes each of a clip's notes a chord: a third and a fifth go with it.
+fn triads(project: &mut Project) {
+    for clip in project.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
+        if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+            let starts: Vec<f64> = m.notes.iter().map(|n| n.start).collect();
+            for (start, pitch) in starts.iter().flat_map(|s| [(*s, 64), (*s, 67)]) {
+                m.add(crate::model::Note::new(pitch, start, 0.2, 0.8));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_strum_ends_on_the_beat_to_the_sample_whatever_passes_its_notes_on_and_goes_by_the_bar() {
+    use crate::model::strum as s;
+    // Up on the beats and down between, over a 32nd: 3000 samples.
+    let starts: Vec<f64> = (2..14).map(|k| k as f64 / 2.0).collect();
+    let set: &[(usize, f32)] = &[(s::SYNC, 1.0), (s::BEAT, 1.0), (s::VELOCITY, 0.0)];
+    let play = |fx: &[(&str, &[(usize, f32)])], start: f64, buffer: usize| notes_of(&note_run(&starts, fx, triads, None, start, 3.0, buffer));
+    let alone = play(&[("Strum", set)], 0.0, 512);
+    let mut due: Vec<(u64, u8)> = Vec::new();
+    for (k, start) in starts.iter().enumerate().take_while(|(_, s)| **s < 6.0) {
+        let up = if k % 2 == 0 { [60, 64, 67] } else { [67, 64, 60] };
+        due.extend(up.iter().zip([3000, 1500, 0]).map(|(p, before)| ((start * 24000.0) as u64 - before, *p)));
+    }
+    let near = |heard: &[(u64, u8, f32)], due: &[(u64, u8)]| heard.iter().zip(due).all(|(h, d)| h.0.abs_diff(d.0) <= 1 && h.1 == d.1);
+    assert!(alone.len() >= due.len() && near(&alone, &due), "{alone:?}");
+    for buffer in [64, 333] {
+        assert!(near(&play(&[("Strum", set)], 0.0, buffer), &due), "in buffers of {buffer}");
+    }
+    // (`quantize_project` puts the first of these last.)
+    let quantize: (&str, &[(usize, f32)]) = ("Quantize", &[(0, 4.0)]);
+    for before in [vec![("Transpose", &[] as &[(usize, f32)])], vec![quantize], vec![quantize, ("Key Filter", &[]), ("Transpose", &[])]] {
+        let chain: Vec<_> = std::iter::once(("Strum", set)).chain(before.iter().copied()).collect();
+        assert!(near(&play(&chain, 0.0, 512), &due), "after {before:?}");
+    }
+    // From the middle it goes on as it was; the chord it starts right on is only as much later.
+    let from = play(&[("Strum", set)], 1.5, 512);
+    assert_eq!(from[..3].iter().map(|n| (n.0, n.1)).collect::<Vec<_>>(), [(0, 67), (1500, 64), (3000, 60)]);
+    let rest: Vec<(u64, u8)> = due[6..].iter().map(|(at, p)| (at - 36000, *p)).collect();
+    assert!(near(&from[3..], &rest), "{from:?}");
+}
+
+#[test]
+fn a_strummed_loop_plays_each_pass_whole() {
+    use crate::model::strum as s;
+    // Ending on the beat, and starting there with a last chord still being struck as the loop goes round.
+    for (beat, last) in [(1.0, None), (0.0, Some(3.95))] {
+        let starts: Vec<f64> = (0..8).map(|k| k as f64 / 2.0).chain(last).collect();
+        let heard = note_run(&starts, &[("Strum", &[(s::SYNC, 1.0), (s::BEAT, beat)])], triads, Some((0.0, 4.0)), 0.0, 8.0, 512);
+        for w in heard.windows(2) {
+            if let [Heard::Note(at, n), Heard::Cut(cut)] = w {
+                assert!(cut - at > 1000, "{n:?} is cut off right after it started");
+            }
+        }
+        let passes: Vec<Vec<(u64, u8)>> = (0..4).map(|k| notes_of(&heard).iter().filter(|n| n.0 / 96000 == k).map(|n| (n.0 % 96000, n.1)).collect()).collect();
+        assert!(passes.iter().all(|p| p[0] == (0, 60)), "the first starts with the loop: {passes:?}");
+        assert!(passes[1..].iter().all(|p| p.len() == starts.len() * 3 && *p == passes[1]), "{passes:?}");
+    }
+}
+
+#[test]
+fn a_strum_whose_time_moves_gives_no_note_twice_and_none_too_few() {
+    use crate::model::{ParamTarget, strum as s};
+    let starts: Vec<f64> = (0..15).map(|k| k as f64 / 2.0).collect();
+    for round in [None, Some((1.0, 4.5))] {
+        let moving = |p: &mut Project| {
+            triads(p);
+            let track = p.tracks.iter_mut().find(|t| t.devices.iter().any(|d| d.name == "Strum")).unwrap();
+            let device = track.devices.iter().find(|d| d.name == "Strum").unwrap().id;
+            let lane = track.ensure_lane(ParamTarget::Device { device, param: s::TIME });
+            // Between none and an eighth.
+            track.automation[lane].points = (0..80).map(|k| crate::model::AutomationPoint::new(k as f64 * 0.21, (k % 2) as f32 * 0.7)).collect();
+        };
+        let heard = notes_of(&note_run(&starts, &[("Strum", &[(s::BEAT, 1.0)])], moving, round, 0.0, 3.0, 512));
+        // Six beats: a chord every half of one, the last of them maybe begun.
+        assert!((36..=39).contains(&heard.len()), "{round:?}: {}: {heard:?}", heard.len());
+    }
+}
+
+#[test]
+fn what_is_heard_ahead_of_a_change_of_scale_gets_the_scale_where_it_plays() {
+    use crate::model::{Scale, ScaleKind, strum as s};
+    // C minor, then C major from the second bar: the third of the chord there is E, and E flat before.
+    let scales = |p: &mut Project| {
+        p.scale = Some(Scale { root: 0, kind: ScaleKind::Minor });
+        let meter = p.meter_at(0.0);
+        p.sections.push(crate::model::Section { start: 4.0, scale: Some(Scale { root: 0, kind: ScaleKind::Major }), ..meter });
+    };
+    let set: &[(usize, f32)] = &[(s::BEAT, 1.0), (s::TIME, 200.0), (s::DIRECTION, 0.0)];
+    let played = |fx: &str, edit: &dyn Fn(&mut Project)| notes_of(&note_run(&[3.0, 4.0], &[("Strum", set), (fx, &[])], edit, None, 0.0, 2.5, 512));
+    for heard in [
+        played("Key Filter", &|p| {
+            triads(p);
+            scales(p);
+        }),
+        played("Chord", &scales),
+    ] {
+        assert_eq!(heard.iter().map(|n| n.1).collect::<Vec<_>>(), [60, 63, 67, 60, 64, 67], "{heard:?}");
+        assert!(heard[2].0 == 72000 && heard[5].0 == 96000, "on the beat: {heard:?}");
+    }
+}
+
 #[test]
 fn key_filter_snaps_notes_to_the_project_scale() {
     use super::note_fx::KeyFilter;

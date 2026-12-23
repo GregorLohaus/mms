@@ -454,6 +454,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
         "Chord" => Processor::NoteEffect(Box::<super::chord::Chord>::default()),
         "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
+        "Strum" => Processor::NoteEffect(Box::<super::strum::Strum>::default()),
         "Humanize" => Processor::NoteEffect(Box::<super::humanize::Humanize>::default()),
         "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
@@ -491,6 +492,13 @@ pub fn scrambled(h: u64) -> u32 {
     h = h.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
     h ^= h >> 33;
     (h as u32) | 1
+}
+
+/// A straight line from 0 to 1 bent by `c`: e to it times as steep at its start as at its end, a
+/// slow start below 0. It is the warping curve of Perrotin and d'Alessandro's Dynamic Pitch Warping,
+/// `y = log((e^{2γδ} − 1)(x/δ + 1)/2 + 1)/γ − δ`, put on 0–1 with c = 2γδ.
+pub fn bent(u: f64, c: f64) -> f64 {
+    if c.abs() < 1e-9 { u } else { (c.exp_m1() * u).ln_1p() / c }
 }
 
 /// The next white noise sample from `state`, from -1 to 1.

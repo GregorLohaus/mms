@@ -19,7 +19,7 @@
 
 use std::collections::VecDeque;
 
-use super::dsp::{Block, Context, Effect, Glides, param};
+use super::dsp::{Block, Context, Effect, Glides, bent, param};
 use super::psola::{Found, Grains, Voice};
 use super::shift::Shift;
 use crate::model::pitch_correct as pc;
@@ -59,19 +59,13 @@ impl Settings {
     }
 }
 
-/// The warping curve on 0–1 (the scale's note below to the one above): bent by `c`, straight at 0.
-/// It is the paper's eq. 1, `y = log((e^{2γδ} − 1)(x/δ + 1)/2 + 1)/γ − δ`, put on 0–1 with c = 2γδ.
-fn warp(u: f64, c: f64) -> f64 {
-    if c.abs() < 1e-9 { u } else { (c.exp_m1() * u).ln_1p() / c }
-}
-
 /// The bend that takes `u` to `v` (the paper's eq. 2, for any two notes either side): the curve
 /// rises with `c` from 0 toward 1 wherever it is, so it is found by halving.
 fn bend(u: f64, v: f64) -> f64 {
     let (mut lo, mut hi) = (-60.0, 60.0);
     for _ in 0..80 {
         let mid = 0.5 * (lo + hi);
-        if warp(u, mid) < v { lo = mid } else { hi = mid }
+        if bent(u, mid) < v { lo = mid } else { hi = mid }
     }
     0.5 * (lo + hi)
 }
@@ -139,7 +133,7 @@ impl Dpw {
 
     /// The curve through the scale's notes either side, bent by `bend`, at `x`.
     fn curve(&self, x: f64, bend: f64) -> f64 {
-        self.below + (self.above - self.below) * warp(self.place(x).0, bend)
+        self.below + (self.above - self.below) * bent(self.place(x).0, bend)
     }
 
     /// The pitch as it was on average over the last `seconds`, but no longer than `since` (found

@@ -8,6 +8,7 @@ pub mod division;
 pub mod drum_machine;
 mod drawing;
 pub mod filter;
+pub mod fretboard;
 pub mod humanize;
 pub mod ids;
 mod input;
@@ -23,6 +24,7 @@ mod ranges;
 pub mod scale;
 mod settings;
 mod slices;
+pub mod strum;
 mod time_ranges;
 
 pub use bank::Banked;

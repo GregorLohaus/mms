@@ -133,19 +133,19 @@ pub(super) fn duck_graph(table: &mut Table<'_>, track: &mut Track, device: Uid, 
     let (painter, response) = table.graph("Duck", height, Sense::click_and_drag());
     let rect = response.rect;
     let get = |track: &Track, i: usize| track.param(ParamTarget::Device { device, param: i }).map_or(0.0, |p| p.denormalize(p.value));
-    let (amount, length, curve, attack) = (get(track, duck::AMOUNT) / 100.0, get(track, duck::LENGTH) / 1000.0, get(track, duck::CURVE) / 100.0, get(track, duck::ATTACK) / 1000.0);
+    let (amount, length, curve, down) = (get(track, duck::AMOUNT) / 100.0, get(track, duck::LENGTH) / 1000.0, get(track, duck::CURVE) / 100.0, crate::audio::dsp::duck_down(get(track, duck::ATTACK) as f64 / 1000.0) as f32);
     let plot = rect.shrink2(vec2(6.0, 5.0));
-    let span = attack + length;
+    let span = down + length;
     let x = |t: f32| plot.left() + (t / span.max(1e-6)) * plot.width();
     let y = |g: f32| plot.top() + (1.0 - g) * plot.height();
-    let mid = attack + length * 0.5;
-    let depth = pos2(x(attack), y(1.0 - amount));
-    let bend = pos2(x(mid), y(crate::audio::dsp::duck_gain(mid as f64, attack as f64, length as f64, curve as f64, amount as f64) as f32));
+    let mid = down + length * 0.5;
+    let depth = pos2(x(down), y(1.0 - amount));
+    let bend = pos2(x(mid), y(crate::audio::dsp::duck_gain(mid as f64, down as f64, length as f64, curve as f64, amount as f64) as f32));
     painter.line_segment([pos2(plot.left(), y(1.0)), pos2(plot.right(), y(1.0))], Stroke::new(1.0_f32, theme::grid_beat()));
     let points: Vec<egui::Pos2> = (0..=64)
         .map(|i| {
             let t = i as f32 / 64.0 * span;
-            pos2(x(t), y(crate::audio::dsp::duck_gain(t as f64, attack as f64, length as f64, curve as f64, amount as f64) as f32))
+            pos2(x(t), y(crate::audio::dsp::duck_gain(t as f64, down as f64, length as f64, curve as f64, amount as f64) as f32))
         })
         .collect();
     for pair in points.windows(2) {

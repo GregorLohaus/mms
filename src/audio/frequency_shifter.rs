@@ -182,9 +182,10 @@ impl Effect for FrequencyShifter {
             if ways[1 + f::KEY] > 0.0 || way == 1 + f::KEY {
                 let from = key.unwrap_or(buf);
                 let mut slow = [[0.0; STRETCH]; 2];
-                for i in 0..m {
-                    let gain = db_to_gain(glide.at(f::KEY_GAIN, start + i, 12.0));
-                    (slow[0][i], slow[1][i]) = (from.l[start + i] as f64 * gain, from.r[start + i] as f64 * gain);
+                let [l, r] = &mut slow;
+                for (at, (l, r)) in (start..start + m).zip(l.iter_mut().zip(r)) {
+                    let gain = db_to_gain(glide.at(f::KEY_GAIN, at, 12.0));
+                    (*l, *r) = (from.l[at] as f64 * gain, from.r[at] as f64 * gain);
                 }
                 self.key = slow.iter().flatten().fold(self.key * key_release, |most, x| most.max(x.abs()));
                 let [l, r] = &mut keyed;
@@ -193,7 +194,8 @@ impl Effect for FrequencyShifter {
             // What goes in, with what came out the Delay ago: that turned down by as much as the carrier
             // may turn it up, so it never grows from one time round to the next.
             let mut sound = [[0.0; STRETCH]; 2];
-            for i in 0..m {
+            let [l, r] = &mut sound;
+            for (i, (l, r)) in l.iter_mut().zip(r).enumerate().take(m) {
                 let at = start + i;
                 if self.tape.run() {
                     self.cuts.set(glide.at(f::LOW_CUT, at, LOWEST), glide.at(f::HIGH_CUT, at, HIGHEST), rate);
@@ -203,7 +205,7 @@ impl Effect for FrequencyShifter {
                 let most = ways[0] * (other[0] + other[1]) + ways[1] * SQRT_2 + ways[2] * TRIANGLE + ways[3] * 1.2 + ways[4] * self.key;
                 let round = if feedback > 0.0 { self.tape.read([0.0; 2]).map(|x| contain(x * feedback / most.max(1.0))) } else { [0.0; 2] };
                 self.tape.write(self.made[(self.at + i) % STRETCH]);
-                (sound[0][i], sound[1][i]) = (buf.l[at] as f64 + round[0], buf.r[at] as f64 + round[1]);
+                (*l, *r) = (buf.l[at] as f64 + round[0], buf.r[at] as f64 + round[1]);
             }
             let mut fast = [[0.0; STRETCH * FASTEST]; 2];
             {
@@ -282,9 +284,9 @@ impl Effect for FrequencyShifter {
                 let [l, r] = &mut wet;
                 self.down.run([&fast[0][..m * factor], &fast[1][..m * factor]], [&mut l[..m], &mut r[..m]]);
             }
-            for i in 0..m {
+            for (i, (l, r)) in wet[0].iter().zip(&wet[1]).enumerate().take(m) {
                 let at = start + i;
-                let made: [f64; 2] = std::array::from_fn(|side| self.cuts.run(wet[side][i], side));
+                let made = [self.cuts.run(*l, 0), self.cuts.run(*r, 1)];
                 self.made[(self.at + i) % STRETCH] = made;
                 let sound = [buf.l[at] as f64, buf.r[at] as f64];
                 let dry = std::mem::replace(&mut self.dry[(self.at + i) % LATENCY], sound);
@@ -425,9 +427,8 @@ mod tests {
         (db(level), hz)
     }
 
-    /// Every partial moved by the same number of Hz, as loud as it was, and nothing where the other
-    /// sideband would be: 70 dB down or more from 20 Hz to past 19 kHz, at any rate and with the
-    /// oversampling off.
+    /// Every partial moved by the same number of Hz, as loud as it was, and next to nothing where the
+    /// other sideband would be, from 20 Hz to 17 kHz, at any rate and with the oversampling off.
     #[test]
     fn a_tone_comes_out_moved_and_nowhere_else() {
         let by = values(&[(f::SHIFT, 7.0)])[f::SHIFT] as f64;

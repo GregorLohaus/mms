@@ -3,7 +3,7 @@ use super::*;
 use crate::model::{Device, Track, Uid};
 
 /// A Displace set so, by its parameters' names in their own units, as it is at `beat`.
-pub fn set_at(set: &[(&str, f32)], beat: f64) -> Effect {
+fn set_at(set: &[(&str, f32)], beat: f64) -> Effect {
     let mut d = Device::create("Displace", Uid(1)).unwrap();
     for (name, v) in set {
         let p = d.params.iter_mut().find(|p| p.name == *name).unwrap_or_else(|| panic!("no {name}"));
@@ -16,7 +16,7 @@ pub fn set_at(set: &[(&str, f32)], beat: f64) -> Effect {
 }
 
 /// One moved by a track that shows `picture` on a canvas `size` big.
-pub fn by_track(set: &[(&str, f32)], picture: &Image, size: [u32; 2]) -> Effect {
+fn by_track(set: &[(&str, f32)], picture: &Image, size: [u32; 2]) -> Effect {
     let mut effects = [set_at(&[&[("Source", 4.0)][..], set].concat(), 0.0)];
     let shown = Layer { aspect: picture.size[0] as f32 / picture.size[1] as f32, image: Image { slot: 7, ..picture.clone() }, ..layer(picture.clone()) };
     look::give_mattes(&mut effects, |track| (track == Uid(9)).then(|| Matte { layers: vec![shown.clone()], canvas: size }));
@@ -187,7 +187,6 @@ fn same_at_twice_the_size(c: &mut Compositor, what: &str, [small, large]: [Effec
         off += (*v as f32 - four.iter().sum::<f32>() / 4.0).abs();
     }
     off /= small.len() as f32;
-    println!("{what}: {off}");
     assert!(off < 2.0, "{what}: {off} of 255 apart");
 }
 
@@ -246,7 +245,6 @@ fn another_tracks_picture_moves_it_by_what_it_shows() {
         let moved = movement(&c, by_track(&[("Amount X", 100.0), ("Map", map), ("Soften", soften)], &bands, [w, h]), [w, h]);
         let row = &moved[54 * 192..55 * 192];
         let step = row.windows(2).map(|m| (m[1][0] - m[0][0]).abs()).fold(0.0, f32::max) / 100.0;
-        println!("map {map}, softened by {soften}: {step} at most from one pixel to the next, {:?}", far(row));
         assert!(step < most, "map {map}, softened by {soften}: {step} from one pixel to the next");
         assert!(far(row)[1] > 15.0);
     }
@@ -315,117 +313,5 @@ fn what_drifts_keeps_its_look_and_what_shrinks_doesnt_flicker() {
         let middle: Vec<u8> = (44..64).flat_map(|y| (86..106).map(move |x| (y * 192 + x) * 4)).map(|i| made[i]).collect();
         let (low, high) = (middle.iter().min().unwrap(), middle.iter().max().unwrap());
         assert!(*low > 100 && *high < 155, "{low} to {high} around the middle");
-    }
-}
-
-pub mod probe {
-    use super::*;
-
-    fn out(name: &str) -> std::path::PathBuf {
-        std::path::PathBuf::from("/Users/gregir/Dev/mms-suite/scratch/displacement/out").join(name)
-    }
-
-    pub fn save(name: &str, rgba: &[u8], size: [u32; 2]) {
-        let mut e = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(out(name)).unwrap()), size[0], size[1]);
-        e.set_color(png::ColorType::Rgba);
-        e.set_depth(png::BitDepth::Eight);
-        e.write_header().unwrap().write_image_data(rgba).unwrap();
-    }
-
-    pub fn photo() -> Image {
-        Image::raw(1, Arc::new(std::fs::read("/Users/gregir/Dev/mms-suite/scratch/displacement/pics/photo.rgba").unwrap()), [1920, 1080])
-    }
-
-    fn grid() -> Image {
-        let (w, h) = (1920u32, 1080u32);
-        let px: Vec<u8> = (0..w * h)
-            .flat_map(|i| {
-                let (x, y) = (i % w, i / w);
-                let line = x % 60 < 3 || y % 60 < 3;
-                let c = if line { 230 } else if (x / 60 + y / 60) % 2 == 0 { 60 } else { 90 };
-                [c, if x < w / 2 { c } else { c / 2 }, if y < h / 2 { c } else { c / 2 }, 255]
-            })
-            .collect();
-        Image::raw(1, Arc::new(px), [w, h])
-    }
-
-    pub fn disc() -> Image {
-            Image::raw(9, Arc::new((0..960 * 540u32).flat_map(|i| { let r = (i % 960) as f32 - 480.0; let y = (i / 960) as f32 - 270.0; let v = ((180.0 - r.hypot(y)).clamp(0.0, 1.0) * 255.0) as u8; [v, v, v, 255] }).collect()), [960, 540])
-    }
-
-    #[test]
-    #[ignore]
-    fn probe_displace_looks() {
-        let mut c = compositor().unwrap();
-        let sets: Vec<(&str, Vec<(&str, f32)>)> = vec![
-            ("noise", vec![]),
-            ("noise-far", vec![("Amount X", 200.0), ("Amount Y", 200.0), ("Detail", 100.0)]),
-            ("noise-fringe", vec![("Amount X", 80.0), ("Amount Y", 80.0), ("Fringe", 60.0), ("Edges", 0.0)]),
-            ("straight", vec![("Source", 1.0), ("Amount X", 0.0), ("Angle", 0.0)]),
-            ("round", vec![("Source", 1.0), ("Form", 1.0), ("Size", 120.0)]),
-            ("twist", vec![("Source", 2.0), ("Edges", 0.0)]),
-            ("bulge", vec![("Source", 2.0), ("Twist", 0.0), ("Bulge", 80.0)]),
-            ("pinch", vec![("Source", 2.0), ("Twist", 0.0), ("Bulge", -100.0)]),
-            ("rows", vec![("Source", 3.0), ("Cut", 0.0), ("Amount X", 200.0), ("Amount Y", 0.0), ("Fringe", 30.0)]),
-            ("tiles", vec![("Source", 3.0), ("Cut", 1.0), ("Amount X", 200.0)]),
-            ("both", vec![("Source", 3.0), ("Amount X", 200.0), ("Size", 150.0), ("Fringe", 50.0)]),
-            ("track", vec![("Source", 4.0), ("Amount X", 100.0), ("Amount Y", 0.0)]),
-            ("track-slope", vec![("Source", 4.0), ("Amount X", 100.0), ("Amount Y", 100.0), ("Map", 2.0), ("Soften", 40.0)]),
-        ];
-        let disc = disc();
-        for (what, picture) in [("grid", grid()), ("photo", photo())] {
-            for (name, set) in &sets {
-                let l = Layer { effects: vec![if name.starts_with("track") { by_track(&set[1..], &disc, [960, 540]) } else { set_at(set, 3.3) }], ..layer(picture.clone()) };
-                save(&format!("{what}-{name}.png"), &c.read(&scene([960, 540], vec![l])).unwrap(), [960, 540]);
-            }
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn probe_displace_speed() {
-        let mut c = compositor().unwrap();
-        let size = [1920u32, 1080u32];
-        let picture = photo();
-        let mut time = |effects: Vec<Effect>| {
-            let s = Scene { size, camera: Camera::default(), layers: vec![Layer { effects, ..layer(picture.clone()) }] };
-            c.read(&s).unwrap();
-            let gpu = c.gpu.clone();
-            let mut best = f64::MAX;
-            for _ in 0..5 {
-                let from = std::time::Instant::now();
-                for _ in 0..60 {
-                    c.render(&s);
-                }
-                gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-                best = best.min(from.elapsed().as_secs_f64() * 1000.0 / 60.0);
-            }
-            best
-        };
-        let none = time(vec![]);
-        println!("without: {none:.3} ms");
-        for (name, set) in [
-            ("noise", vec![]),
-            ("noise, full detail", vec![("Detail", 100.0), ("Amount X", 200.0)]),
-            ("noise, fringe", vec![("Detail", 100.0), ("Fringe", 50.0)]),
-            ("waves", vec![("Source", 1.0)]),
-            ("twist", vec![("Source", 2.0)]),
-            ("blocks, fringe", vec![("Source", 3.0), ("Fringe", 50.0)]),
-        ] {
-            println!("{name}: {:.3} ms more", time(vec![set_at(&set, 3.3)]) - none);
-        }
-        println!("track: {:.3} ms more", time(vec![by_track(&[], &varied(120), size)]) - none);
-        {
-            let mut track = Track::new(Uid(2), "Displace", eframe::egui::Color32::WHITE);
-            track.devices.push(Device::create("Displace", Uid(1)).unwrap());
-            let target = crate::model::ParamTarget::Device { device: Uid(1), param: crate::model::displace::SPEED };
-            let lane = track.ensure_lane(target);
-            track.automation[lane].points = (0..200).map(|k| crate::model::AutomationPoint::new(k as f64 * 10.0, (k % 7) as f32 / 7.0)).collect();
-            let from = std::time::Instant::now();
-            let far: f64 = (0..20).map(|k| track.summed(target, 2000.0 + k as f64)).sum();
-            println!("summed over 2000 beats: {:.3} ms ({far})", from.elapsed().as_secs_f64() * 50.0);
-        }
-        println!("blur 20: {:.3} ms more", time(vec![Effect::Blur(20.0)]) - none);
-        println!("key: {:.3} ms more", time(vec![Effect::Key(Key { soften: 5.0, ..Default::default() })]) - none);
     }
 }

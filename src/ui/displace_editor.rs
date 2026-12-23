@@ -24,6 +24,8 @@ const WIDE: f32 = 5.0;
 const OVER: f32 = 0.35;
 /// How much of the way to the Reach the Twist's handle is.
 const TURNED_AT: f32 = 0.55;
+/// How far above the centre of round waves the handle for how far they move starts at most.
+const ABOVE: f32 = 240.0;
 
 fn grid_id(device: Uid) -> egui::Id {
     egui::Id::new(("displace_grid", device))
@@ -185,9 +187,11 @@ fn handles(painter: &egui::Painter, graph: &egui::Response, canvas: egui::Rect, 
         }
     };
     let (reach, twist) = (of(d::REACH), of(d::TWIST));
+    // How far it moves is shown from the middle, or above it where that has a handle of its own.
+    let from = if round { away((reach * 0.5).min(ABOVE), -90.0) } else { middle };
     if uses(d::AMOUNT_X) {
-        let to = middle + vec2(of(d::AMOUNT_X), -of(d::AMOUNT_Y)) * scale;
-        line(vec![middle, to], second);
+        let to = from + vec2(of(d::AMOUNT_X), -of(d::AMOUNT_Y)) * scale;
+        line(vec![from, to], second);
         add(Part::Amount, "Amount", to, second);
     }
     if round {
@@ -211,7 +215,7 @@ fn handles(painter: &egui::Painter, graph: &egui::Response, canvas: egui::Rect, 
     let hint = held.on.map_or("", |h| h.name);
     painter.text(graph.rect.left_bottom() + vec2(8.0, -7.0), egui::Align2::LEFT_BOTTOM, hint, FontId::proportional(10.0), theme::text_dim());
     let (part, to) = held.dragged()?;
-    let off = (to - middle) / scale;
+    let off = (to - if part == Part::Amount { from } else { middle }) / scale;
     let share = (to - canvas.center()) / canvas.size() * 200.0;
     let (set, done): (Vec<(usize, f32)>, _) = match part {
         Part::Amount => (vec![(d::AMOUNT_X, off.x), (d::AMOUNT_Y, -off.y)], "Displace Amount"),

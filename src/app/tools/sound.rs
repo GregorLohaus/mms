@@ -20,9 +20,8 @@ const WHAT: Param = Param::new("what", Kind::Choice(|| vec!["device", "modulator
 const WHICH_OUTPUT: Param = Param { needed: true, about: "Which output, from 1", ..OUTPUT };
 const DEVICES_: Param = Param::new("devices", Kind::List(&Kind::Id), "The ids of devices of one track").needed();
 const AFTER: Param = Param::new("after", Kind::Id, "The device they go after, by its id; without it, the last places they fit");
-const KEY_TRACK: Param = Param::new("from_track", Kind::Id, "The track it listens to, by its id");
-const KEY_DEVICE: Param = Param::new("from_device", Kind::Id, "Or the device on another track of whose outputs it listens to one");
-const KEY_OUTPUT: Param = Param::new("output", Kind::count(1, 64), "With from_device: which output, from 1");
+const KEY_SOURCE: Param = Param::new("source", Kind::Text, "What it listens to, on another track, by its key (get_library audio_sources)");
+const PICTURE_OF: Param = Param::new("from_track", Kind::Id, "The track whose picture it is, by its id");
 const INPUT: Param = Param::new("input", Kind::Text, "What the input is called (get_device inputs)").needed();
 
 pub static DEVICES: Tool<Run> = Tool {
@@ -37,8 +36,8 @@ pub static DEVICES: Tool<Run> = Tool {
         changes("enable", "turns a device on or off", &[DEVICE, ON.needed()], Run::Says("device-enable {device} {on}", Gives::Nothing)),
         changes("remove", "takes a device away", &[DEVICE], Run::Says("remove-device {device}", Gives::Nothing)),
         changes("move", "moves a device to another place in its track's chain, or into the parallel chain on an output", &[DEVICE, OUTPUT_OF, OUTPUT, POSITION], Run::Does(move_device)),
-        changes("key_input", "has a device that listens to another sound (a sidechain) listen to that one; without either, to none", &[DEVICE, KEY_TRACK, KEY_DEVICE, KEY_OUTPUT], Run::Does(key_input)),
-        changes("picture_input", "gives an OFX effect the picture of another track as an input; without it, none", &[DEVICE, INPUT, KEY_TRACK], Run::Says("set-input {device} {input} {#from_track}", Gives::Nothing)),
+        changes("key_input", "has a device that listens to another sound (a sidechain) listen to that one; without it, to none", &[DEVICE, KEY_SOURCE], Run::Does(key_input)),
+        changes("picture_input", "gives an OFX effect the picture of another track as an input; without it, none", &[DEVICE, INPUT, PICTURE_OF], Run::Says("set-input {device} {input} {#from_track}", Gives::Nothing)),
         changes("select", "picks devices in the device panel and no others", &[DEVICES_], Run::Says("select-devices {devices}", Gives::Nothing)),
         changes("copy", "copies devices with all that is in them; gives their names", &[DEVICES_], Run::Does(|app, ctx, args| on_picked(app, ctx, args, "copy-devices"))),
         changes("cut", "copies devices and takes them away", &[DEVICES_], Run::Does(|app, ctx, args| on_picked(app, ctx, args, "cut-devices"))),
@@ -83,11 +82,9 @@ fn move_device(app: &mut App, ctx: &egui::Context, args: &Args) -> Result<Reply,
 
 fn key_input(app: &mut App, ctx: &egui::Context, args: &Args) -> Result<Reply, String> {
     let mut words = app.words("sidechain {device}", args)?;
-    match (args.raw("from_track"), branch(args, "from_device")?) {
-        (Some(_), Some(_)) => return Err("either from_track or from_device".into()),
-        (Some(track), None) => words.extend(["track".to_string(), app.track_word(track, false)?]),
-        (None, Some(branch)) => words.extend(branch),
-        (None, None) => words.push("none".into()),
+    match args.get::<String>("source") {
+        Some(source) => words.extend(["from".into(), source]),
+        None => words.push("none".into()),
     }
     app.say(ctx, &words, Gives::Nothing)
 }

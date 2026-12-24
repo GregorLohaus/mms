@@ -3,7 +3,7 @@
 //! for all of them. The returns come after all other tracks in the project's list, outside its
 //! groups, and are mixed into the master.
 
-use super::{Edge, Flow, Graph, PALETTE, Param, ParamTarget, Project, Track, Uid};
+use super::{Edge, Flow, Graph, PALETTE, Param, ParamTarget, Project, Track, TrackInput, Uid};
 
 /// How much of a track goes to a return.
 #[derive(Clone, PartialEq, Debug)]
@@ -97,19 +97,31 @@ impl Project {
         let count = self.returns().len();
         let color = PALETTE[self.tracks.len() % PALETTE.len()];
         self.tracks.push(Track::new_return(id, name.unwrap_or_else(|| format!("Return {}", count + 1)), color));
-        self.fit_sends();
+        self.fit_routing();
         id
     }
 
     /// Which tracks feed which: each one's output into its group or the master, which come first
-    /// and in the tracks' order, then the sends. The nodes are the tracks by index, and after them
-    /// the master. A send that is off is loose, as nothing goes along it.
+    /// and in the tracks' order, then the sends, and what is taken of a track for another's input or
+    /// a key. The nodes are the tracks by index, and after them the master. A send that is off is
+    /// loose, as nothing goes along it, and so is an input that isn't let through.
     pub fn graph(&self) -> Graph {
         let mut graph = self.outputs();
         for (i, t) in self.tracks.iter().enumerate() {
             for (k, send) in t.sends.iter().enumerate() {
                 let Some(to) = self.track_index(send.to) else { continue };
                 graph.edges.push(Edge { firm: t.sends_to(send.to), ..Edge::new(i, to, Flow::Send(k)) });
+            }
+        }
+        for (i, t) in self.tracks.iter().enumerate() {
+            if let TrackInput::Source(source) = t.input
+                && let Some(from) = self.source_track(source)
+            {
+                graph.edges.push(Edge { firm: t.monitor.hears(t.arm, false, false), ..Edge::new(from, i, Flow::Input) });
+            }
+            for (k, d) in t.devices.iter().enumerate() {
+                let Some(from) = d.sidechain.and_then(|key| self.source_track(key)).filter(|from| *from != i) else { continue };
+                graph.edges.push(Edge { firm: false, ..Edge::new(from, i, Flow::Key(k)) });
             }
         }
         graph
@@ -128,37 +140,46 @@ impl Project {
     }
 
     /// What is heard along each edge of `graph`, which is this project's: by which tracks are muted
-    /// or soloed, a group with all that is in it.
+    /// or soloed, a group with all that is in it. A track in a muted group plays on into that, which
+    /// itself goes nowhere: so what listens in on the group hears it as it does a muted track.
     pub fn heard_along(&self, graph: &Graph) -> Vec<bool> {
+        let ways = self.ways_out();
         // The master is neither.
-        let groups: Vec<Option<usize>> = (0..self.tracks.len()).map(|i| self.group_of(i)).collect();
-        let marked = |is: fn(&Track) -> bool| -> Vec<bool> {
-            let within = |i: usize| std::iter::successors(Some(i), |i| groups[*i]).take(self.tracks.len()).any(|i| is(&self.tracks[i]));
-            (0..self.tracks.len()).map(within).chain([false]).collect()
-        };
-        graph.heard(&marked(|t| t.mute), &marked(|t| t.solo))
+        let within = |is: fn(&Track) -> bool| -> Vec<bool> { ways.iter().map(|way| way.iter().any(|i| is(&self.tracks[*i]))).chain([false]).collect() };
+        let own: Vec<bool> = self.tracks.iter().map(|t| t.mute).chain([false]).collect();
+        let muted = within(|t| t.mute);
+        let mut heard = graph.heard(&own, &within(|t| t.solo));
+        heard.iter_mut().zip(&graph.edges).for_each(|(heard, e)| *heard &= e.flow == Flow::Output || !muted[e.from]);
+        heard
     }
 
-    /// Whether each track's output is heard.
+    /// Of each track, itself and the groups it goes through to the master.
+    fn ways_out(&self) -> Vec<Vec<usize>> {
+        let groups: Vec<Option<usize>> = (0..self.tracks.len()).map(|i| self.group_of(i)).collect();
+        (0..self.tracks.len()).map(|i| std::iter::successors(Some(i), |i| groups[*i]).take(self.tracks.len()).collect()).collect()
+    }
+
+    /// Whether each track's output is heard in the mix.
     pub fn audible(&self) -> Vec<bool> {
-        let mut heard = self.heard_along(&self.graph());
-        heard.truncate(self.tracks.len());
-        heard
+        let heard = self.heard_along(&self.graph());
+        self.ways_out().iter().map(|way| way.iter().all(|i| heard[*i])).collect()
     }
 
     /// Sees to it that every track has a send for each return, in their order and by their names,
     /// but where what it sends would come back to it: with that go its lanes and what modulators
-    /// moved it. Done after every change, so nothing can be sent round in a loop.
-    pub fn fit_sends(&mut self) {
+    /// moved it. And that no input or key is of something gone, or comes round (see `fit_sources`).
+    /// Done after every change, so nothing can go round in a loop.
+    pub fn fit_routing(&mut self) {
         let first = self.first_return();
         let returns: Vec<(Uid, String)> = self.returns().iter().map(|t| (t.id, t.name.clone())).collect();
         // What is sent goes on being, the first of any that make a loop.
-        let mut graph = if returns.is_empty() { Graph::default() } else { self.outputs() };
+        let mut graph = self.outputs();
         for (i, t) in self.tracks.iter().enumerate() {
             for k in (0..returns.len()).filter(|k| t.sends_to(returns[*k].0)) {
                 graph.join(Edge::new(i, first + k, Flow::Send(k)));
             }
         }
+        self.fit_sources(&mut graph);
         let feeds: Vec<Vec<bool>> = (0..returns.len()).map(|k| graph.reached(first + k)).collect();
         let fitting: Vec<Vec<usize>> = (0..self.tracks.len()).map(|i| (0..returns.len()).filter(|k| !feeds[*k][i]).collect()).collect();
         for (t, fitting) in self.tracks.iter_mut().zip(fitting) {
@@ -187,7 +208,7 @@ impl Project {
 mod tests {
     use super::*;
     use crate::history::History;
-    use crate::model::{AutomationPoint, Device, Modulator, Sidechain};
+    use crate::model::{AudioSource, AutomationPoint, Device, Modulator};
     use crate::session::Selection;
 
     fn names(p: &Project) -> String {
@@ -208,7 +229,7 @@ mod tests {
     fn send(p: &mut Project, from: Uid, to: Uid, db: f32) {
         let send = p.track_mut(from).unwrap().send_mut(to).expect("there is a send");
         send.amount.value = send.amount.normalize(db);
-        p.fit_sends();
+        p.fit_routing();
     }
 
     #[test]
@@ -253,7 +274,7 @@ mod tests {
         let chorus = p.add_return(Some("Chorus".into()));
         let lane = p.track_mut(reverb).unwrap().ensure_lane(ParamTarget::Send(chorus));
         p.track_mut(reverb).unwrap().automation[lane].points.push(AutomationPoint::new(0.0, 0.5));
-        p.fit_sends();
+        p.fit_routing();
         assert_eq!((to(&p, chorus), to(&p, delay), to(&p, reverb)), (vec![], vec![reverb, chorus], vec![chorus]));
         // Off again, the way is free.
         p.track_mut(reverb).unwrap().automation.clear();
@@ -261,17 +282,17 @@ mod tests {
         assert_eq!((to(&p, reverb), to(&p, chorus)), (vec![delay, chorus], vec![reverb, delay]));
         // Each goes by its return's name.
         p.track_mut(delay).unwrap().name = "Echo".into();
-        p.fit_sends();
+        p.fit_routing();
         assert_eq!(p.track(keys).unwrap().param_label(ParamTarget::Send(delay)), "Send · Echo");
         // Two people who made one each: the first in the tracks' order counts, for everyone.
         for (from, to) in [(delay, reverb), (reverb, delay)] {
             let t = p.track_mut(from).unwrap();
             t.sends = vec![TrackSend { amount: Param::level("", 0.0), ..TrackSend::new(to, "") }];
         }
-        p.fit_sends();
+        p.fit_routing();
         assert_eq!((to(&p, reverb), to(&p, delay)), (vec![delay, chorus], vec![chorus]));
         let fitted = p.clone();
-        p.fit_sends();
+        p.fit_routing();
         assert!(p == fitted, "done again, it changes nothing");
     }
 
@@ -376,7 +397,7 @@ mod tests {
         // What keys a device is no way to hear one.
         let id = p.new_id();
         let mut ducker = Device::create("Ducker", id).unwrap();
-        ducker.sidechain = Some(Sidechain::Track(drums));
+        ducker.sidechain = Some(AudioSource::Track(drums));
         p.track_mut(keys).unwrap().insert_device(ducker);
         assert_eq!(heard(&p), [keys, reverb, delay]);
     }

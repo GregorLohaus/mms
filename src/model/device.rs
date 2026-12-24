@@ -334,7 +334,8 @@ pub struct Device {
     pub params: Vec<Param>,
     pub plugin: Option<PluginRef>,
     pub samples: Vec<Option<super::MediaRef>>,
-    pub sidechain: Option<Sidechain>,
+    /// What its key input takes, on another track.
+    pub sidechain: Option<super::AudioSource>,
     pub inputs: Vec<VideoInput>,
     pub extras: Vec<Extra>,
     pub modulators: Vec<super::Modulator>,
@@ -416,31 +417,6 @@ impl ChainKind {
 pub struct Branch {
     pub source: super::Uid,
     pub output: usize,
-}
-
-/// Where a device's key input (its sidechain) comes from: a track's audio before its fader, or
-/// what comes out of the parallel chain on an output of a multi-output device on another track.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Sidechain {
-    Track(super::Uid),
-    Chain(Branch),
-}
-
-impl Sidechain {
-    /// In the file and on the socket: a track's id, or `device:output` (from 1) for a chain.
-    pub fn key(self) -> String {
-        match self {
-            Sidechain::Track(t) => t.0.to_string(),
-            Sidechain::Chain(b) => format!("{}:{}", b.source.0, b.output + 1),
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        match text.split_once(':') {
-            Some((device, output)) => Some(Sidechain::Chain(Branch { source: super::Uid(device.parse().ok()?), output: output.parse::<usize>().ok()?.checked_sub(1)? })),
-            None => Some(Sidechain::Track(super::Uid(text.parse().ok()?))),
-        }
-    }
 }
 
 /// A shape drawn with automation's points over a cycle of `length` beats, repeating from the
@@ -731,11 +707,7 @@ pub mod delay {
     /// The longest echo it keeps room for.
     pub const MAX_SECONDS: f32 = 6.0;
 
-    /// The note value an echo takes with Sync on, in beats; none with it off.
-    pub fn beats(params: &[f32]) -> Option<f64> {
-        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
-        (p(SYNC, 1.0) >= 0.5).then(|| super::super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)))
-    }
+    pub const TIMING: super::super::division::Timing = super::super::division::Timing { time: TIME, sync: SYNC, division: DIVISION, feel: FEEL };
 
     /// How long an echo of `beats` takes at `tempo`, in seconds, or one of `ms` with no beats.
     pub fn lasts(beats: Option<f64>, ms: f64, tempo: f64) -> f64 {
@@ -744,7 +716,7 @@ pub mod delay {
 
     /// How long an echo takes, in seconds, from the real values of its parameters.
     pub fn seconds(params: &[f32], tempo: f64) -> f32 {
-        lasts(beats(params), params.get(TIME).copied().unwrap_or(375.0) as f64, tempo) as f32
+        lasts(TIMING.beats(params), params.get(TIME).copied().unwrap_or(375.0) as f64, tempo) as f32
     }
 }
 
@@ -1439,11 +1411,7 @@ pub mod pitch_shifter {
     /// The furthest it moves, in semitones.
     pub const FURTHEST: f32 = 24.0;
 
-    /// The note value the Delay takes with Sync on, in beats; none with it off.
-    pub fn beats(params: &[f32]) -> Option<f64> {
-        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
-        (p(SYNC, 0.0) >= 0.5).then(|| super::super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)))
-    }
+    pub const TIMING: super::super::division::Timing = super::super::division::Timing { time: TIME, sync: SYNC, division: DIVISION, feel: FEEL };
 
     /// How far each side's pitch and its formants are moved, in semitones, `pitch` semitones up with
     /// the sides `detune` cents apart, `keep` percent of the formants kept where they are and those
@@ -2092,7 +2060,7 @@ impl Device {
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Layer"],
-            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Strum", "Transpose", "Velocity"],
+            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Strum", "Transpose", "Velocity"],
             DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask"],
         }
@@ -2162,6 +2130,7 @@ impl Device {
                     Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
+            "Note Echo" => (DeviceKind::NoteFx, super::note_echo::params()),
             "Chord" => (DeviceKind::NoteFx, super::chord::params()),
             "Humanize" => (DeviceKind::NoteFx, super::humanize::params()),
             "Quantize" => (

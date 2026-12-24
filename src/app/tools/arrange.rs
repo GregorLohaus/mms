@@ -52,7 +52,7 @@ fn meter(app: &mut App, ctx: &eframe::egui::Context, args: &Args) -> Result<Repl
 
 const TRACK_NAME: Param = Param::new("name", Kind::Text, "What the track is called");
 const GROUP: Param = Param::new("group", Kind::Id, "The group it goes into, by its id; without it, out of its group");
-const INPUT: Param = Param::new("input", Kind::Text, "What it records: none, a channel of the input device from 1, two side by side as 1+2, or system for what the computer plays (get_library audio_inputs)").needed();
+const INPUT: Param = Param::new("input", Kind::Text, "What it records: none, a channel of the input device from 1, two side by side as 1+2, system for what the computer plays (get_library audio_inputs), or what another track or a device on it plays, by its key (get_library audio_sources)").needed();
 const MONITOR: Param = Param::new("monitor", Kind::Choice(|| crate::model::Monitor::ALL.into_iter().map(|m| m.key()).collect()), "When its input is heard: auto is while it is armed, unless the song plays without recording").needed();
 const RETURN: Param = Param::new("return", Kind::Id, "A return's id").needed();
 const SENT: Param = Param::new("amount", Kind::Number { least: -60.0, most: 6.0, unit: "dB" }, "How much of it goes there: -60 is off");
@@ -76,7 +76,7 @@ pub static TRACKS: Tool<Run> = Tool {
         changes("move_to_group", "moves a track into a group or out of it", &[TRACK, GROUP], Run::Says("move-to-group {#track} {#group}", Gives::Nothing)),
         changes("collapse", "hides a group's tracks in the arrangement, or shows them", &[TRACK, ON.needed()], Run::Says("collapse {#track} {on}", Gives::Nothing)),
         changes("arm", "arms a track, for its input to be recorded", &[TRACK, ON.needed()], Run::Says("track-arm {#track} {on}", Gives::Nothing)),
-        changes("input", "sets what a track records", &[TRACK, INPUT], Run::Says("track-input {#track} {input}", Gives::Text("input"))),
+        changes("input", "sets what a track records and, as its monitor says, lets through", &[TRACK, INPUT], Run::Says("track-input {#track} {input}", Gives::Text("input"))),
         changes("monitor", "sets when a track's input is heard", &[TRACK, MONITOR], Run::Says("track-monitor {#track} {monitor}", Gives::Text("monitor"))),
         changes("invert", "turns the phase of what comes out of a track", &[TRACK, ON.needed()], Run::Says("track-invert {#track} {on}", Gives::Nothing)),
         changes("own_process", "runs a track's plugins in a process of their own, so that one that crashes takes nothing with it", &[TRACK, OWN], Run::Does(own_process)),

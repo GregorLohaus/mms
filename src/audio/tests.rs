@@ -8,6 +8,8 @@ use super::{Command, Meter, Shared};
 
 use crate::model::{Device, Project, Uid};
 
+mod sources;
+
 const SR: f32 = 48000.0;
 const BLOCK: usize = 512;
 
@@ -328,7 +330,7 @@ fn a_ducker_follows_its_sidechain_even_when_the_source_is_muted() {
         t.mute = true;
     }
     let mut ducker = Device::create("Ducker", duck_id).unwrap();
-    ducker.sidechain = Some(crate::model::Sidechain::Track(kick));
+    ducker.sidechain = Some(crate::model::AudioSource::Track(kick));
     ducker.params[duck::AMOUNT].value = 1.0;
     ducker.params[duck::LENGTH].value = ducker.params[duck::LENGTH].normalize(150.0);
     project.tracks[0].devices.push(ducker);
@@ -358,7 +360,7 @@ fn a_ducker_follows_its_sidechain_even_when_the_source_is_muted() {
 
 #[test]
 fn a_ducker_follows_a_parallel_chain_on_another_track() {
-    use crate::model::{Branch, ClipContent, ClipKind, Note, Sidechain, duck};
+    use crate::model::{AudioSource, Branch, ClipContent, ClipKind, Note, duck};
     let ducked_by = |output: usize| {
         let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, ClipKind::Audio);
         let drums = project.add_track("Drums");
@@ -383,7 +385,7 @@ fn a_ducker_follows_a_parallel_chain_on_another_track() {
             t.mute = true;
         }
         let mut ducker = Device::create("Ducker", project.new_id()).unwrap();
-        ducker.sidechain = Some(Sidechain::Chain(Branch { source: machine, output }));
+        ducker.sidechain = Some(AudioSource::Output(Branch { source: machine, output }));
         ducker.params[duck::AMOUNT].value = 1.0;
         ducker.params[duck::LENGTH].value = ducker.params[duck::LENGTH].normalize(150.0);
         project.tracks[0].devices.push(ducker);
@@ -737,6 +739,115 @@ fn swing_plays_written_notes_late_on_every_second_unit() {
     for (h, e) in heard.iter().zip(expected) {
         assert!((h - e).abs() < 0.01, "a full swing is a triplet feel: {heard:?}");
     }
+}
+
+#[test]
+fn a_note_echo_rings_on_past_its_clip_and_round_the_loop_and_stops_with_the_song() {
+    use crate::model::note_echo as echo;
+    let halves: &[(usize, f32)] = &[(echo::DIVISION, 1.0), (echo::REPEATS, 3.0), (echo::VELOCITY, 90.0)];
+    let near = |heard: &[f64], expected: &[f64]| assert!(heard.len() == expected.len() && heard.iter().zip(expected).all(|(h, e)| (h - e).abs() < 0.01), "{heard:?}, not {expected:?}");
+    // The clip ends at 8; stopped at 11, the last echo doesn't come.
+    let mut rig = Rig::new();
+    rig.sync(&quantize_project(&[6.0], &[("Note Echo", halves)]), false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    near(&onsets(&capture(&mut rig, 7.0)), &[6.0, 8.0, 10.0, 12.0]);
+    let mut rig = Rig::new();
+    rig.sync(&quantize_project(&[6.0], &[("Note Echo", halves)]), false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    near(&onsets(&capture(&mut rig, 5.5)), &[6.0, 8.0, 10.0]);
+    rig.commands.push(Command::Pause).ok();
+    near(&onsets(&capture(&mut rig, 3.0)), &[]);
+    // One echo each time round four beats.
+    let mut project = quantize_project(&[3.0], &[("Note Echo", &[(echo::DIVISION, 1.0), (echo::REPEATS, 1.0)])]);
+    project.loop_range = (0.0, 4.0);
+    let mut rig = Rig::new();
+    rig.sync(&project, true);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    near(&onsets(&capture(&mut rig, 5.0)), &[3.0, 5.0, 7.0, 9.0]);
+}
+
+#[test]
+fn a_note_echo_renders_as_it_plays() {
+    use crate::model::note_echo as echo;
+    let project = quantize_project(&[0.5, 1.3, 2.0], &[("Note Echo", &[(echo::FEEL, 1.0), (echo::UNTIL, 1.0), (echo::TRANSPOSE, 5.0), (echo::RANGE, 2.0), (echo::SPACING, 90.0)])]);
+    let mut rig = Rig::new();
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let live = capture(&mut rig, 5.0);
+    let mut offline = super::offline::Offline::new(snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new()), SR, 0.0);
+    let mut buf = vec![0f32; live.len() * 2];
+    // In pieces of another size than the live ones.
+    buf.chunks_mut(2 * 1000).for_each(|b| offline.render(b));
+    let render: Vec<f32> = buf.iter().step_by(2).copied().collect();
+    // How loud each ten milliseconds are, from the first sound on: a render may be oversampled more.
+    let levels = |x: &[f32]| {
+        let first = x.iter().position(|x| x.abs() > 1e-3).unwrap();
+        x[first..].chunks_exact(480).map(|w| (w.iter().map(|x| x * x).sum::<f32>() / 480.0).sqrt()).collect::<Vec<_>>()
+    };
+    let (live, render) = (levels(&live), levels(&render));
+    let off = live.iter().zip(&render).fold(0f32, |most, (a, b)| most.max((a - b).abs()));
+    let loud = live.iter().fold(0f32, |most, x| most.max(*x));
+    assert!(loud > 0.05 && off < loud * 0.02, "{off} apart of {loud}");
+}
+
+#[test]
+fn an_echo_that_gives_way_is_silent_in_every_instrument_that_plays_chords() {
+    use crate::model::note_echo as echo;
+    // Long notes a clip plays, only the first echo of each heard, a beat after it and one at a time.
+    let play = |instrument: &str, notes: &[(u8, f64)], most: f32| {
+        let mut project = quantize_project(&[], &[("Note Echo", &[(echo::DIVISION, 2.0), (echo::REPEATS, 1.0), (echo::VELOCITY, 100.0), (echo::THROUGH, 0.0), (echo::MOST, most)])]);
+        let id = project.new_id();
+        let track = project.tracks.iter_mut().find(|t| t.devices.len() == 2).unwrap();
+        track.devices[1] = Device::create(instrument, id).unwrap();
+        if let crate::model::ClipContent::Midi(m) = &mut track.clips[0].content {
+            for (pitch, start) in notes {
+                m.add(crate::model::Note::new(*pitch, *start, 6.0, 0.8));
+            }
+        }
+        let mut rig = Rig::new();
+        rig.sync(&project, false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        // From two seconds in, when what gave way has died away.
+        let all = capture(&mut rig, 3.0);
+        all[(2.0 * SR) as usize..].to_vec()
+    };
+    // How loud the older one's fundamental is, where the newer has no partial.
+    let older = |x: &[f32]| {
+        let (turn, len) = (std::f64::consts::TAU * super::dsp::midi_hz(60.0) / SR as f64, x.len() as f64);
+        let window = |i: f64| 1.0 - (std::f64::consts::TAU * i / len).cos();
+        let sum = |wave: fn(f64) -> f64| x.iter().enumerate().map(|(i, x)| *x as f64 * window(i as f64) * wave(turn * i as f64)).sum::<f64>();
+        sum(f64::sin).hypot(sum(f64::cos)) / len
+    };
+    for instrument in ["Polysynth", "FM Synth", "Wind Synth", "Organ"] {
+        let [both, one] = [16.0, 1.0].map(|most| play(instrument, &[(60, 0.0), (67, 0.5)], most));
+        assert!(older(&both) > 1e-3 && older(&one) < older(&both) * 0.02, "{instrument}: {} with room, {} without", older(&both), older(&one));
+        assert!(rms(&one) > 1e-3, "{instrument}: the newer one sounds");
+    }
+}
+
+#[test]
+fn a_held_keys_echoes_sound_while_stopped_and_end_after_it() {
+    use crate::model::note_echo as echo;
+    // Only the echoes, a quarter second apart: three of them.
+    let mut project = quantize_project(&[], &[("Note Echo", &[(echo::THROUGH, 0.0), (echo::REPEATS, 3.0), (echo::VELOCITY, 100.0)])]);
+    let keys = project.tracks.iter().find(|t| t.devices.len() == 2).unwrap().id;
+    let mut live = LiveRig::new(&project, Some(keys), false);
+    live.rig.run(0.1);
+    live.note(60, 0.9);
+    assert!(live.rig.run(0.2).0 < 1e-3, "nothing before the first");
+    assert!(live.rig.run(0.6).0 > 0.05, "they sound while the key is held");
+    live.note(60, 0.0);
+    assert!(live.rig.run(0.1).0 > 0.05, "and as much longer than it as they came later");
+    live.rig.run(1.5);
+    assert!(live.rig.run(0.3).0 < 1e-3, "then they are over");
+    // Taken away with a key held and echoes to come, it leaves nothing sounding.
+    live.note(60, 0.9);
+    live.rig.run(0.6);
+    project.track_mut(keys).unwrap().devices.remove(0);
+    live.rig.sync(&project, false);
+    live.note(60, 0.0);
+    live.rig.run(1.0);
+    assert!(live.rig.run(0.5).0 < 1e-3, "nor does one taken away");
 }
 
 #[test]
@@ -1189,7 +1300,8 @@ fn missing_plugins_are_reported_not_fatal() {
     project.track_mut(t).unwrap().devices.push(device);
     let mut plugins = crate::plugin::PluginHost::new(Arc::new(|| {}));
     let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), Some(&mut plugins), None, &mut HashSet::new());
-    assert!(snapshot.tracks[0].devices.is_empty());
+    let slots = &snapshot.tracks[0].devices;
+    assert!(slots.len() == 1 && !slots[0].enabled && slots[0].processor.is_none(), "only its place is there");
     let error = plugins.errors.get(&id).cloned().unwrap_or_default();
     assert!(error.contains("not installed"), "{error}");
     let mut rig = Rig::new();
@@ -2285,7 +2397,12 @@ fn a_monitored_input_goes_through_the_tracks_fader_and_meter() {
 /// does: the clips laid in, the files closed. Gives the history's label.
 #[allow(clippy::too_many_arguments)]
 fn record(project: &mut Project, tracks: &[Uid], from: f64, looping: bool, comping: bool, seconds: f32, signal: &dyn Fn(usize, usize) -> f32, late: (u64, u32)) -> (String, crate::media_cache::MediaCache) {
-    let mut rig = Rig::new();
+    record_on(Rig::new(), project, tracks, from, looping, comping, seconds, signal, late)
+}
+
+/// `record` on a rig that has what the project plays.
+#[allow(clippy::too_many_arguments)]
+fn record_on(mut rig: Rig, project: &mut Project, tracks: &[Uid], from: f64, looping: bool, comping: bool, seconds: f32, signal: &dyn Fn(usize, usize) -> f32, late: (u64, u32)) -> (String, crate::media_cache::MediaCache) {
     let (mut input, writer) = rig.plug(2);
     let (mut rec, specs) = crate::audio_recorder::AudioRecorder::start(project, tracks, from, looping, comping, writer.progress.clone()).expect("tracks to record");
     let heard = rec.engine_view(project);
@@ -2525,7 +2642,7 @@ fn a_comped_clip_plays_each_take_where_the_comp_picks_it_crossfading_between() {
 fn send(project: &mut Project, from: Uid, to: Uid, db: f32, pre: bool) {
     let send = project.track_mut(from).unwrap().send_mut(to).expect("there is a send");
     (send.amount.value, send.pre) = (send.amount.normalize(db), pre);
-    project.fit_sends();
+    project.fit_routing();
 }
 
 /// A device that only makes what goes through it 1, 5 or 10 `ms` late.
@@ -2633,7 +2750,7 @@ fn what_is_sent_lines_up_with_what_isnt() {
 
 #[test]
 fn a_key_from_a_parallel_chain_waits_for_what_it_keys() {
-    use crate::model::{Branch, Sidechain};
+    use crate::model::{AudioSource, Branch};
     let mut project = Project::empty();
     let (drums, pad) = (project.add_track("Drums"), project.add_track("Pad"));
     let machine = project.new_id();
@@ -2644,7 +2761,7 @@ fn a_key_from_a_parallel_chain_waits_for_what_it_keys() {
     late(&mut project, drums, 10);
     late(&mut project, pad, 1);
     let mut ducker = Device::create("Ducker", project.new_id()).unwrap();
-    ducker.sidechain = Some(Sidechain::Chain(Branch { source: machine, output: 0 }));
+    ducker.sidechain = Some(AudioSource::Output(Branch { source: machine, output: 0 }));
     project.track_mut(pad).unwrap().devices.push(ducker);
     let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
     let keyed = snapshot.tracks[1].devices.last().unwrap();

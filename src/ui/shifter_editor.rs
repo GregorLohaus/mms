@@ -12,7 +12,7 @@ use super::theme;
 use super::widgets::{self, Handle, Table, handles};
 use crate::audio::lfo::wave_at;
 use crate::model::frequency_shifter as f;
-use crate::model::{Sidechain, Track, Uid, beats_to_seconds};
+use crate::model::{Outlet, Track, Uid, beats_to_seconds};
 use crate::session::Session;
 
 /// The tone whose partials are drawn, how many of them, and the one to take hold of, in Hz.
@@ -26,7 +26,7 @@ fn said(track: &Track, device: Uid, values: &[f32], index: usize) -> String {
     param.map_or_else(String::new, |p| p.format(p.normalize(values[index])))
 }
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, tempo: f64, keys: &[(Sidechain, String)]) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, tempo: f64, keys: &[Outlet]) {
     let playhead = session.transport.playhead;
     let (color, right) = (theme::accent(), theme::violet());
     let values: Vec<f32> = (0..=f::MIX).map(|i| value(track, device, i, playhead)).collect();

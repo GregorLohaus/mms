@@ -35,6 +35,7 @@ mod settings;
 mod slices;
 pub mod strum;
 mod time_ranges;
+pub mod velocity;
 
 pub use bank::Banked;
 pub use input::{Monitor, TrackInput};

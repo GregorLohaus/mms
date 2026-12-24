@@ -420,10 +420,6 @@ pub trait NoteEffect: Send {
     fn lookahead(&self, _params: &[f32], _tempo: f64) -> f64 {
         0.0
     }
-    /// The keys down and the pitches they sound, a bit for each, for its picture.
-    fn shown(&mut self) -> [u128; 2] {
-        self.played().map_or([0; 2], |p| p.shown())
-    }
 }
 
 pub trait PluginProcessor: Send {
@@ -469,6 +465,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Strum" => Processor::NoteEffect(Box::<super::strum::Strum>::default()),
         "Humanize" => Processor::NoteEffect(Box::<super::humanize::Humanize>::default()),
         "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
+        "Velocity" => Processor::NoteEffect(Box::<super::velocity::Velocity>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
         "Dynamic EQ" => Processor::Effect(Box::new(super::dynamic_eq::DynamicEq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),

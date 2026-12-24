@@ -217,6 +217,11 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::kick;
         return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
     }
+    if device.plugin.is_none() && device.name == "Dynamic EQ" {
+        use crate::model::dynamic_eq as d;
+        let on = |b: &usize| device.params.get(d::band(*b, d::ON)).is_some_and(|p| p.value >= 0.5);
+        return (0..d::BANDS).filter(on).flat_map(|b| [d::GAIN, d::RANGE, d::THRESHOLD].map(|f| d::band(b, f))).chain([d::OUTPUT]).collect();
+    }
     if device.plugin.is_none() && device.name == "Chord" {
         use crate::model::chord;
         return vec![chord::CHORD, chord::SCALE, chord::INVERSION, chord::VOICING, chord::LEADING, chord::BASS];

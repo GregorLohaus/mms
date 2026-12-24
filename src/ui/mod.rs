@@ -19,6 +19,7 @@ pub mod pitch_editor;
 pub mod pitch_shifter_editor;
 pub mod placing;
 pub mod editor;
+mod eq_editor;
 pub mod filter_plot;
 pub mod fm_editor;
 pub mod fx_editor;

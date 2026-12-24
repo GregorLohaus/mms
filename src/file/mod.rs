@@ -1,4 +1,6 @@
 pub mod preset;
+pub mod sampler;
+pub mod sfz;
 pub mod xml;
 
 use std::io::{Read, Seek, Write};
@@ -218,14 +220,12 @@ fn device_element(d: &Device, with_state: bool) -> Element {
                 }))
                 .children(kit.patterns.iter().map(drum_pattern_element))
         }))
+        .children(d.sampler.iter().map(|s| sampler::element(s, with_media)))
         .children(d.pattern.iter().map(pattern_element));
     match &d.plugin {
         None => el.children(d.params.iter().map(|p| Element::new("param").attr("name", &p.name).attr("value", p.value))).children(
             d.samples.iter().enumerate().filter_map(|(slot, m)| m.as_ref().map(|m| (slot, m))).map(|(slot, media)| {
-                Element::new("sample")
-                    .attr("slot", slot)
-                    .attr_opt("media", media.id.clone().or_else(|| media.path.as_deref().map(crate::media_store::id_for)))
-                    .attr_opt("file", media_name(media))
+                with_media(Element::new("sample").attr("slot", slot), media)
             }),
         ),
         Some(plugin) => el
@@ -329,6 +329,9 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             }
             kit.patterns = k.all("drumPattern").take(PATTERNS).map(read_drum_pattern).collect::<Result<_, _>>()?;
         }
+        if let (Some(zones), Some(s)) = (device.sampler.as_mut(), d.find("sampler")) {
+            *zones = sampler::read(s, |el| el.get("media").map(|id| media_ref(id, el.get("file"))))?;
+        }
         if let (Some(pattern), Some(p)) = (device.pattern.as_mut(), d.find("pattern")) {
             *pattern = read_pattern(p)?;
         }
@@ -371,6 +374,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         tuning: None,
         pattern: None,
         kit: None,
+        sampler: None,
         branch,
         stands_in_for,
         spare: Default::default(),
@@ -517,9 +521,14 @@ fn media_name(media: &crate::model::MediaRef) -> Option<String> {
     media.path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
 }
 
+/// `el` with the file of a device's that it plays.
+fn with_media(el: Element, media: &MediaRef) -> Element {
+    el.attr_opt("media", media.id.clone().or_else(|| media.path.as_deref().map(crate::media_store::id_for))).attr_opt("file", media_name(media))
+}
+
 fn collect_media(el: &Element, out: &mut std::collections::BTreeMap<String, String>) {
     match el.name.as_str() {
-        "clip" | "sample" | "take" => {
+        "clip" | "sample" | "take" | "zone" | "loop" => {
             if let Some(id) = el.get("media") {
                 out.entry(id.to_string()).or_insert_with(|| el.get("file").unwrap_or("media").to_string());
             }
@@ -1463,6 +1472,7 @@ mod tests {
         tuning: None,
             pattern: None,
             kit: None,
+            sampler: None,
             branch: None,
             stands_in_for: None,
             spare: Default::default(),

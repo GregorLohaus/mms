@@ -487,7 +487,7 @@ impl Effects<'_> {
         let len = ctx.len;
         match &mut slot.processor {
             Some(Processor::Instrument(inst)) => {
-                self.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.cycle.as_ref(), slot.tuning.as_ref());
+                self.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.zones.as_ref(), slot.cycle.as_ref(), slot.tuning.as_ref());
                 self.play(inst.as_mut(), &slot.values, &slot.samples, ctx, std::slice::from_mut(block), false);
                 if let (Some(p), Some(tx)) = (inst.probe(), self.probes.as_mut())
                     && (self.playing || p.output > SILENT)
@@ -569,15 +569,18 @@ impl Effects<'_> {
         }
     }
 
-    /// Gives an instrument its pattern or kit and the block's expressions.
+    /// Gives an instrument its pattern, kit or zones and the block's expressions.
     #[allow(clippy::too_many_arguments)]
-    fn feed(&self, inst: &mut dyn dsp::Instrument, routes: &[dsp::Route], pattern: Option<&crate::model::Pattern>, kit: Option<&super::drum_machine::Compiled>, cycle: Option<&crate::model::Cycle>, tuning: Option<&std::sync::Arc<Vec<f64>>>) {
+    fn feed(&self, inst: &mut dyn dsp::Instrument, routes: &[dsp::Route], pattern: Option<&crate::model::Pattern>, kit: Option<&super::drum_machine::Compiled>, zones: Option<&std::sync::Arc<super::sampler::Set>>, cycle: Option<&crate::model::Cycle>, tuning: Option<&std::sync::Arc<Vec<f64>>>) {
         inst.express(routes);
         if let Some(pattern) = pattern {
             inst.follow_pattern(pattern);
         }
         if let Some(kit) = kit {
             inst.follow_kit(kit);
+        }
+        if let Some(zones) = zones {
+            inst.follow_zones(zones);
         }
         if let Some(cycle) = cycle {
             inst.follow_cycle(cycle);
@@ -1463,7 +1466,7 @@ impl Renderer {
                 let mut outputs = None;
                 match &mut slot.processor {
                     Some(Processor::Instrument(inst)) if !slot.outputs.is_empty() => {
-                        effects.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.cycle.as_ref(), slot.tuning.as_ref());
+                        effects.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.zones.as_ref(), slot.cycle.as_ref(), slot.tuning.as_ref());
                         let mut blocks = std::mem::take(&mut slot.outputs);
                         blocks.iter_mut().for_each(Block::clear);
                         effects.play(inst.as_mut(), &slot.values, &slot.samples, &ctx, &mut blocks, true);

@@ -848,7 +848,7 @@ pub mod tests {
         let t = dice.roll(tracks);
         let clips = p.tracks[t].clips.len();
         let devices = p.tracks[t].devices.len();
-        match dice.roll(27) {
+        match dice.roll(28) {
             0 => {
                 let name = format!("Track {}", dice.roll(1000));
                 p.add_track(name);
@@ -920,7 +920,7 @@ pub mod tests {
             }
             15 => {
                 let id = p.new_id();
-                let name = ["EQ", "Delay", "Reverb", "Polysynth"][dice.roll(4)];
+                let name = ["EQ", "Delay", "Reverb", "Polysynth", "Sampler"][dice.roll(5)];
                 p.tracks[t].insert_device(Device::create(name, id).unwrap());
             }
             16 if devices > 0 => {
@@ -966,8 +966,29 @@ pub mod tests {
                     _ => send.amount.value = dice.roll(3) as f32 / 2.0,
                 }
             }
-            // Inputs from one another too, a loop between two people as much as the sends are.
             25 => {
+                let Some(sampler) = p.tracks[t].devices.iter_mut().find_map(|d| d.sampler.as_mut()) else { return };
+                match (dice.roll(4), sampler.zones.len()) {
+                    (0, n) if n > 0 => {
+                        sampler.zones.remove(dice.roll(n));
+                    }
+                    (1, n) if n > 0 => {
+                        let zone = &mut sampler.zones[dice.roll(n)];
+                        zone.root = dice.roll(128) as u8;
+                        zone.keys = [dice.roll(60) as u8, 60 + dice.roll(60) as u8];
+                        zone.loop_end = Some(dice.beat()).filter(|e| *e > 0.0);
+                    }
+                    (2, _) => {
+                        sampler.slices = !sampler.slices;
+                        sampler.slicing.hand = (0..dice.roll(4)).map(|k| k as f64 + dice.beat() / 64.0).collect();
+                    }
+                    _ => {
+                        sampler.add([crate::model::sampler::Zone::default()]);
+                    }
+                }
+            }
+            // Inputs from one another too, a loop between two people as much as the sends are.
+            26 => {
                 let all = p.input_sources(t);
                 if !all.is_empty() {
                     let mut outlet = &all[dice.roll(all.len())];

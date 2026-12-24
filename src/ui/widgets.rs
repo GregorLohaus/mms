@@ -8,7 +8,7 @@ use eframe::egui::{
 use super::theme;
 use crate::model::Param;
 use crate::model::division::{self, Feel, Value};
-use crate::session::FileDrag;
+use crate::session::{FileDrag, FolderDrag};
 
 /// Names what `ui` holds (a panel, a device's card, a group of controls), which shows in `rect`, or
 /// where `ui` is. Like the names the widgets below give themselves, it isn't drawn: it is in egui's
@@ -516,6 +516,22 @@ pub fn released<T: std::any::Any + Send + Sync>(area: &Response) -> Option<std::
 /// The path of the file `dropped` on `area` from the browser, if one was.
 pub fn file_drop(area: &Response, color: Color32) -> Option<std::path::PathBuf> {
     dropped::<FileDrag>(area, color).map(|file| file.0.clone())
+}
+
+/// The files dropped on `area`: one from the browser or a folder of them, or any from outside the
+/// app.
+pub fn files_drop(area: &Response, color: Color32) -> Vec<std::path::PathBuf> {
+    let ctx = &area.ctx;
+    let (pointer, hovers, files) = ctx.input(|i| (i.pointer.latest_pos(), !i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>()));
+    if pointer.is_some_and(|p| area.interact_rect.contains(p) && ctx.layer_id_at(p) == Some(area.layer_id)) {
+        if hovers {
+            ctx.layer_painter(area.layer_id).with_clip_rect(area.interact_rect).rect_stroke(area.rect, 0.0, Stroke::new(2.0_f32, color), egui::StrokeKind::Inside);
+        }
+        if !files.is_empty() {
+            return files;
+        }
+    }
+    file_drop(area, color).or_else(|| dropped::<FolderDrag>(area, color).map(|folder| folder.0.clone())).into_iter().collect()
 }
 
 /// The handles of a graph, dragged by the pointer `graph` takes, which takes hold of the nearest in

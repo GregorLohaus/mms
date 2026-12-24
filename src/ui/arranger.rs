@@ -1995,7 +1995,8 @@ impl Arranger {
                 i.pointer.latest_pos(),
             )
         });
-        let Some(pos) = pos.filter(|p| content.contains(*p)) else { return };
+        // What is over it (a Sampler's window) takes those dropped there itself.
+        let Some(pos) = pos.filter(|p| content.contains(*p) && ui.ctx().layer_id_at(*p).is_none_or(|layer| layer == ui.layer_id())) else { return };
         let track = Self::row_at(rows, pos.y).and_then(|r| r.track());
         if hovering {
             let r = match track {

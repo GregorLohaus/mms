@@ -307,6 +307,10 @@ pub trait Instrument: Send {
     fn grains(&self, _osc: usize) -> Option<super::synth::GrainView> {
         None
     }
+    /// What it is doing, for its picture.
+    fn probe(&self) -> Option<super::Probe> {
+        None
+    }
 }
 
 pub trait Effect: Send {
@@ -460,6 +464,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Acid Synth" => Processor::Instrument(Box::new(super::acid::AcidSynth::new())),
         "String Synth" => Processor::Instrument(Box::new(super::strings::StringSynth::new(sample_rate))),
         "Wind Synth" => Processor::Instrument(Box::new(super::winds::WindSynth::new(sample_rate))),
+        "Organ" => Processor::Instrument(Box::new(super::organ::Organ::new(sample_rate as f64))),
         "Drum Machine" => Processor::Instrument(Box::new(super::drum_machine::DrumMachine::new())),
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
@@ -486,6 +491,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Delay" => Processor::Effect(Box::new(super::delay::Delay::new(sample_rate as f64))),
         "Frequency Shifter" => Processor::Effect(Box::new(super::frequency_shifter::FrequencyShifter::new(sample_rate as f64))),
         "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
+        "Rotary" => Processor::Effect(Box::new(super::rotary::Rotary::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
         "Beat Repeat" => Processor::Effect(Box::new(super::beat_repeat::BeatRepeat::new(sample_rate as f64))),
         "Pitch Correct" => Processor::Effect(Box::new(super::pitch_correct::PitchCorrect::new(sample_rate as f64))),

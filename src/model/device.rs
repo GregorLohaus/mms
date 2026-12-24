@@ -567,7 +567,7 @@ impl Device {
 
     /// Whether it plays each note's MPE expressions into its own parameters, note by note.
     pub fn takes_expression(&self) -> bool {
-        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "FM Synth" | "String Synth" | "Wind Synth")
+        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "FM Synth" | "String Synth" | "Wind Synth" | "Organ")
     }
 
     /// Whether it plays in a tuning, and so in a scale file's (`tuning`).
@@ -577,9 +577,10 @@ impl Device {
 
     /// Whether a note's expression can move its parameter `param` for that note alone: any of its
     /// own but a choice and what goes over all its notes together (a Polysynth's chorus; a String
-    /// Synth's body, mics and volume; a Wind Synth's volume).
+    /// Synth's body, mics and volume; a Wind Synth's volume; all of an Organ's but its drawbars).
     pub fn moves_per_note(&self, param: usize) -> bool {
         let together: &[usize] = match self.name.as_str() {
+            "Organ" => return param < super::organ::BARS && self.takes_expression(),
             "Polysynth" => &[poly::CHORUS, poly::CHORUS_RATE, poly::DELAY_FEEDBACK, poly::DELAY_MIX, poly::REVERB_SIZE, poly::REVERB_DECAY, poly::REVERB_DAMPING, poly::REVERB_MIX, poly::ARP_GATE, poly::ARP_OCTAVES, poly::MACRO_BASE, poly::MACRO_BASE + 1, poly::MACRO_BASE + 2, poly::MACRO_BASE + 3],
             "FM Synth" => &[fm::UNISON, fm::TUNING_ROOT],
             "String Synth" => &[strings::BODY_AMOUNT, strings::MIC_POSITION, strings::MIC_WIDTH, strings::MIC_MIX, strings::VOLUME, strings::SYMPATHY, strings::GLIDE, strings::STRUM],
@@ -1908,6 +1909,8 @@ impl Device {
                 // It shapes a frame at a time.
                 "Transient Shaper" => return crate::audio::transient::latency(sample_rate) as u32,
                 "Time" => return crate::audio::time::LATENCY as u32,
+                "Rotary" => return crate::audio::rotary::EFFECT_LATENCY as u32,
+                "Organ" => return crate::audio::organ::LATENCY as u32,
                 "Beat Repeat" => return crate::audio::beat_repeat::LATENCY as u32,
                 // Convolving, it is a partition late; a hall isn't.
                 "Reverb" => return if self.params.get(reverb::MODE).is_some_and(|p| p.denormalize(p.value).round() as usize == reverb::CONVOLUTION) { crate::audio::reverb::PARTITION as u32 } else { 0 },
@@ -1992,9 +1995,9 @@ impl Device {
 
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
+            DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Strum", "Transpose"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask"],
         }
     }
@@ -2015,6 +2018,7 @@ impl Device {
             "Acid Synth" => (DeviceKind::Instrument, acid_params()),
             "String Synth" => (DeviceKind::Instrument, string_params()),
             "Wind Synth" => (DeviceKind::Instrument, wind_params()),
+            "Organ" => (DeviceKind::Instrument, super::organ::params()),
             "Drum Machine" => (DeviceKind::Instrument, super::drum_machine::params()),
             "Distortion" => (
                 DeviceKind::AudioFx,
@@ -2049,6 +2053,7 @@ impl Device {
                     Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
+            "Rotary" => (DeviceKind::AudioFx, super::rotary::params()),
             "Phaser" => (DeviceKind::AudioFx, super::phaser::params()),
             "Frequency Shifter" => (DeviceKind::AudioFx, super::frequency_shifter::params()),
             "Arpeggiator" => (

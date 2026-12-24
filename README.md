@@ -1,6 +1,8 @@
 # mms
 
-mms exposes a local Unix-domain control socket while the desktop app is running. It accepts text commands for transport, tracks, devices, MIDI input and recording, clip import and editing, media analysis, export, project files, and UI interaction.
+mms is a digital audio workstation with video. Coding agents can work it with the user, through the [tools](#agents) it has for them.
+
+While the desktop app is running it also exposes a local Unix-domain control socket. It accepts text commands for transport, tracks, devices, MIDI input and recording, clip import and editing, media analysis, export, project files, and UI interaction.
 
 This reference was checked against the implementation and the running app's `help` output on 2026-10-18. It documents the current command handlers, including their defaults and limitations; it is not a proposed API. Runtime checks for this documentation were limited to inspection commands. Behavior of editing commands below was checked in source, not exhaustively exercised against the open project.
 
@@ -29,6 +31,931 @@ The tag goes on to GitHub with the push mirror. There the tests run, `mms.app` i
 `cargo xtask pkg` makes a trial of what the App Store would take: `target/pkg/mms-sandbox-<version>.pkg`, which installs `mms Sandbox.app` beside the real one, with settings of its own, running in macOS's App Sandbox. [entitlements.csv](packaging/macos/entitlements.csv) lists what it asks macOS for and why. In the sandbox mms can open what one picks in a dialog or drops on it, the Music, Movies and Downloads folders, and what the plugins need; it remembers the picked files and folders. `cargo xtask test-sandboxed` runs the tests in there. The package isn't signed for others to install.
 
 Sources: [the pipeline](.github/workflows/release.yml), [the bundle](xtask/src/bundle.rs), [its ffmpeg](xtask/src/ffmpeg.rs), [the package](xtask/src/pkg.rs), [the cask](xtask/src/cask.rs).
+
+## Agents
+
+While mms is open, coding agents on the same computer can use it: it is a server of the [Model Context Protocol](https://modelcontextprotocol.io) (MCP), with [tools](#get_state) to look at the project, change it and work the window. What an agent does shows at once, and Undo takes an edit back.
+
+No tool yet writes single notes, renames anything, or sets a track's volume, pan, mute or solo: an agent can import a MIDI file, automate volume and pan, or click and type as the user would, with `input`.
+
+Settings → Agents has the switch for it, the address, which agents came and when, and for the agent picked there the command that adds mms to it, to copy and run in a terminal once:
+
+| Agent | Command | |
+| --- | --- | --- |
+| Agy (Google's Antigravity CLI) | `agy mcp add mms <address>` | |
+| Codex | `codex mcp add mms --url <address>` | |
+| Claude Code | `claude mcp add --transport http --scope user mms <address>` | |
+| Pi | `pi mcp add mms --url <address>` | Pi 0.99 or later, which speaks MCP by itself |
+| OpenCode | `opencode mcp add mms --global --url <address>` | OpenCode 1 takes it without `--global` |
+
+Any other agent that takes the address of an MCP server over "Streamable HTTP" works as well.
+
+The address is `http://127.0.0.1:<port>/mcp/<key>`. The port is one that is free when mms first starts, from 20000 to 32000, and is kept in `config.toml` with the key, so that an agent has to be told only once. If another program has it when mms starts, mms takes another from then on, and says in the settings that the address has changed and has to be added again. A second mms that is open at the same time has an address of its own for as long as the first is open.
+
+The server listens on this computer only. The key is what lets an agent in: any program could reach the port, but the key is only in the address and in `config.toml`, which mms has only the user read. Requests that a web page makes are refused, as are those sent to another name than this computer's. To give out a new key, take `key` out of `[settings.agents]` in `config.toml` while mms is closed.
+
+It speaks the protocol's version 2026-07-28 and those before it that start with a handshake. There are no sessions, so an agent goes on when mms has been started again. A tool answers with an object, and with the same as text; what goes wrong is told in an answer marked as an error. An answer that takes longer than 30 seconds, as while a system dialog is open, is given up on.
+
+A tool has several actions that are about one thing, picked by `action`. Everything is called by its id, time is in beats, and in what is told, what is off, empty or none is left out. In the list, what is in brackets may be left out.
+
+<!-- The tools: written by a test, see src/app/tools/mod.rs -->
+### `get_state`
+
+Tells how mms is now: the project and its tracks with their devices, the transport, what is selected and open, the audio engine, exports that run and what mms last said.
+
+### `get_clips`
+
+Tells of the clips in the arrangement: all of them, or all there is in one.
+
+| Action | What it does |
+| --- | --- |
+| `list [track]` | every clip, with where it is and what it holds |
+| `notes clip` | a MIDI clip's notes as they are drawn |
+| `played clip` | what a MIDI clip plays, in song beats: its notes as its takes, slices, layers and loop have them |
+| `layers clip` | a MIDI clip's layers of note effects |
+| `slices clip` | the slices a clip is made of |
+| `takes clip` | the takes recorded in a clip, and which plays when |
+| `markers clip` | how a clip is stretched, and its stretch markers |
+| `transients clip` | where the hits in its file are, in seconds |
+| `beat_grid clip` | the tempo and beats found in its file, in seconds |
+| `flow clip` | how far a video clip's frames made for slow motion are |
+| `frames clip` | the drawn frames of an animation clip |
+
+- `track`: Only the clips of the track with this id
+- `clip`: A clip's id
+
+### `get_device`
+
+Tells of one device of a track, by its id.
+
+| Action | What it does |
+| --- | --- |
+| `params device [find]` | its parameters: each one's index, value from 0 to 1, and what that means |
+| `modulators device` | its modulators, their curves and what they move |
+| `presets device` | the presets there are for it, and the one it is on |
+| `outputs device` | what a device with several outputs has on each |
+| `pattern device` | the Acid Synth's step pattern |
+| `kit device` | the Drum Machine's pads and patterns |
+| `cycle device` | the Time device's cycle |
+| `inputs device` | the pictures an OFX effect takes, and its settings that aren't numbers |
+
+- `device`: A device's id
+- `find`: Only those with this in their name
+
+### `get_song`
+
+Tells of what goes through the whole song, and of what is heard of it.
+
+| Action | What it does |
+| --- | --- |
+| `sections` | the song's sections: each one's time signature, swing and scale |
+| `automation track` | a track's automation lanes with their points |
+| `value track target [target_return] [target_device] [param] [beat]` | what a parameter is at a beat, with its automation and modulators |
+| `history [entry]` | the undo history: the steps there are, and the one the project is at |
+| `bank` | the clip bank: every clip there was, to place again |
+| `launcher` | the Clip Launcher's columns and slots, and what plays in it |
+| `meters` | what the Meters panel reads, while it is shown: levels in dBFS, loudness in LUFS |
+| `scope` | how the Scope panel is set, and how far each sound's trace in it swings |
+
+- `track`: A track's id, or the master track's
+- `target`: What of the track: its volume, its pan, how much of it goes to `target_return`, or `param` of `target_device`
+- `target_return`: With target send: the return's id
+- `target_device`: With target param: the id of the device it is of
+- `param`: A parameter's index in its device, as get_device tells it
+- `beat`: Where in the song; else at the playhead (in beats)
+- `entry`: Only this one of one's own steps, with all that it did
+
+### `get_library`
+
+Tells what there is on this computer to make music with, and how mms is set up.
+
+| Action | What it does |
+| --- | --- |
+| `devices` | mms's own devices by kind |
+| `plugins [find]` | the plugins found here |
+| `missing_plugins` | the plugins the project has that aren't here, and what plays in their place |
+| `files [path]` | the folders and media files in a folder |
+| `projects` | the projects that are open, a tab each |
+| `audio_inputs` | the device mms records from and what a track's input can be |
+| `midi_inputs` | the MIDI devices, and whether mms listens to them |
+| `settings` | mms's settings, and those of the project |
+| `themes` | the colour themes |
+| `shortcuts` | every action with a keyboard shortcut |
+| `layouts` | the layouts of the window and the panels in each |
+
+- `find`: Only those with this in their name
+- `path`: A folder's whole path; without it, the browser's folders
+
+### `screenshot`
+
+Gives a picture of mms's window as it is now.
+
+- `region`: Only this part of the window, in points from its top left corner
+- `all_pixels`: Every pixel the screen has, for small things. Without it a point of the window is a pixel of the picture, so that what is at x, y there is at x, y for the input tool
+- `path`: Writes the PNG there too, for others to see: a file's whole path
+
+### `transport`
+
+Plays, stops and records the song.
+
+| Action | What it does |
+| --- | --- |
+| `play` | plays on from the playhead |
+| `pause` | pauses, the playhead staying where it is |
+| `stop` | stops, and goes back to where it was played from; when it was stopped already, to the start |
+| `seek beat` | moves the playhead |
+| `loop on [start] [end]` | turns the loop on or off |
+| `record on` | starts or stops recording: MIDI into the selected track, and each armed track with an input into an audio clip |
+
+- `beat`: Where in the song (in beats)
+- `on`: On (true) or off (false)
+- `start`: Where the loop starts; as it is without it and end (in beats)
+- `end`: Where the loop ends (in beats)
+
+### `song`
+
+Sets what goes for the whole song or a section of it: tempo, time signature, swing and scale.
+
+| Action | What it does |
+| --- | --- |
+| `tempo bpm` | sets the tempo |
+| `time_signature beats_per_bar [beat]` | sets a section's time signature |
+| `swing percent [of] [beat]` | sets how a section swings |
+| `scale [root] [scale] [beat]` | sets a section's scale, or none |
+| `add_section beat` | starts a section there; gives where, on the start of a bar |
+| `remove_section start` | joins the section that starts there to the one before |
+| `move_section start to` | has the section that starts there start elsewhere |
+
+- `bpm`: The tempo (in beats per minute)
+- `beats_per_bar`: The time signature: so many quarter notes to a bar
+- `beat`: For time_signature, swing, scale: Where in the song: the section there; without it, at the playhead (in beats). For add_section: Where in the song (in beats)
+- `percent`: How late every second note comes (in percent)
+- `of`: Which notes swing
+- `root`: The note the scale starts from; without it there is no scale
+- `scale`: Which scale, with root
+- `start`: Where it starts (in beats)
+- `to`: Where it goes (in beats)
+
+### `tracks`
+
+Makes, groups and sets up tracks, and what they send to returns: tracks that play that through audio effects of their own, so that many share one reverb. get_state tells how they are.
+
+| Action | What it does |
+| --- | --- |
+| `add [name]` | adds an empty track after the others, and selects it; gives its id |
+| `add_return [name]` | adds a return, and selects it; gives its id |
+| `remove track` | removes a track, a group (what is in it stays) or a return with all that is sent to it |
+| `send track return [amount] [taken]` | sets how much of a track goes to a return, and from where; gives what it is then |
+| `duplicate tracks` | copies tracks with all that is on them; gives the copies' ids |
+| `select track` | selects a track: the device panel shows its devices, and MIDI goes to it |
+| `group tracks` | puts tracks in a new group; gives its id |
+| `ungroup track` | takes a group away, its tracks staying |
+| `move_to_group track [group]` | moves a track into a group or out of it |
+| `collapse track on` | hides a group's tracks in the arrangement, or shows them |
+| `arm track on` | arms a track, for its input to be recorded |
+| `input track input` | sets what a track records |
+| `monitor track monitor` | sets when a track's input is heard |
+| `invert track on` | turns the phase of what comes out of a track |
+| `own_process track own` | runs a track's plugins in a process of their own, so that one that crashes takes nothing with it |
+
+- `name`: What the track is called
+- `track`: A track's id
+- `return`: A return's id
+- `amount`: How much of it goes there: -60 is off (in dB)
+- `taken`: Before the track's fader (pre) or after it (post)
+- `tracks`: The ids of tracks
+- `group`: The group it goes into, by its id; without it, out of its group
+- `on`: On (true) or off (false)
+- `input`: What it records: none, a channel of the input device from 1, two side by side as 1+2, or system for what the computer plays (get_library audio_inputs)
+- `monitor`: When its input is heard: auto is while it is armed, unless the song plays without recording
+- `own`: In a process of its own
+
+### `clips`
+
+Makes, opens, links and fills clips of the arrangement. get_clips tells of them.
+
+| Action | What it does |
+| --- | --- |
+| `add track kind start length` | adds an empty clip to a track; gives its id |
+| `import path beat [track]` | adds a media or MIDI file as a clip; gives its id |
+| `place entry beat [track]` | adds a clip from the clip bank; gives its id |
+| `remove_from_bank entries` | takes clips out of the clip bank; gives how many |
+| `open clip` | shows a clip in the editor |
+| `select clips` | selects clips and no others |
+| `link clips` | makes clips of the same content one another's: what is changed in one changes in all; gives how many |
+| `unlink clips` | gives clips a content of their own again |
+| `link_identical track` | links all clips of a track that are the same |
+| `set_file clip path` | has an audio or video clip play another file; gives its new length |
+| `loop clip [range]` | sets what of its content a clip repeats |
+| `choose_take clip take start end` | has a part of a clip play one of its takes |
+
+- `track`: For add, link_identical: A track's id. For import, place: A track's id; without it, a new track
+- `kind`: What it holds
+- `start`: For add: Where it starts (in beats). For choose_take: From where (in beats of the content)
+- `length`: How long it is (in beats)
+- `path`: A file's whole path
+- `beat`: Where in the song (in beats)
+- `entry`: A clip in the clip bank, by its id there (get_song bank)
+- `entries`: Clips in the clip bank, by their ids there
+- `clip`: A clip's id
+- `clips`: The ids of clips
+- `range`: What of its content plays round and round, in beats of it; without it, no loop
+- `take`: Which take (get_clips takes): 0 is what is drawn, or the clip's own file
+- `end`: To where (in beats of the content)
+
+### `clip_range`
+
+Copies, cuts, pastes and duplicates a range of time inside one clip.
+
+| Action | What it does |
+| --- | --- |
+| `copy clip start end` | copies the range; gives how long it is |
+| `cut clip start end [sliced]` | copies the range and leaves a gap |
+| `paste clip at [sliced]` | puts what was copied over what is there |
+| `duplicate clip start end [sliced]` | repeats the range right after itself |
+
+- `clip`: A clip's id
+- `start`: From where (in beats of the content)
+- `end`: To where (in beats of the content)
+- `sliced`: By cutting the clip into slices, which leaves what it is made of as it is. Without it, its notes or frames themselves change
+- `at`: Where in the clip (in beats of the content)
+
+### `clip_slices`
+
+Cuts a clip's content into slices and arranges them. Times are in beats of the content.
+
+| Action | What it does |
+| --- | --- |
+| `cut clip at` | cuts there |
+| `remove clip slice` | takes a slice away |
+| `move clip slice at` | moves a slice to start there |
+| `duplicate clip slice at` | copies a slice to start there |
+| `trim clip slice edge at` | moves one end of a slice there |
+| `meet clip slice right at` | moves the line between two slices that touch |
+| `slip clip slice source` | has a slice play from elsewhere in the original, staying where it is |
+| `reverse clip slice` | plays a slice backwards, or forwards again |
+| `reverse_range clip start end` | plays a range of the clip backwards |
+| `crossfade clip slice right length` | fades a slice into the one after it |
+| `fade clip slice fade length` | sets how long a slice fades in or out |
+| `join clip slices` | makes slices one; gives its id |
+| `link clip slice slices` | has slices play the same part of the original as `slice` |
+| `unlink clip slices` | gives slices a part of their own |
+| `copy clip slices` | copies slices, to paste in this clip or another; gives how many |
+| `paste clip at` | puts the copied slices there |
+| `clear clip` | makes the clip whole again |
+
+- `clip`: A clip's id
+- `at`: Where in the clip (in beats of the content)
+- `slice`: A slice's id (get_clips slices)
+- `edge`: Which end of it
+- `right`: The id of the slice after it
+- `source`: Where in the original it starts: in seconds of a file, in beats of notes and drawings
+- `start`: From where (in beats of the content)
+- `end`: To where (in beats of the content)
+- `length`: How long it is (in beats)
+- `fade`: Which of its fades
+- `slices`: The ids of slices
+
+### `clip_timing`
+
+Stretches audio, video and animation clips and puts their beats where they belong.
+
+| Action | What it does |
+| --- | --- |
+| `mode clip mode` | sets how a clip's sound is stretched |
+| `tempo clip [bpm] [found]` | stretches the whole file to the song from the tempo it is in; without either, not at all |
+| `length clip length` | stretches a clip from its start to that length |
+| `picture clip picture` | sets what a slowed video clip shows between two frames |
+| `quantize clip [strength]` | moves the hits of an audio clip to the grid that is set |
+| `warp_to_grid clip` | puts the beats found in its file on the song's |
+| `add_marker clip at` | puts a stretch marker there; gives its id |
+| `move_marker clip marker at` | moves what a stretch marker holds there |
+| `remove_marker clip marker` | takes a stretch marker away |
+
+- `clip`: A clip's id
+- `mode`: How its sound is stretched: beats keeps hits, tonal keeps chords, repitch is as tape does it
+- `bpm`: The tempo its file is in (in beats per minute)
+- `found`: Instead of bpm: the tempo found in the file
+- `length`: How long it is (in beats)
+- `picture`: What a slowed video shows between two frames: the last, a blend, or what moved
+- `strength`: How far the hits go to the grid; all the way without it
+- `at`: Where in the clip (in beats of the content)
+- `marker`: A stretch marker's id (get_clips markers)
+
+### `edit`
+
+Selects time in the arrangement and works on it, as the Edit menu does, and goes back and forth in the undo history.
+
+| Action | What it does |
+| --- | --- |
+| `undo` | takes the last step back |
+| `redo` | takes a step again that was taken back |
+| `go_to_step step` | has the project as it was after that step |
+| `select_time start end tracks` | selects a time on tracks |
+| `select_lane_time start end lanes` | selects a time on automation lanes |
+| `copy` | copies the selected time, clips or automation; tells what |
+| `cut` | copies and deletes it |
+| `paste [beat]` | puts what was copied in the arrangement |
+| `delete_time` | deletes what is in the selected time |
+| `duplicate_time` | repeats the selected time after itself |
+| `join` | makes the clips in the selected time one on each track; gives their ids |
+| `split` | splits clips at the ends of the selected time, else the selected clips at the playhead |
+| `slice clip beat` | splits one clip there |
+| `bounce` | renders the selected time or clips to a file, in their place; get_state tells when it is done |
+| `tool tool` | picks the mouse's tool |
+| `grid grid` | sets the grid that edits snap to |
+
+- `step`: A step of the history (get_song history); 0 is before the first
+- `start`: Where it starts (in beats)
+- `end`: Where it ends (in beats)
+- `tracks`: The tracks it takes the clips of, by their ids
+- `lanes`: The automation lanes it takes the curves of
+- `beat`: For paste: Where; without it at the time selection, else the playhead (in beats). For slice: Where in the song (in beats)
+- `clip`: A clip's id
+- `tool`: What the mouse does in the arrangement and the editors
+- `grid`: Off, Auto, a note value from 1/1 to 1/32, with D for dotted or T for triplets (1/8T), finer or coarser
+
+### `automation`
+
+Draws how a track's volume, pan and device parameters change over the song. get_song automation tells the lanes and points.
+
+| Action | What it does |
+| --- | --- |
+| `add_lane track target [target_return] [target_device] [param]` | gives a parameter a lane, or the one it has; gives its index |
+| `add_point track lane beat value` | adds a point; gives its index |
+| `set_point track lane point [beat] [value] [shape] [tension] [handles]` | changes what is given of a point |
+| `remove_point track lane point` | takes a point away |
+| `show on` | shows the automation in the arrangement, or hides it |
+| `open_lanes on` | opens or closes the lanes of every track |
+
+- `track`: A track's id, or the master track's
+- `target`: What of the track: its volume, its pan, how much of it goes to `target_return`, or `param` of `target_device`
+- `target_return`: With target send: the return's id
+- `target_device`: With target param: the id of the device it is of
+- `param`: A parameter's index in its device, as get_device tells it
+- `lane`: A lane's index in its track (get_song automation)
+- `beat`: For add_point: Where in the song (in beats). For set_point: Where the point goes (in beats)
+- `value`: The value there, from the lowest to the highest
+- `point`: A point's index in the lane
+- `shape`: How it goes from this point to the next
+- `tension`: How far that bends
+- `handles`: A bezier shape's two handles: x from 0 to 1 of the way to the next point, y a value
+- `on`: On (true) or off (false)
+
+### `notes`
+
+Changes the notes of a MIDI clip, and how the piano roll shows them. get_clips notes tells them.
+
+| Action | What it does |
+| --- | --- |
+| `quantize clip [grid]` | moves the selected notes, or else all, to the grid |
+| `arpeggiate clip [grid]` | plays the notes of chords one after another |
+| `legato clip` | makes each note reach the next |
+| `cut clip note at` | cuts a note in two; gives the second one's id |
+| `express clip note expression [curve]` | draws how a note's pitch, pressure or timbre changes while it sounds |
+| `pan clip note pan` | puts a note left or right |
+| `show_lane lane` | picks what the bars under the notes are |
+| `show_expression on` | shows the expression curves over the notes, or hides them |
+| `edit_expression on [expression]` | has the mouse draw one of the expression curves |
+| `fold on` | shows only the rows of the piano roll that are of use: named notes, the scale's, and those there are notes on |
+
+- `clip`: A clip's id
+- `grid`: How far apart its steps are: 0.25 is a sixteenth (in beats)
+- `note`: A note's id in its clip (get_clips notes)
+- `at`: Where in the clip (in beats of the content)
+- `expression`: Slide is the pitch, in semitones from the note's own; pressure and timbre go from 0 to 1
+- `curve`: The points it goes through; without it, none
+- `pan`: From left (-1) to right (1)
+- `lane`: What the bars under the notes are
+- `on`: On (true) or off (false)
+
+### `note_layers`
+
+Puts effects over a stretch of a MIDI clip's notes that change what plays and leave the notes as they are drawn. get_clips layers tells them.
+
+| Action | What it does |
+| --- | --- |
+| `add clip kind start end [grid]` | adds a layer on top of the others |
+| `move clip layer start end` | has a layer cover another stretch |
+| `set clip layer [grid] [strength] [ends] [pattern] [accent] [direction] [octaves] [gate] [gap] [glide] [spread] [ramp] [velocity] [pan] [pressure] [timbre] [seed]` | changes what is given of a layer's settings; each says which kinds have it |
+| `toggle clip layer` | turns a layer off, or on again |
+| `order clip layer place` | moves a layer up or down among the others |
+| `remove clip layer` | takes a layer away |
+| `apply clip layer [start] [end]` | writes what a layer does into the notes, all of it or a stretch |
+| `show on` | shows the layers in the piano roll, or hides them |
+
+- `clip`: A clip's id
+- `kind`: What it does to the notes under it
+- `start`: Where it starts (in beats of the content)
+- `end`: Where it ends (in beats of the content)
+- `grid`: How far apart its steps are: 0.25 is a sixteenth (in beats)
+- `layer`: A layer's index in the clip (get_clips layers)
+- `strength`: quantize: how far notes go to the grid
+- `ends`: quantize: the ends of notes too
+- `pattern`: quantize: where the grid's steps are
+- `accent`: quantize: how far velocities follow the pattern's accents
+- `direction`: arpeggiate and strum: the order of the notes
+- `octaves`: arpeggiate: over how many octaves
+- `gate`: arpeggiate: how much of a step a note lasts
+- `gap`: legato: between a note and the next (in beats)
+- `glide`: slide: how much of a note the slide takes
+- `spread`: strum: from one note to the next (in beats)
+- `ramp`: strum: how much louder the last note is than the first
+- `velocity`: humanize: how far velocities stray
+- `pan`: humanize: how far notes stray to the sides
+- `pressure`: humanize: how far pressure strays
+- `timbre`: humanize: how far timbre strays
+- `seed`: humanize: another number strays otherwise
+- `place`: The index it goes to
+- `on`: On (true) or off (false)
+
+### `devices`
+
+Adds, moves and sets the devices of tracks: instruments, effects and plugins. get_state lists them, get_device tells of one.
+
+| Action | What it does |
+| --- | --- |
+| `add track name [output_of] [output]` | adds one of mms's own devices; gives its id |
+| `add_plugin track plugin [format]` | adds a plugin; gives its id |
+| `set_param device param value` | sets a parameter; gives what it is then |
+| `enable device on` | turns a device on or off |
+| `remove device` | takes a device away |
+| `move device [output_of] [output] [position]` | moves a device to another place in its track's chain, or into the parallel chain on an output |
+| `key_input device [from_track] [from_device] [output]` | has a device that listens to another sound (a sidechain) listen to that one; without either, to none |
+| `picture_input device input [from_track]` | gives an OFX effect the picture of another track as an input; without it, none |
+| `select devices` | picks devices in the device panel and no others |
+| `copy devices` | copies devices with all that is in them; gives their names |
+| `cut devices` | copies devices and takes them away |
+| `paste track [after]` | adds the copied devices to a track; gives the new ones' ids |
+| `open_editor device` | opens a device's editor, a plugin's in a window of its own |
+| `close_editor device` | closes it |
+| `show_output device output on` | shows the parallel chain on an output in the device panel, or folds it |
+| `fold device what on` | folds a device in the device panel to its name, or its modulators to a strip |
+| `reload_plugin device` | starts a plugin that has crashed again |
+| `restart_ofx device` | starts an OFX effect's own process again |
+| `own_process device on` | runs every instance of that plugin in a process of its own, or not |
+
+- `track`: A track's id
+- `name`: Which of mms's own devices
+- `output_of`: Puts it in the parallel chain on an output of this device, by its id, rather than in the track's chain
+- `output`: For add, move: With output_of: which output, from 1. For key_input: With from_device: which output, from 1. For show_output: Which output, from 1
+- `plugin`: What the plugin is called (get_library plugins)
+- `format`: Which of several of that name
+- `device`: A device's id
+- `param`: A parameter's index in its device, as get_device tells it
+- `value`: The value, from the parameter's lowest (0) to its highest (1); get_device says what each means
+- `on`: On (true) or off (false)
+- `position`: Its place in the chain, from 1; without it, the last it fits
+- `from_track`: The track it listens to, by its id
+- `from_device`: Or the device on another track of whose outputs it listens to one
+- `input`: What the input is called (get_device inputs)
+- `devices`: The ids of devices of one track
+- `after`: The device they go after, by its id; without it, the last places they fit
+- `what`: The device, or only its modulators
+
+### `presets`
+
+Loads and keeps presets of mms's own devices. get_device presets lists them.
+
+| Action | What it does |
+| --- | --- |
+| `load device name` | sets a device to a preset; tells what of it couldn't be had here |
+| `next device` | goes to the next preset; gives its name |
+| `previous device` | goes to the one before |
+| `save device name` | keeps how a device is set as a preset of the user's, over one of that name; gives its file |
+| `delete device name` | deletes one of the user's presets |
+
+- `device`: A device's id
+- `name`: The preset's name
+
+### `modulators`
+
+Gives a device modulators: curves that go round and move parameters of its track while it plays. get_device modulators tells them.
+
+| Action | What it does |
+| --- | --- |
+| `add device [length]` | adds one, a bar long without length; gives its index |
+| `remove device modulator` | takes one away |
+| `length device modulator length` | sets how long its curve is |
+| `source device modulator source` | sets what drives it |
+| `map device modulator target [target_return] [target_device] [param] [amount]` | has it move a parameter |
+| `unmap device modulator target [target_return] [target_device] [param]` | has it leave a parameter alone again |
+| `mapping device modulator on` | has what the user turns next be mapped to it, or stops that |
+| `add_point device modulator beat value` | adds a point to its curve; gives its index |
+| `set_point device modulator point [beat] [value] [shape] [tension] [handles]` | changes what is given of a point |
+| `remove_point device modulator point` | takes a point away |
+
+- `device`: A device's id
+- `length`: How long its curve is: a note value (1/16, 1/4T), bars (2 bars) or a number of beats
+- `modulator`: A modulator's index in the device (get_device modulators)
+- `source`: What drives it: its curve, or each note's pressure, timbre or pitch
+- `target`: What of the track: its volume, its pan, how much of it goes to `target_return`, or `param` of `target_device`
+- `target_return`: With target send: the return's id
+- `target_device`: With target param: the id of the device it is of
+- `param`: A parameter's index in its device, as get_device tells it
+- `amount`: How far it moves the parameter, of its whole range; 0.25 without it
+- `on`: On (true) or off (false)
+- `beat`: Where the point goes (in beats)
+- `value`: The value there, from the lowest to the highest
+- `point`: A point's index in the curve
+- `shape`: How it goes from this point to the next
+- `tension`: How far that bends
+- `handles`: A bezier shape's two handles: x from 0 to 1 of the way to the next point, y a value
+
+### `step_pattern`
+
+Writes the step pattern of an Acid Synth. get_device pattern tells it.
+
+| Action | What it does |
+| --- | --- |
+| `step device step play [accent] [slide]` | sets what a step plays |
+| `accent device step on` | accents a step or not |
+| `slide device step on` | has a step glide into the next or not |
+| `length device length` | sets how many steps play |
+| `shift device by` | moves the steps along, round the end |
+| `transpose device by` | moves the notes up or down |
+| `random device [seed]` | makes a pattern up |
+| `clear device` | empties it |
+
+- `device`: A device's id
+- `step`: A step, from 0
+- `play`: A note (C1 or 36), rest, or tie to hold the note before
+- `accent`: Louder and brighter
+- `slide`: Glides into the next note
+- `on`: On (true) or off (false)
+- `length`: How many steps play
+- `by`: How far: steps to the right, or semitones up; less than 0 the other way
+- `seed`: The same number gives the same pattern
+
+### `drum_kit`
+
+Sets up the pads of a Drum Machine and writes its patterns. get_device kit tells them.
+
+| Action | What it does |
+| --- | --- |
+| `pad_name device pad name` | names a pad |
+| `pad_note device pad note` | sets the note that plays a pad |
+| `pad_source device pad source` | sets what a pad plays: a synth or a sample |
+| `pad_choke device pad choke` | has a pad cut off the others of a group |
+| `pad_param device pad param value` | sets a parameter of a pad's synth |
+| `pad_preset device pad preset` | has a pad's synth sound as a preset; tells what couldn't be found |
+| `pad_sample device pad path` | has a pad play a sound file |
+| `open_pad device pad` | opens the editor of a pad's synth |
+| `close_pad device pad` | closes it |
+| `add_pattern device` | adds an empty pattern; tells its number and note |
+| `pattern_line device pattern pad steps` | writes all the steps of a pad in a pattern |
+| `pattern_step device pattern pad step level` | sets one step |
+| `pattern_length device pattern length` | sets how many steps a pattern has |
+| `pattern_note device pattern note` | sets the note that plays a pattern |
+| `double_pattern device pattern` | makes a pattern twice as long, repeating it |
+| `duplicate_pattern device pattern` | copies a pattern; tells the copy's number and note |
+| `clear_pattern device pattern` | empties a pattern |
+| `remove_pattern device pattern` | takes a pattern away |
+| `play_pattern device pattern` | plays a pattern until stop_pattern, in the open editor |
+| `stop_pattern device pattern` | stops it |
+
+- `device`: A device's id
+- `pad`: A pad, from 1
+- `name`: What the pad is called
+- `note`: A note: C1 or 36
+- `source`: What the pad plays
+- `choke`: The group whose pads cut each other off; 0 is none
+- `param`: What the parameter of the pad's synth is called
+- `value`: What it is set to (in the parameter's own unit)
+- `preset`: A preset of the pad's synth
+- `path`: A file's whole path
+- `pattern`: A pattern, from 1
+- `steps`: A character for each step: . is off, o soft, x normal, X an accent
+- `step`: A step, from 1
+- `level`: Off, soft, normal or an accent
+- `length`: How many steps it has
+
+### `device_content`
+
+Loads samples, wavetables and impulse responses into mms's own devices, and draws the Time device's cycle.
+
+| Action | What it does |
+| --- | --- |
+| `wavetable device oscillator table` | has an oscillator of a Polysynth play a wavetable |
+| `oscillator_sample device oscillator path` | has an oscillator of a Polysynth play a sound file |
+| `click_sample device path` | gives a Kick Synth a sound file as its click |
+| `impulse device path` | gives a Reverb a sound file as its impulse response |
+| `cycle_length device length` | sets how long the Time device's cycle is |
+| `add_cycle_point device beat value` | adds a point to the cycle: 0.5 is its start, 1 its end and 0 the start of the one before; gives its index |
+| `remove_cycle_point device point` | takes a point of the cycle away |
+| `pick_key_color device on` | has the user's next click on the picture in the Preview pick a Chroma Key's colour |
+
+- `device`: A device's id
+- `oscillator`: An oscillator, from 0
+- `table`: Which wavetable
+- `path`: A file's whole path
+- `length`: How long its curve is: a note value (1/16, 1/4T), bars (2 bars) or a number of beats
+- `beat`: Where the point goes (in beats)
+- `value`: The value there, from the lowest to the highest
+- `point`: A point's index in the curve
+- `on`: On (true) or off (false)
+
+### `launcher`
+
+Fills the Clip Launcher's slots from the clip bank, and plays them. A column is a track. get_song launcher tells what is in it.
+
+| Action | What it does |
+| --- | --- |
+| `launch track row [toggle]` | plays a slot's clip from the next beat it waits for, and gives that beat; a group's plays its tracks' |
+| `launch_row row` | plays every clip in a row, and gives how many |
+| `stop track` | stops the clip of a track |
+| `stop_all` | stops every clip |
+| `fill track row entry` | puts a clip of the bank in a slot; gives the clip's id |
+| `clear track row` | empties a slot |
+| `move track row to_track to_row [copy]` | moves or copies a slot's clip to another slot |
+| `add_row` | adds a row at the end; gives how many there are |
+| `remove_row` | takes the last row away, if it is empty |
+| `fold track on` | folds a group's column over those of its tracks, or opens it |
+| `keys on` | whether the computer's keys launch |
+| `quantize quantize` | sets what launched clips wait for |
+
+- `track`: For launch, stop, fill, clear, move: A track's id. For fold: A group's id
+- `row`: A row of slots, from 0
+- `toggle`: Stops it if it plays
+- `entry`: A clip in the clip bank, by its id there (get_song bank)
+- `to_track`: The track it goes to, by its id
+- `to_row`: The row it goes to
+- `copy`: Leaves it where it is too
+- `on`: On (true) or off (false)
+- `quantize`: What launched clips wait for
+
+### `midi`
+
+Plays the selected track as a keyboard would, and says which MIDI devices mms listens to.
+
+| Action | What it does |
+| --- | --- |
+| `note_on pitch [velocity]` | strikes a note, which sounds until note_off |
+| `note_off pitch` | lets a note go |
+| `control controller value` | moves a controller |
+| `bend bend` | moves the pitch wheel |
+| `raw bytes` | sends a whole message |
+| `listen name on` | listens to a MIDI device or not; gives its name |
+| `mpe on` | takes each note's own expression from its channel (MPE) |
+| `computer_keyboard on` | plays notes with the computer's keyboard |
+
+- `pitch`: A MIDI note: 60 is C4
+- `velocity`: How hard it is struck; 100 without it
+- `controller`: Which controller
+- `value`: What it goes to
+- `bend`: How far: 8192 is not at all
+- `bytes`: The message's bytes in hexadecimal, as 90
+- `name`: What the device is called, or part of it
+- `on`: On (true) or off (false)
+
+### `preview_file`
+
+Plays a sound or video file from the browser, as clicking it there does, without adding it to the project.
+
+| Action | What it does |
+| --- | --- |
+| `start path` | shows the file and plays it, unless that is off in the settings |
+| `stop [close]` | stops it |
+| `status` | how it goes, and the tempo found in it |
+
+- `path`: A file's whole path
+- `close`: Closes the preview too
+
+### `project`
+
+Makes, opens, saves and closes projects. Each open one is a tab, and the tools work on the one in front.
+
+| Action | What it does |
+| --- | --- |
+| `new` | makes a project with two empty tracks, in a tab of its own |
+| `open path` | opens an .mmsp file in a tab of its own |
+| `save [path]` | saves the project with its history, over what is in that file; gives the path |
+| `show tab` | brings a tab in front |
+| `close [discard]` | closes the project in front |
+| `check_history` | checks that the undo history leads to the project as it is |
+| `quit` | quits mms, without asking about changes that aren't saved |
+
+- `path`: For open: A file's whole path. For save: Where to, as an .mmsp file's whole path; without it, where it was saved last
+- `tab`: A tab's number, from 1 (get_library projects)
+- `discard`: Closes it also when it has changes that aren't saved, which are lost
+
+### `render`
+
+Exports the song or a clip to a file. It goes on after the answer: get_state tells how far it is, and then what came of it.
+
+| Action | What it does |
+| --- | --- |
+| `start path [part]` | exports the song, over the file if it is there; gives its path. The settings tool sets its size and quality |
+| `cancel` | stops that |
+| `export_clip clip path` | writes a clip into a folder, as a file of its own |
+
+- `path`: For start: The file's whole path. Its ending says what it is: mp4 or mov with video, wav, mp3 or flac. For export_clip: A folder's whole path
+- `part`: The whole song or the loop; without it, what was exported last
+- `clip`: A clip's id
+
+### `plugins`
+
+Finds plugins, and puts others in the place of those that aren't here. get_library plugins and missing_plugins list them.
+
+| Action | What it does |
+| --- | --- |
+| `scan` | looks for plugins again; get_state tells while it does |
+| `add_folder path` | looks in this folder too |
+| `remove_folder path` | doesn't look there any more |
+| `replace device [name]` | has something else play in the place of a plugin that isn't here, on this computer only |
+| `keep_replacement device` | puts what plays in a plugin's place there for good, for everyone in a session |
+| `ofx_hosts` | how the processes that OFX effects run in are |
+
+- `path`: A folder's whole path
+- `device`: A device's id
+- `name`: One of mms's own devices or a plugin that is here, of the same kind; without it, nothing
+
+### `multiplayer`
+
+Edits the project together with others over the internet. Only for when the user asks for it: it lets others into the project.
+
+| Action | What it does |
+| --- | --- |
+| `status` | how it goes, who is in the session and where they are |
+| `host password` | shares the project in front; gives the code that others join with, along with the password |
+| `join code password` | joins a session: its project comes in a tab of its own |
+| `leave` | leaves the session, which ends it when it is one's own |
+| `find person` | shows what someone is looking at |
+| `remove person` | sends someone out of one's own session |
+
+- `password`: The session's password
+- `code`: The code the host was given
+- `person`: Someone in the session, by name or number
+
+### `paint`
+
+Draws in animation clips, frame by frame. get_clips frames tells what frames there are.
+
+| Action | What it does |
+| --- | --- |
+| `stroke clip beat color size points [taper] [erase]` | paints a stroke on the frame there, or on a new one |
+| `delete_frame clip beat` | deletes the frame there |
+| `tween clip beat on` | has the frame there turn into the next one bit by bit, or stay until then |
+| `brush [tool] [color] [size] [smoothing] [taper] [backdrop] [song_opacity]` | sets what is given of the Paint panel's brush, for the user |
+
+- `clip`: A clip's id
+- `beat`: Where in the clip, in its content (in beats)
+- `color`: A colour with how solid it is, as #rrggbbaa
+- `size`: How thick (in pixels of a picture 1080 high)
+- `points`: What the stroke goes through, from 0 to 1 of the picture's width and height
+- `taper`: How far a stroke thins out at its ends
+- `erase`: Takes away what is there
+- `on`: On (true) or off (false)
+- `tool`: What the mouse paints with
+- `smoothing`: How far strokes are smoothed
+- `backdrop`: What is behind the drawing while it is painted
+- `song_opacity`: How far the song's picture shows through
+
+### `view`
+
+Shows parts of mms to the user. get_library layouts tells what layouts and panels there are.
+
+| Action | What it does |
+| --- | --- |
+| `show view` | brings a view in front |
+| `layout layout` | goes to a layout of the window |
+| `editor_as as` | has the editor show a clip on its own or on the song's timeline |
+| `open_dialog dialog` | opens a dialog |
+| `close_dialog dialog` | closes it |
+| `report_problem [message]` | opens the box with which the user tells those who make mms what went wrong |
+| `window_size width height` | sets how large the window is |
+| `probe` | plays a few seconds without a sound for the devices' pictures to show something, for screenshots where there is no audio device |
+
+- `view`: Which view
+- `layout`: A layout's name (get_library layouts)
+- `as`: The clip on its own, or where it is in the song
+- `dialog`: Which
+- `message`: What to write in it, for the user to send or not
+- `width`: How wide (in points)
+- `height`: How high (in points)
+
+### `panels`
+
+Arranges the panels of the window. What changes is the layout that is on.
+
+| Action | What it does |
+| --- | --- |
+| `place panel place [x] [y]` | puts a panel somewhere |
+| `hide panel` | takes a panel away |
+| `side_size side size` | sets how wide or high a side is |
+| `share panel share` | sets how much of its side a panel has |
+| `add_layout [name]` | copies the layout as a new one, and goes to it |
+| `rename_layout name` | renames the layout |
+| `remove_layout layout` | deletes a layout |
+| `add_tabbed name views` | makes a panel that shows several views in tabs; gives its name. place puts it somewhere |
+| `set_tabs name views` | sets the views in a tabbed panel |
+| `rename_tabbed name new_name` | renames a tabbed panel; gives its name |
+| `remove_tabbed name` | deletes a tabbed panel |
+
+- `panel`: A view (arranger, mixer, inspector, editor, devices, automation, paint, scope, meters, preview, browser, history, bank, launcher) or a tabbed panel's name
+- `place`: The side of the window, its middle, or a window of its own
+- `x`: With place window: how far from the left (in points)
+- `y`: With place window: how far from the top (in points)
+- `side`: Which side
+- `size`: How wide or high it is (in points)
+- `share`: How much of its side a panel has, against the 1 of others
+- `name`: For add_layout, rename_layout: What it is called. For add_tabbed, set_tabs, rename_tabbed, remove_tabbed: A tabbed panel's name
+- `layout`: A layout's name (get_library layouts)
+- `views`: The views in its tabs, in order
+- `new_name`: What it is called from now on
+
+### `meters`
+
+Sets up the Meters and Scope panels. Place them first (panels place); get_song meters and scope tell what they read.
+
+| Action | What it does |
+| --- | --- |
+| `measure track` | sets what the meters measure |
+| `section section on` | shows a part of the Meters panel or hides it |
+| `reset` | starts measuring loudness and peaks anew |
+| `scope [length] [show] [zoom]` | sets what is given of the Scope panel |
+
+- `track`: What they measure: a track's id, or the master track's
+- `section`: A part of the Meters panel
+- `on`: On (true) or off (false)
+- `length`: How long a stretch it shows
+- `show`: The sounds together, each on its own, or both
+- `zoom`: How many times larger
+
+### `settings`
+
+Changes mms's settings, which go for every project, and the few of the project. get_library settings tells how they are.
+
+| Action | What it does |
+| --- | --- |
+| `set [preview_autoplay] [preview_volume] [auto_stretch] [audio_export] [video_quality] [device_params] [clip_opacity] [oversampling] [render_oversampling] [name] [relay] [audio_input] [metronome] [comping] [count_in] [input_quantize] [render_format] [render_height] [render_fps] [render_tail]` | sets what is given |
+| `theme theme` | changes the colours; gives the theme's name |
+| `waveform_colors colors` | sets what waveforms are coloured by |
+| `top_bar item on` | shows something in the top bar or hides it |
+| `add_folder path` | adds a folder to the browser |
+| `remove_folder path` | takes a folder out of the browser; the folder itself stays |
+| `shortcut_hints on` | shows the bars that tell the shortcuts, or hides them |
+| `set_shortcut shortcut keys` | gives something other keys; gives them as they are shown |
+| `ask_shortcut shortcut` | has the next keys the user presses be a shortcut's |
+| `reset_shortcut [shortcut]` | gives a shortcut, or all without one, the keys they come with |
+
+- `preview_autoplay`: Files picked in the browser play at once
+- `preview_volume`: How loud they do (in dB)
+- `auto_stretch`: Loops are stretched to the song's tempo when they are added
+- `audio_export`: What audio clips are exported as
+- `video_quality`: The CRF of exported video: lower is better and larger
+- `device_params`: How the device panel shows the parameters of mms's own devices
+- `clip_opacity`: How solid clips are in the arrangement (in percent)
+- `oversampling`: How much faster than the output distortion and synths run while playing
+- `render_oversampling`: The same for exports
+- `name`: What others in a session see the user as
+- `relay`: The address of a relay of the user's own for sessions; empty for public ones
+- `audio_input`: The device to record from by its name, or auto
+- `metronome`: In this project: clicks while it plays
+- `comping`: In this project: recording over a clip adds takes
+- `count_in`: In this project: how many bars are counted in before recording
+- `input_quantize`: In this project: recorded notes go to the grid
+- `render_format`: In this project: what is exported
+- `render_height`: In this project: how many pixels high exported video is
+- `render_fps`: In this project: how many frames a second it has
+- `render_tail`: In this project: how long exports go on after the end, for what rings on (in seconds)
+- `theme`: A theme's name (get_library themes)
+- `colors`: What waveforms are coloured by
+- `item`: Something in the top bar
+- `on`: On (true) or off (false)
+- `path`: A folder's whole path
+- `shortcut`: What the shortcut does, by its name there (get_library shortcuts)
+- `keys`: The keys, as get_library shortcuts writes them: Cmd+Shift+K
+
+### `input`
+
+Works the window with the mouse and keys, for what no other tool does. Take a screenshot first: what is at x, y in it is at x, y here. Don't open what shows a system dialog (a file chooser): it stops mms until the user closes it.
+
+| Action | What it does |
+| --- | --- |
+| `move x y` | moves the pointer |
+| `click x y [right] [double] [held]` | clicks |
+| `drag x y to_x to_y [steps] [right] [middle] [held]` | drags from there |
+| `scroll x y dx dy [held]` | scrolls there |
+| `key key [held]` | presses a key, which does what its shortcut does |
+| `type text` | types text where the caret is |
+
+- `x`: From the left of the window (in points)
+- `y`: From its top (in points)
+- `right`: With the right button
+- `double`: Twice
+- `held`: Keys held down meanwhile
+- `to_x`: Where it is dragged to (in points)
+- `to_y`: Where it is dragged to (in points)
+- `steps`: Over how many frames; 12 without it
+- `middle`: With the middle button
+- `dx`: How far to the right (in points)
+- `dy`: How far down the content moves (in points)
+- `key`: A key: A, 1, Space, Enter, Escape, Delete, ArrowLeft, F1
+- `text`: What is typed
+<!-- The end of the tools -->
+
+Sources: [what a tool is](src/mcp/tool.rs), [the tools](src/app/tools/mod.rs), [the server](src/mcp/server.rs), [the agents](src/mcp/agents.rs).
 
 ## Connect
 
@@ -68,7 +995,7 @@ Opening the box takes a picture of the window as it is, without the box, and not
 
 Screenshot, in the box, shows a part of the window: the window stands still for you to drag over what you mean, or to click what is outlined under the pointer, and the picture goes into the message at once, where the caret is, as `[Screenshot 1]`, with a small one below. Cmd+Shift+A does the same, whether the box is open or not. Take as many as you like; deleting the mark, or × on the small picture, takes one out again, and Escape goes back without one. Each goes along with what was in that area, in words: the controls by their names and values, and what of the project showed there (the tracks and bars, the clips, the notes, the device a card or window is of), with the ids the socket knows them by. A plugin's own window isn't mms's to take a picture of: the report says that it is open.
 
-With the message go, as they are when you send it: what was done last (keys, shortcuts, clicks and drags with what they were on, in the window and in the project, widgets worked, edits, socket commands, messages shown), where typing and the editing shortcuts go, what is open, on view and selected, the app's state with more of the selected clips and track, and the project with its undo history (its media by their names, not copied). Text typed into fields is noted only as typing. The code and password of a session are in no report: where the window shows them, they are painted over in the pictures.
+With the message go, as they are when you send it: what was done last (keys, shortcuts, clicks and drags with what they were on, in the window and in the project, widgets worked, edits, what agents did, socket commands, messages shown), where typing and the editing shortcuts go, what is open, on view and selected, the app's state with more of the selected clips and track, and the project with its undo history (its media by their names, not copied). Text typed into fields is noted only as typing. The code and password of a session are in no report: where the window shows them, they are painted over in the pictures.
 
 To the server goes a gzipped JSON with `report.md` (the message), `state.md` (the rest of the above, with `~` for the home folder), `prompt.md` (what to ask an agent that looks into it), the pictures and the project. It takes 10 MB: of a larger report the largest files stay behind, and `state.md` says so. `MMS_REPORT_SERVER` names another server, to try things with. What it takes is in the README of the server, a program of its own (ReportServer).
 
@@ -358,6 +1285,7 @@ Each numbered parameter below is the index accepted by `set-param`. Ranges are p
 | `Drum Synth` | 0: Tune, −24–24 st; 1: Key Track, 0–100%; 2: Length, 10–400% (**log**); 3: Tone Level; 4: Pitch, 30–1500 Hz (**log**); 5: Wave (Sine, Triangle); 6: Overtone, 1–4× (**log**); 7: Overtone Level; 8: Sweep, 0–36 st; 9: Sweep Time, 1–300 ms (**square**); 10: Tone Decay, 5–3000 ms (**square**); 11: Noise Level; 12: Noise Type (White, Pink, Crackle); 13: Noise Filter (Low-pass, Band-pass, High-pass); 14: Noise Cutoff, 100–18000 Hz (**log**); 15: Noise Reso; 16: Noise Decay, 5–3000 ms (**square**); 17: Bursts, 1–5; 18: Burst Gap, 2–40 ms; 19: Metal Level; 20: Metal Type (808, Ring, Cowbell); 21: Metal Pitch, 100–1500 Hz (**log**); 22: Metal Tone, 500–16000 Hz (**log**); 23: Metal Decay, 5–5000 ms (**square**); 24: Model Level; 25: Model Type (Membrane, Plate, Bar); 26: Model Pitch, 30–2000 Hz (**log**); 27: Model Decay, 10–10000 ms (**square**); 28: Model Damping; 29: Model Position; 30: Model Hardness; 31: Model Tension; 32: Model Snares; 33: Click Level; 34: Click Tone, 500–16000 Hz (**log**); 35: Drive; 36: Choke (Off, On); 37: Gate (Off, On); 38: Release, 5–1000 ms (**square**); 39: Velocity; 40: Output, −24–6 dB; 41: Width; 42–45: Vel Sweep, Vel Noise, Vel Cutoff, Vel Drive; 46: Variation; 47: Sample Level; 48: Sample Pitch, −24–24 st; 49: Sample Start; 50: Sample Decay, 5–3000 ms (**square**); 51: Cutoff Env, −100–100%; 52: Env Time, 1–500 ms (**square**); 53: Poles (12 dB, 24 dB); 54: Attack, 0.3–50 ms (**square**); 55: FM; 56: Bend, −36–36 st; 57: Bend Time, 5–1000 ms (**square**); 58: Flam; 59: Flam Time, 5–60 ms; 60: Metal Sweep, 0–36 st; 61: Metal Sweep Time, 1–300 ms (**square**); 62: Wash; 63: Drive Type (Soft, Hard, Fold, Crush); 64: Tone, −100–100%. Model Type adds Shell, Bell and Bowl. Levels and amounts are 0–100%. |
 | `String Synth` | 0: Exciter (Pluck, Strike, Bow); 1: Position, 2–50%; 2: Hardness; 3: Pressure; 4: Bow Attack, 5–1000 ms (**square**); 5: Decay, 0.1–30 s (**square**); 6: Damping; 7: Release, 10–3000 ms (**square**); 8: Body (None, Guitar, Violin, Cello, Piano, Harp, Banjo, Koto, Bass, Pickup, Sample); 9: Body Amount; 10: Mic Position, 2–50%; 11: Mic Width; 12: Mic Mix; 13: Tune, −24–24 st; 14: Velocity; 15: Volume, −24–6 dB; 16: Stiffness; 17: Strings, 1–3; 18: Detune; 19: Sympathy; 20: Vibrato; 21: Vibrato Rate, 1–10 Hz (**log**); 22: Voices (Poly, Mono, Legato); 23: Glide, 0–500 ms (**square**); 24: Tension; 25: Noise; 26: Touch (Open, Half, Third, Quarter); 27: Finger; 28: Strum, 0–100 ms (**square**). Levels and amounts are 0–100%. |
 | `Wind Synth` | 0: Instrument (Clarinet, Saxophone, Double Reed, Flute, Whistle, Trumpet, Horn); 1: Breath; 2: Embouchure (the reed's stiffness, the jet's length, the lips' tension); 3: Tone; 4: Noise; 5: Attack, 1–1000 ms (**square**); 6: Release, 10–2000 ms (**square**); 7: Vibrato; 8: Vibrato Rate, 1–10 Hz (**log**); 9: Tune, −24–24 st; 10: Velocity; 11: Volume, −24–6 dB; 12: Register (Auto, Low, High); 13: Tongue; 14: Flutter; 15: Growl; 16: Mute (Open, Straight, Cup, Harmon; brass); 17: Voices (Poly, Mono, Legato); 18: Glide, 0–500 ms (**square**). Levels and amounts are 0–100%. |
+| `Organ` | 0–8: the drawbars 16', 5 1/3', 8', 4', 2 2/3', 2', 1 3/5', 1 1/3' and 1', each 0 (in) to 8 (all the way out), 3 dB a step; 9: Key Click; 10: Leakage; 11: Percussion (Off, Second, Third); 12: Percussion Level (Normal, Soft); 13: Percussion Decay (Fast, Slow); 14: Vibrato (Off, V1, C1, V2, C2, V3, C3); 15: Swell; 16: Drive, 0–36 dB; 17: Tone, 500–20000 Hz (**log**); 18: Tune, −100–100 ct; 19: Velocity; 20: Speaker (Direct, Rotary); 21: Volume, −24–6 dB; 22–30: its rotary speaker, the `Rotary`'s 0–8, starting at Slow. Amounts are 0–100%. |
 | `Drum Machine` | 0: Volume, −24–6 dB; 1: Rate (its patterns' step, 1/16 to start); 2: Feel (Straight, Dotted, Triplet); then each pad's Level, 0–100%, and Pan, −100–100%: 3 + 2 × (pad − 1) and 4 + 2 × (pad − 1) for pads 1–16. Each pad's sound is kept with the pad, not as parameters (see `kit`). |
 | `Acid Synth` | 0: Wave (Saw, Square); 1: Tune, −12–12 st; 2: Cutoff, 40–6000 Hz (**log**); 3: Resonance; 4: Env Mod; 5: Decay, 150–2500 ms (**square**); 6: Accent; 7: Slide, 10–300 ms (**square**); 8: Drive; 9: Volume, −24–6 dB; 10: Sequencer (Off, Song, Keys); 11: Rate (note values, 1/16 to start); 12: Feel (Straight, Dotted, Triplet); 13: Gate, 10–100%; 14: Snap (Off, On: to the project's scale). Amounts are 0–100%. |
 | `Distortion` | 0: Mode (Soft, Hard, Tube, Fold, Rectify, Crush); 1: Drive, 0–48 dB; 2: Bias, −100–100%; 3: Tone, 500–20000 Hz (**log**); 4: Low Cut, 20–1000 Hz (**log**); 5: Mix, 0–100%; 6: Output, −24–6 dB; 7: Clean Lows, 20–500 Hz (**log**, 20 is off): under it the signal goes round the shaper untouched (a Linkwitz-Riley pair, adding back flat), held back as long as the shaper's path takes |
@@ -388,6 +1316,7 @@ Each numbered parameter below is the index accepted by `set-param`. Ranges are p
 | `Vocoder` | 0: Carrier (Built-in, Sidechain, Input: which sound is given the voice's shape); the built-in carrier's: 1: Wave (Saw, Pulse, Noise), 2: Pitch (Note, Voice, Scale), 3: Note, C0–C4, 4: Chord (over the note: Off, then the Chord's named ones; Minor 7 to start), 5: Tune, −24–24 st, 6: Pulse Width, 4–50%, 7: Detune, 0–50 ct (**square**: how far apart its left and right are), 8: Glide, 0–500 ms (**square**: how long it takes to another pitch); 9: Bands, 8–40; 10: Low, 50–1000 Hz (**log**); 11: High, 2000–18000 Hz (**log**); 12: Bandwidth, 25–200% (**log**: of what it takes for each band to meet the next; narrower rings and is hollow, wider blurs); 13: Attack, 0.5–200 ms (**log**), and 14: Release, 5–2000 ms (**log**): how fast the bands follow the voice (2 and 15 ms to start: longer is smoother and less clear); 15: Formant, −12–12 st; 16: Flatten, 0–100% (how far the carrier's own tone is evened out first); 17: Sibilance, 0–100% (how much of a hiss is noise); 18: Depth, 0–100% (less lets the carrier through unshaped); 19: Freeze (Off, On); 20: Output, −24–12 dB; 21: Mix, 0–100% (as loud halfway as at either end; at 0 what comes in goes out untouched). Its presets: Singing Chord, Robot Voice, Choir in the Scale, Synth Talks, Whisper, Old Ten Bands, Giant and Beat on a Chord. |
 | `Multiband` | 0: Low Crossover, 40–1000 Hz (**log**); 1: High Crossover, 500–12000 Hz (**log**); then Low, Mid and High each a Threshold, −60–0 dB, Ratio, 1–20, Attack, 0.1–100 ms (**log**), Release, 10–1000 ms (**log**), and Gain, −18–18 dB (2–6, 7–11, 12–16; the attacks 20, 10 and 5 ms and the releases 200, 120 and 80 ms to start, slower the lower the band); 17: Output, −24–12 dB; 18: Makeup Mode (Manual, Auto: as the Compressor's, one makeup for all three bands, matching the loudness after compression, before each band's Gain, to the input's; per band it would undo the change in tone the compression makes. Output and the band Gains are then trims on top; it fades in and out when switched); 19: Lookahead, as the Compressor's. 20: Knee, 0–24 dB; 21: Mix, 0–100% (each band's compressed signal against its own dry). Its bands are as steep as the Band Split's at 24 dB an octave, but turn the phase only where they are turned down apart: at 1:1 its input passes to the bit. |
 | `Chorus` | 0: Voices (1–4 copies on each side, 2 to start); 1: Shape (Sine; Ensemble, a slow sine with a fast one on it, as a string machine's; Triangle); 2: Rate, 0.05–8 Hz (**log**); 3: Depth, 0–12 ms (**square**: how far either way the wave moves a copy); 4: Delay, 1–40 ms (**log**: how late the first copy is in the middle of its swing; the others sit a little before and after it); 5: Feedback, 0–90%; 6: Spread, 0–100% (how far round the wave the right side's copies are from the left's); 7: Low Cut, 20–1000 Hz (**log**: what is below it isn't in the copies and comes out as it went in); 8: High Cut, 1000–20000 Hz (**log**); 9: Mix, 0–100% (at 0 the sound is untouched). A copy is never less than 0.5 ms late: a Depth that would bring it nearer moves its whole swing later. 10: Sync (Off, On); 11: Division; 12: Feel: the Rate as a note value of the song's tempo instead. |
+| `Rotary` | 0: Speed (Stop, Slow, Fast); 1: Slow Rate, 0.2–3 Hz (**log**) and 2: Fast Rate, 3–12 Hz (**log**: the horn's, the drum turning at 0.83 and 0.86 of them); 3: Run-up, 0–300% (how long the rotors take to change speed, against a real cabinet's); 4: Horn and Drum, −100–100% (the drum alone to the horn alone); 5: Crossover, 200–3000 Hz (**log**); 6: Mic Distance, 5–300 cm (**log**, from the cabinet); 7: Mic Spread, 0–180° (how far apart round it); 8: Horn Tone, 2000–20000 Hz (**log**: how high the horn reaches); 9: Drive, 0–36 dB; 10: Mix, 0–100% (at 0 the sound is untouched); 11: Output, −24–12 dB |
 | `Phaser` | 0: Stages (2, 4, 6, 8, 10, 12; 6 to start: a notch for every two); 1: Character (Clean, Pedal, Lamp); 2: Wave (Sine, Triangle, Ramp, Saw, Square, Random, Wander); 3: Centre, 50–10000 Hz (**log**: the middle of the sweep, which the notches lie around); 4: Depth, 0–4 octaves either way; 5: Rate, 0.02–10 Hz (**log**); 6: Feedback, −95–95% (above 0 the peaks between the notches stand out, below it the notches grow narrower); 7: Spread, 0–100% (how far round the wave the right side is from the left, at 100% half a turn); 8: Stage Spread, −100–100% (how far apart the notches are, in pitch: from half as far as those of equal stages to twice); 9: Mix, 0–100% (at 0 the sound is untouched, at 50 the notches are whole, at 100 there are none and the pitch wavers); 10: Sync (Off, On); 11: Division (8/1 to 1/64: eight whole notes to a 64th); 12: Feel (Straight, Dotted, Triplet): synced, a turn is where the song's beat has it, wherever playback started. |
 | `Frequency Shifter` | 0: Mode (Shift, Ring); 1: Shift, −5000–5000 Hz (**fine**, 0.3 to start: how far every partial is moved, and in Ring how fast the carrier is); 2: Other Sideband, 0–100% (in Shift: how much of the sound moved as far the other way comes with it; at 100 both alike); 3: Carrier (in Ring: Sine, Triangle, Square, Key: its sidechain, or the sound itself without one); 4: Key Gain, −12–36 dB; 5: Key Track, 0–100% (how far the Shift follows the track's latest note, from where it is set at C3: at 100 an octave up doubles it); 6: Spread, 0–1000 Hz (**fine**: the left side moved that much less and the right that much more); 7: LFO Shape (Sine, Triangle, Square, Saw, Ramp, Random: another value each turn; Wander: gliding from one to the next); 8: LFO Rate, 0.01–20 Hz (**log**); 9: LFO Sync (Off, On); 10: LFO Division; 11: LFO Feel; 12: LFO Depth, 0–2000 Hz (**fine**: how far either way it moves the Shift); 13: LFO Phase, 0–180° (how far round its wave the right side is from the left); 14: Feedback, 0–100%; 15: Delay, 2–1000 ms (**log**: how long until what comes out goes in again); 16: Delay Sync (Off, On); 17: Delay Division; 18: Delay Feel; 19: Low Cut, 20–2000 Hz (**log**); 20: High Cut, 1–20 kHz (**log**): both on what is moved, each time round; 21: Mix, 0–100% (at 0 the sound is untouched) |
 | `Delay` | 0: Time, 1–2000 ms (**log**, used with Sync off); 1: Feedback, 0–100%; 2: Mix, 0–100%; 3: Sync (Off, On: the time is Division at the song's tempo); 4: Division (note values, 1/8 to start); 5: Feel (Straight, Dotted, Triplet); 6: Mode (Stereo, Ping-Pong: the input goes in on the left and each echo bounces to the other side); 7: Width, 0–100% (how far apart the echoes are panned). Echoes are at most 6 s. Each echo, and again each time it goes round: 8: Low Cut, 20–2000 Hz (**log**); 9: High Cut, 1–20 kHz (**log**); 10: Mod Depth, 0–10 ms (**square**) and 11: Mod Rate, 0.05–8 Hz (**log**: the time wobbling, a quarter turn apart on the two sides); 12: Duck, 0–100% (the echoes held down while the dry plays, up over 150 ms after); 13: Offset, −50–50% (the right side's echo that much later or earlier); 14: Saturation, 0–100% (echoes rounded off as tape does and held under, the loud ones more; quiet ones go on as long as the Feedback has them). |
@@ -456,6 +1385,24 @@ The String Synth plays a string as a digital waveguide (J. O. Smith's): waves ru
 ### Wind Synth
 
 The Wind Synth plays a bore as a digital waveguide, blown four ways, after the STK's clarinet, flute, brass and saxofony (J. O. Smith's and P. Cook's): **Clarinet**, a reed on a cylinder it closes, so only its odd harmonics sound, opening by the difference between the breath and the bore's pressure; **Saxophone** and **Double Reed**, the cones: a reed blowing a part of the way along a bore open at both ends (28% of it at low notes, 36% at high ones, where most of its holes are open), so every harmonic sounds, and heard mostly from its bell, as at the reed the third is all but missing, and the pressure at the reed has no steady part (a cylinder closed by the reed with the cone's apex reflecting as an allpass fed the reed back at every low frequency, and the bore heaved at 20 to 40 Hz); **Flute** and **Whistle**, air across an edge, its jet taking a moment to reach it and pushed in or out by the bore, the bore open at both ends, its jet swinging smoothly from one side of the edge to the other as the bore's sound deflects it, a little off its middle, which gives it its even harmonics, most at its lowest notes, and what it sounds falling away past its second harmonic; **Trumpet** and **Horn**, lips buzzing against a cup, a resonance at the note that opens them by the push across them, damped enough to follow the bore, its bell reflecting the lows back into the bore (a lowpass in the loop, never under one and a half times the note) and radiating the higher harmonics better than the lowest, brighter the harder it is blown (a shelf over 1.2 kHz from 6 dB down to 17 up, a horn's from 8 down to 13 up) and its wave steepening, in the bore and more on its way out of the bell, where a crest gets up to half a millisecond ahead at full pressure. Reeds too are louder and brighter the harder they are blown (a shelf over three times the note, from 20 dB down to 9 to 12 up); through a **Mute** (Straight, Cup or Harmon: what each cuts and the formant it adds, a third quieter, a Harmon half). A note sounds in the **Register** the instrument would at its pitch (Auto): a reed above its break (415 Hz at Tune 0, lower the bigger the instrument) is fingered a twelfth down and overblown, a register hole turning a part of the wave round a period sooner, so that only what repeats with the note stays in the bore; a cone above its octave key (350 Hz) and a flute above D5 an octave down, the flute's jet shortened as the player does; brass's lips pick the bore's partial nearest the note, as valves and lips do (a trumpet's C6 is its eighth), and the bore is fingered for it. The register is the key's, wherever its vibrato and onset take it; a bend changes it a third of a semitone past the break. Low and High force the lower or upper register whatever the note. **Breath** is how hard it is blown, a note's MPE pressure blowing harder; **Embouchure** the reed's stiffness, the jet's length or the lips' tension; **Tone** how much of the highs the bore's open end keeps (and, for brass, its bell), at least up to two and a half times the note, which needs them to sound; **Noise** the breath's turbulence, shaped round 3 kHz, growing faster than the breath, through the bore and straight from the mouth (most of all from a flute's), there mostly in pulses with the air the reed, the lips or the jet let through; Attack and Release the breath's, whose rise sets the bore going at the note's pitch, so that it speaks with the breath and not some tens of milliseconds after it. **Tongue** pushes the breath over its level at the onset and shortens the Attack, more at higher velocity, with a puff of noise; **Flutter** is a flutter tongue, the breath cut 28 times a second; **Growl** a note sung into the bore, under the played one and not a harmonic of it, so they beat. **Vibrato** is as much pitch as each instrument's is (a flute's nearly all breath, brass's the lips) and comes in over a third of a second after the onset. The breath, the pitch (a few cents), and the vibrato's rate and depth drift a little, as a player's do. Its filters are set in Hz, the lips as wide relative to the note at any pitch and opened as far by a steady push, and each note tunes itself as it plays: it listens to its own note and lengthens or shortens its bore (and moves its lips with it) until its period is its note's, as a player lips a note into tune; it is within a few cents from C2 up at any rate, in every register. Let go, its bore dies away over the Release whatever its ends keep. **Voices** Poly plays eight notes at once; Mono and Legato one, a new note retuning the sounding bore over the **Glide** (a trombone's slide at a quarter of a second) while the breath goes on, Mono tonguing it again, and the note let go falling back to the key still held. Each note follows its own pitch bend, its MPE pressure, timbre and pitch bend moving any of its parameters they are mapped to for that note alone (the **MPE** buttons in its Play card), but its volume and glide. Its editor draws one note at C3 blown for a second with the breath over it, and the bore with how it is blown and which harmonics it plays. Its built-in presets are Clarinet, Bass Clarinet, Contrabass Clarinet, Jazz Clarinet and Chalumeau; Alto, Tenor, Baritone and Soprano Sax, Growl Sax, Oboe, English Horn, Bassoon and Bagpipe Chanter; Flute, Alto Flute, Piccolo, Overblown Flute, Flutter Flute, Recorder, Tin Whistle, Pan Flute, Ocarina and Shakuhachi; Trumpet, Harmon Trumpet, Cup Trumpet, Flugelhorn, Slide Trombone, French Horn, Tuba, Didgeridoo and Synth Brass; and Breath Pad. The solo instruments play Legato.
+
+### Organ
+
+A tonewheel organ. One motor turns 91 wheels, each singing one pitch near a sine; a key closes nine contacts, each putting a wheel on one of nine rails, and the **drawbars** say how much of each rail is heard, 3 dB for each of their eight steps. The wheels turn whether they are heard or not, and where they are comes from the song, so a part sounds the same each time it is played and as it renders, and thirty keys cost next to what one does. No key is taken for another: all 61 can be down.
+
+What makes the original what it is comes of how it is built, and is here as it is there. The wheels are tuned by its gears, within a cent of the scale, the highest seven within two. Where a drawbar would ask for a wheel below the lowest or above the highest, it sounds an octave nearer: the lowest octave's 16' is its 8', and the highest keys' 1', 1 1/3' and so on come round again. **Leakage** is what a coil hears of the wheel that shares its axle, four octaves off, and of those beside it, and what the wiring picks up of all of them while a key is down. **Key Click** is how suddenly the nine contacts close and how they bounce, each at its own moment and wherever its wave is: at none they close in 8 ms, without a sound. The **Percussion** strikes the second or the third harmonic with a note played while every other key is up, once until all have been let go again; notes that end where the next starts count as let go. While it is on the 1' drawbar is silent, as the percussion has its contacts, and at Normal the others are 3 dB down. The **Vibrato** is the scanner's: the sound goes down a line of 18 coils and capacitors, and a pickup goes along a third, a half or all of it and back 6.9 times a second (V1 to V3); C1 to C3 mix it with the sound itself. The percussion goes round it.
+
+Then come the **Swell** pedal, which takes less of the lows, a tube amplifier (**Drive**; the shaping it has in common with the other devices that drive a sound) that keeps the level about where it was, a **Tone**, and the rotary speaker below, or the amplifier straight (Speaker at Direct). It is 40 samples late in all, which the mix makes up for. The keys don't hear velocity unless **Velocity** says so, but a softer note's contacts close further apart, as a slower key's do. Each note follows its own pitch bend, on wheels of its own, and its MPE pressure, timbre and pitch bend can move the drawbars for that note alone. A whole step at a time is how the editor's drawbars go; hold Shift to set one between two. Automated or modulated they glide.
+
+Its presets are Jazz Trio, Gospel Shout, Sunday Quiet, Procession, Overdriven Rock, Burning Lead, Soul Comp, House Stab, Dub Bubble, Theatre, Chapel, Bass Pedals and Worn Out.
+
+### Rotary
+
+The Organ's rotary speaker for any sound: a tube amplifier (**Drive**), then a horn for what is above the **Crossover** and a drum for what is below it, each turning on its own motor, the other way round from each other, before two microphones. A mouth coming nearer raises the pitch and one leaving lowers it (the horn's, at 8 m/s, by up to 40 cents), and as it turns away it is quieter and duller, the horn from 2 kHz up most of all, the drum from 200 Hz; the lowest notes hardly move. The horn is heard off the cabinet's back and sides too. The microphones' **Distance** sets how much a mouth coming close stands out, their **Spread** how differently the two sides hear it; neither changes how loud it is overall.
+
+Changing the **Speed**, the horn is there in about a second and the drum, which is heavy, in five; **Run-up** makes both quicker or slower. Running steadily, the rotors are where their speed would have brought them since the song's start, so a part sounds the same each time and as it renders; after a change they are back in step with the song once they are up to speed, and braked they stop facing the microphones. It takes the sound in mono, as the cabinet does, and is 40 samples late, which the mix makes up for (the dry for its **Mix** waits as long).
+
+Both editors show the cabinet from above, the rotors turning as they are heard, and the microphones to drag round it. The presets are Fast Tremolo, Slow Chorale, Guitar Cabinet, Close Mics, Across the Room, Horn Only, Gentle Width, Standing Still, Heavy Belt and Seasick.
 
 ### Drum Machine
 

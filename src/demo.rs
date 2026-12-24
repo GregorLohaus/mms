@@ -9,6 +9,9 @@ const TEMPO: f32 = 124.0;
 const VERSION: u32 = 3;
 
 fn data_dir() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
     Some(crate::platform::data_dir()?.join("demo"))
 }
 

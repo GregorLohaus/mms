@@ -262,6 +262,10 @@ pub struct Scanner {
 
 impl Scanner {
     pub fn start(waker: Waker, force: bool) -> Self {
+        // It would have this program, which is the tests there, look into each plugin.
+        if cfg!(test) {
+            return Self { rx: None, plugins: Vec::new() };
+        }
         let (tx, rx) = channel();
         std::thread::Builder::new()
             .name("plugin-scan".into())

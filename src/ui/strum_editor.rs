@@ -12,7 +12,7 @@ use crate::audio::note_fx::Flow;
 use crate::model::fretboard::{self, STRINGS};
 use crate::model::note_ops::Direction;
 use crate::model::strum::{self as s, Hand};
-use crate::model::{ParamTarget, Track, Uid, seconds_to_beats};
+use crate::model::{ParamTarget, Track, Uid, beats_to_seconds, seconds_to_beats};
 use crate::session::Session;
 
 const WIDTH: f32 = 720.0;
@@ -30,41 +30,43 @@ struct Last {
     turned: bool,
 }
 
+/// The pitches of the bits in `set`, from the lowest up.
+fn pitches(set: u128) -> Vec<u8> {
+    (0..128).filter(|p| set & 1 << p != 0).collect()
+}
+
 /// What lately went through the device.
 struct Heard<'a> {
     flow: &'a Flow,
-    /// A ms, in beats.
-    ms: f64,
+    tempo: f64,
 }
 
+/// How much longer than its hand takes a chord's strum may be in the reckoning, in beats.
+const SLACK: f64 = 1e-3;
+
 impl Heard<'_> {
-    /// The notes that came out up to now.
-    fn struck(&self) -> impl Iterator<Item = &NoteOn> {
-        self.flow.notes.iter().filter(move |(out, n)| *out && n.beat <= self.flow.now).map(|(_, n)| n)
+    /// The notes that went in, or came out, by now: some are known before they play.
+    fn notes(&self, out: bool) -> impl DoubleEndedIterator<Item = &NoteOn> {
+        self.flow.notes.iter().filter(move |(o, n)| *o == out && n.beat <= self.flow.now).map(|(_, n)| n)
     }
 
-    /// The last chord `hand` went over; `was` is the one before.
-    fn last(&self, hand: &Hand, was: &Last) -> Option<Last> {
-        const SAME: f64 = 1e-6;
-        let newest = self.struck().map(|n| n.beat).max_by(f64::total_cmp)?;
-        let strum = move || self.struck().filter(move |n| n.beat >= newest - hand.time - SAME);
-        let (first, last) = (strum().min_by(|a, b| a.beat.total_cmp(&b.beat))?, strum().max_by(|a, b| a.beat.total_cmp(&b.beat))?);
-        // It is of the keys struck last before it, or right after it where it ends with them.
-        let keys = || self.flow.notes.iter().filter(|(out, _)| !out).map(|(_, n)| n);
-        let ahead = keys().map(|n| n.beat).filter(|b| hand.ends_on_beat && *b >= first.beat - SAME).min_by(f64::total_cmp);
-        let at = ahead.or_else(|| keys().map(|n| n.beat).filter(|b| *b <= first.beat + SAME).max_by(f64::total_cmp))?;
-        let mut chord: Vec<u8> = keys().filter(|n| (n.beat - at).abs() <= hand.within + SAME).map(|n| n.pitch).collect();
-        chord.sort_unstable();
-        chord.dedup();
-        Some(Last { chord, turned: if last.beat - first.beat < SAME { was.turned } else { first.pitch > last.pitch } })
+    /// The last chord, over which the hand takes `time`, and whose notes come `within`, in beats;
+    /// `was` is the one before.
+    fn last(&self, time: f64, within: f64, was: &Last) -> Option<Last> {
+        let mut starts: Vec<(f64, u8)> = self.notes(true).map(|n| (n.beat, n.pitch)).collect();
+        starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let last = *starts.last()?;
+        let first = starts[starts.partition_point(|s| s.0 + time + SLACK < last.0)];
+        let keys = self.notes(false).filter(|n| n.beat <= last.0 + within && n.end > first.0).fold(0u128, |keys, n| keys | 1 << (n.pitch & 127));
+        Some(Last { chord: pitches(keys), turned: if first.0 == last.0 { was.turned } else { first.1 > last.1 } })
     }
 
     /// How brightly `pitch` still rings since it was last struck, from 0 to 1.
     fn rings(&self, pitch: u8) -> f32 {
-        let Some(n) = self.struck().filter(|n| n.pitch == pitch && self.flow.live()).max_by(|a, b| a.beat.total_cmp(&b.beat)) else { return 0.0 };
-        let since = |beat: f64| (self.flow.now - beat).max(0.0) / self.ms;
+        let since = |beat: f64| beats_to_seconds((self.flow.now - beat).max(0.0), self.tempo) * 1000.0;
         // Dying away, and damped once it is let go.
-        (-(since(n.beat) + 4.0 * since(n.end)) / 600.0).exp() as f32
+        let struck = self.notes(true).rev().find(|n| n.pitch == pitch).filter(|_| self.flow.live());
+        struck.map_or(0.0, |n| (-(since(n.beat) + 4.0 * since(n.end)) / 600.0).exp() as f32)
     }
 }
 
@@ -81,7 +83,7 @@ fn strings(painter: &egui::Painter, rect: Rect, hand: &Hand, last: &Last, rings:
     let mut strokes = Vec::new();
     hand.strokes(&last.chord, last.turned, || 0.5, &mut strokes);
     let count = if hand.tuning.is_some() { STRINGS } else { strokes.iter().map(|s| s.string).max().map_or(1, |m| m + 1) };
-    let ms = |beats: f64| crate::model::beats_to_seconds(beats, tempo) * 1000.0;
+    let ms = |beats: f64| beats_to_seconds(beats, tempo) * 1000.0;
     let whole = strokes.iter().map(|s| ms(s.after)).fold(0.0, f64::max);
     // Where the first is struck, from the beat.
     let from = if hand.ends_on_beat { -whole } else { 0.0 };
@@ -151,11 +153,11 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let values: Vec<f32> = (0..=s::POSITION).map(|i| value(track, device, i, playhead)).collect();
     let hand = Hand::new(&values, tempo);
     let ms = seconds_to_beats(0.001, tempo);
-    let heard = session.flows.get(&device).map(|flow| Heard { flow, ms });
+    let heard = session.flows.get(&device).map(|flow| Heard { flow, tempo });
     // The one last played stays when nothing plays.
     let kept = egui::Id::new(("strum_chord", device));
     let was = table.ui().data(|d| d.get_temp(kept)).unwrap_or(Last { chord: SHOWN.to_vec(), turned: false });
-    let last = heard.as_ref().and_then(|h| h.last(&hand, &was)).filter(|l| !l.chord.is_empty()).unwrap_or(was);
+    let last = heard.as_ref().and_then(|h| h.last(hand.time, hand.within, &was)).filter(|l| !l.chord.is_empty()).unwrap_or(was);
     table.ui().data_mut(|d| d.insert_temp(kept, last.clone()));
     let rings = |pitch: u8| heard.as_ref().map_or(0.0, |h| h.rings(pitch));
     let detail = format!("{:.0} ms over {}, the {} note on the beat", hand.time / ms, if hand.tuning.is_some() { "six strings" } else { "the chord" }, if hand.ends_on_beat { "last" } else { "first" });
@@ -206,33 +208,30 @@ mod tests {
 
     #[test]
     fn the_last_chord_is_the_one_shown_and_the_way_it_went() {
-        use crate::audio::note_fx::Seen;
-        // At 120 BPM, in ms: the keys struck, what is struck of them, each for 200, and up to when.
-        const MS: f64 = 0.002;
-        let play = |flow: &mut Flow, keys: &[(f64, u8)], struck: &[(f64, u8)], now: f64| {
-            let note = |(at, pitch): (f64, u8)| NoteOn { beat: at * MS, end: (at + 200.0) * MS, ..NoteOn::held(pitch, 0.8) };
-            keys.iter().for_each(|n| flow.take(Seen::In(note(*n))));
-            struck.iter().for_each(|n| flow.take(Seen::Out(note(*n))));
-            flow.take(Seen::Now(now * MS, None));
-        };
-        let hand = |beat: f32| {
-            let mut values: Vec<f32> = s::params().iter().map(|p| p.denormalize(p.value)).collect();
-            values[s::BEAT] = beat;
-            Hand::new(&values, 120.0)
-        };
+        use crate::audio::note_fx::{Seen, rig::*};
         let mut flow = Flow::default();
-        assert_eq!(Heard { flow: &flow, ms: MS }.last(&hand(0.0), &Last { chord: SHOWN.to_vec(), turned: false }), None);
-        // A note alone; then a chord whose keys come 10 ms apart, struck from the top down over 60.
-        play(&mut flow, &[(0.0, 50)], &[(30.0, 50)], 300.0);
-        play(&mut flow, &[(300.0, 64), (300.0, 71), (310.0, 67)], &[(330.0, 71), (360.0, 67), (390.0, 64)], 500.0);
-        let down = Last { chord: vec![64, 67, 71], turned: true };
-        let heard = Heard { flow: &flow, ms: MS };
-        assert_eq!(heard.last(&hand(0.0), &Last { chord: SHOWN.to_vec(), turned: false }), Some(down.clone()));
-        assert!(heard.rings(64) > heard.rings(71) && heard.rings(71) > 0.5, "the last struck the brightest");
-        assert!(heard.rings(50) < 0.1 && heard.rings(90) == 0.0);
-        // Then one known beforehand, on which the strum ends, begun with the last still held.
-        play(&mut flow, &[(520.0, 62), (520.0, 65)], &[(460.0, 62), (520.0, 65)], 521.0);
-        assert_eq!(Heard { flow: &flow, ms: MS }.last(&hand(1.0), &down), Some(Last { chord: vec![62, 65], turned: false }));
+        let mut hear = |now: f64, seen: &[Seen]| {
+            seen.iter().for_each(|s| flow.take(*s));
+            flow.take(Seen::Now(now, None));
+            // A beat a second, over 60 ms, of keys that come within 30.
+            let heard = Heard { flow: &flow, tempo: 60.0 };
+            let was = Last { chord: SHOWN.to_vec(), turned: true };
+            (heard.last(0.06, 0.03, &was), [50, 64, 71, 90].map(|p| heard.rings(p)))
+        };
+        assert_eq!(hear(0.0, &[]).0, None);
+        // A note alone, which is as the hand was; then a chord whose keys come 10 ms apart, struck
+        // from the top down over 60; and the same again as it ends, the other way.
+        assert_eq!(hear(0.1, &[Seen::In(timed(0.0, 0.1, 50)), Seen::Out(timed(0.0, 0.1, 50))]).0, Some(Last { chord: vec![50], turned: true }));
+        let keys = [Seen::In(down(0.3, 64)), Seen::In(down(0.3, 71)), Seen::In(down(0.31, 67))];
+        let struck = [Seen::Out(down(0.3, 71)), Seen::Out(down(0.33, 67)), Seen::Out(down(0.36, 64))];
+        let (last, [before, late, early, never]) = hear(0.56, &[&keys[..], &struck[..]].concat());
+        assert_eq!(last, Some(Last { chord: vec![64, 67, 71], turned: true }));
+        assert!(late > early && early > 0.5, "the last struck the brightest: {late} and {early}");
+        assert!(before < 0.1 && never == 0.0);
+        let again = [Seen::Out(up(0.56, 64)), Seen::Out(up(0.56, 67)), Seen::Out(up(0.56, 71)), Seen::Out(down(0.56, 64)), Seen::Out(down(0.59, 67)), Seen::Out(down(0.62, 71))];
+        assert_eq!(hear(0.67, &again).0, Some(Last { chord: vec![64, 67, 71], turned: false }));
+        let (_, [_, late, early, _]) = hear(1.6, &[Seen::Out(up(0.7, 64)), Seen::Out(up(0.7, 71))]);
+        assert!(late < 0.1 && early < 0.1, "let go they are damped: {late} and {early}");
     }
 
     #[test]

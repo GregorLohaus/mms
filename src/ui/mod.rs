@@ -66,6 +66,8 @@ pub mod step_row;
 pub mod synth_editor;
 pub mod theme;
 pub mod title_bar;
+mod transfer;
+pub mod velocity_editor;
 pub mod time_tools;
 pub mod clip_editor;
 pub mod takes_lane;

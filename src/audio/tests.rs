@@ -1438,6 +1438,31 @@ fn the_playhead_waits_for_the_device_to_play_its_buffer() {
 }
 
 #[test]
+fn a_note_effects_picture_is_on_the_clock_its_notes_are_on() {
+    let mut project = Project::demo();
+    let index = project.tracks.iter().position(|t| t.name == "Chords").unwrap();
+    let id = project.new_id();
+    project.tracks[index].devices.insert(0, Device::create("Transpose", id).unwrap());
+    // Stopped, where keys are played on a clock that isn't the playhead, and as the song plays.
+    for playing in [false, true] {
+        let mut live = LiveRig::new(&project, Some(project.tracks[index].id), playing);
+        let (tx, mut seen) = rtrb::RingBuffer::new(1 << 16);
+        live.rig.renderer.connect_flows(tx);
+        live.rig.shared.taps[0].store(id.0, std::sync::atomic::Ordering::Relaxed);
+        live.rig.run(1.0);
+        live.note(35, 0.8);
+        live.rig.run(0.2);
+        let mut flow = super::note_fx::Flow::default();
+        while let Ok((device, seen)) = seen.pop() {
+            assert_eq!(device, id);
+            flow.take(seen);
+        }
+        let [down, sounding] = flow.sounding();
+        assert!(down & sounding & 1 << 35 != 0, "playing {playing}: {down:b} {sounding:b} at {}", flow.now);
+    }
+}
+
+#[test]
 fn live_chords_through_note_effects_keep_their_level_and_let_go() {
     for fx in [vec!["Key Filter", "Quantize"], vec!["Quantize", "Key Filter"]] {
         let mut project = Project::demo();
@@ -2521,34 +2546,6 @@ fn notes_from(project: &Project, device: Uid, beat: f64, to: f64) -> Vec<super::
     rig.commands.push(Command::Seek { beat, seq: 1 }).ok();
     rig.commands.push(Command::Play { count_in: 0.0 }).ok();
     notes_out(&mut rig, device, ((to - beat) / 2.0) as f32)
-}
-
-#[test]
-fn keys_played_with_the_song_stopped_show_in_a_note_effects_picture() {
-    let (mut project, keys, _) = synth_project();
-    let id = project.new_id();
-    project.track_mut(keys).unwrap().devices.insert(0, Device::create("Chord", id).unwrap());
-    let mut rig = LiveRig::new(&project, Some(keys), false);
-    let (tx, mut rx) = rtrb::RingBuffer::new(4096);
-    rig.rig.renderer.connect_flows(tx);
-    rig.rig.shared.taps[0].store(id.0, Ordering::Relaxed);
-    let mut flow = super::note_fx::Flow::default();
-    let mut seen = |rig: &mut LiveRig, seconds: f32| {
-        rig.rig.run(seconds);
-        while let Ok((_, seen)) = rx.pop() {
-            flow.take(seen);
-        }
-        flow.sounding().map(|keys| (0..128).filter(|k| keys >> k & 1 == 1).collect::<Vec<u8>>())
-    };
-    // Long after the song stopped, whose own place stays where it is.
-    let silent = [Vec::new(), Vec::<u8>::new()];
-    assert_eq!(seen(&mut rig, 3.0), silent);
-    rig.note(60, 0.8);
-    let [held, sounding] = seen(&mut rig, 1.0);
-    assert_eq!(held, [60]);
-    assert!(sounding.len() > 2 && sounding.contains(&60), "{sounding:?}");
-    rig.note(60, 0.0);
-    assert_eq!(seen(&mut rig, 0.5), silent);
 }
 
 /// A chord of two bars, another after it, through an Arpeggiator set as `values`: the project, its

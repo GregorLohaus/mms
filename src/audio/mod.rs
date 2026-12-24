@@ -66,6 +66,7 @@ mod thiran;
 pub mod time;
 pub mod transient;
 pub mod utility;
+pub mod velocity;
 pub mod vocoder;
 pub use snapshot::Snapshot;
 pub mod stft;
@@ -371,8 +372,8 @@ struct Running {
     probes: rtrb::Consumer<(Uid, Probe)>,
     taps: rtrb::Consumer<Tapped>,
     grains: rtrb::Consumer<(Uid, usize, synth::GrainView)>,
-    flows: rtrb::Consumer<(Uid, note_fx::Seen)>,
     bands: rtrb::Consumer<(Uid, vocoder::BandView)>,
+    flows: rtrb::Consumer<(Uid, note_fx::Seen)>,
     sample_rate: f32,
     /// Writes what is recorded to files.
     writer: recording::Writer,
@@ -621,10 +622,10 @@ impl AudioEngine {
         renderer.connect_taps(taps_tx);
         let (grains_tx, grains_rx) = rtrb::RingBuffer::new(256);
         renderer.connect_grains(grains_tx);
-        let (flows_tx, flows_rx) = rtrb::RingBuffer::new(1024);
-        renderer.connect_flows(flows_tx);
         let (bands_tx, bands_rx) = rtrb::RingBuffer::new(128);
         renderer.connect_bands(bands_tx);
+        let (flows_tx, flows_rx) = rtrb::RingBuffer::new(1024);
+        renderer.connect_flows(flows_tx);
         // Three seconds of sixteen channels in, for the writer to keep up with.
         let (samples_tx, samples_rx) = rtrb::RingBuffer::new(16 * config.sample_rate as usize * 3);
         let (pieces_tx, pieces_rx) = rtrb::RingBuffer::new(1 << 15);
@@ -663,8 +664,8 @@ impl AudioEngine {
             probes: probes_rx,
             taps: taps_rx,
             grains: grains_rx,
-            flows: flows_rx,
             bands: bands_rx,
+            flows: flows_rx,
             sample_rate: config.sample_rate as f32,
             writer: recording::Writer::start(samples_rx, pieces_rx),
             readers: readers_rx,
@@ -836,6 +837,15 @@ impl AudioEngine {
         }
     }
 
+    /// The watched effects' bands since last asked, each one's latest into `out` with when it came.
+    pub fn take_bands(&mut self, out: &mut HashMap<Uid, (vocoder::BandView, std::time::Instant)>) {
+        if let Some(running) = &mut self.running {
+            while let Ok((id, view)) = running.bands.pop() {
+                out.insert(id, (view, std::time::Instant::now()));
+            }
+        }
+    }
+
     /// What went through the watched note effects since last asked, into the pictures of them in `out`.
     pub fn take_flows(&mut self, out: &mut HashMap<Uid, note_fx::Flow>) {
         if let Some(running) = &mut self.running {
@@ -846,15 +856,6 @@ impl AudioEngine {
             }
             while let Ok((id, seen)) = running.flows.pop() {
                 out.entry(id).or_default().take(seen);
-            }
-        }
-    }
-
-    /// The watched effects' bands since last asked, each one's latest into `out` with when it came.
-    pub fn take_bands(&mut self, out: &mut HashMap<Uid, (vocoder::BandView, std::time::Instant)>) {
-        if let Some(running) = &mut self.running {
-            while let Ok((id, view)) = running.bands.pop() {
-                out.insert(id, (view, std::time::Instant::now()));
             }
         }
     }

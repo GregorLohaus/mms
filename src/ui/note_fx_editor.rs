@@ -1,5 +1,6 @@
-//! Editors for the note effects. Each shows the notes that lately went into it and came out, as they
-//! play; the Arpeggiator what it makes of the keys held, over the steps it plays them by.
+//! Editors for the note effects. Each has its parameters and, moving on as they play, the notes that
+//! lately went into it and came out; one with more to show or set has a body of its own in `body`, as
+//! the Arpeggiator, which shows what it makes of the keys held over the steps it plays them by.
 
 use eframe::egui::{self, Align2, FontId, Rect, Sense, pos2, vec2};
 
@@ -15,7 +16,7 @@ use crate::model::{Groove, ParamTarget, Pattern, Step, Track, Uid, arp};
 use crate::session::Session;
 
 const WIDTH: f32 = 712.0;
-const FLOW_H: f32 = 110.0;
+const FLOW_H: f32 = 120.0;
 const NOTES_H: f32 = 120.0;
 
 /// `scale` is the song's notes at the playhead (a bit for each of the twelve), 0 for none.
@@ -26,6 +27,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Chord" => super::chord_editor::body(table, track, device, session, scale),
         "Humanize" => super::humanize_editor::body(table, track, device, session, tempo),
         "Strum" => super::strum_editor::body(table, track, device, session, tempo),
+        "Velocity" => super::velocity_editor::body(table, track, device, session),
         name => {
             table.set_width(WIDTH);
             params(table, track, device, session, name);

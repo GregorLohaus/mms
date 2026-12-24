@@ -509,6 +509,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Strum" => Processor::NoteEffect(Box::<super::strum::Strum>::default()),
         "Humanize" => Processor::NoteEffect(Box::<super::humanize::Humanize>::default()),
         "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
+        "Velocity" => Processor::NoteEffect(Box::<super::velocity::Velocity>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),

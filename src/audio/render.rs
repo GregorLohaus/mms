@@ -88,10 +88,10 @@ pub struct Renderer {
     taps: Option<Producer<Tapped>>,
     /// Where watched instruments' grains go, for their oscillators' pictures.
     grains: Option<Producer<(Uid, usize, super::synth::GrainView)>>,
-    /// Where what goes through watched note effects goes.
-    flows: Option<Producer<(Uid, super::note_fx::Seen)>>,
     /// Where watched effects' bands go, for their editors' pictures.
     bands: Option<Producer<(Uid, super::vocoder::BandView)>>,
+    /// Where what goes through watched note effects goes.
+    flows: Option<Producer<(Uid, super::note_fx::Seen)>>,
     tap_input: Block,
     click: Click,
     /// The metronome's slice, which goes through the snapshot's `click` delay to the master.
@@ -720,8 +720,8 @@ impl Renderer {
             probes: None,
             taps: None,
             grains: None,
-            flows: None,
             bands: None,
+            flows: None,
             tap_input: Block::default(),
             click: Click { t: 1.0, freq: 1000.0, active: false },
             clicks: Block::default(),
@@ -927,12 +927,12 @@ impl Renderer {
         self.grains = Some(grains);
     }
 
-    pub fn connect_flows(&mut self, flows: Producer<(Uid, super::note_fx::Seen)>) {
-        self.flows = Some(flows);
-    }
-
     pub fn connect_bands(&mut self, bands: Producer<(Uid, super::vocoder::BandView)>) {
         self.bands = Some(bands);
+    }
+
+    pub fn connect_flows(&mut self, flows: Producer<(Uid, super::note_fx::Seen)>) {
+        self.flows = Some(flows);
     }
 
     pub fn connect_taps(&mut self, taps: Producer<Tapped>) {

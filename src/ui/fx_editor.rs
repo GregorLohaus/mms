@@ -19,7 +19,7 @@ use crate::audio::bands::span_db;
 use crate::audio::dynamics::compressor_curve;
 use crate::audio::gate::gate_curve;
 use crate::media_cache::MediaCache;
-use crate::model::{ParamTarget, Sidechain, Track, Uid, compressor as c, de_esser as de, gate as g, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};
+use crate::model::{Outlet, ParamTarget, Track, Uid, compressor as c, de_esser as de, gate as g, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};
 use crate::session::Session;
 
 pub(super) const WIDTH: f32 = 640.0;
@@ -47,7 +47,7 @@ fn in_db(level: f32) -> f32 {
     20.0 * level.max(1e-5).log10()
 }
 
-fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[(Sidechain, String)]) {
+fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[Outlet]) {
     let playhead = session.transport.playhead;
     let color = theme::clip_loop();
     table.blocks(2, |row| {
@@ -163,7 +163,7 @@ fn limiter(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut 
 
 /// The Gate: its curve, the way up (where it opens) and the way down (where it closes), each to be
 /// dragged, beside its levels and what it hears against both.
-fn gate(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[(Sidechain, String)]) {
+fn gate(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[Outlet]) {
     const FLOOR: f32 = -80.0;
     let playhead = session.transport.playhead;
     let color = theme::clip_loop();
@@ -338,7 +338,7 @@ fn multiband(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mu
 
 /// The De-esser: its band over the spectrum, how far it is turned down now and at most, what an ess
 /// is told by against where one starts, and its levels.
-fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[(Sidechain, String)]) {
+fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[Outlet]) {
     let playhead = session.transport.playhead;
     let (color, rest) = (theme::clip_loop(), theme::text_dim());
     let chosen = |track: &Track, index: usize| value(track, device, index, playhead).round() as usize;
@@ -887,7 +887,7 @@ pub(super) fn before_after(table: &mut Table<'_>, device: Uid, session: &Session
 pub const EFFECTS: [&str; 17] = ["EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Pitch Shifter"];
 
 #[allow(clippy::too_many_arguments)]
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[(Sidechain, String)]) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[Outlet]) {
     table.set_width(WIDTH);
     match name {
         "EQ" => super::eq_editor::eq(table, track, device, session),

@@ -66,6 +66,7 @@ pub mod wow;
 mod wind_body;
 pub mod winds;
 pub mod synth;
+mod tap;
 mod tape;
 mod thiran;
 pub mod time;
@@ -422,13 +423,15 @@ pub struct Inputs {
 }
 
 /// Which input a track records from, and its channels there (see `recording::Spec`).
-pub fn record_source(input: crate::model::TrackInput) -> Option<(u8, (usize, usize), bool)> {
+pub fn record_source(track: &crate::model::Track) -> Option<(recording::Input, (usize, usize), bool)> {
     use crate::model::TrackInput;
-    match input {
+    use recording::Input;
+    match track.input {
         TrackInput::None => None,
-        TrackInput::Mono(c) => Some((0, (c.into(), c.into()), true)),
-        TrackInput::Stereo(c) => Some((0, (c.into(), usize::from(c) + 1), false)),
-        TrackInput::System => Some((1, (0, 1), false)),
+        TrackInput::Mono(c) => Some((Input::Device, (c.into(), c.into()), true)),
+        TrackInput::Stereo(c) => Some((Input::Device, (c.into(), usize::from(c) + 1), false)),
+        TrackInput::System => Some((Input::System, (0, 1), false)),
+        TrackInput::Source(_) => Some((Input::Inside(track.id), (0, 1), false)),
     }
 }
 

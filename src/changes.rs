@@ -848,7 +848,7 @@ pub mod tests {
         let t = dice.roll(tracks);
         let clips = p.tracks[t].clips.len();
         let devices = p.tracks[t].devices.len();
-        match dice.roll(26) {
+        match dice.roll(28) {
             0 => {
                 let name = format!("Track {}", dice.roll(1000));
                 p.add_track(name);
@@ -991,6 +991,17 @@ pub mod tests {
                     }
                 }
             }
+            // Inputs from one another too, a loop between two people as much as the sends are.
+            26 => {
+                let all = p.input_sources(t);
+                if !all.is_empty() {
+                    let mut outlet = &all[dice.roll(all.len())];
+                    while !outlet.within.is_empty() && dice.roll(3) > 0 {
+                        outlet = &outlet.within[dice.roll(outlet.within.len())];
+                    }
+                    let _ = p.set_input(t, crate::model::TrackInput::Source(outlet.source));
+                }
+            }
             _ => {
                 p.sections.push(crate::model::Section { start: dice.beat() + 1.0, beats_per_bar: 3, swing: 0.0, swing_unit: crate::model::SWING_UNIT, scale: None });
                 p.sections.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -998,7 +1009,7 @@ pub mod tests {
             }
         }
         // As its mms does every frame.
-        p.fit_sends();
+        p.fit_routing();
     }
 
     #[test]

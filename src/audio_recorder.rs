@@ -64,7 +64,7 @@ fn file_for(track: &str, id: Uid) -> Option<PathBuf> {
 
 /// The tracks that record: armed, not groups, with an input.
 pub fn armed(project: &Project) -> Vec<Uid> {
-    project.tracks.iter().filter(|t| t.arm && t.takes_clips() && crate::audio::record_source(t.input).is_some()).map(|t| t.id).collect()
+    project.tracks.iter().filter(|t| t.arm && t.takes_clips() && crate::audio::record_source(t).is_some()).map(|t| t.id).collect()
 }
 
 /// The passes a file holds, as the song was where each began: (first frame, frames, beat). A
@@ -96,7 +96,7 @@ impl AudioRecorder {
         let mut specs = Vec::new();
         for &id in tracks {
             let Some(track) = project.track(id) else { continue };
-            let Some((source, channels, mono)) = crate::audio::record_source(track.input) else { continue };
+            let Some((source, channels, mono)) = crate::audio::record_source(track) else { continue };
             let Some(path) = file_for(&track.name, id) else { continue };
             let name = track.name.clone();
             let plain = |c: &&Clip| c.active_loop().is_none() && matches!(&c.content, ClipContent::Audio(m) if m.slices.is_empty());

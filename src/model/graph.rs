@@ -1,7 +1,8 @@
 //! How sound goes from track to track: each one's output into its group or the master, what it
-//! sends to returns, and what keys its devices. It is all one graph, so in what order the tracks
-//! play, what is heard of each and how long each waits for the others are worked out in one place,
-//! for every way one feeds another: another way is another `Flow`.
+//! sends to returns, what it takes of another's for its input, and what keys its devices. It is all
+//! one graph, so in what order the tracks play, what is heard of each and how long each waits for
+//! the others are worked out in one place, for every way one feeds another: another way is another
+//! `Flow`.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -13,8 +14,17 @@ pub enum Flow {
     Output,
     /// What a track sends to a return: which of its sends.
     Send(usize),
+    /// What a track has of another for its input.
+    Input,
     /// What keys a device: which of those of the track it goes to.
     Key(usize),
+}
+
+impl Flow {
+    /// Whether it listens in on a node, which is heard or isn't by where it goes itself.
+    fn listens(self) -> bool {
+        matches!(self, Flow::Input | Flow::Key(_))
+    }
 }
 
 /// Sound going from one node to another.
@@ -92,22 +102,27 @@ impl Graph {
     }
 
     /// What is heard along each edge: nothing of a node that is `muted`; with any `soloed`, only what
-    /// one of those plays or is fed on its way out.
+    /// one of those plays or is fed on its way out. A node that is listened in on goes on being fed
+    /// all it was while a solo elsewhere silences it, so what listens to it hears it as before.
     pub fn heard(&self, muted: &[bool], soloed: &[bool]) -> Vec<bool> {
         let any = soloed.contains(&true);
         let order = self.order();
         // Whether what a node plays has come through one soloed, and whether it goes on into one.
         let (mut comes, mut goes) = (soloed.to_vec(), soloed.to_vec());
-        let firm = |n: usize| self.edges.iter().filter(move |e| e.firm && e.from == n);
+        // Whether something listens to it, or to what it goes on into.
+        let mut taken = vec![false; self.nodes];
+        let of = |n: usize| self.edges.iter().filter(move |e| e.from == n);
         for &n in order.iter().filter(|_| any) {
             if comes[n] {
-                firm(n).for_each(|e| comes[e.to] = true);
+                of(n).filter(|e| e.firm && !e.flow.listens()).for_each(|e| comes[e.to] = true);
             }
         }
         for &n in order.iter().rev().filter(|_| any) {
-            goes[n] |= firm(n).any(|e| goes[e.to]);
+            goes[n] |= of(n).any(|e| e.firm && goes[e.to]);
+            taken[n] = of(n).any(|e| e.flow.listens() || (e.firm && taken[e.to]));
         }
-        self.edges.iter().map(|e| !muted[e.from] && (!any || comes[e.from] || goes[e.to])).collect()
+        let open = |e: &Edge| comes[e.from] || goes[e.to] || (taken[e.to] && !comes[e.to]);
+        self.edges.iter().map(|e| e.flow.listens() || (!muted[e.from] && (!any || open(e)))).collect()
     }
 
     pub fn timing(&self) -> Timing {

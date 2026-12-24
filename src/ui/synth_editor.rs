@@ -664,7 +664,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
         };
         let mut keep = true;
         let title = format!("{name} · {}", project.tracks[index].name);
-        let keys = super::devices::key_sources(project, project.tracks[index].id);
+        let keys = project.key_sources(project.tracks[index].id);
         let midi = session.midi_device == Some(device);
         let id = egui::Id::new(("synth_editor", device));
         let folded = egui::Id::new(("synth_editor_folded", device));

@@ -46,6 +46,8 @@ pub mod psola;
 pub mod reverb;
 mod render;
 pub mod rotary;
+pub mod sample;
+pub mod sampler;
 pub mod saturator;
 pub mod scope;
 pub mod shaping;

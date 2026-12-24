@@ -312,7 +312,7 @@ pub trait Instrument: Send {
     fn mix_output(&mut self, _ctx: &Context, _params: &[f32], _output: usize, _block: &mut Block) {}
 
     /// What oscillator `osc`'s grains are doing, for its picture, when it plays grains.
-    fn grains(&self, _osc: usize) -> Option<super::synth::GrainView> {
+    fn grains(&self, _osc: usize) -> Option<super::grains::GrainView> {
         None
     }
     /// What it is doing, for its picture.
@@ -338,6 +338,15 @@ pub trait Effect: Send {
         self.process_keyed(ctx, params, buf, key);
     }
     fn probe(&self) -> Option<super::Probe> {
+        None
+    }
+    /// What the picture of its spectrum shows as its sound where that isn't all that comes out of it:
+    /// what a Freeze holds, without what passes by it.
+    fn shown(&self) -> Option<&Block> {
+        None
+    }
+    /// What its grains are doing, for its picture, when it plays any.
+    fn grains(&self) -> Option<super::grains::GrainView> {
         None
     }
     /// What its bands are doing, for the picture of one with many: a vocoder.
@@ -496,6 +505,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Ducker" => Processor::Effect(Box::new(super::dynamics::Ducker::default())),
         "Auto Filter" => Processor::Effect(Box::new(super::auto_filter::AutoFilter::new(sample_rate as f64))),
         "Chorus" => Processor::Effect(Box::new(super::chorus::Chorus::new(sample_rate as f64))),
+        "Freeze" => Processor::Effect(Box::new(super::freeze::Freeze::new(sample_rate as f64))),
         "Phaser" => Processor::Effect(Box::new(super::phaser::Phaser::new(sample_rate as f64))),
         "Delay" => Processor::Effect(Box::new(super::delay::Delay::new(sample_rate as f64))),
         "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
@@ -795,6 +805,13 @@ impl Biquad {
     /// Passes `freq` as it is and less either side, the more so the higher `q`.
     pub(super) fn bandpass(&mut self, freq: f64, q: f64, sr: f64) {
         self.analog([0.0, 1.0 / q, 0.0], [1.0, 1.0 / q, 1.0], freq, sr);
+    }
+
+    /// Turns what is over `freq` up by `db` and what is under it down as much, the more so the further
+    /// from it, up to all of it some three octaves away.
+    pub(super) fn tilt(&mut self, db: f64, freq: f64, sr: f64) {
+        let gain = db_to_gain(db);
+        self.analog([0.0, gain, 1.0 / gain], [0.0, 1.0, 1.0], freq, sr);
     }
 
     /// An analog section, (b2 s² + b1 s + b0) / (a2 s² + a1 s + a0) with its frequencies as

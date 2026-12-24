@@ -11,6 +11,10 @@
 //! Frames come out of a pool: one that nobody holds any longer is drawn into again, by a later pass
 //! or in the next frame of the video. So nothing has to be given back, and playing a video through
 //! an effect allocates no textures.
+//!
+//! An effect that draws its picture smaller somewhere reads it from a frame of `run_shrinking`, by
+//! `textureSampleGrad` and one of the samplers `shrunk_*`: from as small a copy of it as it is
+//! drawn there, so nothing fine flickers as it moves.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -60,8 +64,12 @@ const KEPT: u32 = 16;
 struct Pooled {
     frame: Frame,
     depth: Depth,
+    levels: u32,
     unused: u32,
 }
+
+/// How many times a frame that is read smaller is halved at most: to a 64th.
+const HALVINGS: u32 = 6;
 
 /// The passes' numbers, one after another in a buffer written over from frame to frame.
 struct Numbers {
@@ -91,6 +99,7 @@ pub struct Passes {
     pool: RefCell<Vec<Pooled>>,
     numbers: RefCell<Numbers>,
     spread: Option<Spread>,
+    shrink: Option<Fragment>,
 }
 
 /// The passes of `Passes::spread`.
@@ -103,19 +112,38 @@ fn numbers_buffer(gpu: &Gpu, size: u64) -> wgpu::Buffer {
     gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("numbers"), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
 }
 
+/// Reads between texels and between a frame's smaller copies, as finely as it is drawn each way: up
+/// to eight times as far one way as the other.
+fn shrunk_sampler(device: &wgpu::Device, past: wgpu::AddressMode) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("shrunk"),
+        address_mode_u: past,
+        address_mode_v: past,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::FilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..Default::default()
+    })
+}
+
 impl Passes {
     pub fn new(gpu: Gpu) -> Self {
         let device = &gpu.device;
         let whole = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("passes"), source: wgpu::ShaderSource::Wgsl(include_str!("passes.wgsl").into()) });
-        let sampler_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("passes' sampler"),
-            entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }],
-        });
-        let sampler = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("passes' sampler"), layout: &sampler_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(&super::linear_clamp(device)) }] });
+        // As passes.wgsl names them: past the edges as they are, and then those that read smaller,
+        // with past the edges the same, the picture again, and the picture mirrored.
+        let shrunk = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat, wgpu::AddressMode::MirrorRepeat].map(|past| shrunk_sampler(device, past));
+        let samplers: Vec<wgpu::Sampler> = std::iter::once(super::linear_clamp(device)).chain(shrunk).collect();
+        let entry = |binding| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None };
+        let sampler_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("passes' samplers"), entries: &(0..samplers.len() as u32).map(entry).collect::<Vec<_>>() });
+        let entries: Vec<wgpu::BindGroupEntry> = samplers.iter().zip(0..).map(|(sampler, binding)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::Sampler(sampler) }).collect();
+        let sampler = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("passes' samplers"), layout: &sampler_layout, entries: &entries });
         let numbers = RefCell::new(Numbers { buffer: numbers_buffer(&gpu, 16 * 1024), used: 0 });
-        let mut passes = Self { whole, sampler_layout, sampler, pool: RefCell::new(Vec::new()), numbers, spread: None, gpu };
+        let mut passes = Self { whole, sampler_layout, sampler, pool: RefCell::new(Vec::new()), numbers, spread: None, shrink: None, gpu };
         let shader = passes.shader("spread", include_str!("spread.wgsl"));
         passes.spread = Some(Spread { halve: passes.fragment(&shader, "fs_halve", 1, Depth::Light), gather: passes.fragment(&shader, "fs_gather", 2, Depth::Light) });
+        passes.shrink = Some(passes.fragment(&shader, "fs_shrink", 1, Depth::Picture));
         passes
     }
 
@@ -147,14 +175,19 @@ impl Passes {
 
     /// A frame to draw into, holding whatever it last did.
     pub fn frame(&self, size: [u32; 2], depth: Depth) -> Frame {
+        self.pooled_frame(size, depth, 1)
+    }
+
+    /// A frame to draw into that has room for `levels`, each half the size of the one before.
+    fn pooled_frame(&self, size: [u32; 2], depth: Depth, levels: u32) -> Frame {
         let mut pool = self.pool.borrow_mut();
-        if let Some(free) = pool.iter_mut().find(|p| p.depth == depth && p.frame.size == size && Arc::strong_count(&p.frame) == 1) {
+        if let Some(free) = pool.iter_mut().find(|p| p.depth == depth && p.levels == levels && p.frame.size == size && Arc::strong_count(&p.frame) == 1) {
             free.unused = 0;
             return free.frame.clone();
         }
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
-        let frame = Arc::new(super::texture(&self.gpu.device, size, depth.format(), usage));
-        pool.push(Pooled { frame: frame.clone(), depth, unused: 0 });
+        let frame = Arc::new(super::texture_with(&self.gpu.device, size, levels, depth.format(), usage));
+        pool.push(Pooled { frame: frame.clone(), depth, levels, unused: 0 });
         frame
     }
 
@@ -178,20 +211,42 @@ impl Passes {
     /// Draws `fragment` over a frame `size` big, with `numbers` for its uniform and `frames` for its
     /// textures, and gives that frame.
     pub fn run(&self, encoder: &mut wgpu::CommandEncoder, fragment: &Fragment, numbers: &[f32], frames: &[&Frame], size: [u32; 2]) -> Frame {
-        debug_assert_eq!(frames.len(), fragment.frames, "a pass reads as many frames as it was made for");
         let out = self.frame(size, fragment.depth);
+        self.draw(encoder, fragment, numbers, &frames.iter().map(|f| &f.view).collect::<Vec<_>>(), &out.view);
+        out
+    }
+
+    /// As `run`, for a picture that is then drawn smaller somewhere: the frame has ever smaller
+    /// copies of itself with it, for the samplers `shrunk_*` to read.
+    pub fn run_shrinking(&self, encoder: &mut wgpu::CommandEncoder, fragment: &Fragment, numbers: &[f32], frames: &[&Frame], size: [u32; 2]) -> Frame {
+        let shrink = self.shrink.as_ref().expect("made with the passes");
+        debug_assert_eq!(fragment.depth, shrink.depth, "only pictures are made smaller");
+        let levels = (32 - size[0].max(size[1]).leading_zeros()).clamp(1, HALVINGS + 1);
+        let out = self.pooled_frame(size, fragment.depth, levels);
+        let level = |base_mip_level| out.texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level, mip_level_count: Some(1), ..Default::default() });
+        let mut last = level(0);
+        self.draw(encoder, fragment, numbers, &frames.iter().map(|f| &f.view).collect::<Vec<_>>(), &last);
+        for smaller in 1..levels {
+            let next = level(smaller);
+            self.draw(encoder, shrink, &[], &[&last], &next);
+            last = next;
+        }
+        out
+    }
+
+    /// Draws `fragment` over the whole of `out`.
+    fn draw(&self, encoder: &mut wgpu::CommandEncoder, fragment: &Fragment, numbers: &[f32], frames: &[&wgpu::TextureView], out: &wgpu::TextureView) {
+        debug_assert_eq!(frames.len(), fragment.frames, "a pass reads as many frames as it was made for");
         let numbers = self.numbers(numbers);
         let entries: Vec<wgpu::BindGroupEntry> = std::iter::once(wgpu::BindGroupEntry { binding: 0, resource: numbers.binding() })
-            .chain(frames.iter().zip(1..).map(|(frame, binding)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(&frame.view) }))
+            .chain(frames.iter().zip(1..).map(|(frame, binding)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(frame) }))
             .collect();
         let group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &fragment.layout, entries: &entries });
-        let mut pass = super::draw_into(encoder, None, &out.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+        let mut pass = super::draw_into(encoder, None, out, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
         pass.set_pipeline(&fragment.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.set_bind_group(1, &self.sampler, &[]);
         pass.draw(0..3, 0..1);
-        drop(pass);
-        out
     }
 
     /// Spreads `frame` out as far as `reach` of its texels: a wide, smooth blur, as cheap at any
@@ -256,7 +311,7 @@ fn octaves(reach: f32) -> Vec<f32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn passes() -> Option<Passes> {
@@ -287,7 +342,13 @@ mod tests {
 
     /// The first channel of a frame of light.
     fn read(passes: &Passes, frame: &Frame) -> Vec<f32> {
-        super::super::read_back(&passes.gpu, &frame.texture).unwrap().chunks(8).map(|t| unhalf(u16::from_ne_bytes([t[0], t[1]]))).collect()
+        texels(passes, frame).iter().map(|t| t[0]).collect()
+    }
+
+    /// The texels of a frame of light.
+    pub fn texels(passes: &Passes, frame: &Frame) -> Vec<[f32; 4]> {
+        let channel = |t: &[u8]| unhalf(u16::from_ne_bytes([t[0], t[1]]));
+        super::super::read_back(&passes.gpu, &frame.texture).unwrap().chunks(8).map(|t| std::array::from_fn(|c| channel(&t[c * 2..]))).collect()
     }
 
     fn spread(passes: &Passes, frame: &Frame, reach: f32) -> Vec<f32> {

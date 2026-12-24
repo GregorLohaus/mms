@@ -3,6 +3,11 @@
 // it reads from binding 1 up.
 
 @group(1) @binding(0) var linear_clamp: sampler;
+// For frames with smaller copies of themselves: past the edges as they are, the picture again, and
+// the picture mirrored.
+@group(1) @binding(1) var shrunk_clamp: sampler;
+@group(1) @binding(2) var shrunk_repeat: sampler;
+@group(1) @binding(3) var shrunk_mirror: sampler;
 
 @vertex
 fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -44,6 +49,30 @@ fn at_smooth(image: texture_2d<f32>, p: vec2<f32>) -> vec4<f32> {
     let b = first + 1.5 + w3 / far;
     return near.y * (near.x * at_linear(image, a) + far.x * at_linear(image, vec2<f32>(b.x, a.y)))
         + far.y * (near.x * at_linear(image, vec2<f32>(a.x, b.y)) + far.x * at_linear(image, b));
+}
+
+// The same, as sharp as the texture is wherever between the texels it falls (Catmull-Rom's cubic),
+// where reading in a line between them is softer halfway: what drifts slowly keeps its look. Past
+// the edges is what `past` has there. The sixteen texels it takes come in nine reads.
+fn at_sharp(image: texture_2d<f32>, past: sampler, p: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(image));
+    let first = floor(p - 0.5) + 0.5;
+    let f = p - first;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    var w = array<vec2<f32>, 3>(w0, w1 + w2, w3);
+    var at = array<vec2<f32>, 3>((first - 1.0) / size, (first + w2 / (w1 + w2)) / size, (first + 2.0) / size);
+    var sum = vec4<f32>(0.0);
+    for (var y = 0; y < 3; y++) {
+        for (var x = 0; x < 3; x++) {
+            sum += w[x].x * w[y].y * textureSampleLevel(image, past, vec2<f32>(at[x].x, at[y].y), 0.0);
+        }
+    }
+    // It goes a little past what is there beside an edge: not past what a colour can be.
+    let a = clamp(sum.a, 0.0, 1.0);
+    return vec4<f32>(clamp(sum.rgb, vec3<f32>(0.0), vec3<f32>(a)), a);
 }
 
 // Even noise between -0.5 and 0.5, the same at a pixel every time: a step of 8 bits of it added to

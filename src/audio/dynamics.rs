@@ -62,8 +62,8 @@ const HIT_RISE: f64 = 0.03;
 /// is no louder than it, but its start is brighter.
 const HIT_HIGHS: f64 = 600.0;
 
-/// The Ducker's paces for a sample.
-struct HitPace {
+/// The paces hits are found at, for a sample.
+pub(super) struct HitPace {
     dt: f64,
     fall: f64,
     floor: f64,
@@ -106,7 +106,7 @@ impl Ear {
 
 /// Finds the hits in a key: where it, or what is high in it, is over a threshold and jumps out of
 /// what it was.
-struct Hits {
+pub(super) struct Hits {
     whole: Ear,
     highs: Ear,
     lows: [f64; 2],
@@ -122,7 +122,7 @@ impl Default for Hits {
 
 impl Hits {
     /// Takes the next frame of the key and says whether a hit starts there.
-    fn next(&mut self, [l, r]: [f64; 2], threshold: f64, pace: &HitPace) -> bool {
+    pub(super) fn next(&mut self, [l, r]: [f64; 2], threshold: f64, pace: &HitPace) -> bool {
         self.lows[0] += (l - self.lows[0]) * pace.highs;
         self.lows[1] += (r - self.lows[1]) * pace.highs;
         let whole = self.whole.hear(l.abs().max(r.abs()), threshold, pace);

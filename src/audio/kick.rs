@@ -370,7 +370,7 @@ impl Instrument for KickSynth {
         if note.is_off() {
             self.held.retain(|&n| n != note.pitch);
             if s.gate {
-                for v in self.voices.iter_mut().filter(|v| v.active && v.note == note.pitch && v.end.is_infinite()) {
+                for v in self.voices.iter_mut().filter(|v| v.active && v.note == note.pitch && note.ends(v.end)) {
                     v.closing = true;
                 }
             }

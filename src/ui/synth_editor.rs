@@ -707,6 +707,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "FM Synth" => super::fm_editor::body(table, track, device, session),
                         "Humanize" => super::humanize_editor::body(table, track, device, session, tempo),
                         "Strum" => super::strum_editor::body(table, track, device, session, tempo),
+                        "Note Echo" => super::note_echo_editor::body(table, track, device, session, tempo, scale.map_or(0, |s| s.mask())),
                         "Kick Synth" => super::kick_editor::body(table, track, device, session, media),
                         "Drum Synth" => super::drum_editor::body(table, track, device, session),
                         "String Synth" => super::string_editor::body(table, track, device, session),

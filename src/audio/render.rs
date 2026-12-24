@@ -1345,6 +1345,7 @@ impl Renderer {
                     let wanted = lookahead(after, ctx.tempo);
                     let score = dsp::Score { bars: &self.snapshot.bars, scales: &self.snapshot.meters, round: wrap.filter(|_| playing), lap: self.rounds, known, wanted };
                     fx.process_in(&ctx, &score, &slot.values, &self.notes_a, &mut self.notes_b);
+                    fx.express(&ctx, &mut self.expressions);
                     known = if fx.played().is_some() { (known - fx.lookahead(&slot.values, ctx.tempo)).clamp(0.0, wanted) } else { 0.0 };
                     if let Some(tx) = self.flows.as_mut().filter(|_| self.shared.tapped(slot.id)) {
                         use super::note_fx::Seen;

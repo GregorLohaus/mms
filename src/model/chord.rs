@@ -262,7 +262,7 @@ impl Settings {
         }
         // What falls off either end of the keyboard comes back by octaves.
         for (pitch, _) in &mut laid.list[..laid.count] {
-            *pitch = if *pitch > 127 { 116 + (*pitch - 116) % 12 } else if *pitch < 0 { pitch.rem_euclid(12) } else { *pitch };
+            *pitch = scale::onto_keys(*pitch) as i32;
         }
         laid.sort();
         let mut chord = Chord { tones: [Tone::default(); PARTS], count: laid.count, root: root as u8, over, home };

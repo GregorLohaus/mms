@@ -297,6 +297,8 @@ pub trait Instrument: Send {
     /// The device's drawn cycle, for an instrument that reads one (the Polysynth's additive
     /// oscillators' table); given before each block.
     fn follow_cycle(&mut self, _cycle: &crate::model::Cycle) {}
+    /// The zones a Sampler plays; given before each block.
+    fn follow_zones(&mut self, _zones: &std::sync::Arc<super::sampler::Set>) {}
     /// The tuning the device plays in from a scale file, its degrees in cents; given before each
     /// block, None without one.
     fn follow_tuning(&mut self, _cents: Option<&std::sync::Arc<Vec<f64>>>) {}
@@ -498,6 +500,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Wind Synth" => Processor::Instrument(Box::new(super::winds::WindSynth::new(sample_rate))),
         "Organ" => Processor::Instrument(Box::new(super::organ::Organ::new(sample_rate as f64))),
         "Drum Machine" => Processor::Instrument(Box::new(super::drum_machine::DrumMachine::new())),
+        "Sampler" => Processor::Instrument(Box::new(super::sampler::Sampler::new(sample_rate as f64))),
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
         "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),

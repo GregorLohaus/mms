@@ -181,8 +181,8 @@ impl Played {
             let mut made = self.made.remove(i);
             made.held = now - made.struck;
             let beat = now + after(&made).max(made.wait - made.held).max(0.0);
-            let off = NoteOn { beat, ..NoteOn::off(made.pitch).on_channel(made.channel) };
-            self.wait(if made.end < f64::INFINITY { NoteOn { end: beat, ..off } } else { off });
+            let off = if made.end < f64::INFINITY { NoteOn::cut(made.pitch, beat) } else { NoteOn { beat, ..NoteOn::off(made.pitch) } };
+            self.wait(off.on_channel(made.channel));
             found = true;
         }
         let key = 1 << (n.pitch & 127);

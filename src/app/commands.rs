@@ -108,6 +108,7 @@ editor <device> open|close
 params <device> [filter]
 pattern <device> [list] | length <1-32> | step <i> <note C1|36> [accent] [slide] | step <i> rest|tie | accent|slide <i> on|off | clear | random [seed] | shift <steps> | double | transpose <semitones>   (the Acid Synth's step sequence; steps count from 0)
 pattern <device> step <i> note|rest|tie | velocity <i> <1-200> | ratchet <i> <1-8> | semitones <i> <-24..24>   (the Arpeggiator's steps: how hard in percent of the key, how often, how far from it; list, length, clear, random, shift and double as above)
+sampler <device> [list] | zones | slices | add <path>... [on <key>] | import <path.sfz|folder> | zone <id> [<setting>=<value>...] | duplicate|remove <id>... | clear | slice <path> | cut hits|equal|hand [<seconds>...] | sensitivity <0..1> | parts <1-128> | first <key> | whole on|off   (the Sampler's zones and the loop it slices; files are gone through in the background, list saying when they are in; a zone's settings are root, keys=C2,E3, keyFade, velocities=1,80, velocityFade, tune, track, gain, pan, start, end, loop=off|forward|ping-pong|until-release, loopStart, loopEnd, loopFade (times in seconds of the file), robin, choke, play=held|whole|release, and sample=<path>; without a value one goes back to what a new zone has)
 kit <device> [list] | pad <1-16> name <text> | note <C1|36> | editor open|close | source synth|kick|sample | choke <0-4> | set <param name> <value> | preset <name> | sample <path> | pattern add | pattern <n> [list] | note <note> | length <1-64> | line <pad> <.oxX...> | step <pad> <step from 1> <.|o|x|X> | clear | double | duplicate | remove | play | stop   (the Drum Machine's pads and patterns; up to 16 patterns; play holds the pattern's note live on its track, its editor open)
 preset <device> [list] | load <name> | next | previous | save <name> | delete <name>   (a built-in device's presets: built in, or yours in presets/devices/ of the config folder; list marks the one it is on with *, and says when it is changed from it; next and previous step through them round the ends)
 set-param <device> <param index> <0..1>
@@ -307,6 +308,14 @@ impl App {
             .enumerate()
             .find_map(|(t, track)| track.devices.iter().find(|d| d.id == id).map(|d| (t, d)))
             .ok_or_else(|| format!("no device {}", id.0))
+    }
+
+    /// Gives a Sampler what `sampler` plays, as a step called `label`.
+    fn set_sampler(&mut self, id: Uid, sampler: crate::model::sampler::Sampler, label: &str) -> Result<(), String> {
+        let device = self.project.tracks.iter_mut().flat_map(|t| &mut t.devices).find(|d| d.id == id).ok_or("no such device")?;
+        device.sampler = Some(sampler);
+        self.session.action_label = Some(label.into());
+        Ok(())
     }
 
     /// The return at the index `args[i]` says.
@@ -2788,6 +2797,122 @@ impl App {
                 let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
                 device.pattern = Some(pattern);
                 self.session.action_label = Some("Edit Pattern".into());
+                ok("")
+            }
+            "sampler" => {
+                use crate::file::sampler as written;
+                use crate::model::pattern::{note_name, parse_note};
+                use crate::model::sampler::{self as sm, Cuts};
+                let (_, d) = self.device(args, 1)?;
+                let id = d.id;
+                let mut sampler = d.sampler.clone().ok_or("this device has no zones")?;
+                let rest = args.get(3..).unwrap_or_default();
+                let path = || rest.first().map(|_| PathBuf::from(rest.join(" "))).ok_or_else(|| "missing path".to_string());
+                let key = |text: &str| parse_note(text).ok_or_else(|| format!("{text} is no key: C1 or 36"));
+                let ids = || rest.iter().map(|n| n.parse::<u32>().ok().filter(|n| sampler.zone(*n).is_some()).ok_or_else(|| format!("no zone {n}"))).collect::<Result<Vec<_>, _>>();
+                let mut label = "Edit Slices";
+                match args.get(2).map(String::as_str) {
+                    None | Some("list") => {
+                        let mut out = format!("plays {}", if sampler.slices { "slices" } else { "zones" });
+                        let going = self.session.sampler_asked.iter().chain(&self.session.sampler_loading).filter(|a| a.device == id).count();
+                        let waiting = crate::audio::sampler::waiting(&sampler, &mut self.video);
+                        if going + waiting > 0 {
+                            let _ = write!(out, "\nloading {}", going + waiting);
+                        }
+                        for z in &sampler.zones {
+                            let settings: Vec<String> = written::settings(z).into_iter().skip(1).map(|(k, v)| format!("{k}={}", v.replace(' ', ","))).collect();
+                            let missing = z.media.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| self.video.sample_error(p)).map_or(String::new(), |e| format!(" ({e})"));
+                            let _ = write!(out, "\nzone {} {} {}{missing}", z.id, z.name(), settings.join(" "));
+                        }
+                        let s = &sampler.slicing;
+                        if let Some(file) = s.media.as_ref().and_then(|m| m.path.as_deref()) {
+                            let _ = write!(out, "\nloop {} cut={} sensitivity={} parts={} first={} whole={}", file.display(), s.cuts.key(), s.sensitivity, s.parts, note_name(s.first), s.whole);
+                            for (n, [start, end]) in crate::audio::sampler::cuts(s, &mut self.video).into_iter().enumerate() {
+                                let _ = write!(out, "\nslice {} {start:.4} {end:.4}", note_name(s.first.saturating_add(n as u8)));
+                            }
+                        }
+                        return Ok(ok(out));
+                    }
+                    Some(plays @ ("zones" | "slices")) => {
+                        sampler.slices = plays == "slices";
+                        label = if sampler.slices { "Play Slices" } else { "Play Zones" };
+                    }
+                    Some("add" | "import") => {
+                        let (paths, on) = match rest.iter().position(|a| a == "on") {
+                            Some(at) => (&rest[..at], Some(key(rest.get(at + 1).map_or("", String::as_str))?)),
+                            None => (rest, None),
+                        };
+                        // One path may have spaces in it.
+                        let whole = PathBuf::from(paths.join(" "));
+                        let paths: Vec<PathBuf> = if whole.exists() { vec![whole] } else { paths.iter().map(PathBuf::from).collect() };
+                        if paths.is_empty() {
+                            return Err("missing path".into());
+                        }
+                        if let Some(missing) = paths.iter().find(|p| !p.exists()) {
+                            return Err(format!("{} not found", missing.display()));
+                        }
+                        self.session.sampler_asked.push(crate::sampling::Asked { device: id, paths, key: on });
+                        return Ok(ok("loading"));
+                    }
+                    Some("zone") => {
+                        let n: u32 = arg(args, 3, "zone")?;
+                        let zone = sampler.zone_mut(n).ok_or_else(|| format!("no zone {n}"))?;
+                        if rest.len() < 2 {
+                            return Ok(ok(written::settings(zone).iter().map(|(k, v)| format!("{k}={}", v.replace(' ', ","))).collect::<Vec<_>>().join("\n")));
+                        }
+                        let setting = rest[1..].join(" ");
+                        if let Some(file) = setting.strip_prefix("sample=") {
+                            let mut media = crate::model::MediaRef::default();
+                            media.set_path(PathBuf::from(file));
+                            zone.media = Some(media);
+                        } else {
+                            for setting in &rest[1..] {
+                                let (name, value) = setting.split_once('=').ok_or_else(|| format!("expected <setting>=<value>, not {setting}"))?;
+                                let value = match name {
+                                    "root" | "keys" if !value.is_empty() => value.split(',').map(|k| key(k).map(|k| k.to_string())).collect::<Result<Vec<_>, _>>()?.join(" "),
+                                    _ => value.replace(',', " "),
+                                };
+                                written::set(zone, name, Some(value.as_str()).filter(|v| !v.is_empty()))?;
+                            }
+                        }
+                        label = "Edit Zone";
+                    }
+                    Some("duplicate") => {
+                        let copies: Vec<sm::Zone> = ids()?.iter().filter_map(|n| sampler.zone(*n).cloned()).collect();
+                        let given: Vec<String> = sampler.add(copies).iter().map(u32::to_string).collect();
+                        self.set_sampler(id, sampler, "Duplicate Zone")?;
+                        return Ok(ok(given.join(" ")));
+                    }
+                    Some("remove") => {
+                        let gone = ids()?;
+                        sampler.zones.retain(|z| !gone.contains(&z.id));
+                        label = if gone.len() == 1 { "Delete Zone" } else { "Delete Zones" };
+                    }
+                    Some("clear") => {
+                        sampler.zones.clear();
+                        label = "Delete Zones";
+                    }
+                    Some("slice") => {
+                        let path = path()?;
+                        if !path.is_file() {
+                            return Err(format!("{} not found", path.display()));
+                        }
+                        sampler.slice(path);
+                        label = "Load Loop";
+                    }
+                    Some("cut") => {
+                        sampler.slicing.cuts = rest.first().and_then(|c| Cuts::from_key(c)).ok_or("expected hits|equal|hand")?;
+                        if rest.len() > 1 {
+                            sampler.slicing.hand = rest[1..].iter().map(|t| t.parse::<f64>().ok().filter(|t| t.is_finite() && *t >= 0.0).ok_or_else(|| format!("{t} is no time"))).collect::<Result<_, _>>()?;
+                        }
+                    }
+                    Some("sensitivity") => sampler.slicing.sensitivity = arg::<f32>(args, 3, "sensitivity")?.clamp(0.0, 1.0),
+                    Some("parts") => sampler.slicing.parts = arg::<usize>(args, 3, "parts")?.clamp(1, sm::MOST_SLICES),
+                    Some("first") => sampler.slicing.first = key(rest.first().map_or("", String::as_str))?,
+                    Some("whole") => sampler.slicing.whole = rest.first().map(String::as_str) == Some("on"),
+                    Some(other) => return Err(format!("unknown sampler action {other}")),
+                }
+                self.set_sampler(id, sampler, label)?;
                 ok("")
             }
             "kit" => {

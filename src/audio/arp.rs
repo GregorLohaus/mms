@@ -699,7 +699,7 @@ impl Run<'_> {
         match s.restart {
             arp::KEYS => [Some(Clock { origin: began.line, ..clock }), None],
             arp::BAR => [Some(Clock { origin: self.bar.0, room: self.bar.1 - self.bar.0, ..clock }), Some(Clock { origin: self.bar.1, ..clock })],
-            _ => [Some(clock), None],
+            arp::SONG.. => [Some(clock), None],
         }
     }
 }

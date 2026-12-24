@@ -623,6 +623,7 @@ impl PluginHost {
             tuning: None,
             pattern: None,
             kit: None,
+            sampler: None,
             branch: None,
             stands_in_for: None,
             spare: Default::default(),

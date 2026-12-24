@@ -55,6 +55,7 @@ pub static DEVICE: Tool<Run> = Tool {
         reads("outputs", "what a device with several outputs has on each", &[super::DEVICE], Run::Does(outputs)),
         reads("pattern", "the steps of an Acid Synth or an Arpeggiator", &[super::DEVICE], Run::Does(pattern)),
         reads("kit", "the Drum Machine's pads and patterns", &[super::DEVICE], Run::Does(kit)),
+        reads("zones", "the Sampler's zones and the slices of its loop", &[super::DEVICE], Run::Says("sampler {device} list", Gives::Text("sampler"))),
         reads("cycle", "the Time device's cycle", &[super::DEVICE], Run::Does(cycle)),
         reads("inputs", "the pictures an OFX effect takes, and its settings that aren't numbers", &[super::DEVICE], Run::Does(inputs)),
     ],

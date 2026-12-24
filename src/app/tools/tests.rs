@@ -246,7 +246,7 @@ fn all_that_is_told_can_be_asked_for() {
         mms.get("get_clips", json!({ "action": action, "clip": clip }));
     }
     mms.get("get_clips", json!({ "action": "markers", "clip": animation }));
-    for (name, action) in [("Drum Machine", "kit"), ("Acid Synth", "pattern"), ("Arpeggiator", "pattern"), ("Time", "cycle"), ("Drum Machine", "outputs"), ("Polysynth", "presets"), ("Reverb", "modulators"), ("Color", "inputs")] {
+    for (name, action) in [("Drum Machine", "kit"), ("Acid Synth", "pattern"), ("Arpeggiator", "pattern"), ("Sampler", "zones"), ("Time", "cycle"), ("Drum Machine", "outputs"), ("Polysynth", "presets"), ("Reverb", "modulators"), ("Color", "inputs")] {
         let device = mms.get("devices", json!({ "action": "add", "track": track, "name": name }))["device"].clone();
         let told = mms.get("get_device", json!({ "action": action, "device": device }));
         assert!(told.as_object().is_some_and(|o| !o.is_empty()), "{name} {action}: {told}");
@@ -259,6 +259,27 @@ fn all_that_is_told_can_be_asked_for() {
     }
     assert_eq!(mms.get("get_library", json!({ "action": "devices" }))["instrument"][0], "Polysynth");
     assert_eq!(mms.get("screenshot", json!({ "region": [0, 0, 10, 10] })), "a picture");
+}
+
+#[test]
+fn an_agent_sets_up_a_sampler() {
+    let mut mms = Quiet::new();
+    let track = mms.get("tracks", json!({ "action": "add", "name": "Keys" }))["track"].clone();
+    let device = mms.get("devices", json!({ "action": "add", "track": track, "name": "Sampler" }))["device"].clone();
+    let missing = mms.call("sampler", json!({ "action": "add", "device": device, "paths": ["/not/there.wav"], "key": "C1" }));
+    assert_eq!(missing, Err("/not/there.wav not found".into()));
+    let id = Uid(device.as_u64().unwrap());
+    let sampler = |mms: &mut Quiet, act: &mut dyn FnMut(&mut crate::model::sampler::Sampler)| act(mms.app.project.tracks.iter_mut().flat_map(|t| &mut t.devices).find(|d| d.id == id).and_then(|d| d.sampler.as_mut()).unwrap());
+    let mut zone = 0;
+    sampler(&mut mms, &mut |s| zone = s.add([crate::model::sampler::Zone::default()])[0]);
+    let copy = mms.get("sampler", json!({ "action": "duplicate_zones", "device": device, "zones": [zone] }))["zones"][0].clone();
+    mms.get("sampler", json!({ "action": "set_zone", "device": device, "zone": copy, "settings": ["keys=C2,E3", "loop=forward"] }));
+    mms.get("sampler", json!({ "action": "remove_zones", "device": device, "zones": [zone] }));
+    mms.get("sampler", json!({ "action": "cut", "device": device, "cuts": "hand", "at": [0.5, 1.25] }));
+    mms.get("sampler", json!({ "action": "plays", "device": device, "plays": "slices" }));
+    let told = mms.get("get_device", json!({ "action": "zones", "device": device }))["sampler"].to_string();
+    assert!(told.contains("plays slices") && told.contains(&format!("zone {copy} ")) && !told.contains(&format!("zone {zone} ")) && told.contains("keys=48,64 loop=forward"), "{told}");
+    sampler(&mut mms, &mut |s| assert_eq!(s.slicing.hand, [0.5, 1.25]));
 }
 
 const LIBRARY_ACTIONS: [&str; 9] = ["devices", "plugins", "missing_plugins", "files", "projects", "midi_inputs", "settings", "themes", "layouts"];

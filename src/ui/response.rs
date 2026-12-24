@@ -1,5 +1,5 @@
 //! A plot of what a device does to each frequency: from 20 Hz to 20 kHz across, its gain in dB up
-//! and down. The editors of the EQ, Phaser, Multiband and De-esser draw theirs in it, and what draws a
+//! and down. The editors of the EQs, Phaser, Multiband and De-esser draw theirs in it, and what draws a
 //! filter (`filter_plot`).
 
 use eframe::egui::{self, Pos2, Rect, Shape, Stroke, pos2};

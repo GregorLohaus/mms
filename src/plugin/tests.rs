@@ -301,6 +301,7 @@ fn plugins_run_where_their_track_and_settings_put_them() {
         tuning: None,
         pattern: None,
         kit: None,
+        sampler: None,
         branch: None,
             stands_in_for: None,
             spare: Default::default(),

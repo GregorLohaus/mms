@@ -6,7 +6,7 @@ use eframe::egui::{Color32, Response, Sense, Ui};
 use super::widgets::{self, List, ListRow, Table};
 use super::theme;
 use crate::model::ClipKind;
-use crate::session::{ClipDrag, FileDrag, FilePreview, Session};
+use crate::session::{ClipDrag, FileDrag, FilePreview, FolderDrag, Session};
 
 const INDENT: f32 = 14.0;
 
@@ -15,6 +15,8 @@ enum Kind {
     Audio,
     Video,
     Midi,
+    /// An SFZ instrument, which a Sampler takes.
+    Sfz,
 }
 
 impl Kind {
@@ -22,6 +24,9 @@ impl Kind {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         if ClipKind::Midi.extensions().contains(&ext.as_str()) {
             return Some(Kind::Midi);
+        }
+        if ext == "sfz" {
+            return Some(Kind::Sfz);
         }
         match ClipKind::from_path(path)? {
             ClipKind::Audio => Some(Kind::Audio),
@@ -36,6 +41,7 @@ impl Kind {
             Kind::Audio => ClipKind::Audio,
             Kind::Video => ClipKind::Video,
             Kind::Midi => ClipKind::Midi,
+            Kind::Sfz => return ("SFZ", theme::accent()),
         };
         (kind.badge(), kind.default_color())
     }
@@ -135,15 +141,21 @@ impl Browser {
                         self.listings.remove(&entry.path);
                     }
                 }
+                response.dnd_set_drag_payload(FolderDrag(entry.path.clone()));
+                if response.dragged() {
+                    widgets::drag_label(&response.ctx, &entry.name, theme::text_dim());
+                }
                 Self::folder_drop(&response, &entry.path, actions);
             }
             Some(kind) => {
                 let (_, color) = kind.badge();
                 if response.clicked() {
                     self.selected = Some(entry.path.clone());
-                    actions.push(Action::Preview(entry.path.clone()));
+                    if kind != Kind::Sfz {
+                        actions.push(Action::Preview(entry.path.clone()));
+                    }
                 }
-                if response.double_clicked() {
+                if response.double_clicked() && kind != Kind::Sfz {
                     actions.push(Action::Insert(entry.path.clone()));
                 }
                 response.dnd_set_drag_payload(FileDrag(entry.path.clone()));

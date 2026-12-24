@@ -273,6 +273,8 @@ pub trait Instrument: Send {
     /// The device's drawn cycle, for an instrument that reads one (the Polysynth's additive
     /// oscillators' table); given before each block.
     fn follow_cycle(&mut self, _cycle: &crate::model::Cycle) {}
+    /// The zones a Sampler plays; given before each block.
+    fn follow_zones(&mut self, _zones: &std::sync::Arc<super::sampler::Set>) {}
     /// The tuning the device plays in from a scale file, its degrees in cents; given before each
     /// block, None without one.
     fn follow_tuning(&mut self, _cents: Option<&std::sync::Arc<Vec<f64>>>) {}
@@ -420,10 +422,6 @@ pub trait NoteEffect: Send {
     fn lookahead(&self, _params: &[f32], _tempo: f64) -> f64 {
         0.0
     }
-    /// The keys down and the pitches they sound, a bit for each, for its picture.
-    fn shown(&mut self) -> [u128; 2] {
-        self.played().map_or([0; 2], |p| p.shown())
-    }
 }
 
 pub trait PluginProcessor: Send {
@@ -458,6 +456,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Wind Synth" => Processor::Instrument(Box::new(super::winds::WindSynth::new(sample_rate))),
         "Organ" => Processor::Instrument(Box::new(super::organ::Organ::new(sample_rate as f64))),
         "Drum Machine" => Processor::Instrument(Box::new(super::drum_machine::DrumMachine::new())),
+        "Sampler" => Processor::Instrument(Box::new(super::sampler::Sampler::new(sample_rate as f64))),
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
         "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
@@ -470,7 +469,9 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Strum" => Processor::NoteEffect(Box::<super::strum::Strum>::default()),
         "Humanize" => Processor::NoteEffect(Box::<super::humanize::Humanize>::default()),
         "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
+        "Velocity" => Processor::NoteEffect(Box::<super::velocity::Velocity>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
+        "Dynamic EQ" => Processor::Effect(Box::new(super::dynamic_eq::DynamicEq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),
         "De-esser" => Processor::Effect(Box::new(super::de_esser::DeEsser::new(sample_rate as f64))),
@@ -944,7 +945,7 @@ mod effect_tests {
                 assert!(crate::model::Device::create(name, crate::model::Uid(1)).unwrap().takes_key(), "{name} listens to a key it can't be given");
             }
         }
-        for name in ["Compressor", "Gate", "Ducker"] {
+        for name in ["Compressor", "Gate", "Ducker", "Dynamic EQ"] {
             assert!(keyed.contains(&name), "{name} takes no notice of its key");
         }
     }

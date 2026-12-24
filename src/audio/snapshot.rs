@@ -102,6 +102,8 @@ pub struct DeviceSlot {
     pub tuning: Option<std::sync::Arc<Vec<f64>>>,
     pub pattern: Option<crate::model::Pattern>,
     pub kit: Option<Box<super::drum_machine::Compiled>>,
+    /// What a Sampler plays.
+    pub zones: Option<std::sync::Arc<super::sampler::Set>>,
     /// For an effect in a parallel chain: the slot of the device whose output it takes, and which.
     pub branch: Option<(usize, usize)>,
     /// For a Scope device: its sound being gathered for the Scope panel.
@@ -571,7 +573,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                             if let Some(buffer) = buffer
                                 && real(crate::model::poly::MODE) >= crate::model::poly::SAMPLE as f32
                             {
-                                crate::audio::synth::ensure_sample_mips(buffer);
+                                crate::audio::sample::ensure_sample_mips(buffer);
                             }
                         }
                     }
@@ -592,6 +594,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                 tuning: d.tuning.as_ref().map(|t| std::sync::Arc::new(t.cents.clone())),
                 pattern: d.pattern,
                 kit: d.kit.as_ref().map(super::drum_machine::Compiled::new),
+                zones: d.sampler.as_ref().and_then(|s| Some(super::sampler::Set::new(d.id, s, b.media.as_mut()?))),
                 branch: None,
                 gather: (d.name == "Scope" && d.plugin.is_none()).then(super::scope::Gather::default),
                 outputs: Vec::new(),

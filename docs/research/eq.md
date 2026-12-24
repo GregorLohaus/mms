@@ -20,7 +20,7 @@ The code is in `src/audio/eq.rs`, its tests at the bottom of it.
 
 Not used: the graphic EQ and how its bands' interactions are compensated (12–20), FIR graphic EQ by fast convolution (20–21), EQ matched to a target response by Yule–Walker or equation error (21–23), linear-phase IIR by time reversal (25), dynamic EQ (25–26), tone controls, loudness compensation, and loudspeaker, room and headphone EQ (27–32), intelligent and autonomous EQ (33–35). Table 3 (36) summarises these. The paper says nothing about filters changing over time, smoothing, which structure to run them in, or precision: the structure and smoothing changes below come from measurement, not from it. References 154–245 (pp. 43–46) were not read.
 
-Dynamic EQ (25–26) is not cheap here: it needs a level detector, attack and release, and threshold and ratio per band, which is a Multiband-sized device and its own design. It was left out.
+Dynamic EQ (25–26) is not cheap here: it needs a level detector, attack and release, and threshold and ratio per band, which is a Multiband-sized device and its own design. It was left out of the EQ, and is a device of its own since, the Dynamic EQ, on the same filters (`src/audio/dynamic_eq.rs`).
 
 ## What changed and why
 
@@ -150,7 +150,6 @@ The analyser still shows the left and right summed. Showing the middle's and the
 
 - **Linear phase.** It adds latency and pre-echo (paper pp. 11, 20). A minimum-phase EQ that sounds like the analog one is what the paper recommends for mixing.
 - **Oversampling.** It adds latency and anti-alias filters (p. 23). Matching gets nearly all of its benefit for none of the cost.
-- **Dynamic EQ.** See above.
 - **1/3-octave smoothing of the analyser** (p. 28). It would be an analyser change, left for another time.
 
 ## CPU

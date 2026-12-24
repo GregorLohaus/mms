@@ -49,6 +49,7 @@ pub struct App {
     bounce: Option<crate::bounce::Job>,
     render_pending: Option<crate::render::Spec>,
     clip_renders: Vec<crate::render::ClipRender>,
+    samplings: Vec<crate::sampling::Loading>,
     waker: crate::plugin::Waker,
     control: Option<Server>,
     /// What agents reach mms at, while that is on in the settings.
@@ -150,6 +151,7 @@ impl App {
             bounce: None,
             render_pending: None,
             clip_renders: Vec::new(),
+            samplings: Vec::new(),
             waker: waker.clone(),
             control: if cfg!(test) { None } else { Server::start(waker).inspect_err(|e| eprintln!("control socket disabled: {e}")).ok() },
             server: None,
@@ -549,6 +551,35 @@ impl App {
         }
     }
 
+    /// Files on their way into Samplers.
+    fn run_samplings(&mut self, ctx: &egui::Context) {
+        for asked in std::mem::take(&mut self.session.sampler_asked) {
+            asked.paths.iter().for_each(|path| crate::sandbox::keep(path));
+            self.samplings.push(crate::sampling::start(asked, self.waker.clone()));
+        }
+        // One a frame, so each is a step of its own.
+        let done = self.samplings.iter().enumerate().find_map(|(i, loading)| Some((i, loading.poll()?)));
+        if let Some((i, found)) = done {
+            let asked = self.samplings.remove(i).asked;
+            let device = self.project.tracks.iter_mut().flat_map(|t| &mut t.devices).find(|d| d.id == asked.device);
+            let said = match (found, device) {
+                (Ok(found), Some(device)) => {
+                    let (label, said) = crate::sampling::put(device, &asked, found);
+                    self.session.action_label = Some(label);
+                    // It becomes a step in the next frame.
+                    ctx.request_repaint();
+                    said
+                }
+                (Err(e), _) => e,
+                _ => String::new(),
+            };
+            if !said.is_empty() {
+                self.session.status = Some((said, std::time::Instant::now()));
+            }
+        }
+        self.session.sampler_loading = self.samplings.iter().map(|loading| loading.asked.clone()).collect();
+    }
+
     fn run_render(&mut self, ctx: &egui::Context) {
         if let Some(path) = self.session.render_request.take()
             && let Err(e) = self.begin_render(path)
@@ -880,11 +911,12 @@ impl App {
     /// Plays the key the mouse holds down in a device's editor as a live note on its track, through
     /// the track's devices.
     fn sync_key_play(&mut self, target: Option<crate::model::Uid>) {
-        let wanted = self.session.key_play.filter(|(device, _)| self.session.synth_editors.contains(device)).and_then(|(device, pitch)| {
+        let wanted = self.session.key_play.filter(|(device, ..)| self.session.synth_editors.contains(device)).and_then(|(device, pitch, velocity)| {
             let track = self.project.tracks.iter().find(|t| t.devices.iter().any(|d| d.id == device))?;
-            (target == Some(track.id)).then_some((track.id, pitch))
+            (target == Some(track.id)).then_some((track.id, pitch, velocity))
         });
-        if wanted == self.key_note {
+        let key = wanted.map(|(track, pitch, _)| (track, pitch));
+        if key == self.key_note {
             return;
         }
         let live = self.audio.live_sender();
@@ -894,10 +926,10 @@ impl App {
         {
             live.send(crate::audio::LiveEvent::Note { channel: 0, pitch, velocity: 0.0 });
         }
-        if let Some((_, pitch)) = wanted {
-            live.send(crate::audio::LiveEvent::Note { channel: 0, pitch, velocity: 100.0 / 127.0 });
+        if let Some((_, pitch, velocity)) = wanted {
+            live.send(crate::audio::LiveEvent::Note { channel: 0, pitch, velocity });
         }
-        self.key_note = wanted;
+        self.key_note = key;
     }
 
     fn sync_recording(&mut self) {
@@ -1110,13 +1142,14 @@ impl App {
         if self.session.probes_seen.values().sum::<u64>() != probes {
             ctx.request_repaint();
         }
-        // Devices whose editors show what they hear (a spectrum), their grains (a Polysynth) or bands.
+        // Devices whose editors show what they hear (a spectrum), their grains (a Polysynth), their
+        // bands or the notes that go through them (a note effect).
         let watched: Vec<crate::model::Uid> = self
             .session
             .synth_editors
             .iter()
             .copied()
-            .filter(|id| self.project.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || matches!(d.name.as_str(), "Polysynth" | "Vocoder"))))
+            .filter(|id| self.project.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || matches!(d.name.as_str(), "Polysynth" | "Vocoder") || d.kind == crate::model::DeviceKind::NoteFx)))
             .collect();
         self.audio.watch(&watched);
         self.session.taps.retain(|id, _| watched.contains(id));
@@ -1125,6 +1158,12 @@ impl App {
         self.audio.take_grains(&mut self.session.grains);
         self.session.bands.retain(|id, _| watched.contains(id));
         self.audio.take_bands(&mut self.session.bands);
+        self.session.flows.retain(|id, _| watched.contains(id));
+        self.audio.take_flows(&mut self.session.flows);
+        // Notes move on while any are to be seen, the song stopped too.
+        if self.session.flows.values().any(|f| f.live() && !f.notes.is_empty()) {
+            ctx.request_repaint();
+        }
         // Grains move while they play.
         if self.session.grains.values().any(|(_, when)| when.elapsed().as_secs_f32() < 0.3) {
             ctx.request_repaint();
@@ -1530,6 +1569,7 @@ impl eframe::App for App {
             self.duplicate_tracks(&duplicate);
         }
         self.run_bounce();
+        self.run_samplings(ctx);
         self.auto_stretch();
         self.sync_preview();
         self.sync_plugins(ctx);

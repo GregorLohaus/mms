@@ -209,9 +209,18 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::fm;
         return vec![fm::VOLUME, fm::BRIGHTNESS, fm::UNISON, fm::DETUNE, fm::LFO_PITCH, fm::LFO_LEVEL];
     }
+    if device.plugin.is_none() && device.name == "Sampler" {
+        use crate::model::sampler;
+        return vec![sampler::VOLUME, sampler::ATTACK, sampler::RELEASE, sampler::FILTER_ON, sampler::CUTOFF, sampler::RESONANCE];
+    }
     if device.plugin.is_none() && device.name == "Kick Synth" {
         use crate::model::kick;
         return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
+    }
+    if device.plugin.is_none() && device.name == "Dynamic EQ" {
+        use crate::model::dynamic_eq as d;
+        let on = |b: &usize| device.params.get(d::band(*b, d::ON)).is_some_and(|p| p.value >= 0.5);
+        return (0..d::BANDS).filter(on).flat_map(|b| [d::GAIN, d::RANGE, d::THRESHOLD].map(|f| d::band(b, f))).chain([d::OUTPUT]).collect();
     }
     if device.plugin.is_none() && device.name == "Chord" {
         use crate::model::chord;
@@ -220,6 +229,13 @@ pub fn card_params(device: &Device) -> Vec<usize> {
     if device.plugin.is_none() && device.name == "Vocoder" {
         use crate::model::vocoder;
         return vec![vocoder::CARRIER, vocoder::NOTE, vocoder::BANDS, vocoder::RELEASE, vocoder::FORMANT, vocoder::SIBILANCE, vocoder::FREEZE, vocoder::MIX];
+    }
+    if device.plugin.is_none() && device.name == "Velocity" {
+        use crate::model::velocity as v;
+        if device.params[v::MODE].value >= 0.5 {
+            return vec![v::VELOCITY, v::IN_LOW, v::IN_HIGH, v::KEY_TILT, v::RANDOM, v::AMOUNT];
+        }
+        return vec![v::DRIVE, v::COMPAND, v::OUT_LOW, v::OUT_HIGH, v::RANDOM, v::AMOUNT];
     }
     // A path's points are moved in the picture, or one at a time in the editor.
     let own = if device.is_mask() { crate::model::mask::POINT_BASE } else { device.params.len() };

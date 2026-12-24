@@ -90,6 +90,8 @@ pub struct Renderer {
     grains: Option<Producer<(Uid, usize, super::synth::GrainView)>>,
     /// Where watched effects' bands go, for their editors' pictures.
     bands: Option<Producer<(Uid, super::vocoder::BandView)>>,
+    /// Where what goes through watched note effects goes.
+    flows: Option<Producer<(Uid, super::note_fx::Seen)>>,
     tap_input: Block,
     click: Click,
     /// The metronome's slice, which goes through the snapshot's `click` delay to the master.
@@ -444,7 +446,7 @@ impl Effects<'_> {
         let len = ctx.len;
         match &mut slot.processor {
             Some(Processor::Instrument(inst)) => {
-                self.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.cycle.as_ref(), slot.tuning.as_ref());
+                self.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.zones.as_ref(), slot.cycle.as_ref(), slot.tuning.as_ref());
                 self.play(inst.as_mut(), &slot.values, &slot.samples, ctx, std::slice::from_mut(block), false);
                 if let (Some(p), Some(tx)) = (inst.probe(), self.probes.as_mut())
                     && (self.playing || p.output > SILENT)
@@ -526,15 +528,18 @@ impl Effects<'_> {
         }
     }
 
-    /// Gives an instrument its pattern or kit and the block's expressions.
+    /// Gives an instrument its pattern, kit or zones and the block's expressions.
     #[allow(clippy::too_many_arguments)]
-    fn feed(&self, inst: &mut dyn dsp::Instrument, routes: &[dsp::Route], pattern: Option<&crate::model::Pattern>, kit: Option<&super::drum_machine::Compiled>, cycle: Option<&crate::model::Cycle>, tuning: Option<&std::sync::Arc<Vec<f64>>>) {
+    fn feed(&self, inst: &mut dyn dsp::Instrument, routes: &[dsp::Route], pattern: Option<&crate::model::Pattern>, kit: Option<&super::drum_machine::Compiled>, zones: Option<&std::sync::Arc<super::sampler::Set>>, cycle: Option<&crate::model::Cycle>, tuning: Option<&std::sync::Arc<Vec<f64>>>) {
         inst.express(routes);
         if let Some(pattern) = pattern {
             inst.follow_pattern(pattern);
         }
         if let Some(kit) = kit {
             inst.follow_kit(kit);
+        }
+        if let Some(zones) = zones {
+            inst.follow_zones(zones);
         }
         if let Some(cycle) = cycle {
             inst.follow_cycle(cycle);
@@ -663,6 +668,7 @@ impl Renderer {
             taps: None,
             grains: None,
             bands: None,
+            flows: None,
             tap_input: Block::default(),
             click: Click { t: 1.0, freq: 1000.0, active: false },
             clicks: Block::default(),
@@ -870,6 +876,10 @@ impl Renderer {
 
     pub fn connect_bands(&mut self, bands: Producer<(Uid, super::vocoder::BandView)>) {
         self.bands = Some(bands);
+    }
+
+    pub fn connect_flows(&mut self, flows: Producer<(Uid, super::note_fx::Seen)>) {
+        self.flows = Some(flows);
     }
 
     pub fn connect_taps(&mut self, taps: Producer<Tapped>) {
@@ -1329,23 +1339,25 @@ impl Renderer {
                         // Switched off with keys held: what it made of them ends here, as their ends
                         // no longer pass through it.
                         fx.let_go(&mut self.notes_a);
-                    } else {
-                        self.notes_b.clear();
-                        let wanted = lookahead(after, ctx.tempo);
-                        let score = dsp::Score { bars: &self.snapshot.bars, scales: &self.snapshot.meters, round: wrap.filter(|_| playing), lap: self.rounds, known, wanted };
-                        fx.process_in(&ctx, &score, &slot.values, &self.notes_a, &mut self.notes_b);
-                        std::mem::swap(&mut self.notes_a, &mut self.notes_b);
-                        known = if fx.played().is_some() { (known - fx.lookahead(&slot.values, ctx.tempo)).clamp(0.0, wanted) } else { 0.0 };
+                        continue;
                     }
-                    // Its picture, while it has notes and once as they are over.
-                    let notes = fx.shown();
-                    let any = notes != [0; 2];
-                    if (any || slot.hearing > 0)
-                        && let Some(tx) = self.probes.as_mut()
-                    {
-                        let _ = tx.push((slot.id, super::Probe { notes, ..Default::default() }));
+                    self.notes_b.clear();
+                    let wanted = lookahead(after, ctx.tempo);
+                    let score = dsp::Score { bars: &self.snapshot.bars, scales: &self.snapshot.meters, round: wrap.filter(|_| playing), lap: self.rounds, known, wanted };
+                    fx.process_in(&ctx, &score, &slot.values, &self.notes_a, &mut self.notes_b);
+                    known = if fx.played().is_some() { (known - fx.lookahead(&slot.values, ctx.tempo)).clamp(0.0, wanted) } else { 0.0 };
+                    if let Some(tx) = self.flows.as_mut().filter(|_| self.shared.tapped(slot.id)) {
+                        use super::note_fx::Seen;
+                        let (went_in, came_out) = (self.notes_a.as_slice().iter(), self.notes_b.as_slice().iter());
+                        for seen in went_in.map(|n| Seen::In(*n)).chain(came_out.map(|n| Seen::Out(*n))) {
+                            let _ = tx.push((slot.id, seen));
+                        }
+                        // Where it is, every fourth block: plenty for a picture.
+                        if (ctx.frame / dsp::SLICE as u64).is_multiple_of(4) {
+                            let _ = tx.push((slot.id, Seen::Now(ctx.beat + len as f64 * beats_per_sample)));
+                        }
                     }
-                    slot.hearing = any as u32;
+                    std::mem::swap(&mut self.notes_a, &mut self.notes_b);
                 }
             }
             if chase {
@@ -1375,7 +1387,7 @@ impl Renderer {
                 let mut outputs = None;
                 match &mut slot.processor {
                     Some(Processor::Instrument(inst)) if !slot.outputs.is_empty() => {
-                        effects.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.cycle.as_ref(), slot.tuning.as_ref());
+                        effects.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.zones.as_ref(), slot.cycle.as_ref(), slot.tuning.as_ref());
                         let mut blocks = std::mem::take(&mut slot.outputs);
                         blocks.iter_mut().for_each(Block::clear);
                         effects.play(inst.as_mut(), &slot.values, &slot.samples, &ctx, &mut blocks, true);

@@ -11,6 +11,8 @@ use crate::model::Uid;
 use crate::session::Session;
 
 const HEIGHT: f32 = 96.0;
+/// How hard the mouse plays a key.
+const VELOCITY: f32 = 100.0 / 127.0;
 /// How far down the white keys the black ones reach, and how wide they are.
 const BLACK: (f32, f32) = (0.62, 0.62);
 
@@ -20,8 +22,9 @@ pub struct Piano {
     pub response: Response,
     rect: Rect,
     keys: RangeInclusive<u8>,
-    /// How wide a white key is.
+    /// How wide a white key is; or, where each is under its place in a plot, every key.
     white: f32,
+    even: bool,
 }
 
 /// How a key is marked: filled with a colour, and what it says at its foot.
@@ -45,7 +48,7 @@ impl Shown {
     }
 
     pub fn new(table: &mut Table<'_>, device: Uid, session: &Session) -> Self {
-        let [down, sounding] = session.probes.get(&device).and_then(|h| h.back()).filter(|_| session.hearing(device)).map_or([0; 2], |p| p.notes);
+        let [down, sounding] = session.flows.get(&device).map_or([0; 2], |f| f.sounding());
         let mut key: u8 = table.ui().data(|d| d.get_temp(Self::id(device))).unwrap_or(60);
         if down != 0 && down & 1 << key == 0 {
             key = down.trailing_zeros() as u8;
@@ -57,6 +60,16 @@ impl Shown {
 /// How many white keys are under `pitch`, from C-2 up.
 fn whites(pitch: u8) -> usize {
     pitch as usize / 12 * 7 + [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6][pitch as usize % 12]
+}
+
+/// Plays `held`, a pitch and how hard, through `device`'s track for as long as it is asked for, as a
+/// key of the keyboard live notes come from.
+pub fn sound(table: &mut Table<'_>, device: Uid, session: &mut Session, held: Option<(u8, f32)>) {
+    let playing = held.map(|(pitch, velocity)| (device, pitch, velocity));
+    if playing != session.key_play.filter(|(d, ..)| *d == device) {
+        session.key_play = playing;
+        table.ui().ctx().request_repaint();
+    }
 }
 
 impl Piano {
@@ -75,10 +88,25 @@ impl Piano {
         let keys = from..=(from + 12 * octaves).min(127);
         let rect = response.rect.shrink(1.0);
         let white = rect.width() / (whites(*keys.end()) - whites(from) + 1) as f32;
-        Self { painter, response, rect, keys, white }
+        Self { painter, response, rect, keys, white, even: false }
+    }
+
+    /// All the keys in `rect` of a graph, each as wide as the others: under a plot that has them
+    /// across.
+    pub fn under(painter: &egui::Painter, response: &Response, rect: Rect) -> Self {
+        Self { painter: painter.clone(), response: response.clone(), rect, keys: 0..=127, white: rect.width() / 128.0, even: true }
     }
 
     fn key(&self, pitch: u8) -> Rect {
+        if self.even {
+            let own = Rect::from_min_size(pos2(self.rect.left() + pitch as f32 * self.white, self.rect.top()), vec2(self.white, self.rect.height()));
+            if is_black(pitch) {
+                return Rect { max: pos2(own.right(), own.top() + own.height() * BLACK.0), ..own };
+            }
+            // Up to the middle of the black ones beside it, under them.
+            let under = |black: bool| if black { self.white * 0.5 } else { 0.0 };
+            return Rect { min: pos2(own.left() - under(pitch > 0 && is_black(pitch - 1)), own.top()), max: pos2(own.right() + under(is_black(pitch + 1)), own.bottom()) };
+        }
         let left = self.rect.left() + (whites(pitch) - whites(*self.keys.start())) as f32 * self.white;
         if is_black(pitch) {
             let width = self.white * BLACK.1;
@@ -99,11 +127,7 @@ impl Piano {
         if let Some(pitch) = held {
             shown.key = pitch;
         }
-        let playing = held.map(|pitch| (device, pitch));
-        if playing != session.key_play.filter(|(d, _)| *d == device) {
-            session.key_play = playing;
-            table.ui().ctx().request_repaint();
-        }
+        sound(table, device, session, held.map(|pitch| (pitch, VELOCITY)));
         table.ui().data_mut(|d| d.insert_temp(Shown::id(device), shown.key));
     }
 
@@ -117,6 +141,8 @@ impl Piano {
     pub fn paint(&self, scale: u16, mark: impl Fn(u8) -> Option<Mark>) {
         // As a piano roll's keys are, in any theme.
         let (ivory, ebony) = (Color32::from_gray(200), Color32::from_gray(26));
+        // Over the keys beside, where one is too narrow for what it says.
+        let mut labels = Vec::new();
         for black in [false, true] {
             for pitch in self.keys.clone().filter(|p| is_black(*p) == black) {
                 let key = self.key(pitch);
@@ -133,9 +159,12 @@ impl Piano {
                 }
                 let label = mark.map(|m| m.label).or_else(|| (pitch % 12 == 0).then(|| note_name(pitch)));
                 if let Some(label) = label {
-                    self.painter.text(pos2(key.center().x, key.bottom() - 5.0), Align2::CENTER_BOTTOM, label, FontId::proportional(9.0), theme::contrast_text(color));
+                    labels.push((pos2(key.center().x, key.bottom() - if self.even { 0.0 } else { 5.0 }), label, theme::contrast_text(color)));
                 }
             }
+        }
+        for (at, label, color) in labels {
+            self.painter.text(at, Align2::CENTER_BOTTOM, label, FontId::proportional(9.0), color);
         }
     }
 }

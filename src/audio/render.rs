@@ -88,8 +88,8 @@ pub struct Renderer {
     scopes: super::scope::Tap,
     probes: Option<Producer<(Uid, super::Probe)>>,
     taps: Option<Producer<Tapped>>,
-    /// Where watched instruments' grains go, for their oscillators' pictures.
-    grains: Option<Producer<(Uid, usize, super::synth::GrainView)>>,
+    /// Where watched devices' grains go, for their pictures.
+    grains: Option<Producer<(Uid, usize, super::grains::GrainView)>>,
     /// Where what the Audio modulators and Visualizers hear goes.
     reports: Reports,
     /// Where watched effects' bands go, for their editors' pictures.
@@ -503,7 +503,7 @@ const HEARING: f32 = 0.5;
 /// out, and the block's notes and controls for a plugin.
 struct Effects<'a> {
     taps: &'a mut Option<Producer<Tapped>>,
-    grains: &'a mut Option<Producer<(Uid, usize, super::synth::GrainView)>>,
+    grains: &'a mut Option<Producer<(Uid, usize, super::grains::GrainView)>>,
     bands: &'a mut Option<Producer<(Uid, super::vocoder::BandView)>>,
     /// Where an instrument renders the stretches between its notes, one block an output.
     scratch: &'a mut [Block],
@@ -519,6 +519,12 @@ struct Effects<'a> {
 }
 
 impl Effects<'_> {
+    /// Whether a picture of what `device`'s grains or bands do is wanted now: it is watched, and this is
+    /// a fourth block, which is plenty.
+    fn pictured(&self, device: Uid, ctx: &Context) -> bool {
+        (ctx.frame / dsp::SLICE as u64).is_multiple_of(4) && self.shared.tapped(device)
+    }
+
     /// Runs what is in the slot `j` over `block`, and gives what comes out of it to the taps there.
     fn run(&mut self, j: usize, slot: &mut DeviceSlot, ctx: &Context, block: &mut Block, taps: &mut [Tap]) {
         if !slot.apart {
@@ -549,9 +555,7 @@ impl Effects<'_> {
                 {
                     let _ = tx.push((slot.id, p));
                 }
-                // A watched instrument's grains, every fourth block: plenty for a picture.
-                if (ctx.frame / dsp::SLICE as u64).is_multiple_of(4)
-                    && self.shared.tapped(slot.id)
+                if self.pictured(slot.id, ctx)
                     && let Some(tx) = self.grains.as_mut()
                 {
                     for osc in 0..crate::model::poly::OSC_COUNT {
@@ -582,8 +586,9 @@ impl Effects<'_> {
                 let live = self.playing || slot.hearing > 0;
                 if watched && live && let Some(tx) = self.taps.as_mut() {
                     let frame = |b: &Block, i: usize| [b.l[i], b.r[i]];
+                    let shown = fx.shown().unwrap_or(block);
                     for i in 0..len {
-                        if tx.push((slot.id, frame(self.tap_input, i), frame(block, i))).is_err() {
+                        if tx.push((slot.id, frame(self.tap_input, i), frame(shown, i))).is_err() {
                             break;
                         }
                     }
@@ -593,13 +598,13 @@ impl Effects<'_> {
                 {
                     let _ = tx.push((slot.id, p));
                 }
-                // As the grains, every fourth block.
-                if watched
-                    && live
-                    && (ctx.frame / dsp::SLICE as u64).is_multiple_of(4)
-                    && let (Some(view), Some(tx)) = (fx.bands(), self.bands.as_mut())
-                {
-                    let _ = tx.push((slot.id, view));
+                if live && self.pictured(slot.id, ctx) {
+                    if let (Some(view), Some(tx)) = (fx.bands(), self.bands.as_mut()) {
+                        let _ = tx.push((slot.id, view));
+                    }
+                    if let (Some(view), Some(tx)) = (fx.grains(), self.grains.as_mut()) {
+                        let _ = tx.push((slot.id, 0, view));
+                    }
                 }
             }
             Some(Processor::Plugin(plugin)) => {
@@ -1000,7 +1005,7 @@ impl Renderer {
         self.probes = Some(probes);
     }
 
-    pub fn connect_grains(&mut self, grains: Producer<(Uid, usize, super::synth::GrainView)>) {
+    pub fn connect_grains(&mut self, grains: Producer<(Uid, usize, super::grains::GrainView)>) {
         self.grains = Some(grains);
     }
 

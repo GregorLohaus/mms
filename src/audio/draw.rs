@@ -47,6 +47,11 @@ impl Draw {
         Self(scrambled((self.0 as u64) << 32 ^ what))
     }
 
+    /// A number to draw many more by where that many places would be too much to tell apart: grains.
+    pub fn seed(self) -> u32 {
+        self.0
+    }
+
     /// From 0 to 1 (never 1), all as likely.
     pub fn even(self) -> f64 {
         self.0 as f64 / (1u64 << 32) as f64

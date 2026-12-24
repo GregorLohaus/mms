@@ -6,37 +6,21 @@
 //! late), each moved as far again as the last. The dry is held back to where the moved sound is.
 
 use super::dsp::{Block, Context, Effect, Glides, param, peak};
-use super::shift::{Shift, Shifter, Way};
+use super::shift::{Modes, Shift, Way};
 use super::echo_line::{Cuts, EchoLine, HIGHEST, LOWEST, NEAREST, contain};
 use crate::model::pitch_shifter as p;
 
 /// The ways of moving it, in the order of the Mode's choices.
 const WAYS: [Way; 3] = [Way::Tonal, Way::Voice, Way::Grain];
-/// How long the sound takes to give way to another mode's, and that one to come in, in seconds.
-const SWITCH: f64 = 0.005;
 
 /// How late it is in `mode` at `rate`, in samples: as the shifter is, and the least a tape is.
 pub fn latency(mode: usize, rate: f64) -> usize {
     WAYS[mode.min(WAYS.len() - 1)].latency(rate) + NEAREST as usize
 }
 
-/// `x` from 0 to 1 without a corner at either end.
-fn eased(x: f64) -> f64 {
-    x * x * (3.0 - 2.0 * x)
-}
-
 pub struct PitchShifter {
     rate: f64,
-    /// The mode it is in, none before the first block, and a shifter for each.
-    mode: Option<usize>,
-    shifters: [Shifter; 3],
-    /// How much is heard, less and less until another mode is switched to, and how much of what
-    /// comes in the mode it is in takes, from nothing after a switch.
-    heard: f64,
-    takes: f64,
-    /// What came in, by sample (a ring), and how many did.
-    dry: Vec<[f64; 2]>,
-    taken: usize,
+    modes: Modes<3>,
     /// What it is heard from, and what sends it back in.
     echoes: EchoLine,
     back: EchoLine,
@@ -47,16 +31,10 @@ pub struct PitchShifter {
 
 impl PitchShifter {
     pub fn new(rate: f64) -> Self {
-        let most = (0..WAYS.len()).map(|mode| latency(mode, rate)).max().unwrap_or(0);
         let tape = || EchoLine::new(crate::model::delay::MAX_SECONDS as f64, rate);
         Self {
             rate,
-            mode: None,
-            shifters: WAYS.map(|way| Shifter::new(way, rate, 1)),
-            heard: 1.0,
-            takes: 1.0,
-            dry: vec![[0.0; 2]; (most + 1).next_power_of_two()],
-            taken: 0,
+            modes: Modes::new(WAYS, rate, 1, NEAREST as usize),
             echoes: tape(),
             back: tape(),
             cuts: Cuts::default(),
@@ -74,34 +52,19 @@ impl Effect for PitchShifter {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let input = peak(buf, ctx.len);
         let asked = (param(params, p::MODE, 0.0).round() as usize).min(WAYS.len() - 1);
-        let mut mode = *self.mode.get_or_insert(asked);
         let glide = self.glides.begin(params, ctx.len);
         let (beats, ms, least) = (p::TIMING.beats(params), param(params, p::TIME, 0.0), NEAREST / self.rate);
-        let late = WAYS[mode].latency(self.rate) as f64 / self.rate;
+        let late = WAYS[self.modes.at_work(asked)].latency(self.rate) as f64 / self.rate;
         let lasts = |beats| crate::model::delay::lasts(beats, ms, ctx.tempo);
         self.echoes.set(beats, |beats| [lasts(beats) + least; 2]);
         self.back.set(beats, |beats| [(lasts(beats) - late).max(least); 2]);
-        self.shifters[mode].set_grain(param(params, p::GRAIN, 40.0) / 1000.0);
-        let switch = 1.0 / (SWITCH * self.rate);
-        let mask = self.dry.len() - 1;
+        self.modes.set_grain(param(params, p::GRAIN, 40.0) / 1000.0);
         let mut first = [Shift::default(); 2];
         for i in 0..ctx.len {
             self.echoes.run();
             if self.back.run() {
                 self.cuts.set(glide.at(p::LOW_CUT, i, LOWEST), glide.at(p::HIGH_CUT, i, HIGHEST), self.rate);
             }
-            if asked == mode {
-                self.heard = (self.heard + switch).min(1.0);
-            } else {
-                self.heard -= switch;
-                if self.heard <= 0.0 {
-                    mode = asked;
-                    (self.mode, self.heard, self.takes) = (Some(mode), 0.0, 0.0);
-                    self.shifters[mode].clear();
-                    self.shifters[mode].set_grain(param(params, p::GRAIN, 40.0) / 1000.0);
-                }
-            }
-            self.takes = (self.takes + switch).min(1.0);
             let shifts = p::shifts(
                 glide.at(p::SEMITONES, i, 0.0) + glide.at(p::CENTS, i, 0.0) / 100.0,
                 glide.at(p::DETUNE, i, 0.0),
@@ -112,17 +75,14 @@ impl Effect for PitchShifter {
             first = shifts;
             let feedback = (glide.at(p::FEEDBACK, i, 0.0) / 100.0).clamp(0.0, 0.98);
             let mix = (glide.at(p::MIX, i, 100.0) / 100.0).clamp(0.0, 1.0);
-            let dry = [buf.l[i] as f64, buf.r[i] as f64];
-            self.dry[self.taken & mask] = dry;
-            let held = self.dry[self.taken.wrapping_sub(latency(mode, self.rate)) & mask];
-            self.taken += 1;
+            let [takes, held] = self.modes.run(asked, [buf.l[i] as f64, buf.r[i] as f64]);
             let again = self.back.read([0.0; 2]);
-            let into = [0, 1].map(|side| dry[side] * eased(self.takes) + contain(self.cuts.run(again[side], side) * feedback));
+            let into = [0, 1].map(|side| takes[side] + contain(self.cuts.run(again[side], side) * feedback));
             let mut moved = [[0.0; 2]];
-            self.shifters[mode].tick(into, &[shifts], &mut moved);
+            self.modes.shifter().tick(into, &[shifts], &mut moved);
             let echo = self.echoes.read([0.0; 2]);
             // What one mode made ends before another's starts, on the tapes too.
-            let heard = eased(self.heard);
+            let heard = self.modes.heard();
             let moved = moved[0].map(|v| v * heard);
             self.echoes.write(moved);
             self.back.write(moved);
@@ -130,7 +90,7 @@ impl Effect for PitchShifter {
             (buf.l[i], buf.r[i]) = (out[0] as f32, out[1] as f32);
         }
         // The pitch it hears, and what it makes of it on each side.
-        let heard = self.shifters[mode].pitch().unwrap_or(0.0);
+        let heard = self.modes.shifter().pitch().unwrap_or(0.0);
         let pitch = [0.0, first[0].pitch, first[1].pitch].map(|by| if heard > 0.0 { (heard + by) as f32 } else { 0.0 });
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, pitch, ..Default::default() });
     }
@@ -140,6 +100,7 @@ impl Effect for PitchShifter {
 mod tests {
     use super::*;
     use crate::audio::dsp::{SLICE, white};
+    use crate::audio::shift::eased;
     use crate::model::{Device, Uid};
     use std::f64::consts::TAU;
 

@@ -62,7 +62,7 @@ const HIT_RISE: f64 = 0.03;
 /// is no louder than it, but its start is brighter.
 const HIT_HIGHS: f64 = 600.0;
 
-/// The paces of `Hits` for a sample.
+/// The paces hits are found at, for a sample.
 pub(super) struct HitPace {
     pub(super) dt: f64,
     fall: f64,

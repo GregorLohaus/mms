@@ -1533,7 +1533,7 @@ mod tests {
         follower.follow.params[crate::model::follow::RELEASE].value = 0.123;
         // Kept while something else moves it.
         let mut other = crate::model::Modulator::new(16.0);
-        other.follow.from = Some(crate::model::AudioSource::Output(crate::model::Branch { source: id, output: 3 }));
+        other.follow.from = Some(crate::model::AudioSource::Device(id));
         project.tracks[1].devices[0].modulators = vec![lfo, other, timbre, follower];
         let mut time = Device::create("Time", project.new_id()).unwrap();
         crate::presets::built_in("Time").into_iter().find(|p| p.name == "Tape Stop").unwrap().apply(&mut time);

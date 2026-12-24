@@ -20,6 +20,10 @@ mod expression;
 pub mod filter;
 pub mod filter_bank;
 mod follower;
+pub mod harmonizer;
+pub mod freeze;
+pub mod grains;
+mod held;
 pub mod humanize;
 pub mod hysteresis;
 pub mod lfo;
@@ -43,6 +47,7 @@ pub mod modal;
 mod note_echo;
 pub mod note_fx;
 pub mod offline;
+mod on_note;
 pub mod organ;
 pub mod oversample;
 pub mod pitch_correct;
@@ -221,9 +226,14 @@ pub struct Probe {
     pub turns: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
+    /// Where each of a Harmonizer's voices is, as MIDI note numbers between notes (0 for one that is
+    /// silent, or on no pitch).
+    pub voices: [f32; crate::model::harmonizer::COUNT],
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],
+    /// How far what a Freeze holds is in, from 0 to 1.
+    pub held: f32,
     /// How far each of a Dynamic EQ's bands has moved its gain, and how loud it hears its part, in dB.
     pub moving: [[f32; 2]; crate::model::dynamic_eq::BANDS],
     /// Where in the song, as written, what comes out of a Beat Repeat is, and what it is repeating was
@@ -383,7 +393,7 @@ struct Running {
     metered: rtrb::Consumer<[f32; 2]>,
     probes: rtrb::Consumer<(Uid, Probe)>,
     taps: rtrb::Consumer<Tapped>,
-    grains: rtrb::Consumer<(Uid, usize, synth::GrainView)>,
+    grains: rtrb::Consumer<(Uid, usize, grains::GrainView)>,
     /// What the Audio modulators and the Visualizers heard.
     levels: rtrb::Consumer<heard::Level>,
     sounds: rtrb::Consumer<heard::Sound>,
@@ -854,9 +864,9 @@ impl AudioEngine {
     }
 
     /// Moves the watched devices' sound into `out`, keeping the last `keep` samples of each.
-    /// The watched instruments' grains since last asked, each oscillator's latest into `out` with
+    /// The watched devices' grains since last asked, each oscillator's latest into `out` with
     /// when it came.
-    pub fn take_grains(&mut self, out: &mut HashMap<(Uid, usize), (synth::GrainView, std::time::Instant)>) {
+    pub fn take_grains(&mut self, out: &mut HashMap<(Uid, usize), (grains::GrainView, std::time::Instant)>) {
         if let Some(running) = &mut self.running {
             while let Ok((id, osc, view)) = running.grains.pop() {
                 out.insert((id, osc), (view, std::time::Instant::now()));

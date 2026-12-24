@@ -141,7 +141,7 @@ fn media_paths(project: &Project) -> Vec<PathBuf> {
             ClipContent::Audio(m) | ClipContent::Video(m) => m.path.clone(),
             ClipContent::Midi(_) | ClipContent::Animation(_) => None,
         })
-        .chain(project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.on()).flat_map(|d| d.samples.iter().flatten().filter_map(|m| m.path.clone())))
+        .chain(project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.on()).filter(|d| d.sampler.is_none()).flat_map(|d| d.samples.iter().flatten().filter_map(|m| m.path.clone())))
         .collect();
     paths.sort();
     paths.dedup();
@@ -173,7 +173,8 @@ pub fn clip_has_effects(project: &Project, clip: Uid) -> bool {
 }
 
 pub fn decoding(project: &Project, media: &mut MediaCache) -> usize {
-    media_paths(project).iter().filter(|p| media.audio(p).is_none() && media.audio_error(p).is_none()).count()
+    let samplers = project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.on()).filter_map(|d| d.sampler.as_ref()).map(|s| crate::audio::sampler::waiting(s, media)).sum::<usize>();
+    samplers + media_paths(project).iter().filter(|p| media.audio(p).is_none() && media.audio_error(p).is_none()).count()
 }
 
 pub fn start(spec: Spec, project: &Project, plugins: &mut PluginHost, media: &mut MediaCache, waker: Waker) -> Result<Job, String> {

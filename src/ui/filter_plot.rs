@@ -1,4 +1,4 @@
-//! A filter as the Auto Filter's and the Polysynth's editors draw it: how loud it passes each
+//! A filter as the Auto Filter's and the instruments' editors draw it: how loud it passes each
 //! frequency, and a dot in that to drag, its cutoff across and its resonance up.
 
 use eframe::egui::{Painter, Pos2, Rect, Stroke, pos2, vec2};

@@ -47,6 +47,7 @@ pub static TOOLS: &[&Tool<Run>] = &[
     &sound::MODULATORS,
     &sound::PATTERN,
     &sound::KIT,
+    &sound::SAMPLER,
     &sound::CONTENT,
     &play::LAUNCHER,
     &play::MIDI,

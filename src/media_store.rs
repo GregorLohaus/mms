@@ -87,16 +87,32 @@ pub fn content_id(path: &Path) -> Option<String> {
 }
 
 pub fn id_for(path: &Path) -> String {
+    ids_for([path]).remove(0)
+}
+
+/// The ids of all of `paths`, the index written once for them together: of a set of samples it is
+/// written a thousand times over one by one.
+pub fn ids_for<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<String> {
     let mut reg = registry().lock().unwrap();
     ensure_loaded(&mut reg);
-    if let Some(id) = reg.by_path.get(path) {
-        return id.clone();
+    let mut new = false;
+    let ids = paths
+        .into_iter()
+        .map(|path| {
+            if let Some(id) = reg.by_path.get(path) {
+                return id.clone();
+            }
+            new = true;
+            let id = fresh_id();
+            reg.by_id.insert(id.clone(), path.to_path_buf());
+            reg.by_path.insert(path.to_path_buf(), id.clone());
+            id
+        })
+        .collect();
+    if new {
+        save(&reg);
     }
-    let id = fresh_id();
-    reg.by_id.insert(id.clone(), path.to_path_buf());
-    reg.by_path.insert(path.to_path_buf(), id.clone());
-    save(&reg);
-    id
+    ids
 }
 
 pub fn resolve(id: &str) -> Option<PathBuf> {

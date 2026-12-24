@@ -232,6 +232,53 @@ pub static KIT: Tool<Run> = Tool {
     ],
 };
 
+use crate::model::sampler::{Cuts, MOST_SLICES};
+
+const FILES: Param = Param::new("paths", Kind::List(&Kind::Text), "The whole paths of sound files, or of folders of them").needed();
+const FROM_KEY: Param = Param::new("key", Kind::Text, "The key for the first of those with no note in their names (C1 or 36), the others going up from there");
+const PLAYS: Param = Param::new("plays", Kind::Choice(|| vec!["zones", "slices"]), "Its zones, or the slices of its loop").needed();
+const ZONE: Param = Param::new("zone", Kind::count(0, u32::MAX as i64), "A zone's number").needed();
+const ZONES: Param = Param::new("zones", Kind::List(&Kind::INDEX), "The numbers of zones").needed();
+const ZONE_SETTINGS: Param = Param::new(
+    "settings",
+    Kind::List(&Kind::Text),
+    "Each as name=value, or name= for what a new zone has: root=C3, keys=C2,E3, keyFade=0,2, velocities=1,80, velocityFade=0,20, tune (cents), track (percent), gain (dB), pan (-100 to 100), start, end, loop=off|forward|ping-pong|until-release, loopStart, loopEnd, loopFade (seconds of the file), robin and choke (groups, from 1), play=held|whole|release, or alone sample=<whole path>",
+)
+.needed();
+const CUTS: Param = Param::new("cuts", Kind::Choice(|| Cuts::ALL.into_iter().map(|c| c.key()).collect()), "At its hits, into equal parts, or by hand").needed();
+const CUTS_AT: Param = Param::new("at", Kind::List(&Kind::from_zero("seconds")), "With cuts hand: where, in the file");
+const SENSITIVITY: Param = Param::new("sensitivity", Kind::within(0.0, 1.0), "The more, the fainter a hit it is cut at").needed();
+const PARTS: Param = Param::new("parts", Kind::count(1, MOST_SLICES as i64), "How many equal parts").needed();
+const FIRST_KEY: Param = Param { needed: true, about: "The key of the first slice: C1 or 36", ..FROM_KEY };
+
+pub static SAMPLER: Tool<Run> = Tool {
+    name: "sampler",
+    title: "Sampler's samples",
+    about: "Lays samples out over the keys and velocities of a Sampler, or cuts one loop into slices, a key each. get_device zones tells them.",
+    open: false,
+    actions: &[
+        changes("add", "adds samples as zones: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are", &[DEVICE, FILES, FROM_KEY], Run::Does(add_samples)),
+        changes("import", "takes an SFZ instrument in the place of the zones", &[DEVICE, PATH], Run::Says("sampler {device} import {path}", Gives::Nothing)),
+        changes("plays", "sets which of the two it plays; the other is kept", &[DEVICE, PLAYS], Run::Says("sampler {device} {plays}", Gives::Nothing)),
+        changes("set_zone", "sets what is given of a zone", &[DEVICE, ZONE, ZONE_SETTINGS], Run::Says("sampler {device} zone {zone} {settings}", Gives::Nothing)),
+        changes("duplicate_zones", "copies zones; gives the copies' numbers", &[DEVICE, ZONES], Run::Says("sampler {device} duplicate {zones}", Gives::Numbers("zones"))),
+        changes("remove_zones", "takes zones out", &[DEVICE, ZONES], Run::Says("sampler {device} remove {zones}", Gives::Nothing)),
+        changes("clear_zones", "takes all of them out", &[DEVICE], Run::Says("sampler {device} clear", Gives::Nothing)),
+        changes("slice", "has it play this loop in slices", &[DEVICE, PATH], Run::Says("sampler {device} slice {path}", Gives::Nothing)),
+        changes("cut", "sets where the loop is cut", &[DEVICE, CUTS, CUTS_AT], Run::Says("sampler {device} cut {cuts} {at}", Gives::Nothing)),
+        changes("sensitivity", "sets how faint a hit still cuts it", &[DEVICE, SENSITIVITY], Run::Says("sampler {device} sensitivity {sensitivity}", Gives::Nothing)),
+        changes("parts", "sets how many equal parts there are", &[DEVICE, PARTS], Run::Says("sampler {device} parts {parts}", Gives::Nothing)),
+        changes("first_key", "sets the key of the first slice, the others going up from it", &[DEVICE, FIRST_KEY], Run::Says("sampler {device} first {key}", Gives::Nothing)),
+        changes("whole_slices", "has a slice play to its end however short its note is, or not", &[DEVICE, ON.needed()], Run::Says("sampler {device} whole {on}", Gives::Nothing)),
+    ],
+};
+
+fn add_samples(app: &mut App, ctx: &egui::Context, args: &Args) -> Result<Reply, String> {
+    let from = if args.raw("key").is_some() { "on {key}" } else { "" };
+    let words = app.words(&format!("sampler {{device}} add {{paths}} {from}"), args)?;
+    app.say(ctx, &words, Gives::Nothing)
+}
+
 const OSCILLATOR: Param = Param::new("oscillator", Kind::count(0, crate::model::poly::OSC_COUNT as i64 - 1), "An oscillator, from 0").needed();
 const TABLE: Param = Param::new("table", Kind::Choice(|| crate::model::poly::TABLES.to_vec()), "Which wavetable").needed();
 const CYCLE_LENGTH: Param = Param { needed: true, ..MOD_LENGTH };

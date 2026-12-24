@@ -211,6 +211,10 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::fm;
         return vec![fm::VOLUME, fm::BRIGHTNESS, fm::UNISON, fm::DETUNE, fm::LFO_PITCH, fm::LFO_LEVEL];
     }
+    if device.plugin.is_none() && device.name == "Sampler" {
+        use crate::model::sampler;
+        return vec![sampler::VOLUME, sampler::ATTACK, sampler::RELEASE, sampler::FILTER_ON, sampler::CUTOFF, sampler::RESONANCE];
+    }
     if device.plugin.is_none() && device.name == "Kick Synth" {
         use crate::model::kick;
         return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];

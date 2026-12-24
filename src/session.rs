@@ -714,8 +714,9 @@ pub struct Session {
     pub probes_heard: HashMap<Uid, std::time::Instant>,
     /// The recent input and output of the effects whose editors show a spectrum.
     pub taps: HashMap<Uid, crate::audio::Tap>,
-    /// What each open Polysynth's Granular oscillators were last doing, and when it came.
-    pub grains: HashMap<(Uid, usize), (crate::audio::synth::GrainView, std::time::Instant)>,
+    /// What each open Polysynth's Granular oscillators and each open Freeze's grains were last doing,
+    /// and when it came.
+    pub grains: HashMap<(Uid, usize), (crate::audio::grains::GrainView, std::time::Instant)>,
     /// Files asked to go into Samplers, and those being gone through (see `sampling`).
     pub sampler_asked: Vec<crate::sampling::Asked>,
     pub sampler_loading: Vec<crate::sampling::Asked>,

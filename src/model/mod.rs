@@ -7,12 +7,14 @@ pub mod chord;
 mod clip;
 mod device;
 mod device_board;
+pub mod displace;
 pub mod division;
 pub mod drum_machine;
 mod drawing;
 pub mod dx7;
 pub mod filter;
 pub mod fm;
+pub mod freeze;
 pub mod fretboard;
 mod graph;
 pub mod humanize;
@@ -240,6 +242,22 @@ impl Track {
             moved = true;
         }
         moved.then_some(value.clamp(0.0, 1.0))
+    }
+
+    /// How far what goes at `target`'s pace, in its own units per beat, has come from the song's start
+    /// to `beat`. While automation or modulators move the pace it goes faster and slower with them;
+    /// taken as its pace now times the beat, it would jump.
+    pub fn summed(&self, target: ParamTarget, beat: f64) -> f64 {
+        /// How many beats go by between looks at a pace that moves.
+        const STEP: f64 = 0.125;
+        let Some(param) = self.param(target) else { return 0.0 };
+        let at = |beat: f64| param.denormalize(self.live_value(target, beat).unwrap_or(param.value)) as f64;
+        if self.live_value(target, beat).is_none() {
+            return at(beat) * beat;
+        }
+        let steps = (beat / STEP).floor().max(0.0);
+        let left = beat - steps * STEP;
+        (0..steps as usize).map(|k| at((k as f64 + 0.5) * STEP)).sum::<f64>() * STEP + at(steps * STEP + left * 0.5) * left
     }
 
     /// Whether a note's expression on this track moves `target` for that note alone (a parameter of
@@ -1482,6 +1500,23 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_goes_at_an_automated_pace_has_come_as_far_as_the_pace_was_fast() {
+        let mut track = Track::new(Uid(1), "Video", Color32::WHITE);
+        track.devices.push(Device::create("Displace", Uid(2)).unwrap());
+        let target = ParamTarget::Device { device: Uid(2), param: displace::SPEED };
+        let speed = track.param(target).unwrap().clone();
+        assert!((track.summed(target, 1000.0) - 250.0).abs() < 1e-2, "at rest, as fast as it is set");
+        // One a beat for four beats, and then two.
+        let lane = track.ensure_lane(target);
+        track.automation[lane].points = vec![AutomationPoint::new(0.0, speed.normalize(1.0)), AutomationPoint { shape: AutomationShape::Hold, ..AutomationPoint::new(4.0, speed.normalize(2.0)) }];
+        for (beat, far) in [(0.0, 0.0), (3.0, 3.0), (4.0, 4.0), (6.03, 8.06), (500.0, 996.0)] {
+            assert!((track.summed(target, beat) - far).abs() < 1e-2, "{} at beat {beat}, not {far}", track.summed(target, beat));
+        }
+        let steps: Vec<f64> = (0..200).map(|k| track.summed(target, 3.0 + k as f64 * 0.01)).collect();
+        assert!(steps.windows(2).all(|w| (0.0..0.03).contains(&(w[1] - w[0]))), "and never jumps");
+    }
 
     #[test]
     fn a_band_split_keeps_the_chain_on_a_band_it_has_no_more() {

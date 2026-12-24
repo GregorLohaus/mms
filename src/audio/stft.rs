@@ -97,6 +97,22 @@ impl Overlap {
 /// Both sides' spectra, each from bin 0 to half the rate.
 pub type Spectra = [Vec<Complex<f32>>; 2];
 
+/// Those of silence, of frames `size` samples long.
+pub fn spectra(size: usize) -> Spectra {
+    [vec![Complex::default(); size / 2 + 1], vec![Complex::default(); size / 2 + 1]]
+}
+
+/// Tells both sides' spectra apart in the one of a frame that has them as one complex number.
+pub fn apart(whole: &[Complex<f32>], [l, r]: &mut Spectra) {
+    // The left is what a real sound's spectrum has of it, the right what an imaginary one's.
+    let size = whole.len();
+    for m in 0..=size / 2 {
+        let (a, b) = (whole[m], whole[(size - m) % size].conj());
+        l[m] = (a + b) * 0.5;
+        r[m] = (a - b) * Complex::new(0.0, -0.5);
+    }
+}
+
 /// How many frames take in each sample.
 pub const OVERLAP: usize = 8;
 
@@ -124,8 +140,7 @@ pub struct Analysis {
 impl Analysis {
     /// Frames of `size` samples, as many as a whole number of hops.
     pub fn new(size: usize) -> Self {
-        let spectra = || [vec![Complex::default(); size / 2 + 1], vec![Complex::default(); size / 2 + 1]];
-        Self { transform: Transform::new(size), size, input: vec![Complex::default(); size.next_power_of_two()], taken: 0, whole: vec![Complex::default(); size], now: spectra(), before: spectra() }
+        Self { transform: Transform::new(size), size, input: vec![Complex::default(); size.next_power_of_two()], taken: 0, whole: vec![Complex::default(); size], now: spectra(size), before: spectra(size) }
     }
 
     pub fn hop(&self) -> usize {
@@ -158,13 +173,7 @@ impl Analysis {
         }
         self.transform.forward(&mut self.whole);
         std::mem::swap(&mut self.now, &mut self.before);
-        // The left is what a real sound's spectrum has of it, the right what an imaginary one's.
-        let [l, r] = &mut self.now;
-        for m in 0..=self.size / 2 {
-            let (a, b) = (self.whole[m], self.whole[(self.size - m) % self.size].conj());
-            l[m] = (a + b) * 0.5;
-            r[m] = (a - b) * Complex::new(0.0, -0.5);
-        }
+        apart(&self.whole, &mut self.now);
         true
     }
 

@@ -116,7 +116,7 @@ set-param <device> <param index> <0..1>
 param-value <track> volume|pan|send <return>|<device> <param index> [beat]   (where automation and modulators have it)
 modulators <device>
 cycle <device> [length <1/4|1 bar|...> | preset normal|reverse|half speed|tape stop|stutter|freeze | point add <beat> <value 0..1> | point remove <i>]   (the Time device's map: 0.5 is the cycle's start, 1 its end, 0 the cycle before's start)
-set-input <device> <input> [none|<track>] | inputs <device>   (the tracks whose pictures a plugin takes in, or a Mask is made of, its input Matte; inputs lists them by their names)
+set-input <device> <input> [none|<track>] | inputs <device>   (the tracks whose pictures a plugin takes in, a Mask is made of, its input Matte, or a Displace moves its picture by, its input Map; inputs lists them by their names)
 handles <device> [off]   (a Mask's or a Transform's handles over the picture in the Preview)
 path <mask> [list] | add <point it comes after> <x> <y> [curve 0-100] | move <point> <x> <y> [curve] | remove <point>   (a Mask's path of 3 to 16 points; points count from 1, x and y are % of half the picture from the mask's middle, across and up)
 key-pick <device> [off]   (the next click on its track's picture in the Preview picks a Chroma Key's colour)

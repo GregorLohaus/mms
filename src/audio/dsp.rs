@@ -45,6 +45,17 @@ impl NoteOn {
         Self { pitch, velocity: 0.0, beat: f64::NEG_INFINITY, end: f64::NEG_INFINITY, channel: 0 }
     }
 
+    /// Cuts the note sounding on `pitch` at `beat`, even a clip's, which was to end later by itself.
+    pub fn cut(pitch: u8, beat: f64) -> Self {
+        Self { beat, end: beat, ..Self::off(pitch) }
+    }
+
+    /// Whether this end of a note ends one lasting to `end`: a key let go of only what it holds
+    /// down, not a clip's note on its pitch, a cut either.
+    pub fn ends(&self, end: f64) -> bool {
+        self.end.is_finite() || end.is_infinite()
+    }
+
     pub fn on_channel(self, channel: u8) -> Self {
         Self { channel, ..self }
     }
@@ -416,6 +427,9 @@ pub trait NoteEffect: Send {
             played.let_go(output);
         }
     }
+    /// What the notes express, after `process` had them: one that plays them again later gives those
+    /// their own.
+    fn express(&mut self, _ctx: &Context, _expressions: &mut ExpressionBuffer) {}
     /// How far ahead it wants to hear a clip's notes, in beats. Those before it that keep their notes
     /// (`played`) let them out as much sooner; one without makes its own only as they fall, so there
     /// is nothing to hear ahead after it.
@@ -463,6 +477,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Saturator" => Processor::Effect(Box::new(super::saturator::Saturator::new(sample_rate as f64))),
         "Transpose" => Processor::NoteEffect(Box::<super::note_fx::Transpose>::default()),
         "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
+        "Note Echo" => Processor::NoteEffect(Box::<super::note_echo::NoteEcho>::default()),
         "Chord" => Processor::NoteEffect(Box::<super::chord::Chord>::default()),
         "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
         "Strum" => Processor::NoteEffect(Box::<super::strum::Strum>::default()),
@@ -470,6 +485,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
         "Velocity" => Processor::NoteEffect(Box::<super::velocity::Velocity>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
+        "Dynamic EQ" => Processor::Effect(Box::new(super::dynamic_eq::DynamicEq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),
         "De-esser" => Processor::Effect(Box::new(super::de_esser::DeEsser::new(sample_rate as f64))),
@@ -937,7 +953,7 @@ mod effect_tests {
                 assert!(crate::model::Device::create(name, crate::model::Uid(1)).unwrap().takes_key(), "{name} listens to a key it can't be given");
             }
         }
-        for name in ["Compressor", "Gate", "Ducker"] {
+        for name in ["Compressor", "Gate", "Ducker", "Dynamic EQ"] {
             assert!(keyed.contains(&name), "{name} takes no notice of its key");
         }
     }

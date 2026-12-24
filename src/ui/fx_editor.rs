@@ -1,25 +1,25 @@
-//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Limiter, De-esser, Gate, Distortion, Saturator, Chorus, Delay and Reverb (the
-//! Auto Filter's, the Phaser's and the Rotary's have files of their own). Each
+//! Editors for the built-in audio effects: Compressor, Multiband, Limiter, De-esser, Gate, Distortion, Saturator, Chorus, Delay and Reverb (the
+//! EQs', the Auto Filter's, the Phaser's and the Rotary's have files of their own). Each
 //! shows what the effect does (a response or transfer curve, copies, echoes, a room) with handles for its main
-//! settings, plus a live view of its input and output while the song plays: levels, and for the EQ,
+//! settings, plus a live view of its input and output while the song plays: levels, and for the
 //! Multiband and De-esser the spectrum before and after.
 
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::spectrum::{self, frequency_grid, log_x, x_hz};
 use super::devices::sidechain_row;
 use super::duck_editor::{Lane, detector, heard_db, legend, scope, scope_over};
+use super::echoes::{self, Echoes, echoes};
 use super::response::Response;
-use super::synth_editor::{choice, knob, knobs, load_row, value};
+use super::synth_editor::{choice, knobs, load_row, value};
 use super::theme;
 use super::transfer::Transfer;
-use super::widgets::{self, Handle, Table, handles, name_area};
+use super::widgets::{self, Handle, Table, handles};
 use crate::audio::bands::span_db;
 use crate::audio::dynamics::compressor_curve;
-use crate::audio::eq::{EqBand, eq_curves};
 use crate::audio::gate::gate_curve;
 use crate::media_cache::MediaCache;
-use crate::model::{ParamTarget, Sidechain, Track, Uid, compressor as c, de_esser as de, eq, gate as g, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};
+use crate::model::{ParamTarget, Sidechain, Track, Uid, compressor as c, de_esser as de, gate as g, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};
 use crate::session::Session;
 
 pub(super) const WIDTH: f32 = 640.0;
@@ -30,8 +30,6 @@ pub(super) const SCOPE_H: f32 = 120.0;
 const MOTION_H: f32 = 84.0;
 /// The narrow block beside a wider one: the compressor's curve, the distortion's.
 pub(super) const SIDE_W: f32 = 220.0;
-/// How far from its middle an EQ band's dot takes the pointer.
-const HIT: f32 = 9.0;
 
 pub(super) fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
     if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
@@ -42,208 +40,6 @@ pub(super) fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
 /// The most recent probe while playing.
 pub(super) fn latest(session: &Session, device: Uid) -> Option<crate::audio::Probe> {
     session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device))
-}
-
-/// The colour of an EQ band slot.
-fn band_color(i: usize) -> Color32 {
-    [theme::accent(), theme::clip_loop(), theme::solo(), theme::violet(), theme::arm(), theme::live(), theme::wave_high(), theme::wave_low()][i % eq::BANDS]
-}
-
-/// How far up or down the EQ plot reaches, in dB.
-const EQ_RANGE: f32 = 24.0;
-
-fn eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session) {
-    let playhead = session.transport.playhead;
-    let params: Vec<f32> = (0..=eq::OUTPUT).map(|i| value(track, device, i, playhead)).collect();
-    let bands = EqBand::read(&params);
-    let selected_key = egui::Id::new(("eq_selected", device));
-    let mut selected: Option<usize> = table.ui().data(|d| d.get_temp::<Option<usize>>(selected_key)).flatten().filter(|i| bands[*i].is_some());
-    table.title("EQ", "double-click to add or remove a band, drag it, scroll on it for its width, right-click for its type, slope and place");
-    let (painter, plot) = table.graph("Curve", PLOT_H, Sense::click());
-    let (ui, rect) = (table.ui(), plot.rect);
-    let drawn = Response::new(&painter, rect, [-EQ_RANGE, EQ_RANGE]);
-    let db_y = |db: f32| drawn.db_y(db);
-    let y_db = |y: f32| drawn.y_db(y);
-    spectrum::paint(ui, &painter, rect, device, session, [theme::accent(); 3], [rect.right(); 2]);
-    let freqs = drawn.freqs();
-    let line = |values: &[f32]| drawn.line(&freqs, values);
-    let on: Vec<(usize, EqBand)> = bands.iter().enumerate().filter_map(|(i, b)| b.map(|b| (i, b))).collect();
-    // Drawn at the rate the engine runs at, as the bands are played there.
-    let rate = session.tap_rate;
-    for (i, band) in &on {
-        let faint = if selected == Some(*i) { 0.8 } else { 0.35 };
-        painter.add(Shape::line(line(&band.curve(&freqs, rate)), Stroke::new(1.0_f32, band_color(*i).gamma_multiply(faint))));
-    }
-    // One curve while every band works on both sides; else the middle's (solid) and the sides'
-    // (dashed), the left's and the right's (dimmer), each named at its right end.
-    let all: Vec<EqBand> = on.iter().map(|(_, b)| *b).collect();
-    let curves = eq_curves(&all, &freqs, rate);
-    let mut named: Vec<f32> = Vec::new();
-    for (k, (place, curve)) in curves.iter().enumerate() {
-        let points = line(curve);
-        let stroke = Stroke::new(2.0_f32, if k < 2 { theme::text() } else { theme::text_dim() });
-        if k % 2 == 1 {
-            painter.extend(Shape::dashed_line(&points, stroke, 6.0, 4.0));
-        } else {
-            painter.add(Shape::line(points.clone(), stroke));
-        }
-        if curves.len() > 1
-            && let Some(end) = points.last()
-        {
-            let mut y = end.y - 3.0;
-            while named.iter().any(|n| (n - y).abs() < 11.0) {
-                y += 11.0;
-            }
-            named.push(y);
-            painter.text(pos2(rect.right() - 4.0, y), Align2::RIGHT_BOTTOM, eq::PLACES[*place], FontId::proportional(9.0), stroke.color);
-        }
-    }
-
-    let field = |i: usize, f: usize| eq::band(i, f);
-    for (i, band) in &on {
-        let (i, band) = (*i, *band);
-        let color = band_color(i);
-        let at = pos2(log_x(rect, band.freq), db_y(if eq::has_gain(band.kind) { band.gain } else { 0.0 }));
-        let response = ui.interact(Rect::from_center_size(at, vec2(HIT * 2.0, HIT * 2.0)), ui.id().with(("eq_point", device, i)), Sense::click_and_drag());
-        name_area(&response, &format!("Band {}", i + 1));
-        if response.double_clicked() {
-            set(track, device, field(i, eq::ON), 0.0);
-            session.action_label = Some("Delete EQ Band".into());
-            selected = None;
-            continue;
-        }
-        if response.clicked() || response.drag_started() || response.secondary_clicked() {
-            selected = Some(i);
-        }
-        if response.dragged()
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            set(track, device, field(i, eq::FREQ), x_hz(rect, pos.x).clamp(20.0, 20000.0));
-            if eq::has_gain(band.kind) {
-                set(track, device, field(i, eq::GAIN), y_db(pos.y));
-            }
-            session.action_label = Some("EQ Band".into());
-        }
-        if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
-                set(track, device, field(i, eq::Q), (band.q * (scroll * 0.01).exp()).clamp(0.1, 18.0));
-                session.action_label = Some("EQ Band Width".into());
-            }
-            ui.ctx().set_cursor_icon(if response.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
-        }
-        let hot = response.hovered() || response.dragged() || selected == Some(i);
-        let radius = if hot { 7.0 } else { 5.5 };
-        painter.circle_filled(at, radius, color);
-        if selected == Some(i) {
-            painter.circle_stroke(at, radius + 2.0, Stroke::new(1.5_f32, theme::select()));
-        }
-        painter.text(at, Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(8.5), theme::contrast_text(color));
-        // Where it works, by its first letter beside it, when that isn't both sides.
-        if band.place != eq::STEREO {
-            painter.text(at + vec2(radius + 1.0, -radius), Align2::LEFT_BOTTOM, &eq::PLACES[band.place][..1], FontId::proportional(9.0), color);
-        }
-        let gain = if eq::has_gain(band.kind) { format!(" · {:+.1} dB", band.gain) } else { String::new() };
-        let response = response.on_hover_text(format!("{} · {:.0} Hz{gain} · Q {:.2} · {:.0} dB/oct · {}", eq::TYPES[band.kind.min(eq::TYPES.len() - 1)], band.freq, band.q, band.slope, eq::PLACES[band.place]));
-        response.context_menu(|ui| {
-            for (k, name) in eq::TYPES.iter().enumerate() {
-                if widgets::menu_choice(ui, band.kind == k, *name).clicked() {
-                    set(track, device, field(i, eq::TYPE), k as f32);
-                    session.action_label = Some("EQ Band Type".into());
-                    ui.close();
-                }
-            }
-            ui.separator();
-            for (k, name) in eq::SLOPES.iter().enumerate() {
-                if widgets::menu_choice(ui, band.slope == eq::SLOPE_DB[k], format!("{name} an octave")).clicked() {
-                    set(track, device, field(i, eq::SLOPE), k as f32);
-                    session.action_label = Some("EQ Band Slope".into());
-                    ui.close();
-                }
-            }
-            ui.separator();
-            for (k, name) in eq::PLACES.iter().enumerate() {
-                if widgets::menu_choice(ui, band.place == k, *name).clicked() {
-                    set(track, device, field(i, eq::PLACE), k as f32);
-                    session.action_label = Some("EQ Band Place".into());
-                    ui.close();
-                }
-            }
-            ui.separator();
-            if widgets::menu_item(ui, "Delete Band").clicked() {
-                set(track, device, field(i, eq::ON), 0.0);
-                session.action_label = Some("Delete EQ Band".into());
-                ui.close();
-            }
-        });
-    }
-    if plot.clicked() {
-        selected = None;
-    }
-    if plot.double_clicked()
-        && let Some(pos) = plot.interact_pointer_pos()
-    {
-        match bands.iter().position(Option::is_none) {
-            Some(free) => {
-                for (f, v) in [(eq::ON, 1.0), (eq::TYPE, eq::BELL as f32), (eq::FREQ, x_hz(rect, pos.x)), (eq::GAIN, y_db(pos.y)), (eq::Q, 0.7)] {
-                    set(track, device, field(free, f), v);
-                }
-                selected = Some(free);
-                session.action_label = Some("Add EQ Band".into());
-            }
-            None => session.status = Some((format!("All {} EQ bands are in use", eq::BANDS), std::time::Instant::now())),
-        }
-    }
-    if let Some(p) = latest(session, device) {
-        let db = |v: f32| 20.0 * v.max(1e-5).log10();
-        painter.text(rect.right_top() + vec2(-8.0, 6.0), Align2::RIGHT_TOP, format!("in {:.1} dB  out {:.1} dB", db(p.input), db(p.output)), FontId::monospace(10.0), theme::text_dim());
-    }
-    match selected {
-        Some(i) => {
-            let place = bands[i].map_or(eq::STEREO, |b| b.place);
-            let heading = if place == eq::STEREO { format!("Band {}", i + 1) } else { format!("Band {} · {}", i + 1, eq::PLACES[place]) };
-            table.heading_with(&heading, |ui| {
-                if choice(ui, track, device, field(i, eq::TYPE), &eq::TYPES, band_color(i)) {
-                    session.action_label = Some("EQ Band Type".into());
-                }
-            });
-            // How steep its sides are: what that means for its type, as the hover says.
-            let about = match bands[i].map_or(eq::BELL, |b| b.kind) {
-                eq::LOW_CUT | eq::HIGH_CUT => "How steeply it cuts past its frequency",
-                eq::LOW_SHELF | eq::HIGH_SHELF => "How steep its step is",
-                eq::BAND_PASS => "How steeply each side falls",
-                eq::NOTCH => "How deep and square the notch is",
-                _ => "A bell at 12, with sides half as steep at 6; steeper, its band lifted or cut flat across with sides that steep",
-            };
-            table.heading_with("Slope", |ui| {
-                if choice(ui, track, device, field(i, eq::SLOPE), &eq::SLOPES, band_color(i)) {
-                    session.action_label = Some("EQ Band Slope".into());
-                }
-                widgets::note_cell(ui, "an octave").on_hover_text(about);
-            });
-            table.heading_with("Place", |ui| {
-                if choice(ui, track, device, field(i, eq::PLACE), &eq::PLACES, band_color(i)) {
-                    session.action_label = Some("EQ Band Place".into());
-                }
-            });
-        }
-        None => {
-            table.title("Bands", "click one to edit it");
-        },
-    }
-    // The chosen band's knobs, then the output's.
-    let mut list: Vec<(usize, &str, Color32)> = Vec::new();
-    if let Some(i) = selected {
-        list.push((field(i, eq::FREQ), "Freq", band_color(i)));
-        if bands[i].is_some_and(|b| eq::has_gain(b.kind)) {
-            list.push((field(i, eq::GAIN), "Gain", band_color(i)));
-        }
-        list.push((field(i, eq::Q), "Q", band_color(i)));
-    }
-    list.push((eq::OUTPUT, "Output", theme::text_dim()));
-    table.grid(list.len(), |ui, k| knob(ui, track, device, list[k].0, list[k].1, list[k].2, session));
-    table.ui().data_mut(|d| d.insert_temp(selected_key, selected));
 }
 
 /// `level` in dB, down to -100.
@@ -607,104 +403,6 @@ fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     knobs(table, track, device, session, color, &[(de::LOW, "Low Edge"), (de::HIGH, "High Edge"), start, (de::AMOUNT, "Amount"), (de::ATTACK, "Attack"), (de::RELEASE, "Release"), (de::LINK, "Link")]);
 }
 
-/// Echoes as `echoes` draws them: which parameters set them (the Time, its Division and Feel, the
-/// Feedback), and where they are now, in ms and as shares of full.
-pub(super) struct Echoes<'a> {
-    /// What dragging one is called in the history.
-    pub label: &'a str,
-    pub time: usize,
-    pub division: usize,
-    pub feel: usize,
-    pub feedback: usize,
-    /// Whether the time is a note value.
-    pub synced: bool,
-    /// How late the first is, and each after the last.
-    pub first: f32,
-    pub every: f32,
-    pub level: f32,
-    pub mix: f32,
-}
-
-/// The dry sound and its echoes over time, each as tall as it is loud, in the colour and with the name
-/// `mark` gives the `k`th: the first to drag for the time, the second for the feedback.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn echoes(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, tempo: f64, height: f32, shape: &Echoes<'_>, mark: impl Fn(usize) -> (Color32, Option<String>)) {
-    let label = |track: &Track, i: usize| track.param(ParamTarget::Device { device, param: i }).map_or(String::new(), |p| p.format(p.value));
-    let (painter, response) = table.graph("Echoes", height, Sense::drag());
-    let rect = response.rect;
-    let &Echoes { first, every, level: feedback, mix, synced, .. } = shape;
-    // The scale holds still while an echo is dragged: it follows the time, which the drag changes.
-    let span_key = egui::Id::new(("echoes_span", device));
-    let natural = (every * 8.0).clamp(500.0, 8000.0).max((first + every) * 1.1);
-    let span = if response.dragged() { table.ui().data(|d| d.get_temp::<f32>(span_key)).unwrap_or(natural) } else { natural };
-    table.ui().data_mut(|d| d.insert_temp(span_key, span));
-    let to_x = |ms: f32| rect.left() + 12.0 + ms / span * (rect.width() - 24.0);
-    let to_y = |level: f32| rect.bottom() - 16.0 - level.clamp(0.0, 1.0) * (rect.height() - 28.0);
-    let mut labelled = f32::NEG_INFINITY;
-    for ms in [100.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 6000.0].into_iter().filter(|ms| *ms < span) {
-        let x = to_x(ms);
-        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom() - 12.0)], Stroke::new(1.0_f32, theme::grid_sub()));
-        // Only where there is room beside the last label.
-        if x - labelled > 44.0 {
-            painter.text(pos2(x + 3.0, rect.bottom() - 2.0), Align2::LEFT_BOTTOM, if ms >= 1000.0 { format!("{}s", ms / 1000.0) } else { format!("{ms}ms") }, FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
-            labelled = x;
-        }
-    }
-    painter.line_segment([pos2(to_x(0.0), to_y(0.0)), pos2(to_x(0.0), to_y(1.0 - mix))], Stroke::new(4.0_f32, theme::text_dim()));
-    let at = |k: usize| first + every * (k - 1) as f32;
-    let mut level = mix;
-    let mut k = 1;
-    let mut named = f32::NEG_INFINITY;
-    while to_x(at(k)) < rect.right() && level > 0.005 && k < 64 {
-        let x = to_x(at(k));
-        let (shade, name) = mark(k);
-        painter.line_segment([pos2(x, to_y(0.0)), pos2(x, to_y(level))], Stroke::new(4.0_f32, shade.gamma_multiply(0.4 + 0.6 * level / mix.max(1e-3))));
-        if let Some(name) = name.filter(|name| x - named > 6.0 * name.chars().count() as f32) {
-            // Clear of the handles on the first two.
-            let above = if k <= 2 { 9.0 } else { 3.0 };
-            painter.text(pos2(x, to_y(level) - above), Align2::CENTER_BOTTOM, name, FontId::proportional(9.0), shade);
-            named = x;
-        }
-        level *= feedback;
-        k += 1;
-    }
-    let ends = [Handle::new(shape.time, "Time", pos2(to_x(first), to_y(mix)), mark(1).0), Handle::new(shape.feedback, "Feedback", pos2(to_x(at(2)), to_y(mix * feedback)), theme::accent())];
-    // With none mixed in there is no second one to set the feedback by.
-    let held = handles(&painter, &response, if mix > 0.0 { &ends } else { &ends[..1] });
-    if let Some((index, pos)) = held.dragged() {
-        let ms = (pos.x - rect.left() - 12.0) / (rect.width() - 24.0) * span;
-        if index == shape.feedback {
-            let level = (rect.bottom() - 16.0 - pos.y) / (rect.height() - 28.0);
-            set(track, device, index, (level / mix * 100.0).clamp(0.0, 100.0));
-        } else if synced {
-            // The note value nearest where it is dropped, straight, dotted or triplet.
-            let values = track.param(ParamTarget::Device { device, param: shape.division }).map_or(1, |p| p.labels.len());
-            let beats = crate::model::seconds_to_beats(ms.max(1.0) as f64 / 1000.0, tempo);
-            let nearest = (0..values)
-                .flat_map(|i| (0..3).map(move |f| (i, f)))
-                .min_by(|a, b| {
-                    let off = |(i, f): (usize, usize)| (crate::model::note_value(i as f32, f as f32) / beats).ln().abs();
-                    off(*a).total_cmp(&off(*b))
-                });
-            if let Some((i, f)) = nearest {
-                set(track, device, shape.division, i as f32);
-                set(track, device, shape.feel, f as f32);
-            }
-        } else if let Some((least, most)) = track.param(ParamTarget::Device { device, param: index }).map(|p| (p.min, p.max)) {
-            set(track, device, index, ms.clamp(least, most));
-        }
-        session.action_label = Some(shape.label.into());
-    }
-    let length = if synced {
-        let feel = label(track, shape.feel);
-        let feel = if feel == "Straight" { String::new() } else { format!(" {}", feel.to_lowercase()) };
-        format!("{}{feel} · {first:.0} ms", label(track, shape.division))
-    } else {
-        format!("{first:.0} ms")
-    };
-    painter.text(rect.right_top() + vec2(-8.0, 6.0), Align2::RIGHT_TOP, format!("{length} · {:.0}% feedback", feedback * 100.0), FontId::monospace(10.0), theme::text_dim());
-}
-
 fn delay(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, tempo: f64) {
     use crate::model::delay as d;
     let playhead = session.transport.playhead;
@@ -715,9 +413,9 @@ fn delay(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
     let time = d::seconds(&values, tempo) * 1000.0;
     let synced = values[d::SYNC] >= 0.5;
     let ping_pong = values[d::MODE].round() as usize == d::PING_PONG;
-    let shape = Echoes { label: "Delay", time: d::TIME, division: d::DIVISION, feel: d::FEEL, feedback: d::FEEDBACK, synced, first: time, every: time, level: values[d::FEEDBACK] / 100.0, mix: values[d::MIX] / 100.0 };
+    let shape = Echoes { label: "Delay", timing: d::TIMING, feedback: d::FEEDBACK, first: time, every: time, level: values[d::FEEDBACK] / 100.0, mix: values[d::MIX] / 100.0 };
     // Ping-pong echoes start on the left and take turns.
-    echoes(table, track, device, session, tempo, 120.0, &shape, |k| match (ping_pong, k % 2 == 1) {
+    echoes(table, track, device, session, tempo, echoes::HEIGHT, &shape, |k| match (ping_pong, k % 2 == 1) {
         (false, _) => (color, None),
         (true, true) => (color, Some("L".into())),
         (true, false) => (right, Some("R".into())),
@@ -1186,13 +884,14 @@ pub(super) fn before_after(table: &mut Table<'_>, device: Uid, session: &Session
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 16] = ["EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Pitch Shifter"];
+pub const EFFECTS: [&str; 17] = ["EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Pitch Shifter"];
 
 #[allow(clippy::too_many_arguments)]
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[(Sidechain, String)]) {
     table.set_width(WIDTH);
     match name {
-        "EQ" => eq(table, track, device, session),
+        "EQ" => super::eq_editor::eq(table, track, device, session),
+        "Dynamic EQ" => super::eq_editor::dynamic_eq(table, track, device, session, keys),
         "Compressor" => compressor(table, track, device, session, keys),
         "Multiband" => multiband(table, track, device, session),
         "Limiter" => limiter(table, track, device, session),

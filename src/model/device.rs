@@ -739,11 +739,7 @@ pub mod delay {
     /// The longest echo it keeps room for.
     pub const MAX_SECONDS: f32 = 6.0;
 
-    /// The note value an echo takes with Sync on, in beats; none with it off.
-    pub fn beats(params: &[f32]) -> Option<f64> {
-        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
-        (p(SYNC, 1.0) >= 0.5).then(|| super::super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)))
-    }
+    pub const TIMING: super::super::division::Timing = super::super::division::Timing { time: TIME, sync: SYNC, division: DIVISION, feel: FEEL };
 
     /// How long an echo of `beats` takes at `tempo`, in seconds, or one of `ms` with no beats.
     pub fn lasts(beats: Option<f64>, ms: f64, tempo: f64) -> f64 {
@@ -752,7 +748,7 @@ pub mod delay {
 
     /// How long an echo takes, in seconds, from the real values of its parameters.
     pub fn seconds(params: &[f32], tempo: f64) -> f32 {
-        lasts(beats(params), params.get(TIME).copied().unwrap_or(375.0) as f64, tempo) as f32
+        lasts(TIMING.beats(params), params.get(TIME).copied().unwrap_or(375.0) as f64, tempo) as f32
     }
 }
 
@@ -1180,6 +1176,39 @@ pub mod eq {
     }
 }
 
+/// The Dynamic EQ: bands set as the EQ's are, each with how far its gain moves by how loud its own part
+/// of the sound, or of a key, is (see `audio::dynamic_eq`).
+pub mod dynamic_eq {
+    use super::eq;
+    pub use super::eq::{FREQ, GAIN, ON, Q};
+
+    pub const BANDS: usize = 6;
+    /// The EQ's types that have a gain to move: its first.
+    pub const TYPES: [&str; 3] = [eq::TYPES[eq::BELL], eq::TYPES[eq::LOW_SHELF], eq::TYPES[eq::HIGH_SHELF]];
+    /// After a band's parameters that are the EQ's: how far its gain moves at most, up or down.
+    pub const RANGE: usize = eq::BAND_PARAMS;
+    pub const THRESHOLD: usize = RANGE + 1;
+    /// Whether it moves where it hears more than the threshold, or less.
+    pub const WHEN: usize = RANGE + 2;
+    pub const WHENS: [&str; 2] = ["Above", "Below"];
+    pub const BELOW: usize = 1;
+    /// How long its gain takes to move, and to come back.
+    pub const ATTACK: usize = RANGE + 3;
+    pub const RELEASE: usize = RANGE + 4;
+    /// What it hears its part of: the key, if one is sidechained, or the sound itself all the same.
+    pub const HEARS: usize = RANGE + 5;
+    pub const HEARD: [&str; 2] = ["Key", "Itself"];
+    pub const KEY: usize = 0;
+    pub const BAND_PARAMS: usize = eq::BAND_PARAMS + 6;
+    pub const OUTPUT: usize = BANDS * BAND_PARAMS;
+    /// The band whose part, as it hears it, is all that is let out: off, or one of them.
+    pub const LISTEN: usize = OUTPUT + 1;
+
+    pub fn band(index: usize, field: usize) -> usize {
+        index * BAND_PARAMS + field
+    }
+}
+
 /// The Chroma Key: the screen's colour, how its matte is pulled and refined, how its spill is
 /// taken out of what stays, a crop for what lies outside the screen, and what is shown.
 pub mod key {
@@ -1414,11 +1443,7 @@ pub mod pitch_shifter {
     /// The furthest it moves, in semitones.
     pub const FURTHEST: f32 = 24.0;
 
-    /// The note value the Delay takes with Sync on, in beats; none with it off.
-    pub fn beats(params: &[f32]) -> Option<f64> {
-        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
-        (p(SYNC, 0.0) >= 0.5).then(|| super::super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)))
-    }
+    pub const TIMING: super::super::division::Timing = super::super::division::Timing { time: TIME, sync: SYNC, division: DIVISION, feel: FEEL };
 
     /// How far each side's pitch and its formants are moved, in semitones, `pitch` semitones up with
     /// the sides `detune` cents apart, `keep` percent of the formants kept where they are and those
@@ -1941,7 +1966,7 @@ impl Device {
     pub fn takes_key(&self) -> bool {
         match self.plugin {
             Some(_) => matches!(self.kind, DeviceKind::AudioFx | DeviceKind::Instrument),
-            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Gate" | "Vocoder" | "Auto Filter"),
+            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter"),
         }
     }
 
@@ -2071,8 +2096,8 @@ impl Device {
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Layer"],
-            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Strum", "Transpose", "Velocity"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
+            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Strum", "Transpose", "Velocity"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask", "Displace"],
         }
     }
@@ -2140,6 +2165,7 @@ impl Device {
                     Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
+            "Note Echo" => (DeviceKind::NoteFx, super::note_echo::params()),
             "Chord" => (DeviceKind::NoteFx, super::chord::params()),
             "Humanize" => (DeviceKind::NoteFx, super::humanize::params()),
             "Quantize" => (
@@ -2163,6 +2189,7 @@ impl Device {
             ),
             "Velocity" => (DeviceKind::NoteFx, super::velocity::params()),
             "EQ" => (DeviceKind::AudioFx, eq_params()),
+            "Dynamic EQ" => (DeviceKind::AudioFx, dynamic_eq_params()),
             "Compressor" => (
                 DeviceKind::AudioFx,
                 vec![
@@ -2635,16 +2662,53 @@ fn eq_params() -> Vec<Param> {
     let mut params = Vec::new();
     let starts = [(true, eq::LOW_SHELF, 150.0), (true, eq::BELL, 1000.0), (true, eq::HIGH_SHELF, 6000.0), (false, eq::BELL, 80.0), (false, eq::BELL, 300.0), (false, eq::BELL, 2500.0), (false, eq::BELL, 4000.0), (false, eq::BELL, 12000.0)];
     for (i, (on, kind, freq)) in starts.into_iter().enumerate() {
-        let n = |s: &str| format!("Band {} {s}", i + 1);
-        params.push(Param::choice(&n("On"), &["Off", "On"], on as usize));
-        params.push(Param::choice(&n("Type"), &eq::TYPES, kind));
-        params.push(Param::with_curve(&n("Freq"), 20.0, 20000.0, freq, "Hz", Curve::Log));
-        params.push(Param::new(&n("Gain"), -24.0, 24.0, 0.0, "dB"));
-        params.push(Param::with_curve(&n("Q"), 0.1, 18.0, 0.7, "", Curve::Log));
-        params.push(Param::choice(&n("Slope"), &eq::SLOPES, eq::SLOPE_12));
-        params.push(Param::choice(&n("Place"), &eq::PLACES, 0));
+        params.extend(eq_band_params(i, on, &eq::TYPES, kind, freq));
     }
     params.push(Param::new("Output", -24.0, 24.0, 0.0, "dB"));
+    params
+}
+
+/// The parameters of band `i` of an EQ, of one of `types`, flat to start.
+fn eq_band_params(i: usize, on: bool, types: &[&str], kind: usize, freq: f32) -> [Param; eq::BAND_PARAMS] {
+    let n = |s: &str| format!("Band {} {s}", i + 1);
+    [
+        Param::choice(&n("On"), &["Off", "On"], on as usize),
+        Param::choice(&n("Type"), types, kind),
+        Param::with_curve(&n("Freq"), 20.0, 20000.0, freq, "Hz", Curve::Log),
+        Param::new(&n("Gain"), -24.0, 24.0, 0.0, "dB"),
+        Param::with_curve(&n("Q"), 0.1, 18.0, 0.7, "", Curve::Log),
+        Param::choice(&n("Slope"), &eq::SLOPES, eq::SLOPE_12),
+        Param::choice(&n("Place"), &eq::PLACES, 0),
+    ]
+}
+
+/// Four bands on to start, across the sound, each giving way a little where its part gets loud, and
+/// two bells more off. The higher, the lower its threshold and the quicker it is, as sounds have less
+/// up there and what is there is shorter: each is about what its part of a finished mix gets to a
+/// quarter of the time.
+fn dynamic_eq_params() -> Vec<Param> {
+    let mut params = Vec::new();
+    let starts = [
+        (true, eq::LOW_SHELF, 120.0, -14.0, 20.0, 200.0),
+        (true, eq::BELL, 350.0, -22.0, 15.0, 150.0),
+        (true, eq::BELL, 3000.0, -26.0, 5.0, 100.0),
+        (true, eq::HIGH_SHELF, 8000.0, -28.0, 3.0, 80.0),
+        (false, eq::BELL, 1000.0, -24.0, 10.0, 120.0),
+        (false, eq::BELL, 5000.0, -26.0, 5.0, 100.0),
+    ];
+    for (i, (on, kind, freq, threshold, attack, release)) in starts.into_iter().enumerate() {
+        let n = |s: &str| format!("Band {} {s}", i + 1);
+        params.extend(eq_band_params(i, on, &dynamic_eq::TYPES, kind, freq));
+        params.push(Param::new(&n("Range"), -24.0, 24.0, -4.0, "dB"));
+        params.push(Param::new(&n("Threshold"), -80.0, 0.0, threshold, "dB"));
+        params.push(Param::choice(&n("When"), &dynamic_eq::WHENS, 0));
+        params.push(Param::with_curve(&n("Attack"), 0.5, 200.0, attack, "ms", Curve::Log));
+        params.push(Param::with_curve(&n("Release"), 10.0, 2000.0, release, "ms", Curve::Log));
+        params.push(Param::choice(&n("Hears"), &dynamic_eq::HEARD, dynamic_eq::KEY));
+    }
+    params.push(Param::new("Output", -24.0, 24.0, 0.0, "dB"));
+    let listen: Vec<String> = std::iter::once("Off".into()).chain((1..=dynamic_eq::BANDS).map(|b| format!("Band {b}"))).collect();
+    params.push(Param::choice("Listen", &listen.iter().map(String::as_str).collect::<Vec<_>>(), 0));
     params
 }
 

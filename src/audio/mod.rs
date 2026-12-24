@@ -11,10 +11,12 @@ pub mod drum;
 pub mod drum_machine;
 pub mod draw;
 pub mod dsp;
+pub mod dynamic_eq;
 pub mod de_esser;
 pub mod dynamics;
 mod echo_line;
 pub mod eq;
+mod expression;
 pub mod filter;
 pub mod filter_bank;
 mod follower;
@@ -36,6 +38,7 @@ mod line;
 mod makeup;
 pub mod meter;
 pub mod modal;
+mod note_echo;
 pub mod note_fx;
 pub mod offline;
 pub mod organ;
@@ -217,6 +220,8 @@ pub struct Probe {
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],
+    /// How far each of a Dynamic EQ's bands has moved its gain, and how loud it hears its part, in dB.
+    pub moving: [[f32; 2]; crate::model::dynamic_eq::BANDS],
     /// Where in the song, as written, what comes out of a Beat Repeat is, and what it is repeating was
     /// caught; none while it repeats nothing.
     pub beat: f64,

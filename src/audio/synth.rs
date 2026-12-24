@@ -926,7 +926,7 @@ impl Instrument for Polysynth {
             if arp {
                 self.arp.unhold(note.pitch);
             }
-            self.keys.release(&mut self.voices, note.pitch, param(params, poly::VOICES, 0.0).round() as usize, false);
+            self.keys.release(&mut self.voices, note, param(params, poly::VOICES, 0.0).round() as usize, false);
             return;
         }
         let keys: Vec<u8> = Self::chord_keys(note.pitch, params).collect();

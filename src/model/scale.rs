@@ -138,6 +138,32 @@ pub fn mask(choice: usize, root: usize, song: u16) -> u16 {
     }
 }
 
+/// `pitch` so many `steps` up the scale of the notes in `mask` (down, below 0), wherever that is:
+/// past the keys' ends too. From a note that isn't in it the first step is to the next that is.
+pub fn stepped(pitch: i32, steps: i32, mask: u16) -> i32 {
+    let mask = if mask & 0xFFF == 0 { 0xFFF } else { mask & 0xFFF };
+    let count = mask.count_ones() as i32;
+    let (mut at, way) = (pitch + 12 * (steps / count), steps.signum());
+    for _ in 0..(steps % count).abs() {
+        at += way;
+        while mask & 1 << at.rem_euclid(12) == 0 {
+            at += way;
+        }
+    }
+    // Whole octaves alone leave a note outside of it there.
+    while steps != 0 && mask & 1 << at.rem_euclid(12) == 0 {
+        at -= way;
+    }
+    at
+}
+
+/// `pitch` as a key: past either end of them it comes back by octaves.
+pub fn onto_keys(pitch: i32) -> u8 {
+    let past = if pitch > 127 { pitch - 127 } else { -pitch };
+    let octaves = (past.max(0) + 11) / 12;
+    (pitch - pitch.signum() * 12 * octaves) as u8
+}
+
 /// The note nearest `x` (a MIDI note number, between notes) of those in `mask`, a bit for each of the
 /// twelve; the nearest of all where it has none.
 pub fn nearest_note(mask: u16, x: f64) -> f64 {
@@ -160,6 +186,15 @@ mod tests {
         assert!(a_minor.is_root(57));
         assert_eq!(Scale::parse("F# dorian"), Some(Scale { root: 6, kind: ScaleKind::Dorian }));
         assert_eq!(Scale::parse("d harmonic minor"), Some(Scale { root: 2, kind: ScaleKind::HarmonicMinor }));
+    }
+
+    #[test]
+    fn steps_follow_a_scale_and_what_leaves_the_keys_comes_back() {
+        let c_major = Scale { root: 0, kind: ScaleKind::Major }.mask();
+        assert_eq!([0, 1, 2, 7, 9, -1, -8].map(|s| stepped(60, s, c_major)), [60, 62, 64, 72, 76, 59, 47]);
+        assert_eq!([1, 2, -1, 7, 8, -7].map(|s| stepped(61, s, c_major)), [62, 64, 60, 72, 74, 50], "from outside of it, into it");
+        assert_eq!([5, -30].map(|s| stepped(61, s, 0)), [66, 31], "no scale is every note");
+        assert_eq!([0, 127, 128, 139, 140, 200, -1, -12, -13].map(onto_keys), [0, 127, 116, 127, 116, 116, 11, 0, 11]);
     }
 
     #[test]

@@ -10,14 +10,25 @@ use std::time::{Duration, Instant};
 
 use crate::model::Uid;
 
+/// Where what is recorded comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Input {
+    /// The input device.
+    #[default]
+    Device,
+    /// The system's sound.
+    System,
+    /// What this track takes of another.
+    Inside(Uid),
+}
+
 /// A stretch of what came in, as the audio thread hands it over: `frames` frames of every
-/// channel of the input bus (`width` of them) follow it in the samples' ring.
+/// channel of its input (`width` of them) follow it in the samples' ring.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Piece {
     pub frames: u32,
     pub width: u16,
-    /// Which input it came from: 0 the device, 1 the system's sound.
-    pub source: u8,
+    pub source: Input,
     /// Where in the song its first frame was heard, and how far on each next one is (0 when the
     /// song wasn't playing there: it isn't recorded).
     pub beat: f64,
@@ -27,12 +38,12 @@ pub struct Piece {
     pub end: bool,
 }
 
-/// What a track records: which channels of the input bus, into which file.
+/// What a track records: which channels of its input, into which file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spec {
     pub track: Uid,
-    /// The input it records from (see `Piece::source`), and its channels there.
-    pub source: u8,
+    /// The input it records from, and its channels there.
+    pub source: Input,
     pub channels: (usize, usize),
     pub mono: bool,
     pub path: PathBuf,

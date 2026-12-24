@@ -8,6 +8,8 @@ use super::{Command, Meter, Shared};
 
 use crate::model::{Device, Project, Uid};
 
+mod sources;
+
 const SR: f32 = 48000.0;
 const BLOCK: usize = 512;
 
@@ -328,7 +330,7 @@ fn a_ducker_follows_its_sidechain_even_when_the_source_is_muted() {
         t.mute = true;
     }
     let mut ducker = Device::create("Ducker", duck_id).unwrap();
-    ducker.sidechain = Some(crate::model::Sidechain::Track(kick));
+    ducker.sidechain = Some(crate::model::AudioSource::Track(kick));
     ducker.params[duck::AMOUNT].value = 1.0;
     ducker.params[duck::LENGTH].value = ducker.params[duck::LENGTH].normalize(150.0);
     project.tracks[0].devices.push(ducker);
@@ -358,7 +360,7 @@ fn a_ducker_follows_its_sidechain_even_when_the_source_is_muted() {
 
 #[test]
 fn a_ducker_follows_a_parallel_chain_on_another_track() {
-    use crate::model::{Branch, ClipContent, ClipKind, Note, Sidechain, duck};
+    use crate::model::{AudioSource, Branch, ClipContent, ClipKind, Note, duck};
     let ducked_by = |output: usize| {
         let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, ClipKind::Audio);
         let drums = project.add_track("Drums");
@@ -383,7 +385,7 @@ fn a_ducker_follows_a_parallel_chain_on_another_track() {
             t.mute = true;
         }
         let mut ducker = Device::create("Ducker", project.new_id()).unwrap();
-        ducker.sidechain = Some(Sidechain::Chain(Branch { source: machine, output }));
+        ducker.sidechain = Some(AudioSource::Output(Branch { source: machine, output }));
         ducker.params[duck::AMOUNT].value = 1.0;
         ducker.params[duck::LENGTH].value = ducker.params[duck::LENGTH].normalize(150.0);
         project.tracks[0].devices.push(ducker);
@@ -1298,7 +1300,8 @@ fn missing_plugins_are_reported_not_fatal() {
     project.track_mut(t).unwrap().devices.push(device);
     let mut plugins = crate::plugin::PluginHost::new(Arc::new(|| {}));
     let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), Some(&mut plugins), None, &mut HashSet::new());
-    assert!(snapshot.tracks[0].devices.is_empty());
+    let slots = &snapshot.tracks[0].devices;
+    assert!(slots.len() == 1 && !slots[0].enabled && slots[0].processor.is_none(), "only its place is there");
     let error = plugins.errors.get(&id).cloned().unwrap_or_default();
     assert!(error.contains("not installed"), "{error}");
     let mut rig = Rig::new();
@@ -2394,7 +2397,12 @@ fn a_monitored_input_goes_through_the_tracks_fader_and_meter() {
 /// does: the clips laid in, the files closed. Gives the history's label.
 #[allow(clippy::too_many_arguments)]
 fn record(project: &mut Project, tracks: &[Uid], from: f64, looping: bool, comping: bool, seconds: f32, signal: &dyn Fn(usize, usize) -> f32, late: (u64, u32)) -> (String, crate::media_cache::MediaCache) {
-    let mut rig = Rig::new();
+    record_on(Rig::new(), project, tracks, from, looping, comping, seconds, signal, late)
+}
+
+/// `record` on a rig that has what the project plays.
+#[allow(clippy::too_many_arguments)]
+fn record_on(mut rig: Rig, project: &mut Project, tracks: &[Uid], from: f64, looping: bool, comping: bool, seconds: f32, signal: &dyn Fn(usize, usize) -> f32, late: (u64, u32)) -> (String, crate::media_cache::MediaCache) {
     let (mut input, writer) = rig.plug(2);
     let (mut rec, specs) = crate::audio_recorder::AudioRecorder::start(project, tracks, from, looping, comping, writer.progress.clone()).expect("tracks to record");
     let heard = rec.engine_view(project);
@@ -2634,7 +2642,7 @@ fn a_comped_clip_plays_each_take_where_the_comp_picks_it_crossfading_between() {
 fn send(project: &mut Project, from: Uid, to: Uid, db: f32, pre: bool) {
     let send = project.track_mut(from).unwrap().send_mut(to).expect("there is a send");
     (send.amount.value, send.pre) = (send.amount.normalize(db), pre);
-    project.fit_sends();
+    project.fit_routing();
 }
 
 /// A device that only makes what goes through it 1, 5 or 10 `ms` late.
@@ -2742,7 +2750,7 @@ fn what_is_sent_lines_up_with_what_isnt() {
 
 #[test]
 fn a_key_from_a_parallel_chain_waits_for_what_it_keys() {
-    use crate::model::{Branch, Sidechain};
+    use crate::model::{AudioSource, Branch};
     let mut project = Project::empty();
     let (drums, pad) = (project.add_track("Drums"), project.add_track("Pad"));
     let machine = project.new_id();
@@ -2753,7 +2761,7 @@ fn a_key_from_a_parallel_chain_waits_for_what_it_keys() {
     late(&mut project, drums, 10);
     late(&mut project, pad, 1);
     let mut ducker = Device::create("Ducker", project.new_id()).unwrap();
-    ducker.sidechain = Some(Sidechain::Chain(Branch { source: machine, output: 0 }));
+    ducker.sidechain = Some(AudioSource::Output(Branch { source: machine, output: 0 }));
     project.track_mut(pad).unwrap().devices.push(ducker);
     let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
     let keyed = snapshot.tracks[1].devices.last().unwrap();

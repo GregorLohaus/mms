@@ -66,6 +66,7 @@ pub mod sections;
 pub mod sends;
 pub mod settings;
 pub mod slices;
+mod sources;
 pub mod spectrogram;
 pub mod spectrum;
 pub mod synth_editor;

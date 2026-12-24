@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{App, BEAT, CLIP, Gives, LANE_TRACK, PARAM, Reply, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, reads, round, told};
 use crate::mcp::tool::{Answer, Args, Kind, Param, Tool};
 use crate::model::pattern::note_name;
-use crate::model::{AutomationPoint, AutomationShape, Clip, ClipContent, Device, DeviceKind, ExpressionKind, Note, PluginFormat, Track, WarpMarker};
+use crate::model::{AutomationPoint, AutomationShape, Clip, ClipContent, Device, DeviceKind, ExpressionKind, Note, Outlet, PluginFormat, Track, Uid, WarpMarker};
 
 type Told = Result<Reply, String>;
 
@@ -82,6 +82,7 @@ pub static SONG: Tool<Run> = Tool {
     ],
 };
 
+const INPUT_OF: Param = Param { needed: false, about: "Only what the track with this id can have for its input", ..super::TRACK };
 const IN_FOLDER: Param = Param::new("path", Kind::Text, "A folder's whole path; without it, the browser's folders");
 
 pub static LIBRARY: Tool<Run> = Tool {
@@ -96,6 +97,7 @@ pub static LIBRARY: Tool<Run> = Tool {
         reads("files", "the folders and media files in a folder", &[IN_FOLDER], Run::Does(files)),
         reads("projects", "the projects that are open, a tab each", &[], Run::Does(projects)),
         reads("audio_inputs", "the device mms records from and what a track's input can be", &[], Run::Does(audio_inputs)),
+        reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those", &[INPUT_OF], Run::Does(audio_sources)),
         reads("midi_inputs", "the MIDI devices, and whether mms listens to them", &[], Run::Does(midi_inputs)),
         reads("settings", "mms's settings, and those of the project", &[], Run::Does(settings)),
         reads("themes", "the colour themes", &[], Run::Does(themes)),
@@ -608,6 +610,17 @@ fn audio_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Told {
         "track_inputs": choices,
     }))
     .into())
+}
+
+fn audio_sources(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+    let outlets = match args.get::<u64>(INPUT_OF.name) {
+        Some(id) => app.project.input_sources(app.project.track_index(Uid(id)).ok_or_else(|| format!("no track {id} (get_state lists them)"))?),
+        None => app.project.outlets(),
+    };
+    fn listed(outlets: &[Outlet]) -> Value {
+        outlets.iter().map(|o| json!({ "name": o.name, "key": o.source.key(), "within": listed(&o.within) })).collect()
+    }
+    Ok(json!({ "sources": told(listed(&outlets)) }).into())
 }
 
 fn midi_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Told {

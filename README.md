@@ -1250,7 +1250,7 @@ Of those with one name the second is called `Kick 2`, and so on. A track can be 
 | --- | --- |
 | `audio-sources [<track>]` | Every source there is, or with a track those it can have for its input. |
 | `track-input <track> from <source>` | Has the track take it. Its other choices are under [Audio recording](#audio-recording). |
-| `sidechain <device> [none \| from <source>]` | What keys a device (the Compressor, the De-Esser, the Ducker, the Gate, the Auto Filter, the Vocoder, audio plugins): a source on another track. Without more, says which; on a device that takes none, says that. |
+| `sidechain <device> [none \| from <source>]` | What keys a device (the Compressor, the De-esser, the Ducker, the Gate, the Auto Filter, the Vocoder, audio plugins): a source on another track. Without more, says which; on a device that takes none, says that. |
 
 Sources: [what there is to take](src/model/source.rs), [listening in](src/audio/tap.rs), [the menu](src/ui/sources.rs).
 

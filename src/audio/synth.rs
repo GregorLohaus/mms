@@ -14,6 +14,7 @@ use super::dsp::{Block, Context, Expression, Glides, Instrument, NoteOn, Ramp, R
 use super::filter::{self, Drive, Filter, FilterState};
 use super::oversample::{self, Decimator, hermite};
 use super::voices::{self, Drift, EnvShape, Envelope, HELD, Keys, LEAST_RELEASE, Lfo, Note, STEAL_FADE, STRETCH, Took, UNISON, Unison, lfo_rate, ms, pan_gains, random};
+use super::sample::{self, SampleMips, read_frames, sample_mips};
 use crate::audio_data::AudioBuffer;
 use crate::model::filter::{COMB, KINDS};
 use crate::model::lfo::triangle;
@@ -220,112 +221,6 @@ pub fn ensure_sample_table(buffer: &Arc<AudioBuffer>) -> Arc<Table> {
 pub fn sample_table(buffer: &Arc<AudioBuffer>) -> Option<Arc<Table>> {
     let cache = SAMPLE_TABLES.try_lock().ok()?;
     cache.iter().find(|(b, _)| Arc::ptr_eq(b, buffer)).map(|(_, t)| t.clone())
-}
-
-/// A sample at its own rate and at each half of it, for playing it higher without what it holds
-/// above the output's Nyquist frequency folding back.
-pub struct SampleMips {
-    levels: Vec<[Vec<f32>; 2]>,
-}
-
-impl SampleMips {
-    fn build(buffer: &AudioBuffer) -> Self {
-        let mut levels = vec![[buffer.left.clone(), buffer.right.clone()]];
-        while levels.len() < 7 && levels.last().is_some_and(|l| l[0].len() > 64) {
-            let last = levels.last().unwrap();
-            let next = [super::oversample::halve(&last[0]), super::oversample::halve(&last[1])];
-            levels.push(next);
-        }
-        Self { levels }
-    }
-
-    /// Both sides at `pos` (in the sample's own frames) when it moves `step` of them a sample: from
-    /// the halving that holds no more than a frame a step, crossfaded with the next fuller one so the
-    /// choice never jumps.
-    fn read(&self, pos: f64, step: f64) -> (f64, f64) {
-        let x = step.max(1.0).log2().min((self.levels.len() - 1) as f64);
-        let level = x.ceil() as usize;
-        let fuller = (level as f64 - x).clamp(0.0, 1.0);
-        let at = |l: usize| read_frames(&self.levels[l][0], &self.levels[l][1], pos / (1u64 << l) as f64);
-        let (l, r) = at(level);
-        if level == 0 || fuller < 1e-3 {
-            return (l, r);
-        }
-        let (fl, fr) = at(level - 1);
-        (l + (fl - l) * fuller, r + (fr - r) * fuller)
-    }
-}
-
-/// How many of a sample's frames are weighed for what it holds between two of them.
-const TAPS: usize = 12;
-/// How many places between two frames `between` holds weights for.
-const PLACES: usize = 256;
-
-/// The weights of the frames around each place between two of them: a windowed sinc. Through the
-/// four frames of a cubic, a sample played lower than recorded got the mirror image of its top over
-/// it, a hat at half its speed at -22 dB, and lost 2 dB of the top itself.
-fn between() -> &'static [[f64; TAPS]; PLACES + 1] {
-    static BETWEEN: OnceLock<Box<[[f64; TAPS]; PLACES + 1]>> = OnceLock::new();
-    BETWEEN.get_or_init(|| {
-        let mut table = Box::new([[0.0; TAPS]; PLACES + 1]);
-        for (place, weights) in table.iter_mut().enumerate() {
-            for (k, w) in weights.iter_mut().enumerate() {
-                let x = k as f64 - (TAPS / 2 - 1) as f64 - place as f64 / PLACES as f64;
-                // A little under the frames' own Nyquist frequency, for the slope of so few frames.
-                let turn = std::f64::consts::PI * 0.92 * x;
-                let sinc = if x == 0.0 { 1.0 } else { turn.sin() / turn };
-                *w = sinc * (0.5 + 0.5 * (TAU * x / TAPS as f64).cos());
-            }
-            let sum: f64 = weights.iter().sum();
-            weights.iter_mut().for_each(|w| *w /= sum);
-        }
-        table
-    })
-}
-
-/// Both sides of a sample at `pos`, between its frames (see `between`); silence past either end.
-fn read_frames(left: &[f32], right: &[f32], pos: f64) -> (f64, f64) {
-    let whole = pos.floor();
-    let place = (pos - whole) * PLACES as f64;
-    let (weights, next, t) = (&between()[place as usize], &between()[(place as usize + 1).min(PLACES)], place.fract());
-    let weights: [f64; TAPS] = std::array::from_fn(|k| weights[k] + (next[k] - weights[k]) * t);
-    let from = whole as isize - (TAPS / 2 - 1) as isize;
-    let weighed = |side: &[f32]| {
-        let near: [f32; TAPS] = match usize::try_from(from).ok().and_then(|from| side.get(from..from + TAPS)) {
-            Some(near) => std::array::from_fn(|k| near[k]),
-            None => std::array::from_fn(|k| usize::try_from(from + k as isize).ok().and_then(|i| side.get(i)).copied().unwrap_or(0.0)),
-        };
-        // Four sums side by side, as the processor adds them.
-        let mut sums = [0.0; 4];
-        for (near, weights) in near.as_chunks::<4>().0.iter().zip(weights.as_chunks::<4>().0) {
-            for k in 0..4 {
-                sums[k] += near[k] as f64 * weights[k];
-            }
-        }
-        sums.iter().sum::<f64>()
-    };
-    (weighed(left), weighed(right))
-}
-
-static SAMPLE_MIPS: std::sync::Mutex<Vec<(Arc<AudioBuffer>, Arc<SampleMips>)>> = std::sync::Mutex::new(Vec::new());
-
-/// Builds (or finds) a sample's halvings. Call from the UI or when preparing a render, never from the
-/// audio thread.
-pub fn ensure_sample_mips(buffer: &Arc<AudioBuffer>) -> Arc<SampleMips> {
-    if let Some(mips) = sample_mips(buffer) {
-        return mips;
-    }
-    let mips = Arc::new(SampleMips::build(buffer));
-    let mut cache = SAMPLE_MIPS.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|(b, _)| Arc::strong_count(b) > 1);
-    cache.push((buffer.clone(), mips.clone()));
-    mips
-}
-
-/// A sample's ready halvings, without waiting: the audio thread gets None while they're being built.
-pub fn sample_mips(buffer: &Arc<AudioBuffer>) -> Option<Arc<SampleMips>> {
-    let cache = SAMPLE_MIPS.try_lock().ok()?;
-    cache.iter().find(|(b, _)| Arc::ptr_eq(b, buffer)).map(|(_, m)| m.clone())
 }
 
 pub struct Tables {
@@ -653,8 +548,8 @@ impl Granulator {
             // A raised-cosine window, so grains fade in and out without clicks.
             let window = 0.5 - 0.5 * (TAU * g.age as f64 / g.length as f64).cos();
             let (sl, sr2) = match mips {
-                Some(m) => m.read(g.at, g.step),
-                None => read_frames(&buffer.left, &buffer.right, g.at),
+                Some(m) => m.read(sample::quick(), g.at, g.step),
+                None => read_frames(sample::quick(), [&buffer.left, &buffer.right], g.at),
             };
             l += sl * window * g.left;
             r += sr2 * window * g.right;
@@ -909,7 +804,7 @@ const WANDERS: [f64; 1 + poly::OSC_COUNT] = [0.3, 0.23, 0.37, 0.29, 0.41];
 impl Polysynth {
     pub fn new(sample_rate: f64) -> Self {
         // Made here, not while playing.
-        between();
+        sample::quick();
         let scales = crate::model::Device::create("Polysynth", crate::model::Uid(0)).map_or_else(Vec::new, |d| d.params.iter().map(|p| p.scale()).collect());
         let mut drawn = [0f32; PARTIALS];
         for (k, d) in drawn.iter_mut().enumerate() {
@@ -1564,8 +1459,8 @@ impl Polysynth {
                                     }
                                     let step = turn * per_turn[o];
                                     let (sl, sr2) = match &halvings[o] {
-                                        Some(h) => h.read(*pos, step),
-                                        None => read_frames(&buffer.left, &buffer.right, *pos),
+                                        Some(h) => h.read(sample::quick(), *pos, step),
+                                        None => read_frames(sample::quick(), [&buffer.left, &buffer.right], *pos),
                                     };
                                     *pos += step;
                                     if u == 0 {
@@ -2678,6 +2573,7 @@ mod tests {
 mod quality_tests {
     use super::*;
     use crate::audio::dsp::ExpressionKind;
+    use super::super::sample::ensure_sample_mips;
     use std::f32::consts::TAU;
     use crate::model::poly;
 

@@ -470,6 +470,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Key Filter" => Processor::NoteEffect(Box::<super::note_fx::KeyFilter>::default()),
         "Velocity" => Processor::NoteEffect(Box::<super::velocity::Velocity>::default()),
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
+        "Dynamic EQ" => Processor::Effect(Box::new(super::dynamic_eq::DynamicEq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),
         "De-esser" => Processor::Effect(Box::new(super::de_esser::DeEsser::new(sample_rate as f64))),
@@ -938,7 +939,7 @@ mod effect_tests {
                 assert!(crate::model::Device::create(name, crate::model::Uid(1)).unwrap().takes_key(), "{name} listens to a key it can't be given");
             }
         }
-        for name in ["Compressor", "Gate", "Ducker"] {
+        for name in ["Compressor", "Gate", "Ducker", "Dynamic EQ"] {
             assert!(keyed.contains(&name), "{name} takes no notice of its key");
         }
     }

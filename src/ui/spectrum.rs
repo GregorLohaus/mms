@@ -30,7 +30,7 @@ const STEP: f32 = 2.0;
 
 /// The effects whose editors show what they hear, as a spectrum or a stereo picture.
 pub fn shown_for(device: &str) -> bool {
-    matches!(device, "EQ" | "Multiband" | "De-esser" | "Auto Filter" | "Phaser" | "Pitch Shifter" | "Harmonizer" | "Utility")
+    matches!(device, "EQ" | "Dynamic EQ" | "Multiband" | "De-esser" | "Auto Filter" | "Phaser" | "Pitch Shifter" | "Harmonizer" | "Utility")
 }
 
 /// Where a frequency sits across `rect`, on a log scale from 20 Hz to 20 kHz.

@@ -106,6 +106,9 @@ pub fn describe(ops: &[Op], after: &Element) -> String {
             // What it was set to follow comes with a modulator's source being a sound, and goes.
             "follow" => "Modulator Source".into(),
             "warp" => format!("{verb} {}", plural(n, "Stretch Marker", "Stretch Markers")),
+            "zone" => format!("{verb} {}", plural(n, "Zone", "Zones")),
+            // A Sampler's loop is there from when something is set of how it is sliced.
+            "loop" => "Edit Slices".into(),
             other => format!("{verb} {}", titled(other)),
         };
     }
@@ -126,6 +129,10 @@ pub fn describe(ops: &[Op], after: &Element) -> String {
         ("clip", "stretch") => "Stretch Mode".into(),
         ("clip", "picture") => "Picture Mode".into(),
         ("warp", _) => "Move Stretch Marker".into(),
+        ("zone", "keys" | "velocities" | "root") => format!("Move {}", plural(n, "Zone", "Zones")),
+        ("zone", "media") | ("loop", "media") => "Set Sample".into(),
+        ("sampler", "plays") => if new.is_some() { "Play Slices" } else { "Play Zones" }.into(),
+        ("loop", _) => "Edit Slices".into(),
         ("note", "start") | ("note", "pitch") => format!("Move {}", plural(n, "Note", "Notes")),
         ("note", "length") => format!("Resize {}", plural(n, "Note", "Notes")),
         ("note", "velocity") => "Change Velocity".into(),

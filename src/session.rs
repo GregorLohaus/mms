@@ -6,6 +6,9 @@ use crate::model::{Project, Uid};
 
 pub struct FileDrag(pub PathBuf);
 
+/// A folder dragged out of the browser, for what takes all the files in one.
+pub struct FolderDrag(pub PathBuf);
+
 pub struct ClipDrag(pub Vec<Uid>);
 
 pub struct TrackDrag(pub Vec<Uid>);
@@ -672,8 +675,9 @@ pub struct Session {
     pub pattern_play: Option<(Uid, usize)>,
     /// Since when that pattern has played from its first step.
     pub pattern_play_since: Option<std::time::Instant>,
-    /// The key the mouse holds down on the keyboard in a device's editor: the device and the pitch.
-    pub key_play: Option<(Uid, u8)>,
+    /// The key the mouse holds down on the keyboard in a device's editor: the device, the pitch and
+    /// how hard.
+    pub key_play: Option<(Uid, u8, f32)>,
     /// The modulator (its device, and its place there) mapping parameters: clicking one maps or
     /// unmaps it.
     pub mapping: Option<(Uid, usize)>,
@@ -712,6 +716,9 @@ pub struct Session {
     pub taps: HashMap<Uid, crate::audio::Tap>,
     /// What each open Polysynth's Granular oscillators were last doing, and when it came.
     pub grains: HashMap<(Uid, usize), (crate::audio::synth::GrainView, std::time::Instant)>,
+    /// Files asked to go into Samplers, and those being gone through (see `sampling`).
+    pub sampler_asked: Vec<crate::sampling::Asked>,
+    pub sampler_loading: Vec<crate::sampling::Asked>,
     /// What each open Vocoder's bands were last doing, and when it came.
     pub bands: HashMap<Uid, (crate::audio::vocoder::BandView, std::time::Instant)>,
     /// What went through the note effects whose editors are open, while sound runs.
@@ -919,6 +926,8 @@ impl Default for Session {
             probes_heard: HashMap::new(),
             taps: HashMap::new(),
             grains: HashMap::new(),
+            sampler_asked: Vec::new(),
+            sampler_loading: Vec::new(),
             bands: HashMap::new(),
             flows: HashMap::new(),
             tap_rate: 48000.0,

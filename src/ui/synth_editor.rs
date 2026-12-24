@@ -375,19 +375,42 @@ fn oscillator(row: &mut Blocks<'_>, track: &mut Track, device: Uid, osc: usize, 
     }
 }
 
-/// An envelope's block: its picture and its times, with its hold, curve and loop.
+/// An envelope's block: its picture and its times, with its hold and curve, and whether it repeats
+/// where it can (`repeats`).
 #[allow(clippy::too_many_arguments)]
-fn envelope_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, fields: [usize; 7], color: Color32, note: &str) {
+pub(super) fn envelope_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, fields: [usize; 6], repeats: Option<usize>, color: Color32, note: &str) {
     let playhead = session.transport.playhead;
-    let [a, h, d, s, r, c, l] = fields;
+    let [a, h, d, s, r, c] = fields;
     row.block(|table| {
-        table.heading_with(name, |ui| toggle(ui, track, device, l, "Loop", color));
+        table.heading_with(name, |ui| {
+            if let Some(l) = repeats {
+                toggle(ui, track, device, l, "Loop", color);
+            }
+        });
         let (painter, graph) = table.graph("Envelope", PREVIEW_H, Sense::hover());
         let get = |i| value(track, device, i, playhead);
         envelope(&painter, graph.rect.shrink(6.0), get(a) + get(h), get(d), get(s) / 100.0, get(r), color);
         knobs(table, track, device, session, color, &[(a, "Attack"), (h, "Hold"), (d, "Decay"), (s, "Sustain"), (r, "Release"), (c, "Curve")]);
         table.note(note);
     });
+}
+
+/// What a filter is, and what it does to each frequency, with a dot for its cutoff and resonance:
+/// `fields` are its kind and those two, `mix` how much of it is heard.
+pub(super) fn filter_graph(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, fields: [usize; 3], mix: f32, color: Color32) {
+    let [kind, cutoff, reso] = fields;
+    table.line(|ui| combo(ui, track, device, kind));
+    let playhead = session.transport.playhead;
+    let v = |index: usize| value(track, device, index, playhead);
+    let drawn = Drawn { kind: v(kind).round() as usize, cutoff: v(cutoff), resonance: v(reso) / 100.0, mix, rate: session.tap_rate };
+    let (painter, response) = table.graph("Response", PREVIEW_H, Sense::drag());
+    drawn.paint(&painter, &Response::new(&painter, response.rect, RANGE), Stroke::new(1.6_f32, color));
+    if let Some((_, pos)) = handles(&painter, &response, &[Handle::new(cutoff, "Cutoff and Resonance", drawn.dot(response.rect), color)]).dragged() {
+        let (hz, resonance) = dropped(response.rect, pos);
+        set(track, device, cutoff, hz);
+        set(track, device, reso, resonance * 100.0);
+        session.action_label = Some("Filter".into());
+    }
 }
 
 fn filter_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, session: &mut Session, second: bool) {
@@ -399,18 +422,7 @@ fn filter_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, session: &
                 choice(ui, track, device, poly::ROUTING, &poly::ROUTINGS, color);
             }
         });
-        table.line(|ui| combo(ui, track, device, kind));
-        let playhead = session.transport.playhead;
-        let v = |index: usize| value(track, device, index, playhead);
-        let drawn = Drawn { kind: v(kind).round() as usize, cutoff: v(cutoff), resonance: v(reso) / 100.0, mix: 1.0, rate: session.tap_rate };
-        let (painter, response) = table.graph("Response", PREVIEW_H, Sense::drag());
-        drawn.paint(&painter, &Response::new(&painter, response.rect, RANGE), Stroke::new(1.6_f32, color));
-        if let Some((_, pos)) = handles(&painter, &response, &[Handle::new(cutoff, "Cutoff and Resonance", drawn.dot(response.rect), color)]).dragged() {
-            let (hz, resonance) = dropped(response.rect, pos);
-            set(track, device, cutoff, hz);
-            set(track, device, reso, resonance * 100.0);
-            session.action_label = Some("Filter".into());
-        }
+        filter_graph(table, track, device, session, [kind, cutoff, reso], 1.0, color);
         let mut shown = vec![(cutoff, "Cutoff"), (reso, "Reso"), (track_i, "Key Track"), (env, "Env Amt")];
         if !second {
             shown.extend([(poly::DRIVE, "Drive"), (poly::FILTER_VEL, "Env Vel"), (poly::ENV_PITCH, "Env Pitch")]);
@@ -527,11 +539,11 @@ fn polysynth_body(table: &mut Table<'_>, track: &mut Track, device: Uid, session
         filter_block(row, track, device, session, false);
         filter_block(row, track, device, session, true);
         let amp = theme::solo();
-        envelope_block(row, track, device, session, "Amp envelope", [poly::ATTACK, poly::HOLD, poly::DECAY, poly::SUSTAIN, poly::RELEASE, poly::CURVE, poly::LOOP], amp, "Curve bends the stages: toward a fast start below zero, a slow one above; Loop repeats the attack and decay while the note is held");
-        envelope_block(row, track, device, session, "Filter envelope", [poly::F_ATTACK, poly::F_HOLD, poly::F_DECAY, poly::F_SUSTAIN, poly::F_RELEASE, poly::F_CURVE, poly::F_LOOP], theme::accent(), "Moves both filters by their Env Amt, and the pitch by Env Pitch");
+        envelope_block(row, track, device, session, "Amp envelope", [poly::ATTACK, poly::HOLD, poly::DECAY, poly::SUSTAIN, poly::RELEASE, poly::CURVE], Some(poly::LOOP), amp, "Curve bends the stages: toward a fast start below zero, a slow one above; Loop repeats the attack and decay while the note is held");
+        envelope_block(row, track, device, session, "Filter envelope", [poly::F_ATTACK, poly::F_HOLD, poly::F_DECAY, poly::F_SUSTAIN, poly::F_RELEASE, poly::F_CURVE], Some(poly::F_LOOP), theme::accent(), "Moves both filters by their Env Amt, and the pitch by Env Pitch");
     });
     table.blocks(4, |row| {
-        envelope_block(row, track, device, session, "Mod envelope", [poly::M_ATTACK, poly::M_HOLD, poly::M_DECAY, poly::M_SUSTAIN, poly::M_RELEASE, poly::M_CURVE, poly::M_LOOP], theme::violet(), "A third envelope for the modulation slots: an FM push that fades, a pitch blip, a warp that opens");
+        envelope_block(row, track, device, session, "Mod envelope", [poly::M_ATTACK, poly::M_HOLD, poly::M_DECAY, poly::M_SUSTAIN, poly::M_RELEASE, poly::M_CURVE], Some(poly::M_LOOP), theme::violet(), "A third envelope for the modulation slots: an FM push that fades, a pitch blip, a warp that opens");
         lfo_block(row, track, device, session);
         modulation_block(row, track, device, session);
         let extra = theme::clip_loop();
@@ -639,7 +651,7 @@ pub(super) fn mpe(table: &mut Table<'_>, track: &mut Track, device: Uid, session
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && (device.kind == crate::model::DeviceKind::NoteFx || matches!(device.name.as_str(), "Polysynth" | "FM Synth" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Organ" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Glow" | "Vocoder" | "Mask" | "Visualizer") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
+    device.plugin.is_none() && (device.kind == crate::model::DeviceKind::NoteFx || matches!(device.name.as_str(), "Polysynth" | "FM Synth" | "Sampler" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Organ" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Glow" | "Vocoder" | "Mask" | "Visualizer") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
 }
 
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
@@ -711,6 +723,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Visualizer" => super::visualizer_editor::body(table, track, device, session, &keys, &media.heard),
                         "Glow" => super::glow_editor::body(table, track, device, session),
                         "Utility" => super::utility_editor::body(table, track, device, session),
+                        "Sampler" => super::sampler_editor::body(table, track, device, session, media),
                         "Vocoder" => super::vocoder_editor::body(table, track, device, session, &keys),
                         "Polysynth" => polysynth_body(table, track, device, session, media),
                         name if note_effect => super::note_fx_editor::body(table, track, device, session, name, scale.map_or(0, |s| s.mask())),

@@ -2,13 +2,14 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::mpsc::{Receiver, TryRecvError, channel, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 
 use std::sync::Arc;
 
+use crate::audio::sample::{Loop, LoopAt, SampleMips};
 use crate::audio_data::AudioBuffer;
 use crate::plugin::Waker;
 
@@ -487,12 +488,99 @@ struct AudioEntry {
     grid_rx: Option<Receiver<Option<crate::audio_data::BeatGrid>>>,
 }
 
+/// A file as an instrument plays it: at its own rate (see `audio_file`), what is made of it with it.
+struct SampleEntry {
+    /// With its halvings once they were asked for and are made.
+    sample: Option<Result<Arc<SampleMips>, String>>,
+    halved: Asked,
+    curves: Option<Arc<crate::audio_data::OnsetCurves>>,
+    curves_asked: bool,
+    /// The hits last picked from its curves, and how sensitively.
+    hits: Option<(f32, Arc<Vec<f64>>)>,
+    asked: Instant,
+}
+
+impl SampleEntry {
+    fn new() -> Self {
+        Self { sample: None, halved: Asked::No, curves: None, curves_asked: false, hits: None, asked: Instant::now() }
+    }
+}
+
+/// A loop laid out of a sample; None inside where it has no room for one.
+struct LoopEntry {
+    made: Option<Option<Arc<Loop>>>,
+    asked: Instant,
+}
+
+#[derive(PartialEq)]
+enum Asked {
+    No,
+    Yes,
+    Done,
+}
+
+/// What was made of a sample off the main thread.
+enum Made {
+    Sample(PathBuf, Result<AudioBuffer, String>),
+    Halved(PathBuf, SampleMips),
+    Curves(PathBuf, crate::audio_data::OnsetCurves),
+    Loop((PathBuf, LoopAt), Option<Loop>),
+}
+
+/// A few threads for what is made of samples, as an instrument can bring hundreds at once: each
+/// takes the next of what waits. They end once the cache is gone.
+struct Workers {
+    jobs: Sender<Box<dyn FnOnce() -> Made + Send>>,
+    made: Receiver<Made>,
+    /// How many aren't back yet.
+    waiting: usize,
+}
+
+impl Workers {
+    fn new(waker: Waker) -> Self {
+        let (jobs, next) = channel::<Box<dyn FnOnce() -> Made + Send>>();
+        let next = Arc::new(std::sync::Mutex::new(next));
+        let (done, made) = channel();
+        let count = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 6);
+        for _ in 0..count {
+            let (next, done, waker) = (next.clone(), done.clone(), waker.clone());
+            std::thread::spawn(move || {
+                loop {
+                    let job = next.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok(job) = job else { break };
+                    if done.send(job()).is_err() {
+                        break;
+                    }
+                    waker();
+                }
+            });
+        }
+        Self { jobs, made, waiting: 0 }
+    }
+
+    fn give(&mut self, job: impl FnOnce() -> Made + Send + 'static) {
+        self.waiting += 1;
+        let _ = self.jobs.send(Box::new(job));
+    }
+}
+
+/// While a set of samples loads, what plays them is told of those that came this often at most.
+const NEWS: Duration = Duration::from_millis(150);
+/// How long a sample nothing plays any more is kept, for what is taken back or put in again.
+const SPARED: Duration = Duration::from_secs(60);
+
 pub struct MediaCache {
     sources: HashMap<PathBuf, Source>,
     waker: Waker,
     audio: HashMap<PathBuf, AudioEntry>,
     rate: u32,
     generation: u64,
+    samples: HashMap<PathBuf, SampleEntry>,
+    loops: HashMap<(PathBuf, LoopAt), LoopEntry>,
+    workers: Option<Workers>,
+    /// Samples came that nothing was told of yet, and when it last was.
+    news: bool,
+    told: Instant,
     flows: HashMap<PathBuf, Result<Result<PathBuf, String>, FlowJob>>,
     pub ofx: crate::ofx::Rack,
     /// The GPU compositor the preview draws with; None until the app hands over its GPU device.
@@ -554,6 +642,11 @@ impl MediaCache {
             audio: HashMap::new(),
             rate: 48000,
             generation: 0,
+            samples: HashMap::new(),
+            loops: HashMap::new(),
+            workers: None,
+            news: false,
+            told: Instant::now(),
             flows: HashMap::new(),
             heard: Default::default(),
             live: false,
@@ -837,6 +930,10 @@ impl MediaCache {
         }
     }
 
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -874,9 +971,131 @@ impl MediaCache {
                 done = true;
             }
         }
+        self.poll_samples();
+        if self.news && (self.told.elapsed() > NEWS || self.workers.as_ref().is_none_or(|w| w.waiting == 0)) {
+            (self.news, self.told, done) = (false, Instant::now(), true);
+        }
         if done {
             self.generation += 1;
         }
+    }
+
+    fn poll_samples(&mut self) {
+        let Some(workers) = &mut self.workers else { return };
+        while let Ok(made) = workers.made.try_recv() {
+            workers.waiting -= 1;
+            self.news = true;
+            // What was forgotten while it was made is not wanted any more.
+            match made {
+                Made::Sample(path, sample) => {
+                    if let Some(entry) = self.samples.get_mut(&path) {
+                        entry.sample = Some(sample.map(|b| Arc::new(SampleMips::whole(&Arc::new(b)))));
+                    }
+                }
+                Made::Halved(path, mips) => {
+                    if let Some(entry) = self.samples.get_mut(&path) {
+                        (entry.sample, entry.halved) = (Some(Ok(Arc::new(mips))), Asked::Done);
+                    }
+                }
+                Made::Curves(path, curves) => {
+                    if let Some(entry) = self.samples.get_mut(&path) {
+                        entry.curves = Some(Arc::new(curves));
+                    }
+                }
+                Made::Loop(key, made) => {
+                    if let Some(entry) = self.loops.get_mut(&key) {
+                        entry.made = Some(made.map(Arc::new));
+                    }
+                }
+            }
+        }
+    }
+
+    fn give(&mut self, job: impl FnOnce() -> Made + Send + 'static) {
+        let waker = self.waker.clone();
+        self.workers.get_or_insert_with(|| Workers::new(waker)).give(job);
+    }
+
+    /// The file at `path` as an instrument plays it, at its own rate; None until it is read, which
+    /// asking for it starts, or when it can't be (`sample_error`).
+    pub fn sample(&mut self, path: &Path) -> Option<Arc<SampleMips>> {
+        if !self.samples.contains_key(path) {
+            self.samples.insert(path.to_path_buf(), SampleEntry::new());
+            let path = path.to_path_buf();
+            self.give(move || {
+                let read = crate::audio_file::read(&path);
+                Made::Sample(path, read)
+            });
+        }
+        let entry = self.samples.get_mut(path)?;
+        entry.asked = Instant::now();
+        entry.sample.clone()?.ok()
+    }
+
+    pub fn sample_error(&self, path: &Path) -> Option<String> {
+        self.samples.get(path)?.sample.clone()?.err()
+    }
+
+    /// `sample` with its halvings, for playing it much higher than it was recorded.
+    pub fn halved(&mut self, path: &Path) -> Option<Arc<SampleMips>> {
+        let sample = self.sample(path)?;
+        let entry = self.samples.get_mut(path)?;
+        if entry.halved == Asked::Done {
+            return Some(sample);
+        }
+        if entry.halved == Asked::No {
+            entry.halved = Asked::Yes;
+            let (path, buffer) = (path.to_path_buf(), sample.buffer().clone());
+            self.give(move || Made::Halved(path, SampleMips::build(&buffer)));
+        }
+        None
+    }
+
+    /// The loop of the sample at `path` laid out to be played (none inside, where it has no room for
+    /// it); None until that is made. Of one sample they are made one at a time, so one being dragged
+    /// is made where it was last.
+    pub fn looped(&mut self, path: &Path, at: LoopAt) -> Option<Option<Arc<Loop>>> {
+        let sample = self.sample(path)?;
+        let key = (path.to_path_buf(), at);
+        if let Some(entry) = self.loops.get_mut(&key) {
+            entry.asked = Instant::now();
+            return entry.made.clone();
+        }
+        if self.loops.iter().any(|((p, _), entry)| p == path && entry.made.is_none()) {
+            return None;
+        }
+        self.loops.insert(key.clone(), LoopEntry { made: None, asked: Instant::now() });
+        let buffer = sample.buffer().clone();
+        self.give(move || Made::Loop(key, Loop::build(&buffer, at)));
+        None
+    }
+
+    /// Where to cut before each hit in the sample at `path`, in seconds, those as faint as
+    /// `sensitivity` (0 to 1) has them; None until it has been listened to.
+    pub fn hits(&mut self, path: &Path, sensitivity: f32) -> Option<Arc<Vec<f64>>> {
+        let sample = self.sample(path)?;
+        let entry = self.samples.get_mut(path)?;
+        if !entry.curves_asked {
+            entry.curves_asked = true;
+            let (path, buffer) = (path.to_path_buf(), sample.buffer().clone());
+            self.give(move || Made::Curves(path, crate::audio_data::onset_curves(&buffer)));
+            return None;
+        }
+        let curves = entry.curves.as_ref()?;
+        if entry.hits.as_ref().is_none_or(|(of, _)| *of != sensitivity) {
+            let hits = crate::audio_data::pick_onsets(curves, sample.buffer(), crate::audio_data::Band::Full, sensitivity, 0.03);
+            let cuts = hits.into_iter().map(|at| crate::audio_data::before_onset(sample.buffer(), at)).collect();
+            entry.hits = Some((sensitivity, Arc::new(cuts)));
+        }
+        entry.hits.as_ref().map(|(_, hits)| hits.clone())
+    }
+
+    /// Puts `buffer` in as the sample of `path`, as if read from there.
+    #[cfg(test)]
+    pub fn insert_sample(&mut self, path: &Path, buffer: AudioBuffer) {
+        let sample = Some(Ok(Arc::new(SampleMips::build(&Arc::new(buffer)))));
+        self.samples.insert(path.to_path_buf(), SampleEntry { sample, halved: Asked::Done, ..SampleEntry::new() });
+        self.generation += 1;
     }
 
     fn audio_entry(&mut self, path: &Path) -> &mut AudioEntry {
@@ -999,6 +1218,8 @@ impl MediaCache {
     pub fn forget(&mut self, path: &Path) {
         self.audio.remove(path);
         self.sources.remove(path);
+        self.samples.remove(path);
+        self.loops.retain(|(p, _), _| p != path);
         self.generation += 1;
     }
 
@@ -1007,6 +1228,13 @@ impl MediaCache {
         for source in self.sources.values_mut() {
             source.decoders.retain(|d| now.duration_since(d.used) < Duration::from_secs(3));
         }
+        if self.samples.is_empty() {
+            return;
+        }
+        crate::audio::sampler::let_go();
+        let played = |sample: &Arc<SampleMips>| Arc::strong_count(sample) > 1 || Arc::strong_count(sample.buffer()) > 1;
+        self.loops.retain(|_, entry| now.duration_since(entry.asked) < Duration::from_secs(5) || entry.made.as_ref().is_none_or(|made| made.as_ref().is_some_and(|m| Arc::strong_count(m) > 1)));
+        self.samples.retain(|_, entry| now.duration_since(entry.asked) < SPARED || entry.sample.as_ref().is_none_or(|s| s.as_ref().is_ok_and(played)));
     }
 }
 

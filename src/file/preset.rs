@@ -18,6 +18,8 @@
 //!       <pad name="Kick" note="36" source="kick" choke="0" preset="House"><param …/></pad>
 //!       <drumPattern …/>
 //!     </kit>
+//!     <sampler>…</sampler>                            a Sampler's zones (see `file::sampler`), the
+//!                                                     first playing the sample in slot 0 and so on
 //!     <expressions>                                   what each note's expressions move of its own
 //!       <target source="pressure" param="Breath" amount="0.25"/>
 //!     </expressions>
@@ -130,6 +132,7 @@ fn to_element(preset: &Preset) -> Element {
         .children(preset.tuning.iter().map(super::tuning_element))
         .children(preset.pattern.iter().map(super::pattern_element))
         .children(preset.kit.iter().map(kit_element))
+        .children(preset.sampler.iter().map(|s| super::sampler::element(s, |el, _| el)))
         .children(preset.expressions.iter().map(|all| {
             Element::new("expressions").children(all.iter().map(|e| Element::new("target").attr("source", e.source.key()).attr("param", &e.param).attr("amount", e.amount)))
         }))
@@ -156,6 +159,7 @@ fn from_element(root: &Element) -> Result<Preset, String> {
         tuning: el.find("tuning").and_then(super::read_tuning),
         pattern: el.find("pattern").map(super::read_pattern).transpose()?,
         kit: el.find("kit").map(read_kit).transpose()?,
+        sampler: el.find("sampler").map(|s| super::sampler::read(s, |_| None)).transpose()?,
         expressions: el.find("expressions").map(|all| all.all("target").map(read_expression).collect::<Result<Vec<_>, _>>()).transpose()?.map(crate::presets::in_order),
         followers: el.all("follower").map(read_follower).collect::<Result<_, _>>()?,
         path: None,

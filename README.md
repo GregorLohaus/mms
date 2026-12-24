@@ -137,6 +137,7 @@ Tells what there is on this computer to make music with, and how mms is set up.
 | `files [path]` | the folders and media files in a folder |
 | `projects` | the projects that are open, a tab each |
 | `audio_inputs` | the device mms records from and what a track's input can be |
+| `audio_sources [track]` | what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those |
 | `midi_inputs` | the MIDI devices, and whether mms listens to them |
 | `settings` | mms's settings, and those of the project |
 | `themes` | the colour themes |
@@ -145,6 +146,7 @@ Tells what there is on this computer to make music with, and how mms is set up.
 
 - `find`: Only those with this in their name
 - `path`: A folder's whole path; without it, the browser's folders
+- `track`: Only what the track with this id can have for its input
 
 ### `screenshot`
 
@@ -213,7 +215,7 @@ Makes, groups and sets up tracks, and what they send to returns: tracks that pla
 | `move_to_group track [group]` | moves a track into a group or out of it |
 | `collapse track on` | hides a group's tracks in the arrangement, or shows them |
 | `arm track on` | arms a track, for its input to be recorded |
-| `input track input` | sets what a track records |
+| `input track input` | sets what a track records and, as its monitor says, lets through |
 | `monitor track monitor` | sets when a track's input is heard |
 | `invert track on` | turns the phase of what comes out of a track |
 | `own_process track own` | runs a track's plugins in a process of their own, so that one that crashes takes nothing with it |
@@ -226,7 +228,7 @@ Makes, groups and sets up tracks, and what they send to returns: tracks that pla
 - `tracks`: The ids of tracks
 - `group`: The group it goes into, by its id; without it, out of its group
 - `on`: On (true) or off (false)
-- `input`: What it records: none, a channel of the input device from 1, two side by side as 1+2, or system for what the computer plays (get_library audio_inputs)
+- `input`: What it records: none, a channel of the input device from 1, two side by side as 1+2, system for what the computer plays (get_library audio_inputs), or what another track or a device on it plays, by its key (get_library audio_sources)
 - `monitor`: When its input is heard: auto is while it is armed, unless the song plays without recording
 - `own`: In a process of its own
 
@@ -481,7 +483,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 | `enable device on` | turns a device on or off |
 | `remove device` | takes a device away |
 | `move device [output_of] [output] [position]` | moves a device to another place in its track's chain, or into the parallel chain on an output |
-| `key_input device [from_track] [from_device] [output]` | has a device that listens to another sound (a sidechain) listen to that one; without either, to none |
+| `key_input device [source]` | has a device that listens to another sound (a sidechain) listen to that one; without it, to none |
 | `picture_input device input [from_track]` | gives an OFX effect the picture of another track as an input; without it, none |
 | `select devices` | picks devices in the device panel and no others |
 | `copy devices` | copies devices with all that is in them; gives their names |
@@ -498,7 +500,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 - `track`: A track's id
 - `name`: Which of mms's own devices
 - `output_of`: Puts it in the parallel chain on an output of this device, by its id, rather than in the track's chain
-- `output`: For add, move: With output_of: which output, from 1. For key_input: With from_device: which output, from 1. For show_output: Which output, from 1
+- `output`: For add, move: With output_of: which output, from 1. For show_output: Which output, from 1
 - `plugin`: What the plugin is called (get_library plugins)
 - `format`: Which of several of that name
 - `device`: A device's id
@@ -506,9 +508,9 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 - `value`: The value, from the parameter's lowest (0) to its highest (1); get_device says what each means
 - `on`: On (true) or off (false)
 - `position`: Its place in the chain, from 1; without it, the last it fits
-- `from_track`: The track it listens to, by its id
-- `from_device`: Or the device on another track of whose outputs it listens to one
+- `source`: What it listens to, on another track, by its key (get_library audio_sources)
 - `input`: What the input is called (get_device inputs)
+- `from_track`: The track whose picture it is, by its id
 - `devices`: The ids of devices of one track
 - `after`: The device they go after, by its id; without it, the last places they fit
 - `what`: The device, or only its modulators

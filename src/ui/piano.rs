@@ -45,7 +45,7 @@ impl Shown {
     }
 
     pub fn new(table: &mut Table<'_>, device: Uid, session: &Session) -> Self {
-        let [down, sounding] = session.probes.get(&device).and_then(|h| h.back()).filter(|_| session.hearing(device)).map_or([0; 2], |p| p.notes);
+        let [down, sounding] = session.flows.get(&device).map_or([0; 2], |f| f.sounding());
         let mut key: u8 = table.ui().data(|d| d.get_temp(Self::id(device))).unwrap_or(60);
         if down != 0 && down & 1 << key == 0 {
             key = down.trailing_zeros() as u8;

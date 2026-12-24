@@ -22,7 +22,7 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use super::convolve::{Convolver, Found, Impulse, PARTITION};
+use super::convolve::{Convolver, Found, Impulse};
 use super::dsp::{Biquad, Block, Context, Effect, Glides, SLICE, param, peak};
 use super::line::Line;
 use super::stereo;
@@ -458,7 +458,7 @@ mod tests {
     use rustfft::FftPlanner;
     use rustfft::num_complex::Complex;
 
-    use super::super::convolve::Response;
+    use super::super::convolve::{PARTITION, Response};
     use super::*;
 
     fn values(edits: &[(usize, f32)]) -> Vec<f32> {

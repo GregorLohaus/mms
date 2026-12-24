@@ -40,15 +40,10 @@ pub const OUTPUT: usize = 21;
 pub const MIX: usize = 22;
 
 pub const AMPS: [&str; 6] = ["Clean", "Edge", "Crunch", "Lead", "High Gain", "Bass"];
-pub const CLEAN: usize = 0;
 pub const EDGE: usize = 1;
-pub const CRUNCH: usize = 2;
-pub const LEAD: usize = 3;
-pub const HIGH_GAIN: usize = 4;
-pub const BASS_AMP: usize = 5;
 
 /// The loudspeakers there are, and the last: an impulse response of the user's own.
-pub const SPEAKERS: [&str; 9] = ["1x12 Open", "2x12 Open", "2x12 Closed", "4x12 Vintage", "4x12 Modern", "8x10 Bass", "1x15 Bass", "Radio", "Loaded"];
+pub const SPEAKERS: [&str; 9] = ["1x12 Open", "2x12 Open", "2x12 Closed", "4x12 Vintage", "4x12 Modern", "8x10", "1x15", "Radio", "IR"];
 pub const LOADED: usize = 8;
 pub const MICROPHONES: [&str; 3] = ["Dynamic", "Ribbon", "Condenser"];
 pub const INPUTS: [&str; 4] = ["Stereo", "Mono", "Left", "Right"];

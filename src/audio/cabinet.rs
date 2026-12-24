@@ -28,6 +28,9 @@ const NEAREST: f64 = 0.12;
 const SOURCE: f64 = 0.07;
 /// How much louder the highs are in front of the cone's middle, in dB.
 const BEAM: f64 = 6.0;
+/// How much of another loudspeaker is heard of what one as far off in front would give: all its rings
+/// at once and out of step, as the microphone is off to its side.
+const ASIDE: f64 = 0.5;
 /// Within this of the cone a microphone hears the part it is in front of, further off all of it, in
 /// metres.
 const PART: f64 = 0.15;
@@ -225,7 +228,7 @@ impl Cabinet {
         for (echo, (across, count)) in others.iter_mut().zip(s.others) {
             let (later, loud) = beside(*across);
             // The others are heard from the side, which they are dull to.
-            *echo = (later, count * loud, 900.0 * distance.hypot(*across) / across);
+            *echo = (later, ASIDE * count * loud, 900.0 * distance.hypot(*across) / across);
         }
         for (echo, (metres, loud, hz)) in self.echoes.iter_mut().zip(echoes) {
             echo.late.aim((metres / SPEED * rate).max(1.0), over);

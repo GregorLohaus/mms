@@ -179,9 +179,7 @@ pub(super) struct Wired {
     leaks: f64,
     /// What makes up for how much less steep it is where its halves meet.
     level: f64,
-    /// How much of a sample of current comes out, how much of that is fed back, and how much of a
-    /// sample of current is taken from itself.
-    out: f64,
+    /// How much of what comes out is fed back, and how much of a sample of current is taken from itself.
     back: f64,
     loops: f64,
 }
@@ -207,7 +205,6 @@ impl PushPull {
             charges: follow(0.002, rate),
             leaks: follow(0.03, rate),
             level: (1.0 + self.apart * self.apart).powf(1.5),
-            out,
             back,
             loops: self.feedback * back * out,
         }

@@ -501,9 +501,9 @@ impl Effect for Amp {
                 self.cabinet.run(&mut sound, n);
             } else if let Some(response) = &self.response {
                 self.convolver.prepare(response);
-                for i in 0..n {
-                    let y = self.convolver.next(response, [sound[0][i] as f32, sound[1][i] as f32]);
-                    (sound[0][i], sound[1][i]) = (y[0] as f64, y[1] as f64);
+                let [left, right] = &mut sound;
+                for (l, r) in left.iter_mut().zip(right).take(n) {
+                    [*l, *r] = self.convolver.next(response, [*l as f32, *r as f32]).map(|y| y as f64);
                 }
             }
         }
@@ -589,6 +589,10 @@ mod tests {
     use crate::model::{Device, Uid, makeup};
     use std::f64::consts::TAU;
 
+    const CLEAN: usize = 0;
+    const CRUNCH: usize = 2;
+    const LEAD: usize = 3;
+    const HIGH_GAIN: usize = 4;
     const MANUAL: (usize, f32) = (a::MAKEUP_MODE, makeup::MANUAL as f32);
     /// No cabinet, no makeup measured.
     const BARE: [(usize, f32); 2] = [(a::CABINET, 0.0), MANUAL];
@@ -723,19 +727,19 @@ mod tests {
             10.0 * (2..20).map(|h| 10f64.powf((db_of(&out[0], 220.0 * h as f64, 48000.0) - one) / 10.0)).sum::<f64>().log10()
         };
         let mut last = -100.0;
-        for amp in [a::CLEAN, a::EDGE, a::CRUNCH, a::LEAD, a::HIGH_GAIN] {
+        for amp in [CLEAN, a::EDGE, CRUNCH, LEAD, HIGH_GAIN] {
             let (soft, hard) = (adds(amp, 5.0, 0.05), adds(amp, 5.0, 0.25));
             println!("{}: {soft:.1} dB played softly, {hard:.1} hard, {:.1} with the Gain up", a::AMPS[amp], adds(amp, 9.0, 0.25));
-            assert!(hard > soft + 2.0 || amp == a::HIGH_GAIN, "{} answers to how hard it is played: {soft:.1} and {hard:.1}", a::AMPS[amp]);
+            assert!(hard > soft + 2.0 || amp == HIGH_GAIN, "{} answers to how hard it is played: {soft:.1} and {hard:.1}", a::AMPS[amp]);
             assert!(soft > last + 1.0, "{} adds more than the one before: {soft:.1} after {last:.1}", a::AMPS[amp]);
             last = soft;
         }
-        assert!(adds(a::CLEAN, 5.0, 0.05) < -45.0 && adds(a::HIGH_GAIN, 5.0, 0.05) > -16.0);
+        assert!(adds(CLEAN, 5.0, 0.05) < -45.0 && adds(HIGH_GAIN, 5.0, 0.05) > -16.0);
     }
 
     #[test]
     fn nothing_folds_back_that_is_heard_at_high_gain() {
-        for amp in [a::CRUNCH, a::LEAD, a::HIGH_GAIN] {
+        for amp in [CRUNCH, LEAD, HIGH_GAIN] {
             for hz in [1244.5, 2637.0] {
                 let at = |oversample: usize| {
                     let out = Played { oversample, ..USUAL }.run(1.0, |_| also(&[MANUAL], &[(a::AMP, amp as f32), (a::GAIN, 10.0), (a::SPEAKER, 3.0)]), sine(hz, 0.4));
@@ -805,7 +809,7 @@ mod tests {
     fn both_sides_have_an_amp_of_their_own_or_one_plays_both() {
         // The left alone: nothing of it on the right.
         let left = |t: f64| [chord(0.8)(t)[0], 0.0];
-        let out = USUAL.run(0.5, |_| values(&[(a::AMP, a::LEAD as f32)]), left);
+        let out = USUAL.run(0.5, |_| values(&[(a::AMP, LEAD as f32)]), left);
         assert!(rms_db(&out[0]) > -40.0 && out[1].iter().all(|v| v.abs() < 1e-6), "{:.1} dB", rms_db(&out[1]));
         for (input, silent) in [(a::MONO, false), (a::LEFT, false), (a::INPUTS.len() - 1, true)] {
             let out = USUAL.run(0.5, |_| values(&[(a::INPUT, input as f32)]), left);
@@ -813,7 +817,7 @@ mod tests {
             assert_eq!(out[0].iter().all(|v| v.abs() < 1e-6), silent, "{}", a::INPUTS[input]);
         }
         // Alike at first and then apart, the right goes on as if it had been apart all along.
-        let set = || values(&[(a::AMP, a::CRUNCH as f32), MANUAL]);
+        let set = || values(&[(a::AMP, CRUNCH as f32), MANUAL]);
         let later = |t: f64| [chord(0.8)(t)[0], if t < 0.3 { chord(0.8)(t)[0] } else { chord(0.8)(t)[0] * 0.5 }];
         let apart = |t: f64| [0.0, later(t)[1]];
         let (one, two) = (USUAL.run(0.6, |_| set(), later), USUAL.run(0.6, |_| set(), apart));
@@ -837,7 +841,7 @@ mod tests {
         // The most a quiet low tone's highs jump, while something is turned, against while it isn't: in dB
         // under the tone.
         let highs = |edits: &dyn Fn(f64) -> Vec<(usize, f32)>| {
-            let out = USUAL.run(1.2, |t| also(&[(a::AMP, a::CLEAN as f32), (a::GAIN, 3.0), MANUAL], &edits(t)), sine(110.0, 0.1));
+            let out = USUAL.run(1.2, |t| also(&[(a::AMP, CLEAN as f32), (a::GAIN, 3.0), MANUAL], &edits(t)), sine(110.0, 0.1));
             let mut filters = [super::super::dsp::Biquad::default(); 2];
             filters.iter_mut().for_each(|f| f.highpass(6000.0, 48000.0));
             let y: Vec<f32> = out[0].iter().map(|v| filters.iter_mut().fold(*v as f64, |v, f| f.run(v, 0)) as f32).collect();
@@ -845,7 +849,7 @@ mod tests {
             most(&y[24000..]) - most(&out[0][24000..])
         };
         let later = |index: usize, value: f32| move |t: f64| if t > 0.7 { vec![(index, value)] } else { Vec::new() };
-        for (index, value) in [(a::AMP, a::HIGH_GAIN as f32), (a::PREAMP, 0.0), (a::POWER, 0.0), (a::CABINET, 0.0), (a::SPEAKER, 6.0), (a::MICROPHONE, 2.0), (a::POSITION, 90.0), (a::DISTANCE, 60.0), (a::ANGLE, 50.0)] {
+        for (index, value) in [(a::AMP, HIGH_GAIN as f32), (a::PREAMP, 0.0), (a::POWER, 0.0), (a::CABINET, 0.0), (a::SPEAKER, 6.0), (a::MICROPHONE, 2.0), (a::POSITION, 90.0), (a::DISTANCE, 60.0), (a::ANGLE, 50.0)] {
             let most = highs(&later(index, value));
             println!("parameter {index} to {value}: {most:.1} dB");
             assert!(most < -50.0, "parameter {index} to {value} ticks: {most:.1} dB");
@@ -861,7 +865,7 @@ mod tests {
     #[test]
     fn the_gate_shuts_out_the_hum_between_notes_before_it_is_amplified() {
         let hum = |t: f64| [0.003 * (TAU * 100.0 * t).sin() + if t < 0.5 { 0.3 * (TAU * 220.0 * t).sin() } else { 0.0 }; 2];
-        let set = |gate: f32| values(&[(a::AMP, a::HIGH_GAIN as f32), (a::GAIN, 8.0), (a::GATE, gate), MANUAL]);
+        let set = |gate: f32| values(&[(a::AMP, HIGH_GAIN as f32), (a::GAIN, 8.0), (a::GATE, gate), MANUAL]);
         let (open, shut) = (USUAL.run(1.5, |_| set(a::NO_GATE as f32), hum), USUAL.run(1.5, |_| set(-40.0), hum));
         let (plays, rests) = (12000..23000, 60000..72000);
         assert!(rms_db(&open[0][rests.clone()]) > rms_db(&open[0][plays.clone()]) - 25.0, "without it the hum is loud: {:.1}", rms_db(&open[0][rests.clone()]));

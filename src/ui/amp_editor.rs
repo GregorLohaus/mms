@@ -120,8 +120,9 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
                 row.block(|table| table.heading_with(name, |ui| changed |= choice(ui, track, device, index, &["Off", "On"], if index == a::CABINET { cabinet } else { color })));
             }
         });
+        let wide = table.width() - SIDE_W;
         table.blocks(2, |row| {
-            row.block(|table| {
+            row.block_of(wide, |table| {
                 table.title_with("Response", "to a quiet sound", |ui| {
                     for (color, name) in [(theme::text(), "Both"), (cabinet, "Cabinet"), (tone, "Amplifier")] {
                         widgets::caption_cell_of(ui, color, name);
@@ -139,7 +140,7 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
                 plot.paint(&painter, &freqs, &passes.cabinet, Stroke::new(1.4_f32, cabinet.gamma_multiply(0.8)));
                 plot.paint(&painter, &freqs, &both, Stroke::new(2.0_f32, theme::text()));
             });
-            row.block_of(SIDE_W, |table| {
+            row.block(|table| {
                 if loaded {
                     table.title("Impulse response", "a cabinet as recorded");
                     let (painter, graph) = table.graph("Impulse response", PLOT_H, Sense::hover());

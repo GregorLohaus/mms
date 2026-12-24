@@ -19,7 +19,7 @@ use crate::session::Session;
 
 /// How loud what it follows is, below what comes in and goes out: how far it moves the cutoff of all
 /// it could.
-const HEARD: Lane<'static> = Lane { name: "ENVELOPE", height: 34.0, floor: -24.0, marks: &[] };
+const HEARD: Lane<'static> = Lane { name: "ENVELOPE", height: 34.0, range: [-24.0, 0.0], marks: &[] };
 
 /// `filter::KINDS` as they fit in a row.
 const KINDS: [&str; 9] = ["Low 12", "Band 12", "High 12", "Low 24", "Band 24", "High 24", "Ladder", "Comb", "Formant"];

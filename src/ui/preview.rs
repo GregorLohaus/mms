@@ -185,11 +185,11 @@ pub fn ofx_steps(track: &Track, beat: f64, heard: &Heard) -> Vec<crate::ofx::Ste
     })
 }
 
-/// The size of the canvas other tracks' pictures are put on for masks that come before a plugin,
+/// The size of the canvas other tracks' pictures are put on for effects that come before a plugin,
 /// as pictures there aren't the preview's size.
 const MATTE_SIZE: [u32; 2] = [1920, 1080];
 
-/// `ofx_steps`, its masks made of other tracks' pictures given those.
+/// `ofx_steps`, the effects that take in other tracks' pictures given those.
 fn matted_steps(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache) -> Vec<crate::ofx::Step> {
     let mut steps = ofx_steps(track, beat, &video.heard);
     for step in &mut steps {
@@ -198,9 +198,9 @@ fn matted_steps(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mu
     steps
 }
 
-/// Gives the masks among `effects` on `track` that are made of other tracks' pictures those: what
-/// each track shows at `beat` with all its effects, whether it is heard and seen itself or muted. A
-/// track in the end masked by itself has nothing there.
+/// Gives those among `effects` on `track` that take in other tracks' pictures those: what each track
+/// shows at `beat` with all its effects, whether it is heard and seen itself or muted. A track that
+/// in the end takes in itself has nothing there.
 pub fn give_mattes(ui: &Ui, project: &Project, effects: &mut [compositor::Effect], track: Uid, beat: f64, video: &mut MediaCache, canvas: [u32; 2]) {
     look::give_mattes(effects, |source| {
         if source == track || video.matting.contains(&track) {
@@ -212,7 +212,7 @@ pub fn give_mattes(ui: &Ui, project: &Project, effects: &mut [compositor::Effect
         video.matting.pop();
         // What stands in for a picture still to come is no picture.
         layers.retain(|l| l.image.slot % 4 != PLACEHOLDER);
-        Some(compositor::mask::Matte { layers, canvas })
+        Some(compositor::other::Matte { layers, canvas })
     });
 }
 

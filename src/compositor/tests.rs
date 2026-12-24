@@ -1,5 +1,6 @@
 use super::*;
 
+mod displace;
 mod glow;
 
 pub(super) fn compositor() -> Option<Compositor> {

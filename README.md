@@ -509,7 +509,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 - `value`: The value, from the parameter's lowest (0) to its highest (1); get_device says what each means
 - `on`: On (true) or off (false)
 - `position`: Its place in the chain, from 1; without it, the last it fits
-- `source`: What it listens to, on another track, by its key (get_library audio_sources)
+- `source`: What it listens to, by its key (get_library audio_sources); what keys a device is on another track than that
 - `input`: What the input is called (get_device inputs)
 - `from_track`: The track whose picture it is, by its id
 - `devices`: The ids of devices of one track
@@ -541,7 +541,7 @@ Gives a device modulators: curves that go round, or sounds followed, and move pa
 | `remove device modulator` | takes one away |
 | `length device modulator length` | sets how long its curve is |
 | `source device modulator source` | sets what drives it |
-| `sound device modulator [from_track] [from_device] [output]` | has one whose source is audio follow that sound; without either, its own track's, or on a Visualizer what it draws |
+| `sound device modulator [source]` | has one whose source is audio follow that sound; without it, its own track's, or on a Visualizer what it draws |
 | `band device modulator band` | has it follow only a part of the sound |
 | `set device modulator setting to` | sets how it follows the sound |
 | `map device modulator target [target_return] [target_device] [param] [amount]` | has it move a parameter |
@@ -554,10 +554,7 @@ Gives a device modulators: curves that go round, or sounds followed, and move pa
 - `device`: A device's id
 - `length`: How long its curve is: a note value (1/16, 1/4T), bars (2 bars) or a number of beats
 - `modulator`: A modulator's index in the device (get_device modulators)
-- `source`: What drives it: its curve, how loud a sound is, or each note's pressure, timbre or pitch
-- `from_track`: The track it listens to, by its id
-- `from_device`: Or the device on another track of whose outputs it listens to one
-- `output`: With from_device: which output, from 1
+- `source`: For source: What drives it: its curve, how loud a sound is, or each note's pressure, timbre or pitch. For sound: What it listens to, by its key (get_library audio_sources); what keys a device is on another track than that
 - `band`: Which part of the sound: all of it, under 150 Hz, 250 to 2500 Hz or over 5 kHz
 - `setting`: What of how it follows the sound
 - `to`: What that is then: in Hz, dB or ms as it is; for Follow, 0 the level and 1 each hit
@@ -1318,7 +1315,7 @@ A device with several outputs (a Drum Machine: one per pad, after its level and 
 | `outputs <device> [<output> open\|close]` | A multi-output device's outputs, each with its parallel chain (device IDs and names) and whether it is unfolded in the device panel; `open`/`close` unfolds or folds one. While the device itself is folded none shows. |
 | `device-fold <device> [device\|modulators on\|off]` | Folds a device in the device panel to its name, its outputs and their chains with it, or its modulators to a strip. Each is an undoable action. Without more, says which are folded. |
 | `remove-device <device>` | Removes the device and its automation lanes, then prunes selections. A device's parallel chains go with it. |
-| `set-input <device> <input> [none\|<track>]` | Chooses the track whose picture goes into an input of a video device: an OFX plugin's, or a Mask's (`Matte`, for its Track shape). |
+| `set-input <device> <input> [none\|<track>]` | Chooses the track whose picture goes into an input of a video device: an OFX plugin's, a Mask's (`Matte`, for its Track shape), or a Displace's (`Map`, for its Track source). |
 | `inputs <device>` | A device's picture inputs, one per line: name, label, whether it is the main one, a mask, and optional, and its source track's ID or `-`; and a plugin's settings that aren't parameters. |
 | `handles <device> [off]` | Puts a Mask's or a Transform's handles over the picture in the Preview, or takes them off. |
 | `path <mask> [list]` \| `path <mask> add <after> <x> <y> [curve]` \| `path <mask> move <point> <x> <y> [curve]` \| `path <mask> remove <point>` | A Mask's path: lists its points, adds one after another (and says its number), moves one, or takes one out. Points count from 1; x and y are % of half the picture from the mask's middle, across and up; curve is 0–100. Automation and modulators of the other points follow them. |
@@ -1422,6 +1419,7 @@ Each numbered parameter below is the index accepted by `set-param`. Ranges are p
 | `Glow` | 0: Threshold, 0–100% (how bright the picture has to be to glow, by the brightest of a pixel's three colours); 1: Knee, 0–100% (how much of what is under the threshold bends into it); 2: Radius, 4–500 px (**log**: nine tenths of a light's glow fall within it); 3: Intensity, 0–1000% (**square**; at 0 the picture is untouched); 4: Saturation, 0–200%; 5: Tint, 0–100% (how much of the glow is in the Tint Hue rather than its own colours); 6: Tint Hue, 0–360° (red at 0, green at 120, blue at 240); 7: Stretch, 0–100% (a streak: at full four times as far one way and an eighth as far the other); 8: Angle, −90–90° (which way it runs: level at 0, turning clockwise); 9: Blend (Add, Screen, Lighten; Behind: under the picture, showing only where that is see-through); 10: View (Result, Glow: without the picture, over what is behind it). Its presets: Soft Bloom, Dream Haze, Night Lights, Neon, Film Halation, Anamorphic Streak, Slanted Rays and Aura. |
 | `Chroma Key` | 0: Key Red, 1: Key Green and 2: Key Blue, 0–255 in whole steps (the screen's colour, a green screen's 0, 177, 64 to start; **Pick** on the device takes it from the picture in the Preview); 3: Strength, 0–200% (how much of the screen goes); 4: Balance, 0–100% (how much straying from the screen's hue keeps a colour: lower takes hues further from it out too, 50 to start); 5: Clip Black, 0–100% (what is this little there is gone, 10 to start); 6: Clip White, 0–100% (what is this much there is there whole, 90 to start); 7: Shrink, −20–20 px (takes the edge in, or below 0 out); 8: Soften, 0–20 px; 9: Despill, 0–100% (how much of the screen's light is taken off what stays, 100 to start); 10: Crop Left, 11: Crop Right, 12: Crop Top and 13: Crop Bottom, 0–50%; 14: View (Result, Matte: white where the picture stays) |
 | `Mask` | 0: Shape (Ellipse, Rectangle, Line, Path, Track); 1: Combine (Add, Subtract, Intersect); 2: Invert (Off, On); 3: X and 4: Y, −200–200% (its middle, in half pictures from the picture's); 5: Width and 6: Height, 0–200% of the picture (an Ellipse's and a Rectangle's, 60 to start); 7: Scale, 0–400% (all but a Line's); 8: Rotation, −180–180°; 9: Corner, 0–100% (how round a Rectangle's are); 10: Feather In and 11: Feather Out, 0–500 px (**square**: how far inside its edge and outside it the mask fades); 12: Expand, −200–200 px (moves the edge out, or below 0 in); 13: Opacity, 0–100%; 14: Matte (Alpha, Brightness: what of a Track's picture is the mask); 15: Points (3 to 16, a Path's, 4 to start); then for each of 16 points X and Y, −150–150% (in half pictures from the mask's middle), and Curve, 0–100% (a corner to a curve): 16–18, 19–21 and so on to 61–63. See below |
+| `Displace` | 0: Source (Noise, Waves, Twist, Blocks, Track: what moves the picture); 1: Amount X and 2: Amount Y, −1000–1000 px (**fine**, 40 to start: how far it is moved at most, right and up; all but a Twist); 3: Fringe, 0–100% (red is moved this much further than green, and blue as much less); 4: Edges (Transparent, Stretch, Repeat, Mirror: what shows where the picture came from past its edges, Mirror to start); 5: Centre X and 6: Centre Y, −100–100% (in half pictures from the middle: round Waves' and the Twist's); 7: Size, 20–2000 px (**log**, 300 to start: how large the Noise's swirls are, how long a wave is, how high the largest Blocks); 8: Detail, 0–100% (finer swirls on the Noise's); 9: Speed, −8–8 a beat (**fine**, 0.25 to start: how fast the Noise changes, and how many waves pass); 10: Drift, 0–400% (how far the Noise goes along the Angle as it changes once, in its Sizes); 11: Angle, −180–180° (which way the Noise drifts and straight Waves run, clockwise from the right); 12: Pattern, 1–32 (another Noise, or other Blocks); 13: Form (Straight, Round: the Waves'); 14: Reach, 50–3000 px (**log**, 600 to start: how far from the centre round Waves and the Twist go); 15: Twist, −720–720° (90 to start, clockwise); 16: Bulge, −100–100% (swells the middle, or below 0 pinches it); 17: Cut (Rows, Tiles, Both: how the Blocks are cut); 18: Chance, 0–100% (how much of the picture jumps at a step, 40 to start); 19: Division (8/1 to 1/64, 1/8 to start) and 20: Feel: how often the Blocks jump; 21: Hold, 0–100% (how much of a step they stay out of place); 22: Map (Brightness, Colour, Slope: what of a Track's picture moves this one); 23: Soften, 0–200 px (**square**: how far that is smoothed first, 10 to start). See below |
 | `Visualizer` | 0: Mode (Waveform, Spectrum, Circle, Pulse; Spectrum to start); 1: Picture (Keep, Hide: whether what it draws over still shows); 2: X, −100–100%; 3: Y, −100–100%; 4: Width, 1–200% of the frame's; 5: Height, 1–200%; 6: Rotation, −180–180°; 7: Thickness, 1–100% (a line's, up to 40 pixels of a 1080-line frame; a bar's, of its place); 8: Bars, 4–128; 9: Mirror (Off, On); 10: Time, 5–200 ms (**log**: how much of the sound the wave shows); 11: Low, 20–20000 Hz (**log**); 12: High, 20–20000 Hz (**log**: the spectrum's ends); 13: Gain, −24–36 dB; 14: Smooth, 0–100%; 15: Opacity, 0–100%; 16–18: Color Red, Green, Blue, 0–255 (where the sound is quiet); 19–21: Loud Red, Green, Blue, 0–255 (where it is loud). Its sidechain is the sound it draws, its own track's without one. See [Visualizer](#visualizer). |
 
 For a desired physical value `v` in `[min, max]`, send:
@@ -1430,6 +1428,8 @@ For a desired physical value `v` in `[min, max]`, send:
 linear: (v - min) / (max - min)
 square: sqrt((v - min) / (max - min))
 log:    ln(v / min) / ln(max / min)
+fine:   (at(v) - at(min)) / (at(max) - at(min)), where at(x) = asinh(x / m * sinh(9)) / 9
+        and m is the larger of |min| and |max|: finest at zero
 ```
 
 For example, a 2400 Hz Polysynth cutoff is `ln(2400/20)/ln(20000/20)`, about `0.69306`; a 5 ms attack is `sqrt(5/2000) = 0.05`. Use `params` to read current values and confirm the result. Plugin parameters come from the plugin; do not apply built-in ranges to them.
@@ -1459,6 +1459,16 @@ Masks next to one another in the chain make one mask, in their order: **Add** ad
 **Handles** on the device puts its handles over the picture in the Preview (adding a Mask or a Transform does too), until Esc or another click on it. Drag inside the shape to move it, a corner to scale it, a side for its width or height, the ring above it to turn it (with Shift in steps of 15°), the rings at its edge for how far it fades in and out, and the one in a Rectangle's corner to round that. A Path's points are dragged too: double-click its line for a new one, double-click a point to make it a curve or a corner again, right-click it to take it out. A Transform's handles move, scale and turn the picture the same way. What is automated moves at the playhead, by a point in its lane, and only while the song is stopped.
 
 The **Editor** shows the picture as it comes to the mask, dim where that takes it away, with the same handles, and has the point of a Path dragged last with its place and its curve. Everything can be automated and modulated, the points too. Its presets: Iris, Vignette, Split Screen, Card, Letterbox, Soft Wipe, Diagonal, Spotlight, Star, Blob and Brightness.
+
+### Displace
+
+The Displace moves the pixels of its track's picture about. Its **Source** says by what: **Noise**, swirls that turn into one another, for heat, water and thick liquid; **Waves**, straight ones along an Angle or round ones from a centre; a **Twist** round a centre, with a **Bulge** that swells or pinches it; **Blocks**, rows and tiles of all sizes that jump at every step of a note value; or another **Track**'s picture. The Amounts are how far it goes at most, right and up. **Fringe** moves red further and blue less, so the colours part where the picture moves. **Edges** is what shows where the picture came from past its own edges: nothing, its edge stretched, the picture again, or its mirror image.
+
+What moves comes from the song's position, so a place in the song always looks the same, in the Preview and in an exported video. A Speed that is automated is added up along the song: what it moves goes faster and slower and never jumps. A sound doesn't move the Speed, as how loud it was on the way there isn't known; have it move the Amounts. The noise is as lively at every moment, and as smooth late in a long song as at its start. Blocks step on the grid of the song (without its swing), and with a **Hold** under 100% each is back in its place before the next.
+
+By another track, **Brightness** moves the picture right and up where that is bright, the other way where it is dark, and not where it is grey or where there is nothing; **Colour** takes red for across and green for up, as displacement maps are painted; **Slope** bends it along the slopes from dark to bright, as glass of that shape would. **Soften** smooths the map first, so hard edges in it tear nothing. The track is chosen in its input `Map`, and gives its picture with its own effects, as it lies on the canvas; mute it to use it only for this. With none chosen the picture stays as it is.
+
+The picture is read as sharp as it was where it is moved whole or drawn larger, and from smaller copies of it where it is squeezed, so nothing in it flickers. What isn't moved is untouched. The **Editor** shows the picture as it comes out, with a grid moved the same way over it (**Grid** takes that off), and handles for the Amounts, the Size with the Angle, the centre, the Reach and the Twist. Its presets: Heat Haze, Underwater, Liquid, Ripples, Flag, Whirlpool, Fisheye, Glitch, Broken Signal, Shattered, Lens Fringe and Glass.
 
 ### Drum Synth
 

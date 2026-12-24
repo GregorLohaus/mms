@@ -199,7 +199,7 @@ fn an_agent_makes_a_song_with_the_tools() {
         all
     };
     mms.get("modulators", on("source", json!({ "source": "audio" })));
-    mms.get("modulators", on("sound", json!({ "source": format!("track:{first}") })));
+    mms.get("modulators", on("sound", json!({ "from": format!("track:{first}") })));
     mms.get("modulators", on("band", json!({ "band": "low" })));
     mms.get("modulators", on("set", json!({ "setting": "Release", "to": 80 })));
     let told = mms.get("get_device", json!({ "action": "modulators", "device": synth }))["modulators"].as_array().unwrap().iter().find(|m| m["index"] == modulator).unwrap()["follows"].clone();

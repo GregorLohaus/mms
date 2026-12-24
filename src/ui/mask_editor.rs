@@ -2,68 +2,38 @@
 //! the mask's handles over it; beside it how it joins the masks before it, its edge, and a path's
 //! points or the track it is made of.
 
-use std::sync::{Arc, OnceLock};
+use eframe::egui::{self, FontId, Ui, vec2};
 
-use eframe::egui::{self, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
-
+use super::effect_picture::{self, GRAPH_W, Shown, WIDTH};
 use super::placing::{self, Over};
 use super::synth_editor::{choice, knobs, value};
 use super::theme;
 use super::widgets::{self, Table};
 use crate::compositor::look::{self, Placing};
-use crate::compositor::{Camera, Effect, Image, Layer, Scene, Transform};
+use crate::compositor::{Effect, Layer, Transform};
 use crate::media_cache::MediaCache;
 use crate::model::{Project, Track, Uid, mask};
 use crate::session::Session;
 
-/// A knob's cell, less the line it shares with the next: eight of them across, five under the
-/// picture and three beside it.
-const KNOB: f32 = 104.0;
-const WIDTH: f32 = KNOB * 8.0 + 1.0;
-const GRAPH_W: f32 = KNOB * 5.0 + 1.0;
-const GRAPH_H: f32 = 330.0;
-/// How far the picture is from the graph's edges at least, for what of a mask is past its own.
-const AROUND: f32 = 44.0;
 /// How bright what the mask takes away stays.
 const DIM: f32 = 0.22;
-
-/// What the editor shows, made before its track is there to be changed.
-pub struct Shown {
-    texture: Option<egui::TextureId>,
-    aspect: f32,
-    sources: Vec<(Uid, String)>,
-}
-
-/// The picture's place in a graph of the editor's size.
-fn canvas(graph: Rect, aspect: f32) -> Rect {
-    let room = graph.shrink(AROUND);
-    let size = if aspect >= room.aspect_ratio() { vec2(room.width(), room.width() / aspect) } else { vec2(room.height() * aspect, room.height()) };
-    Rect::from_center_size(room.center(), size)
-}
 
 /// Draws the picture of `track` with the mask `device` and those it makes one with.
 pub fn shown(ui: &Ui, project: &Project, track: &Track, device: Uid, session: &Session, media: &mut MediaCache) -> Shown {
     let beat = session.transport.playhead;
-    let picture = super::preview::track_picture(ui, project, track, beat, media);
-    let aspect = picture.as_ref().map_or(crate::model::FRAME_ASPECT, |p| p.aspect);
-    let aspect = look::placing(track, device, beat, aspect, [1920, 1080]).map_or(aspect, |p| p.aspect);
-    let place = canvas(Rect::from_min_size(pos2(0.0, 0.0), vec2(GRAPH_W, GRAPH_H)), aspect);
-    let size = [place.width(), place.height()].map(|s| ((s * ui.ctx().pixels_per_point()).round() as u32).max(1));
-    let (mut before, mut masks) = look::masks(track, device, beat, &media.heard);
-    for effects in [&mut before, &mut masks] {
-        super::preview::give_mattes(ui, project, effects, track.id, beat, media, size);
-    }
-    let picture = picture.unwrap_or_else(|| {
-        // Where the track shows nothing now, white, drawn as big as the picture by being moved nowhere.
-        static WHITE: OnceLock<Arc<Vec<u8>>> = OnceLock::new();
-        before = vec![Effect::Transform(Transform::default())];
-        Layer { image: Image::raw(0, WHITE.get_or_init(|| Arc::new(vec![255; 4])).clone(), [1, 1]), blend: None, aspect, effects: Vec::new(), opacity: 1.0 }
-    });
-    let dim = Layer { effects: before.clone(), opacity: DIM, ..picture.clone() };
-    let kept = Layer { effects: [before, masks].concat(), opacity: 1.0, ..picture };
-    let scene = Scene { size, camera: Camera::default(), layers: vec![dim, kept] };
-    let texture = media.screen.as_mut().map(|screen| screen.editor(device, &scene));
-    Shown { texture, aspect, sources: super::devices::video_sources(project, track.id) }
+    effect_picture::shown(ui, project, track, device, beat, media, |taken, media| {
+        let (mut before, mut masks) = look::masks(track, device, beat, &media.heard);
+        for effects in [&mut before, &mut masks] {
+            super::preview::give_mattes(ui, project, effects, track.id, beat, media, taken.size);
+        }
+        if taken.picture.is_none() {
+            // White is drawn as big as the picture by being moved nowhere.
+            before = vec![Effect::Transform(Transform::default())];
+        }
+        let dim = Layer { effects: before.clone(), opacity: DIM, ..taken.or_white() };
+        let kept = Layer { effects: [before, masks].concat(), opacity: 1.0, ..taken.or_white() };
+        vec![dim, kept]
+    })
 }
 
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, shown: &Shown) {
@@ -80,13 +50,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let uses = |param: usize| mask::in_use(shape, mask::MOST, param);
     table.blocks(2, |row| {
         row.block_of(GRAPH_W, |table| {
-            let (painter, graph) = table.graph("Mask", GRAPH_H, Sense::click_and_drag());
-            let canvas = canvas(graph.rect, shown.aspect);
-            painter.rect_filled(canvas, 0.0, Color32::BLACK);
-            if let Some(texture) = shown.texture {
-                painter.image(texture, canvas, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            widgets::outline(&painter, canvas);
+            let (painter, graph, canvas) = effect_picture::graph(table, "Mask", shown);
             let over = Over { canvas, placing: Placing::flat(shown.aspect), beat, playing: session.transport.playing };
             if let Some(label) = placing::handles(&painter, &graph, track, device, &over) {
                 session.action_label = Some(label);

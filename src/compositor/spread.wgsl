@@ -28,3 +28,17 @@ fn fs_halve(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs_gather(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return textureLoad(level, vec2<i32>(at.xy), 0) * gather.amounts.x + at_smooth(smaller, at.xy * 0.5) * gather.amounts.y;
 }
+
+// A picture at half its size, or as near as whole texels come: four by four of them weighed
+// 1 3 3 1 each way, in four reads.
+@fragment
+fn fs_shrink(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(level));
+    let middle = at.xy * size / max(floor(size * 0.5), vec2<f32>(1.0));
+    var sum = vec4<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let off = vec2<f32>(f32(k & 1), f32(k >> 1u)) * 1.5 - 0.75;
+        sum += 0.25 * textureSampleLevel(level, linear_clamp, (middle + off) / size, 0.0);
+    }
+    return sum;
+}

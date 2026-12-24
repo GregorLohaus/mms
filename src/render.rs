@@ -12,7 +12,7 @@ use crate::audio::offline::{self, Offline};
 use crate::media_cache::{Info, MediaCache};
 use crate::model::{ClipContent, ClipKind, PluginFormat, Project, Uid};
 use crate::plugin::{Instance, PluginHost, Waker};
-use crate::compositor::{self, Compositor, Look, look, mask::Matte};
+use crate::compositor::{self, Compositor, Look, look, other::Matte};
 use crate::ui::preview::ofx_steps;
 
 pub const SAMPLE_RATE: f32 = 48000.0;
@@ -502,7 +502,7 @@ type Sources = HashMap<(PathBuf, bool), Option<Source>>;
 #[allow(clippy::too_many_arguments)]
 fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f64, canvas: [usize; 2], heard: &Heard, sources: &mut Sources, layers: &HashMap<Uid, Layer>) -> Result<Option<Layer>, String> {
     let mut stages = ofx_steps(track, beat, heard);
-    // The tracks its masks are made of come before it, with masks of their own.
+    // The tracks its effects take in come before it, with effects of their own.
     let matte = |source: Uid| (source != track.id).then(|| layers.get(&source)).flatten().map(|l| Matte { layers: vec![l.scene_layer(source)], canvas: canvas.map(|c| c as u32) });
     for step in &mut stages {
         look::give_mattes(step.effects_mut(), matte);
@@ -836,20 +836,78 @@ mod tests {
 mod reverse_tests {
     use super::*;
 
+    const CANVAS: [usize; 2] = [320, 180];
+
+    /// A track with one stroke drawn on it.
+    fn drawn(project: &mut Project, name: &str, color: [u8; 4], size: f32, points: Vec<[f32; 2]>) -> Uid {
+        let track = project.add_track(name);
+        let mut clip = project.new_clip(ClipKind::Animation, 0.0, 4.0);
+        let ClipContent::Animation(d) = &mut clip.content else { unreachable!() };
+        d.add_stroke(0.0, crate::model::Stroke::plain(color, size, points));
+        project.track_mut(track).unwrap().clips.push(clip);
+        track
+    }
+
+    /// `picture`, the one track to be seen, as an export has it at `beat`, which is as the preview does.
+    fn both(compositor: &mut Compositor, project: &Project, picture: Uid, beat: f64) -> Vec<u8> {
+        let size = CANVAS.map(|s| s as u32);
+        let mut layers: HashMap<Uid, Layer> = HashMap::new();
+        for index in layer_order(project, &project.audible()) {
+            let track = &project.tracks[index];
+            if let Some(layer) = track_layer(track, project, beat, project.seconds_per_beat(), CANVAS, &Heard::default(), &mut HashMap::new(), &layers).unwrap() {
+                layers.insert(track.id, layer);
+            }
+        }
+        let scene = |layers: Vec<compositor::Layer>| compositor::Scene { size, camera: compositor::Camera::default(), layers };
+        let exported = compositor.read(&scene(vec![layers[&picture].scene_layer(picture)])).unwrap();
+        let mut media = MediaCache::new(Arc::new(|| {}));
+        let mut shown = Vec::new();
+        let _ = eframe::egui::Context::default().run(Default::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| shown = crate::ui::preview::backdrop(ui, project, beat, Uid(9999), &mut media, size));
+        });
+        let previewed = compositor.read(&scene(shown)).unwrap();
+        let worst = exported.iter().zip(&previewed).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(worst <= 2, "{worst} of 255 apart");
+        exported
+    }
+
     #[test]
-    fn a_muted_tracks_picture_masks_the_same_in_the_preview_and_the_export() {
-        use crate::model::{Device, ParamTarget, Stroke, mask};
+    fn a_displace_is_the_same_in_the_preview_and_the_export_and_by_a_muted_track() {
+        use crate::model::{AutomationPoint, Device, ParamTarget, displace};
         let Ok(gpu) = compositor::Gpu::headless() else { return };
         let mut compositor = Compositor::new(gpu);
         let mut project = Project::empty();
-        let drawn = |project: &mut Project, name: &str, color: [u8; 4], size: f32, points: Vec<[f32; 2]>| {
-            let track = project.add_track(name);
-            let mut clip = project.new_clip(ClipKind::Animation, 0.0, 4.0);
-            let ClipContent::Animation(d) = &mut clip.content else { unreachable!() };
-            d.add_stroke(0.0, Stroke::plain(color, size, points));
-            project.track_mut(track).unwrap().clips.push(clip);
-            track
-        };
+        let picture = drawn(&mut project, "Picture", [255, 200, 40, 255], 300.0, vec![[0.1, 0.5], [0.9, 0.5]]);
+        // White under the right half, a little out of its way.
+        let map = drawn(&mut project, "Map", [255; 4], 1080.0, vec![[0.9, 0.5], [1.0, 0.5]]);
+        project.track_mut(map).unwrap().mute = true;
+        let device = project.new_id();
+        let mut d = Device::create("Displace", device).unwrap();
+        d.inputs[0].source = Some(map);
+        let speed = d.params[displace::SPEED].clone();
+        project.track_mut(picture).unwrap().devices = vec![d];
+        // By noise whose Speed is automated.
+        let lane = project.track_mut(picture).unwrap().ensure_lane(ParamTarget::Device { device, param: displace::SPEED });
+        project.track_mut(picture).unwrap().automation[lane].points = vec![AutomationPoint::new(0.0, speed.normalize(0.0)), AutomationPoint::new(4.0, speed.normalize(3.0))];
+        let noises = [0.5, 3.5].map(|beat| both(&mut compositor, &project, picture, beat));
+        assert_ne!(noises[0], noises[1]);
+        // And by the other track: up where that is white, and not where it shows nothing.
+        let params = &mut project.track_mut(picture).unwrap().devices[0].params;
+        for (param, value) in [(displace::SOURCE, displace::TRACK as f32), (displace::AMOUNT_X, 0.0), (displace::AMOUNT_Y, 200.0)] {
+            params[param].value = params[param].normalize(value);
+        }
+        let moved = both(&mut compositor, &project, picture, 1.0);
+        // The stroke's top, from the top: 390 lines down, a sixth of that many pixels.
+        let top = |x: usize| (0..180).find(|y| moved[(y * CANVAS[0] + x) * 4] > 127).unwrap_or(180);
+        assert!(top(80).abs_diff(65) <= 1 && top(270).abs_diff(65 - 33) <= 1, "{} and {}", top(80), top(270));
+    }
+
+    #[test]
+    fn a_muted_tracks_picture_masks_the_same_in_the_preview_and_the_export() {
+        use crate::model::{Device, ParamTarget, mask};
+        let Ok(gpu) = compositor::Gpu::headless() else { return };
+        let mut compositor = Compositor::new(gpu);
+        let mut project = Project::empty();
         let picture = drawn(&mut project, "Picture", [255, 200, 40, 255], 1080.0, vec![[0.0, 0.5], [1.0, 0.5]]);
         let shape = drawn(&mut project, "Shape", [255; 4], 300.0, vec![[0.3, 0.5], [0.5, 0.5]]);
         let (blur, first, second) = (project.new_id(), project.new_id(), project.new_id());
@@ -867,25 +925,9 @@ mod reverse_tests {
         masked.inputs[0].source = Some(shape);
         project.track_mut(picture).unwrap().devices = vec![masked];
 
-        let canvas = [320usize, 180];
-        let size = canvas.map(|s| s as u32);
-        let mut layers: HashMap<Uid, Layer> = HashMap::new();
-        for index in layer_order(&project, &project.audible()) {
-            let track = &project.tracks[index];
-            if let Some(layer) = track_layer(track, &project, 1.0, project.seconds_per_beat(), canvas, &Heard::default(), &mut HashMap::new(), &layers).unwrap() {
-                layers.insert(track.id, layer);
-            }
-        }
-        let scene = |layers: Vec<compositor::Layer>| compositor::Scene { size, camera: compositor::Camera::default(), layers };
-        let exported = compositor.read(&scene(vec![layers[&picture].scene_layer(picture)])).unwrap();
-        let mut media = MediaCache::new(Arc::new(|| {}));
-        let mut shown = Vec::new();
-        let _ = eframe::egui::Context::default().run(Default::default(), |ctx| {
-            eframe::egui::CentralPanel::default().show(ctx, |ui| shown = crate::ui::preview::backdrop(ui, &project, 1.0, Uid(9999), &mut media, size));
-        });
-        let previewed = compositor.read(&scene(shown)).unwrap();
-        let worst = exported.iter().zip(&previewed).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-        assert!(worst <= 2, "{worst} of 255 apart");
+        let canvas = CANVAS;
+        let scene = |layers: Vec<compositor::Layer>| compositor::Scene { size: canvas.map(|s| s as u32), camera: compositor::Camera::default(), layers };
+        let exported = both(&mut compositor, &project, picture, 1.0);
         let red = |x: usize, y: usize| exported[(y * canvas[0] + x) * 4];
         assert!(red(130, 90) > 250, "kept where the other track's stroke is");
         assert_eq!((red(130, 10), red(200, 90)), (0, 0), "and not above it, nor right of that track's own mask, though the stroke goes on there");

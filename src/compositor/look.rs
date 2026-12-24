@@ -4,10 +4,11 @@
 
 use std::sync::Arc;
 
-use super::mask::{Combine, Mask, Matte, Shape, Source};
-use super::{Camera, Effect, Glow, Grade, Key, Plane, Transform, visual};
+use super::mask::{Combine, Mask, Shape, Source};
+use super::other::{Matte, Other};
+use super::{Camera, Displace, Effect, Glow, Grade, Key, Plane, Transform, visual};
 use crate::audio::heard::Heard;
-use crate::model::{Device, PluginFormat, Track, Uid, key, mask};
+use crate::model::{Device, ParamTarget, PluginFormat, Track, Uid, displace, key, mask};
 use crate::ofx::Step;
 
 /// The built-in effects after a track's last OFX plugin, and how opaque its Transforms make it.
@@ -69,6 +70,7 @@ fn effect(track: &Track, d: &Device, beat: f64, heard: &Heard) -> Option<(Effect
         "Visualizer" => (Effect::Visual(visual(track, d, beat, heard)), 1.0),
         "Glow" => (Effect::Glow(glowing(track, d, beat)), 1.0),
         "Mask" => (Effect::Mask(mask_of(track, d, beat)?), 1.0),
+        "Displace" => (Effect::Displace(displace_of(track, d, beat)?), 1.0),
         _ => return None,
     })
 }
@@ -93,6 +95,12 @@ fn glowing(track: &Track, d: &Device, beat: f64) -> Glow {
     Glow::new(|index| track.device_value(d.id, index, beat))
 }
 
+/// A Displace as it is at `beat`; none for one moved by a track that none is chosen for.
+fn displace_of(track: &Track, d: &Device, beat: f64) -> Option<Displace> {
+    let turned = || track.summed(ParamTarget::Device { device: d.id, param: displace::SPEED }, beat);
+    Displace::new(|index| track.device_value(d.id, index, beat), Other::of(d), turned, beat)
+}
+
 /// A Mask as it is at `beat`; none for one made of a track that none is chosen for, which leaves
 /// the picture as it is.
 pub fn mask_of(track: &Track, d: &Device, beat: f64) -> Option<Mask> {
@@ -106,7 +114,7 @@ pub fn mask_of(track: &Track, d: &Device, beat: f64) -> Option<Mask> {
             let point = |k: usize| mask::Point { x: share(mask::point(k, mask::POINT_X)), y: share(mask::point(k, mask::POINT_Y)), curve: share(mask::point(k, mask::POINT_CURVE)) };
             Shape::Path((0..choice(mask::POINTS) + mask::LEAST).map(point).collect())
         }
-        mask::TRACK => Shape::Track(Source { track: d.inputs.iter().find_map(|i| i.source)?, brightness: choice(mask::MATTE) == 1, matte: None }),
+        mask::TRACK => Shape::Track(Source { other: Other::of(d)?, brightness: choice(mask::MATTE) == 1 }),
         _ => Shape::Ellipse,
     };
     Some(Mask {
@@ -265,13 +273,23 @@ pub fn masks(track: &Track, device: Uid, beat: f64, heard: &Heard) -> (Vec<Effec
     (Vec::new(), alone.map(Effect::Mask).into_iter().collect())
 }
 
-/// Gives the masks among `effects` that are made of other tracks' pictures those, each what `of`
-/// has for its track.
+/// The effect of `device`, one of the compositor's own, at `beat`, after those the compositor runs
+/// before it. One that is off comes after none.
+pub fn alone(track: &Track, device: Uid, beat: f64, heard: &Heard) -> (Vec<Effect>, Option<Effect>) {
+    let (devices, before) = chain(track);
+    let effect = |d: &Device| effect(track, d, beat, heard).map(|(e, _)| e);
+    match devices.iter().position(|d| d.id == device) {
+        // What plugins make comes to those after them as the track's picture.
+        Some(at) => (devices[if at < before { 0 } else { before }..at].iter().filter(|d| !is_plugin(d)).filter_map(|d| effect(d)).collect(), effect(devices[at])),
+        None => (Vec::new(), track.devices.iter().find(|d| d.id == device).and_then(effect)),
+    }
+}
+
+/// Gives those among `effects` that take in other tracks' pictures those, each what `of` has for its
+/// track.
 pub fn give_mattes(effects: &mut [Effect], mut of: impl FnMut(Uid) -> Option<Matte>) {
-    for effect in effects {
-        if let Effect::Mask(Mask { shape: Shape::Track(source), .. }) = effect {
-            source.matte = of(source.track).map(Arc::new);
-        }
+    for other in effects.iter_mut().filter_map(Effect::other_mut) {
+        other.matte = of(other.track).map(Arc::new);
     }
 }
 
@@ -369,7 +387,7 @@ mod tests {
         let mut effects = look(&track, 0.0, &Heard::default()).effects;
         give_mattes(&mut effects, |track| (track == Uid(9)).then(|| Matte { layers: Vec::new(), canvas: [4, 2] }));
         let [Effect::Mask(Mask { shape: Shape::Track(source), .. })] = &effects[..] else { panic!("{effects:?}") };
-        assert_eq!(source.matte.as_ref().map(|m| m.canvas), Some([4, 2]));
+        assert_eq!(source.other.matte.as_ref().map(|m| m.canvas), Some([4, 2]));
     }
 
     #[test]

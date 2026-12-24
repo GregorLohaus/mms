@@ -301,6 +301,10 @@ fn notes(track: &Track, silent: &Silent, swing: &crate::model::Swing) -> (Vec<(f
             n.length = end - start;
         }
     }
+    // What any of the notes moves. The notes take turns on the channels, so one that leaves some of
+    // it at rest says so, or it would go on with what the last on its channel left there.
+    let moved: Vec<_> = crate::model::ExpressionKind::ALL.into_iter().filter(|kind| laid.iter().any(|n| !n.curve(*kind).is_empty())).collect();
+    let panned = laid.iter().any(|n| n.pan.abs() > 1e-4);
     let mut expressions = Vec::new();
     let mut channel = 0;
     let events = laid
@@ -308,14 +312,15 @@ fn notes(track: &Track, silent: &Silent, swing: &crate::model::Swing) -> (Vec<(f
         .map(|mut n| {
             let ch = if n.expressive() {
                 channel = channel % 15 + 1;
-                for kind in crate::model::ExpressionKind::ALL {
-                    let points = std::mem::take(n.curve_mut(kind));
-                    if !points.is_empty() {
-                        expressions.push(ExpressionSnapshot { start: n.start, end: n.end(), channel, kind, points });
+                for &kind in &moved {
+                    let mut points = std::mem::take(n.curve_mut(kind));
+                    if points.is_empty() {
+                        points = kind.curve(&[(0.0, kind.rest())]);
                     }
+                    expressions.push(ExpressionSnapshot { start: n.start, end: n.end(), channel, kind, points });
                 }
                 // Pan holds through the note, a curve of one point.
-                if n.pan.abs() > 1e-4 {
+                if panned {
                     let pan = crate::model::ExpressionKind::Pan;
                     expressions.push(ExpressionSnapshot { start: n.start, end: n.end(), channel, kind: pan, points: pan.curve(&[(0.0, n.pan)]) });
                 }
@@ -927,6 +932,36 @@ mod compensation_tests {
         assert!((out.at(0.0, [0.0, 1.0, 0.0]) - out.at(0.0, [0.0; 3]) - 24.0).abs() < 1e-3, "{}", out.at(0.0, [0.0, 1.0, 0.0]));
         assert!((gain.at(0.0, [0.0, 0.0, 1.0]) - gain.at(0.0, [0.0; 3]) + 12.0).abs() < 1e-3, "{}", gain.at(0.0, [0.0, 0.0, 1.0]));
         assert!(track.devices[1].routes.is_empty(), "an EQ plays no notes apart");
+    }
+
+    #[test]
+    fn a_note_leaves_what_it_has_no_curve_for_at_rest_whoever_had_its_channel_before() {
+        use crate::model::{Clip, ClipKind, ExpressionKind as Kind, Note, Project};
+        let mut project = Project::empty();
+        let t = project.add_track("Keys");
+        let index = project.track_index(t).unwrap();
+        // The first bends and is pressed, the other fifteen only pressed: the last has its channel.
+        let bent = (0..16)
+            .map(|i| {
+                let mut note = Note::new(60, i as f64, 1.0, 0.8);
+                *note.curve_mut(Kind::Pressure) = Kind::Pressure.curve(&[(0.0, 0.7)]);
+                if i == 0 {
+                    *note.curve_mut(Kind::Pitch) = Kind::Pitch.curve(&[(0.0, 5.0)]);
+                }
+                note
+            })
+            .collect();
+        let id = project.new_id();
+        let mut clip = Clip::new(id, "notes".into(), ClipKind::Midi, 0.0, 16.0);
+        let ClipContent::Midi(midi) = &mut clip.content else { unreachable!() };
+        midi.notes = bent;
+        project.tracks[index].clips.push(clip);
+        let (events, expressions) = notes(&project.tracks[index], &None, &Default::default());
+        assert_eq!(events[0].1.channel, events[15].1.channel, "one channel for both");
+        let at = |start: f64, kind: Kind| expressions.iter().find(|e| e.start == start && e.kind == kind).map(|e| e.value(start));
+        assert!((at(0.0, Kind::Pitch).unwrap() - 5.0).abs() < 0.01);
+        assert_eq!(at(15.0, Kind::Pitch).map(|v| (v * 100.0).round()), Some(0.0), "bends no more");
+        assert_eq!(at(15.0, Kind::Timbre), None, "nothing moves it");
     }
 
     #[test]

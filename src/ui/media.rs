@@ -13,6 +13,17 @@ pub fn pick(kind: ClipKind, title: &str) -> Option<PathBuf> {
         .inspect(|path| crate::sandbox::keep(path))
 }
 
+/// Asks for samples for a Sampler, or an SFZ instrument.
+pub fn pick_samples() -> Vec<PathBuf> {
+    let kinds: Vec<&str> = ClipKind::Audio.extensions().iter().copied().chain(["sfz"]).collect();
+    rfd::FileDialog::new().set_title("Add samples").add_filter("Audio files and SFZ instruments", &kinds).add_filter("All files", &["*"]).pick_files().unwrap_or_default()
+}
+
+/// Asks for a folder, under `title`.
+pub fn pick_folder(title: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title(title).pick_folder()
+}
+
 pub fn import_file(
     project: &mut Project,
     media: &mut MediaCache,

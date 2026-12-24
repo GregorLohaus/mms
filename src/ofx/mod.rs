@@ -1032,6 +1032,7 @@ pub fn create_device(id: Uid, info: &PluginInfo) -> Result<Device, String> {
         tuning: None,
         pattern: None,
         kit: None,
+        sampler: None,
         branch: None,
             stands_in_for: None,
             spare: Default::default(),

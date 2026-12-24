@@ -31,6 +31,7 @@ pub mod chord_editor;
 pub mod inspector;
 pub mod layout;
 pub mod drum_editor;
+pub mod sampler_editor;
 pub mod string_editor;
 mod strum_editor;
 pub mod wind_editor;

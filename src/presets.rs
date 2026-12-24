@@ -16,6 +16,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use crate::file::preset::{self as file, EXTENSION};
 use crate::media_store;
 use crate::model::drum_machine::{self as dm, Kit, Source};
+use crate::model::sampler::Sampler;
 use crate::model::{Cycle, Device, DeviceKind, MediaRef, ModSource, Modulation, Modulator, ParamTarget, Pattern, Tuning};
 
 /// A built-in preset: where it is under `presets/`, and its file.
@@ -38,6 +39,8 @@ pub struct Preset {
     pub(crate) tuning: Option<Tuning>,
     pub(crate) pattern: Option<Pattern>,
     pub(crate) kit: Option<Kit>,
+    /// A Sampler's zones and how it slices its loop, their files among the samples.
+    pub(crate) sampler: Option<Sampler>,
     /// What each note's expressions move of the device's own parameters, `in_order`, when the
     /// preset says (one that doesn't leaves the device's as they are).
     pub(crate) expressions: Option<Vec<Expression>>,
@@ -151,11 +154,12 @@ impl Preset {
             device: device.name.clone(),
             description: String::new(),
             params: device.params.iter().map(|p| (p.name.clone(), p.written())).collect(),
-            samples: device.samples.iter().enumerate().filter_map(|(slot, media)| Some((slot, Sample::of(media.as_ref()?)?))).collect(),
+            samples: device.media().into_iter().enumerate().filter_map(|(slot, media)| Some((slot, Sample::of(media?)?))).collect(),
             cycle: device.cycle.clone(),
             tuning: device.tuning.clone(),
             pattern: device.pattern,
             kit: device.kit.clone(),
+            sampler: device.sampler.as_ref().map(bare),
             expressions: device.takes_expression().then(|| expressions(device)),
             path: None,
             built_in: None,
@@ -194,7 +198,7 @@ impl Preset {
     pub fn apply(&self, device: &mut Device) -> Vec<String> {
         let unknown = self.set(device);
         let media = self.media();
-        for (slot, sample) in device.samples.iter_mut().enumerate() {
+        for (slot, sample) in device.media_mut().into_iter().enumerate() {
             *sample = media.iter().find(|(s, _)| *s == slot).map(|(_, m)| m.clone());
         }
         unknown
@@ -229,6 +233,9 @@ impl Preset {
         if device.kit.is_some() {
             device.kit = self.kit.clone().or_else(|| new()?.kit);
         }
+        if device.sampler.is_some() {
+            device.sampler = Some(self.sampler.clone().unwrap_or_default());
+        }
         if device.pattern.is_some() {
             device.pattern = self.pattern.or_else(|| new()?.pattern);
         }
@@ -262,13 +269,30 @@ impl Preset {
                 }
             }
         }
-        let samples = device.samples.iter().enumerate().all(|(slot, now)| match (self.samples.iter().find(|(s, _)| *s == slot), now) {
+        // Its zones are the same wherever their files are, which come with the samples below.
+        if let (Some(fresh), Some(now)) = (&mut fresh.sampler, &device.sampler)
+            && *fresh == bare(now)
+        {
+            *fresh = now.clone();
+        }
+        let mut named = self.samples.iter().peekable();
+        let samples = device.media().into_iter().enumerate().all(|(slot, now)| match (named.next_if(|(s, _)| *s == slot), now) {
             (Some((_, sample)), Some(media)) => sample.is(media),
             (None, None) => true,
             _ => false,
         });
         !samples || fresh != *device
     }
+}
+
+/// `sampler` without its files, which a preset has among its samples.
+fn bare(sampler: &Sampler) -> Sampler {
+    let mut bare = sampler.clone();
+    for (n, zone) in bare.zones.iter_mut().enumerate() {
+        (zone.media, zone.id) = (None, n as u32 + 1);
+    }
+    bare.slicing.media = None;
+    bare
 }
 
 /// The folder your presets for a device are kept in: `audio` or `video`, then the device's name in
@@ -422,7 +446,7 @@ mod tests {
 
     /// A preset of `device` that says nothing.
     fn bare(device: &str) -> Preset {
-        Preset { name: "Bare".into(), device: device.into(), description: String::new(), params: Vec::new(), samples: Vec::new(), cycle: None, tuning: None, pattern: None, kit: None, expressions: None, path: None, built_in: None }
+        Preset { name: "Bare".into(), device: device.into(), description: String::new(), params: Vec::new(), samples: Vec::new(), cycle: None, tuning: None, pattern: None, kit: None, sampler: None, expressions: None, path: None, built_in: None }
     }
 
     fn bytes(preset: &Preset) -> Vec<u8> {
@@ -815,6 +839,16 @@ mod tests {
         }
     }
 
+    /// What `sampler` plays, its samples read.
+    fn zones_of(sampler: &Sampler) -> Arc<crate::audio::sampler::Set> {
+        let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+        while crate::audio::sampler::waiting(sampler, &mut media) > 0 {
+            media.poll_audio();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        crate::audio::sampler::Set::new(Uid(1), sampler, &mut media)
+    }
+
     #[test]
     fn every_built_in_instrument_preset_sounds_without_clipping() {
         use crate::audio::dsp::{Block, Context, NoteOn, Processor, SLICE, create};
@@ -833,12 +867,17 @@ mod tests {
                 "Kick Synth" => &[&[36]],
                 // A kit's kick, snare and closed hat.
                 "Drum Machine" => &[&[36], &[38], &[42]],
+                "Sampler" if device.sampler.as_ref().is_some_and(|s| s.slices) => &[&[36], &[38], &[40]],
+                "Sampler" => &[&[60], &[48, 60, 64, 67]],
                 _ => &[&[60]],
             };
             for chord in chords {
                 let Some(Processor::Instrument(mut synth)) = create(&preset.device, rate) else { panic!("{} is not an instrument", preset.device) };
                 if let Some(kit) = &device.kit {
                     synth.follow_kit(&crate::audio::drum_machine::Compiled::new(kit));
+                }
+                if let Some(sampler) = &device.sampler {
+                    synth.follow_zones(&zones_of(sampler));
                 }
                 for pitch in *chord {
                     synth.note_on(NoteOn::held(*pitch, 1.0), &params);

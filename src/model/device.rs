@@ -1276,6 +1276,49 @@ pub mod compressor {
     pub const RMS: usize = 1;
 }
 
+/// The De-esser: finds what hisses in a voice and turns it down (see `audio::de_esser`).
+pub mod de_esser {
+    /// The band esses are heard and turned down in.
+    pub const LOW: usize = 0;
+    pub const HIGH: usize = 1;
+    /// What an ess is told by: the band over what is under it by more than the Sensitivity says
+    /// (`over`), or its level over the Threshold.
+    pub const DETECT: usize = 2;
+    pub const SENSITIVITY: usize = 3;
+    pub const THRESHOLD: usize = 4;
+    /// How far an ess is turned down, at most.
+    pub const AMOUNT: usize = 5;
+    /// Whether the band alone is turned down or the whole sound.
+    pub const MODE: usize = 6;
+    pub const ATTACK: usize = 7;
+    pub const RELEASE: usize = 8;
+    pub const LOOKAHEAD: usize = 9;
+    pub const LINK: usize = 10;
+    /// What comes out: the sound, what is taken out of it, or the band as it is heard.
+    pub const LISTEN: usize = 11;
+    pub const DETECTS: [&str; 2] = ["Relative", "Level"];
+    pub const LEVEL: usize = 1;
+    pub const MODES: [&str; 2] = ["Split", "Whole"];
+    pub const WHOLE: usize = 1;
+    pub const LISTENS: [&str; 3] = ["Off", "Taken Out", "Band"];
+    pub const TAKEN: usize = 1;
+    pub const BAND: usize = 2;
+    /// The narrowest its band gets: its top this many times its bottom.
+    pub const NARROWEST: f64 = 1.25;
+    /// How far over what is under it, in dB, the band is an ess at a Sensitivity of none and of all.
+    pub const OVER: [f64; 2] = [12.0, -28.0];
+
+    /// How far over what is under it, in dB, the band is an ess at `sensitivity` (0 to 100).
+    pub fn over(sensitivity: f64) -> f64 {
+        OVER[0] + (OVER[1] - OVER[0]) * sensitivity / 100.0
+    }
+
+    /// The sensitivity at which the band is an ess `over` dB over what is under it.
+    pub fn sensitivity(over: f64) -> f64 {
+        (over - OVER[0]) / (OVER[1] - OVER[0]) * 100.0
+    }
+}
+
 /// The Gate: what is under a threshold turned down, by degrees or shut out (see `audio::gate`).
 pub mod gate {
     pub const THRESHOLD: usize = 0;
@@ -1871,7 +1914,7 @@ impl Device {
     pub fn takes_key(&self) -> bool {
         match self.plugin {
             Some(_) => matches!(self.kind, DeviceKind::AudioFx | DeviceKind::Instrument),
-            None => matches!(self.name.as_str(), "Compressor" | "Ducker" | "Frequency Shifter" | "Gate" | "Vocoder" | "Auto Filter"),
+            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Frequency Shifter" | "Gate" | "Vocoder" | "Auto Filter"),
         }
     }
 
@@ -1883,6 +1926,7 @@ impl Device {
             "Compressor" => Some(compressor::LOOKAHEAD),
             "Multiband" => Some(multiband::LOOKAHEAD),
             "Limiter" => Some(limiter::LOOKAHEAD),
+            "De-esser" => Some(de_esser::LOOKAHEAD),
             "Gate" => Some(gate::LOOKAHEAD),
             "Reverb" => Some(reverb::MODE),
             "Pitch Shifter" => Some(pitch_shifter::MODE),
@@ -1997,7 +2041,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Strum", "Transpose"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask"],
         }
     }
@@ -2120,6 +2164,23 @@ impl Device {
             ),
             "Multiband" => (DeviceKind::AudioFx, multiband_params()),
             "Scope" => (DeviceKind::AudioFx, Vec::new()),
+            "De-esser" => (
+                DeviceKind::AudioFx,
+                vec![
+                    Param::with_curve("Low Edge", 1000.0, 12000.0, 4000.0, "Hz", Curve::Log),
+                    Param::with_curve("High Edge", 2000.0, 20000.0, 14000.0, "Hz", Curve::Log),
+                    Param::choice("Detect", &de_esser::DETECTS, 0),
+                    Param::new("Sensitivity", 0.0, 100.0, 50.0, "%"),
+                    Param::new("Threshold", -60.0, 0.0, -30.0, "dB"),
+                    Param::new("Amount", 0.0, 24.0, 8.0, "dB"),
+                    Param::choice("Mode", &de_esser::MODES, 0),
+                    Param::with_curve("Attack", 0.1, 50.0, 1.0, "ms", Curve::Log),
+                    Param::with_curve("Release", 5.0, 500.0, 25.0, "ms", Curve::Log),
+                    Param::choice("Lookahead", &lookahead::CHOICES, 2),
+                    Param::new("Link", 0.0, 100.0, 100.0, "%"),
+                    Param::choice("Listen", &de_esser::LISTENS, 0),
+                ],
+            ),
             "Utility" => (DeviceKind::AudioFx, utility::params()),
             "Transient Shaper" => (
                 DeviceKind::AudioFx,

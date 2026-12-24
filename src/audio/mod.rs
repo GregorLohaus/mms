@@ -1,6 +1,6 @@
 pub mod acid;
 pub mod auto_filter;
-mod bands;
+pub mod bands;
 pub mod beat_repeat;
 mod body;
 mod chord;
@@ -11,6 +11,7 @@ pub mod drum;
 pub mod drum_machine;
 pub mod draw;
 pub mod dsp;
+pub mod de_esser;
 pub mod dynamics;
 mod echo_line;
 pub mod eq;
@@ -194,6 +195,8 @@ pub const PROBE_HISTORY: usize = 2048;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Probe {
+    /// The level it goes by: its key's, or what it hears of its input; a de-esser's, its band's
+    /// against what is under it.
     pub key: f32,
     pub input: f32,
     pub output: f32,

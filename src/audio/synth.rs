@@ -10,11 +10,11 @@ use std::sync::{Arc, OnceLock};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
-use super::dsp::{Block, Context, Expression, Glides, Instrument, NoteOn, Ramp, Route, SLICE, midi_hz, param};
+use super::dsp::{Block, Context, Expression, Glides, Instrument, NoteBuffer, NoteOn, Ramp, Route, SLICE, midi_hz, param};
 use super::filter::{self, Drive, Filter, FilterState};
 use super::oversample::{self, Decimator, hermite};
 use super::grains::{GrainView, Grains, Start};
-use super::voices::{self, Drift, EnvShape, Envelope, HELD, Keys, LEAST_RELEASE, Lfo, Note, STEAL_FADE, STRETCH, Took, UNISON, Unison, lfo_rate, ms, pan_gains, random};
+use super::voices::{self, Drift, EnvShape, Envelope, Keys, LEAST_RELEASE, Lfo, Note, STEAL_FADE, STRETCH, Took, UNISON, Unison, lfo_rate, ms, pan_gains, random};
 use super::sample::{self, SampleMips, read_frames, sample_mips};
 use crate::audio_data::AudioBuffer;
 use crate::model::filter::{COMB, KINDS};
@@ -328,6 +328,11 @@ pub(super) fn band_limited_square(phase: f64, level: Level) -> f64 {
     square.level(0, level, phase) / plateau
 }
 
+/// A band-limited triangle at `phase`, from the table `level` picks, peaking at 1.
+pub(super) fn band_limited_triangle(phase: f64, level: Level) -> f64 {
+    tables().classic[1].level(0, level, phase)
+}
+
 pub(super) fn level_for(freq: f64, sample_rate: f64) -> Level {
     let harmonics = (0.5 * sample_rate / freq.max(1.0)).max(1.0);
     let x = ((SIZE / 2) as f64 / harmonics).log2().clamp(0.0, (MIPS - 1) as f64);
@@ -610,66 +615,6 @@ fn formant_read(phase: f64, times: f64, window: f64) -> (f64, f64) {
     ((phase * times).fract(), 1.0 - window + window * (0.5 - 0.5 * (TAU * phase).cos()))
 }
 
-/// The arpeggiator: the keys held (each with the key that was pressed for it, a chord's notes
-/// sharing one), which step it is on, its own clock while the song doesn't play, and the notes it
-/// has sounding until when.
-struct Arp {
-    held: [(NoteOn, u8); HELD],
-    count: usize,
-    step: u64,
-    clock: f64,
-    sounding: [u8; HELD],
-    sounding_count: usize,
-    until: f64,
-    /// The beat of the last step played.
-    last_step: f64,
-}
-
-impl Arp {
-    fn new() -> Self {
-        Self { held: [(NoteOn::held(0, 0.0), 0); HELD], count: 0, step: 0, clock: 0.0, sounding: [0; HELD], sounding_count: 0, until: f64::INFINITY, last_step: f64::NEG_INFINITY }
-    }
-
-    fn hold(&mut self, note: NoteOn, root: u8) {
-        if self.held[..self.count].iter().any(|(h, r)| h.pitch == note.pitch && *r == root) {
-            return;
-        }
-        if self.count == HELD {
-            self.held.copy_within(1.., 0);
-            self.count -= 1;
-        }
-        self.held[self.count] = (note, root);
-        self.count += 1;
-    }
-
-    /// Lets go of every held note the key `root` started (the ones a key holds, not a clip's
-    /// timed ones).
-    fn unhold(&mut self, root: u8) {
-        let mut i = 0;
-        while i < self.count {
-            if self.held[i].1 == root && self.held[i].0.end.is_infinite() {
-                self.held.copy_within(i + 1..self.count, i);
-                self.count -= 1;
-            } else {
-                i += 1;
-            }
-        }
-    }
-
-    /// Forgets the timed notes that have ended by `beat`.
-    fn prune(&mut self, beat: f64) {
-        let mut i = 0;
-        while i < self.count {
-            if self.held[i].0.end <= beat {
-                self.held.copy_within(i + 1..self.count, i);
-                self.count -= 1;
-            } else {
-                i += 1;
-            }
-        }
-    }
-}
-
 pub struct Polysynth {
     rate: f64,
     /// The voices that play, and room for as many as can be fading out after being taken.
@@ -687,7 +632,7 @@ pub struct Polysynth {
     routes: Vec<Route>,
     /// Every parameter's range, for the modulation slots to move them by a share of it.
     scales: Vec<ParamScale>,
-    arp: Arp,
+    arp: super::arp::Arpeggio,
     /// The Additive oscillators' drawn table, and the tuning from a scale file.
     drawn: [f32; PARTIALS],
     tuning: Option<Arc<Vec<f64>>>,
@@ -741,7 +686,7 @@ impl Polysynth {
             granular: [false; poly::OSC_COUNT],
             routes: Vec::with_capacity(ROUTES),
             scales,
-            arp: Arp::new(),
+            arp: super::arp::Arpeggio::default(),
             drawn,
             tuning: None,
             fast: [[0.0; SLICE * oversample::FASTEST]; 2],
@@ -802,30 +747,10 @@ impl Polysynth {
         std::iter::once(note).chain(chord.iter().map(move |(over, _)| (note as i32 + over).clamp(0, 127) as u8))
     }
 
-    /// The arpeggiator's step `step` among its `count` held notes over `octaves`: which held note,
-    /// how many octaves up.
-    fn arp_pick(&self, mode: usize, step: u64, octaves: usize, seed: &mut u32) -> (usize, i32) {
-        let count = self.arp.count;
-        let span = count * octaves;
-        let index = match mode {
-            1 => span - 1 - (step as usize % span),
-            2 => {
-                let cycle = (2 * span).saturating_sub(2).max(1);
-                let i = step as usize % cycle;
-                if i < span { i } else { cycle - i }
-            }
-            3 => (random(seed) * span as f64) as usize % span,
-            _ => step as usize % span,
-        };
-        // Up, down and up-and-down go by pitch; As Played by the order the keys came.
-        let order: Vec<usize> = {
-            let mut order: Vec<usize> = (0..count).collect();
-            if mode != 4 {
-                order.sort_by_key(|i| self.arp.held[*i].0.pitch);
-            }
-            order
-        };
-        (order[index % count], (index / count) as i32)
+    /// How its own arpeggiator plays: each step alike, from its first note with the first key.
+    fn arp_settings(params: &[f32]) -> super::arp::Settings {
+        let p = |i: usize, fallback: f64| param(params, i, fallback);
+        super::arp::Settings::plain(p(poly::ARP_MODE, 0.0).round() as usize, p(poly::ARP_RATE, 4.0) as f32, p(poly::ARP_GATE, 50.0) / 100.0, p(poly::ARP_OCTAVES, 1.0).round() as usize)
     }
 }
 
@@ -843,7 +768,7 @@ impl Instrument for Polysynth {
         let arp = param(params, poly::ARP, 0.0) >= 0.5;
         if note.is_off() {
             if arp {
-                self.arp.unhold(note.pitch);
+                self.arp.give(note, note.pitch);
             }
             self.keys.release(&mut self.voices, note, param(params, poly::VOICES, 0.0).round() as usize, false);
             return;
@@ -851,7 +776,7 @@ impl Instrument for Polysynth {
         let keys: Vec<u8> = Self::chord_keys(note.pitch, params).collect();
         for key in keys {
             if arp {
-                self.arp.hold(NoteOn { pitch: key, ..note }, note.pitch);
+                self.arp.give(NoteOn { pitch: key, ..note }, note.pitch);
             } else {
                 self.start_key(key, note.pitch, note, params, false);
             }
@@ -882,16 +807,17 @@ impl Instrument for Polysynth {
     }
 
     fn release_all(&mut self) {
-        self.arp.count = 0;
+        self.arp.reset();
         self.keys.release_all(&mut self.voices);
     }
 
     fn release_timed(&mut self) {
+        self.arp.release_timed();
         self.keys.release_timed(&mut self.voices);
     }
 
     fn kill_all(&mut self) {
-        self.arp.count = 0;
+        self.arp.reset();
         self.keys.kill_all(&mut self.voices);
     }
 
@@ -902,85 +828,27 @@ impl Instrument for Polysynth {
         // a time (the volume a sample at a time), rather than stepping every block.
         let knobs = self.glides.begin(params, ctx.len);
         self.mix = [[0.0; SLICE]; 2];
-        // The arpeggiator steps on the beat, the song's or its own while the song doesn't play:
-        // the block is rendered up to each step, so a step falls on its sample.
-        let arp_on = param(params, poly::ARP, 0.0) >= 0.5;
-        let song = ctx.playing && ctx.beats_per_sample > 0.0;
-        let bps = if song { ctx.beats_per_sample } else { crate::model::seconds_to_beats(1.0 / sr, ctx.tempo) };
-        let beat0 = if song { ctx.beat } else { self.arp.clock };
-        if !arp_on && self.arp.count > 0 {
-            self.arp.count = 0;
-        }
-        if !arp_on || self.arp.sounding_count > 0 && self.arp.count == 0 {
-            // Switched off, or nothing held any more: what it was playing lets go.
-            if self.arp.sounding_count > 0 && (!arp_on || self.arp.count == 0) {
-                for v in self.voices.iter_mut().filter(|v| v.note.active && v.note.arp) {
-                    v.note.releasing = true;
-                }
-                self.arp.sounding_count = 0;
-                self.arp.until = f64::INFINITY;
-            }
-        }
+        // The arpeggiator's notes start and end on their samples: the voices are rendered up to each.
         let mut from = 0;
-        while from < ctx.len {
-            let mut to = ctx.len;
-            if arp_on {
-                let step_len = crate::model::note_value(param(params, poly::ARP_RATE, 4.0) as f32, 0.0).max(1e-3);
-                let gate = (param(params, poly::ARP_GATE, 50.0) / 100.0).clamp(0.05, 1.0);
-                let beat = beat0 + from as f64 * bps;
-                self.arp.prune(beat);
-                // The sounding notes' gate is up: they let go.
-                if beat + 1e-9 >= self.arp.until {
-                    for v in self.voices.iter_mut().filter(|v| v.note.active && v.note.arp) {
-                        v.note.releasing = true;
-                    }
-                    self.arp.sounding_count = 0;
-                    self.arp.until = f64::INFINITY;
-                }
-                // The steps are on the grid, so they swing as the Arpeggiator's do.
-                let groove = ctx.swing;
-                // A step falls here (within two samples of one not played yet): the next note.
-                let nearest = groove.snap(beat, step_len);
-                if self.arp.count > 0 && (beat - nearest).abs() <= 2.0 * bps && nearest > self.arp.last_step + 0.5 * step_len {
-                    let mode = (param(params, poly::ARP_MODE, 0.0).round() as usize).min(poly::ARP_MODES.len() - 1);
-                    let octaves = (param(params, poly::ARP_OCTAVES, 1.0).round() as usize).clamp(1, 4);
-                    let mut seed = (self.arp.step as u32).wrapping_mul(2654435761) | 1;
-                    let picks: Vec<(NoteOn, i32)> = if mode == 5 {
-                        self.arp.held[..self.arp.count].iter().map(|(n, _)| (*n, 0)).collect()
-                    } else {
-                        let (i, octave) = self.arp_pick(mode, self.arp.step, octaves, &mut seed);
-                        vec![(self.arp.held[i].0, octave)]
-                    };
-                    for (note, octave) in picks {
-                        let pitch = (note.pitch as i32 + 12 * octave).clamp(0, 127) as u8;
-                        self.start_key(pitch, pitch, NoteOn { pitch, end: f64::INFINITY, ..note }, params, true);
-                        if self.arp.sounding_count < HELD {
-                            self.arp.sounding[self.arp.sounding_count] = pitch;
-                            self.arp.sounding_count += 1;
-                        }
-                    }
-                    self.arp.until = super::note_fx::steps_on(nearest, step_len * gate, &groove);
-                    self.arp.last_step = nearest;
-                    self.arp.step += 1;
-                }
-                // Up to the next event: the next step (one not played) or the gate's end, a sample
-                // on at least.
-                let mut next_step = super::note_fx::step_after(beat, step_len, &groove);
-                if next_step <= self.arp.last_step + 0.5 * step_len {
-                    next_step = super::note_fx::steps_on(next_step, step_len, &groove);
-                }
-                let next = if self.arp.count > 0 { next_step.min(self.arp.until) } else { self.arp.until };
-                if next.is_finite() {
-                    let at = ((next - beat) / bps).ceil().max(1.0) as usize;
-                    to = (from + at).min(ctx.len);
-                }
+        let mut notes = NoteBuffer::default();
+        if param(params, poly::ARP, 0.0) >= 0.5 {
+            self.arp.run(ctx, &Self::arp_settings(params), &crate::model::Pattern::even(), (0.0, f64::INFINITY), f64::INFINITY, &mut notes);
+        } else {
+            self.arp.let_go(&mut notes);
+        }
+        for note in notes.as_slice() {
+            let at = ctx.sample_at(note.beat);
+            if at > from {
+                self.render_voices(ctx, params, samples, &knobs, from, at);
+                from = at;
             }
-            self.render_voices(ctx, params, samples, &knobs, from, to, beat0, bps);
-            from = to;
+            if note.is_off() {
+                self.keys.release(&mut self.voices, *note, param(params, poly::VOICES, 0.0).round() as usize, true);
+            } else {
+                self.start_key(note.pitch, note.pitch, *note, params, true);
+            }
         }
-        if !song {
-            self.arp.clock += ctx.len as f64 * bps;
-        }
+        self.render_voices(ctx, params, samples, &knobs, from, ctx.len);
         let mut voices = std::mem::replace(&mut self.mix, [[0.0; SLICE]; 2]);
         let amount = |i: usize| knobs.at(poly::CHORUS, i, 0.0) / 100.0;
         if amount(0) > 0.0 || amount(ctx.len - 1) > 0.0 {
@@ -1031,7 +899,7 @@ impl Instrument for Polysynth {
 impl Polysynth {
     /// The voices into `self.mix` from sample `from` to `to` of the block.
     #[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
-    fn render_voices(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], knobs: &super::dsp::Glide, from: usize, to: usize, beat0: f64, bps: f64) {
+    fn render_voices(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], knobs: &super::dsp::Glide, from: usize, to: usize) {
         let sr = self.rate;
         let filters = [(param(params, poly::FILTER, 0.0).round() as usize).min(KINDS.len() - 1), (param(params, poly::FILTER2, 2.0).round() as usize).min(KINDS.len() - 1)];
         let series = param(params, poly::ROUTING, 0.0).round() as usize == poly::SERIES;
@@ -1138,7 +1006,7 @@ impl Polysynth {
                 // How far this note's expressions move each parameter.
                 let shift = routes.note(pressure, timbre * 2.0, bend);
                 // A note lets go within a stretch of its end.
-                if beat0 + i as f64 * bps >= v.note.end {
+                if ctx.beat + i as f64 * ctx.beats_per_sample >= v.note.end {
                     v.note.releasing = true;
                 }
                 if v.note.releasing {
@@ -1777,7 +1645,8 @@ mod tests {
             for (_, note) in notes.iter().filter(|(t, _)| *t >= from && *t < to) {
                 synth.note_on(*note, params);
             }
-            let ctx = Context { sample_rate: rate, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: slice, tempo: 120.0, playing: true, frame: frame * slice as u64, scale: 0, swing, oversample: 4, behind: 0.0 };
+            let bps = 2.0 / rate as f64;
+            let ctx = Context { sample_rate: rate, beat: (frame * slice as u64) as f64 * bps, position: 0.0, beats_per_sample: bps, len: slice, tempo: 120.0, playing: true, frame: frame * slice as u64, scale: 0, swing, oversample: 4, behind: 0.0 };
             let mut block = Block::default();
             synth.render(&ctx, params, &[], &mut block);
             out.extend_from_slice(&block.l);

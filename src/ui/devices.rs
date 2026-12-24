@@ -204,6 +204,10 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::kick;
         return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
     }
+    if device.plugin.is_none() && device.name == "Frequency Shifter" {
+        use crate::model::frequency_shifter as f;
+        return vec![f::MODE, f::SHIFT, f::SPREAD, f::LFO_RATE, f::LFO_DEPTH, f::FEEDBACK, f::TIME, f::MIX];
+    }
     if device.plugin.is_none() && device.name == "Dynamic EQ" {
         use crate::model::dynamic_eq as d;
         let on = |b: &usize| device.params.get(d::band(*b, d::ON)).is_some_and(|p| p.value >= 0.5);

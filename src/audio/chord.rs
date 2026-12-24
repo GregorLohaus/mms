@@ -1,14 +1,39 @@
 //! The Chord: each note plays a chord, built by `model::chord`.
 
-use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, Score};
+use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, Score, param};
 use super::note_fx::Played;
 use crate::model::chord::{self, Settings};
 
-#[derive(Default)]
+/// The most notes of a clip that are found sounding where playback starts.
+const FOUND: usize = 128;
+
 pub struct Chord {
     played: Played,
-    /// The chord before, which a led one stays near.
-    last: Option<chord::Chord>,
+    /// The chord before, which a led one stays near, and whether a clip's note played it.
+    last: Option<(chord::Chord, bool)>,
+    /// The last of those played before where playback starts.
+    past: Option<(chord::Chord, bool)>,
+    /// The notes found sounding where playback starts, with the chords they play.
+    found: Vec<(NoteOn, chord::Chord)>,
+}
+
+impl Default for Chord {
+    fn default() -> Self {
+        Self { played: Played::default(), last: None, past: None, found: Vec::with_capacity(FOUND) }
+    }
+}
+
+/// The chord `n` plays after `last`, which it takes the place of.
+fn next(last: &mut Option<(chord::Chord, bool)>, settings: &Settings, n: &NoteOn) -> chord::Chord {
+    let chord = settings.chord(n.pitch, last.as_ref().map(|(chord, _)| chord));
+    *last = Some((chord, n.end.is_finite()));
+    chord
+}
+
+/// The notes of `chord` as `n` plays them, on its channel, so what is bent or pressed is the whole
+/// chord.
+fn notes(settings: &Settings, chord: &chord::Chord, n: &NoteOn) -> impl Iterator<Item = NoteOn> {
+    chord.tones().iter().map(|tone| NoteOn { pitch: tone.pitch, velocity: n.velocity * settings.shares[tone.part], ..*n })
 }
 
 impl NoteEffect for Chord {
@@ -19,14 +44,39 @@ impl NoteEffect for Chord {
                 continue;
             }
             let settings = Settings::read(params, score.scale(ctx, n));
-            let chord = settings.chord(n.pitch, self.last.as_ref());
-            for tone in chord.tones() {
-                // On the key's channel, so what is bent or pressed is the whole chord.
-                self.played.play(ctx, n, NoteOn { pitch: tone.pitch, velocity: n.velocity * settings.shares[tone.part], ..*n });
+            let chord = match self.found.iter().position(|(f, _)| (f.pitch, f.end) == (n.pitch, n.end)) {
+                Some(i) => self.found.swap_remove(i).1,
+                None => next(&mut self.last, &settings, n),
+            };
+            for note in notes(&settings, &chord, n) {
+                self.played.play(ctx, n, note);
             }
-            self.last = Some(chord);
         }
+        self.found.clear();
         self.played.run(ctx, output);
+    }
+
+    fn looks_back(&self, params: &[f32]) -> bool {
+        param(params, chord::LEADING, 0.0) >= 0.5
+    }
+
+    fn recall(&mut self, ctx: &Context, _score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        let settings = Settings::read(params, ctx.scale);
+        for n in input.as_slice() {
+            let chord = next(&mut self.past, &settings, n);
+            notes(&settings, &chord, n).for_each(|n| output.push(n));
+            if n.end > ctx.beat && self.found.len() < FOUND {
+                self.found.push((*n, chord));
+            }
+        }
+    }
+
+    fn recalled(&mut self, goes_on: bool) {
+        // Each time round the loop goes on from what is before it, as the first did.
+        let past = self.past.take();
+        if goes_on {
+            self.last = past.or(self.last.filter(|(_, timed)| !timed));
+        }
     }
 
     fn played(&mut self) -> Option<&mut Played> {

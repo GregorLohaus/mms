@@ -177,26 +177,33 @@ pub static MODULATORS: Tool<Run> = Tool {
 
 const STEPS: Param = Param::new("length", Kind::count(1, crate::model::Pattern::MAX as i64), "How many steps play").needed();
 const STEP: Param = Param::new("step", Kind::count(0, crate::model::Pattern::MAX as i64 - 1), "A step, from 0").needed();
-const PLAY: Param = Param::new("play", Kind::Text, "A note (C1 or 36), rest, or tie to hold the note before").needed();
+const PLAY: Param = Param::new("play", Kind::Text, "A note (C1 or 36; an Arpeggiator's is note, as its keys say which), rest, or tie to hold the note before").needed();
 const ACCENT: Param = Param::new("accent", Kind::Flag, "Louder and brighter");
 const SLIDE: Param = Param::new("slide", Kind::Flag, "Glides into the next note");
+const STEP_VELOCITY: Param = Param::new("velocity", Kind::count(1, crate::model::Step::HARDEST as i64), "How hard, in percent of the key's").needed();
+const RATCHET: Param = Param::new("times", Kind::count(1, crate::model::Step::MOST_RATCHET as i64), "How often it is struck within the step").needed();
+const SEMITONES: Param = Param::new("semitones", Kind::count(-crate::model::Step::FURTHEST as i64, crate::model::Step::FURTHEST as i64), "How far from the key").needed();
 const SEED: Param = Param::new("seed", Kind::count(0, u32::MAX as i64), "The same number gives the same pattern");
 const BY: Param = Param::new("by", Kind::count(-127, 127), "How far: steps to the right, or semitones up; less than 0 the other way").needed();
 
 pub static PATTERN: Tool<Run> = Tool {
     name: "step_pattern",
-    title: "Acid Synth's pattern",
-    about: "Writes the step pattern of an Acid Synth. get_device pattern tells it.",
+    title: "Step patterns",
+    about: "Writes the steps an Acid Synth plays, or those an Arpeggiator plays its keys by. get_device pattern tells them.",
     open: false,
     actions: &[
         changes("step", "sets what a step plays", &[DEVICE, STEP, PLAY, ACCENT, SLIDE], Run::Says("pattern {device} step {step} {play} {accent=accent} {slide=slide}", Gives::Nothing)),
-        changes("accent", "accents a step or not", &[DEVICE, STEP, ON.needed()], Run::Says("pattern {device} accent {step} {on}", Gives::Nothing)),
-        changes("slide", "has a step glide into the next or not", &[DEVICE, STEP, ON.needed()], Run::Says("pattern {device} slide {step} {on}", Gives::Nothing)),
+        changes("accent", "accents an Acid Synth's step or not", &[DEVICE, STEP, ON.needed()], Run::Says("pattern {device} accent {step} {on}", Gives::Nothing)),
+        changes("slide", "has an Acid Synth's step glide into the next or not", &[DEVICE, STEP, ON.needed()], Run::Says("pattern {device} slide {step} {on}", Gives::Nothing)),
+        changes("velocity", "sets how hard an Arpeggiator's step is struck", &[DEVICE, STEP, STEP_VELOCITY], Run::Says("pattern {device} velocity {step} {velocity}", Gives::Nothing)),
+        changes("ratchet", "has an Arpeggiator's step struck several times", &[DEVICE, STEP, RATCHET], Run::Says("pattern {device} ratchet {step} {times}", Gives::Nothing)),
+        changes("semitones", "has an Arpeggiator's step play higher or lower than its key", &[DEVICE, STEP, SEMITONES], Run::Says("pattern {device} semitones {step} {semitones}", Gives::Nothing)),
         changes("length", "sets how many steps play", &[DEVICE, STEPS], Run::Says("pattern {device} length {length}", Gives::Nothing)),
+        changes("double", "makes it twice as long, repeating it", &[DEVICE], Run::Says("pattern {device} double", Gives::Nothing)),
         changes("shift", "moves the steps along, round the end", &[DEVICE, BY], Run::Says("pattern {device} shift {by}", Gives::Nothing)),
-        changes("transpose", "moves the notes up or down", &[DEVICE, BY], Run::Says("pattern {device} transpose {by}", Gives::Nothing)),
+        changes("transpose", "moves an Acid Synth's notes up or down", &[DEVICE, BY], Run::Says("pattern {device} transpose {by}", Gives::Nothing)),
         changes("random", "makes a pattern up", &[DEVICE, SEED], Run::Says("pattern {device} random {seed}", Gives::Nothing)),
-        changes("clear", "empties it", &[DEVICE], Run::Says("pattern {device} clear", Gives::Nothing)),
+        changes("clear", "empties it, or has every step of an Arpeggiator play the same again", &[DEVICE], Run::Says("pattern {device} clear", Gives::Nothing)),
     ],
 };
 
@@ -305,7 +312,7 @@ pub static CONTENT: Tool<Run> = Tool {
         changes("wavetable", "has an oscillator of a Polysynth play a wavetable", &[DEVICE, OSCILLATOR, TABLE], Run::Does(|app, _, args| on_device(app, args, "Polysynth", |app, t, id| app.set_table(t, id, args.need("oscillator")?, &args.need::<String>("table")?)))),
         changes("oscillator_sample", "has an oscillator of a Polysynth play a sound file", &[DEVICE, OSCILLATOR, PATH], Run::Does(|app, _, args| on_device(app, args, "Polysynth", |app, t, id| app.load_oscillator(t, id, args.need("oscillator")?, args.need("path")?)))),
         changes("click_sample", "gives a Kick Synth a sound file as its click", &[DEVICE, PATH], Run::Does(|app, _, args| on_device(app, args, "Kick Synth", |app, t, id| app.load_click(t, id, args.need("path")?)))),
-        changes("impulse", "gives a Reverb a sound file as its impulse response", &[DEVICE, PATH], Run::Says("reverb-impulse {device} {path}", Gives::Nothing)),
+        changes("impulse", "gives a Reverb, or an Amp as its cabinet, a sound file as its impulse response", &[DEVICE, PATH], Run::Says("impulse {device} {path}", Gives::Nothing)),
         changes("cycle_length", "sets how long the Time device's cycle is", &[DEVICE, CYCLE_LENGTH], Run::Says("cycle {device} length {length}", Gives::Nothing)),
         changes("add_cycle_point", "adds a point to the cycle: 0.5 is its start, 1 its end and 0 the start of the one before; gives its index", &[DEVICE, Param { needed: true, ..POINT_BEAT }, Param { needed: true, ..POINT_VALUE }], Run::Says("cycle {device} point add {beat} {value}", Gives::Number("point"))),
         changes("remove_cycle_point", "takes a point of the cycle away", &[DEVICE, POINT], Run::Says("cycle {device} point remove {point}", Gives::Nothing)),

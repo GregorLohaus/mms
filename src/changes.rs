@@ -929,7 +929,7 @@ pub mod tests {
             }
             15 => {
                 let id = p.new_id();
-                let name = ["EQ", "Delay", "Reverb", "Polysynth", "Sampler"][dice.roll(5)];
+                let name = ["EQ", "Delay", "Reverb", "Polysynth", "Arpeggiator", "Sampler"][dice.roll(6)];
                 p.tracks[t].insert_device(Device::create(name, id).unwrap());
             }
             16 if devices > 0 => {
@@ -942,7 +942,11 @@ pub mod tests {
             }
             18 if devices > 0 => {
                 let d = &mut p.tracks[t].devices[dice.roll(devices)];
-                if let n @ 1.. = d.params.len() {
+                if let Some(pattern) = d.pattern.as_mut().filter(|_| dice.roll(2) == 0) {
+                    let step = &mut pattern.steps[dice.roll(8)];
+                    (step.velocity, step.ratchet) = (1 + dice.roll(150) as u8, 1 + dice.roll(4) as u8);
+                    pattern.length = 1 + dice.roll(32);
+                } else if let n @ 1.. = d.params.len() {
                     d.params[dice.roll(n)].value = dice.roll(100) as f32 / 100.0;
                 }
             }

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{AudioSource, ParamTarget, Uid, filter, fm, mask};
+use super::{AudioSource, ParamTarget, Uid, arp, filter, fm, mask};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum DeviceKind {
@@ -49,6 +49,7 @@ fn note_values() -> Vec<super::division::Value> {
 }
 
 const LONGEST: u32 = 1;
+/// The shortest of them: one 32nd of a whole note.
 const SHORTEST: u32 = 32;
 
 pub(super) fn note_value_names() -> Vec<String> {
@@ -80,7 +81,8 @@ pub fn seconds_to_beats(seconds: f64, tempo: f64) -> f64 {
     seconds / seconds_per_beat(tempo)
 }
 
-/// The beats of a note value chosen by its index among the note values and its feel's.
+/// The beats of a note value chosen by its index among the note values (each half the one before,
+/// from a whole note's four beats) and its feel's.
 pub fn note_value(index: f32, feel: f32) -> f64 {
     super::division::beats(LONGEST, SHORTEST, index.round().max(0.0) as usize, feel.round().max(0.0) as usize)
 }
@@ -344,7 +346,7 @@ pub struct Device {
     pub cycle: Option<Cycle>,
     /// A tuning loaded from a file, for a Polysynth tuned to one.
     pub tuning: Option<Tuning>,
-    /// A built-in device's step sequence: the Acid Synth's bass line.
+    /// A built-in device's step sequence: the Acid Synth's bass line, the Arpeggiator's steps.
     pub pattern: Option<super::Pattern>,
     /// The Drum Machine's pads and patterns.
     pub kit: Option<super::drum_machine::Kit>,
@@ -1745,7 +1747,6 @@ pub mod poly {
     pub const NOISES: [&str; 2] = ["White", "Pink"];
     pub const SUB_WAVES: [&str; 3] = ["Sine", "Triangle", "Square"];
     pub const SUB_OCTAVES: [&str; 2] = ["-1", "-2"];
-    pub const ARP_MODES: [&str; 6] = ["Up", "Down", "Up & Down", "Random", "As Played", "Chord"];
     pub const TUNINGS: [&str; 9] = ["12-TET", "Just", "Pythagorean", "Meantone", "Werckmeister III", "Kirnberger III", "19-TET", "24-TET", "Scale File"];
     pub const SCALE_FILE: usize = 8;
     pub const MOD_SOURCES: [&str; 16] = ["Off", "LFO 1", "LFO 2", "LFO 3", "Filter Env", "Amp Env", "Mod Env", "Velocity", "Key", "Pressure", "Timbre", "Random", "Macro 1", "Macro 2", "Macro 3", "Macro 4"];
@@ -1942,7 +1943,7 @@ impl Device {
     pub fn takes_key(&self) -> bool {
         match self.plugin {
             Some(_) => matches!(self.kind, DeviceKind::AudioFx | DeviceKind::Instrument),
-            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter" | "Freeze"),
+            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Frequency Shifter" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter" | "Freeze"),
         }
     }
 
@@ -1964,6 +1965,33 @@ impl Device {
         }
     }
 
+    /// Its parameter that has it play through an impulse response, and what that is at then: a Reverb's
+    /// Mode, an Amp's Speaker.
+    fn impulse_param(&self) -> Option<(usize, usize)> {
+        match self.name.as_str() {
+            _ if self.plugin.is_some() => None,
+            "Reverb" => Some((reverb::MODE, reverb::CONVOLUTION)),
+            "Amp" => Some((super::amp::SPEAKER, super::amp::LOADED)),
+            _ => None,
+        }
+    }
+
+    pub fn plays_impulse(&self) -> bool {
+        self.impulse_param().is_some()
+    }
+
+    /// Gives one that plays an impulse response the file at `path` for it, and has it play that.
+    pub fn load_impulse(&mut self, path: std::path::PathBuf) {
+        let Some((param, value)) = self.impulse_param() else { return };
+        let mut media = super::MediaRef::default();
+        media.set_path(path);
+        self.samples.resize(1, None);
+        self.samples[0] = Some(media);
+        if let Some(p) = self.params.get_mut(param) {
+            p.value = p.normalize(value as f32);
+        }
+    }
+
     /// How late a built-in device makes its sound, in samples at `sample_rate`: a compressor's
     /// lookahead, the Polysynth's coming down from the rate its voices run at.
     pub fn builtin_latency(&self, sample_rate: f32) -> u32 {
@@ -1971,7 +1999,9 @@ impl Device {
             match self.name.as_str() {
                 "Polysynth" | "FM Synth" | "Sampler" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
+                "Frequency Shifter" => return crate::audio::frequency_shifter::LATENCY as u32,
                 "Saturator" => return crate::audio::saturator::LATENCY as u32,
+                "Amp" => return crate::audio::amp::LATENCY as u32,
                 "Auto Filter" => return crate::audio::auto_filter::LATENCY as u32,
                 // It hears two of the lowest periods it finds before it knows the pitch.
                 "Pitch Correct" => return crate::audio::pitch_correct::latency(sample_rate as f64) as u32,
@@ -1987,9 +2017,9 @@ impl Device {
                 "Organ" => return crate::audio::organ::LATENCY as u32,
                 "Beat Repeat" => return crate::audio::beat_repeat::LATENCY as u32,
                 // Convolving, it is a partition late; a hall isn't.
-                "Reverb" => return if self.params.get(reverb::MODE).is_some_and(|p| p.denormalize(p.value).round() as usize == reverb::CONVOLUTION) { crate::audio::reverb::PARTITION as u32 } else { 0 },
+                "Reverb" => return if self.params.get(reverb::MODE).is_some_and(|p| p.denormalize(p.value).round() as usize == reverb::CONVOLUTION) { crate::audio::convolve::PARTITION as u32 } else { 0 },
                 // A sampled body is a partition late too.
-                "String Synth" => return if self.params.get(strings::BODY).is_some_and(|p| p.denormalize(p.value).round() as usize == strings::SAMPLE_BODY) { crate::audio::reverb::PARTITION as u32 } else { 0 },
+                "String Synth" => return if self.params.get(strings::BODY).is_some_and(|p| p.denormalize(p.value).round() as usize == strings::SAMPLE_BODY) { crate::audio::convolve::PARTITION as u32 } else { 0 },
                 _ => {}
             }
         }
@@ -2090,7 +2120,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Strum", "Transpose", "Velocity"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask", "Displace", "Visualizer"],
         }
     }
@@ -2143,6 +2173,7 @@ impl Device {
                 ],
             ),
             "Saturator" => (DeviceKind::AudioFx, saturator_params()),
+            "Amp" => (DeviceKind::AudioFx, super::amp::params()),
             "Auto Filter" => (DeviceKind::AudioFx, super::auto_filter::params()),
             "Chorus" => (
                 DeviceKind::AudioFx,
@@ -2164,17 +2195,10 @@ impl Device {
             ),
             "Rotary" => (DeviceKind::AudioFx, super::rotary::params()),
             "Phaser" => (DeviceKind::AudioFx, super::phaser::params()),
+            "Frequency Shifter" => (DeviceKind::AudioFx, super::frequency_shifter::params()),
             "Harmonizer" => (DeviceKind::AudioFx, super::harmonizer::params()),
             "Freeze" => (DeviceKind::AudioFx, super::freeze::params()),
-            "Arpeggiator" => (
-                DeviceKind::NoteFx,
-                vec![
-                    Param::choice("Rate", &note_value_names(), 4),
-                    Param::new("Gate", 0.0, 100.0, 50.0, "%"),
-                    Param::new("Octaves", 1.0, 4.0, 1.0, ""),
-                    Param::choice("Feel", &feel_names(), 0),
-                ],
-            ),
+            "Arpeggiator" => (DeviceKind::NoteFx, arp::params()),
             "Note Echo" => (DeviceKind::NoteFx, super::note_echo::params()),
             "Chord" => (DeviceKind::NoteFx, super::chord::params()),
             "Humanize" => (DeviceKind::NoteFx, super::humanize::params()),
@@ -2398,7 +2422,7 @@ impl Device {
                 "Polysynth" => vec![None; poly::OSC_COUNT],
                 "Kick Synth" | "Drum Synth" => vec![None; 1],
                 "Drum Machine" => vec![None; super::drum_machine::PADS],
-                "Reverb" | "String Synth" => vec![None; 1],
+                "Reverb" | "String Synth" | "Amp" => vec![None; 1],
                 _ => Vec::new(),
             },
             sidechain: None,
@@ -2432,7 +2456,11 @@ impl Device {
                 _ => None,
             },
             tuning: None,
-            pattern: (name == "Acid Synth").then(super::Pattern::starter),
+            pattern: match name {
+                "Acid Synth" => Some(super::Pattern::starter()),
+                "Arpeggiator" => Some(super::Pattern::even()),
+                _ => None,
+            },
             kit: (name == "Drum Machine").then(super::drum_machine::Kit::starter),
             sampler: (name == "Sampler").then(super::sampler::Sampler::default),
             branch: None,
@@ -2883,7 +2911,7 @@ fn polysynth_params() -> Vec<Param> {
         Param::choice("Sub Octave", &poly::SUB_OCTAVES, 0),
         Param::new("Sub Level", 0.0, 100.0, 0.0, "%"),
         Param::choice("Arp", &["Off", "On"], 0),
-        Param::choice("Arp Mode", &poly::ARP_MODES, 0),
+        Param::choice("Arp Mode", &arp::PATTERNS, 0),
         Param::choice("Arp Rate", &note_value_names(), 4),
         Param::with_curve("Arp Octaves", 1.0, 4.0, 1.0, "", Curve::Steps),
         Param::new("Arp Gate", 5.0, 100.0, 50.0, "%"),
@@ -2986,6 +3014,37 @@ mod tests {
         assert_eq!(d.cycle.as_ref().map(|c| c.points.len()), Some(poly::PARTIALS));
         assert_eq!(d.params[poly::osc(2, poly::OCTAVE)].format(d.params[poly::osc(2, poly::OCTAVE)].value), "-1");
         assert_eq!(d.samples.len(), poly::OSC_COUNT);
+    }
+
+    #[test]
+    fn a_fine_knob_is_finest_at_zero_and_reaches_all_of_its_range() {
+        for p in [Param::with_curve("Shift", -5000.0, 5000.0, 0.3, "Hz", Curve::Fine), Param::with_curve("Spread", 0.0, 1000.0, 0.0, "Hz", Curve::Fine)] {
+            assert_eq!((p.denormalize(0.0), p.denormalize(1.0)), (p.min, p.max));
+            for hz in [-4999.0, -120.0, -0.02, 0.0, 0.01, 0.3, 7.0, 440.0, 990.0f32] {
+                let hz = hz.max(p.min);
+                let back = p.denormalize(p.normalize(hz));
+                assert!((back - hz).abs() <= 1e-3 * hz.abs() + 1e-3, "{hz} Hz comes back as {back}");
+            }
+            // A thousandth of the way: hundredths of a Hz at zero, and more the further out.
+            let at = p.normalize(0.0);
+            let step = |from: f32| p.denormalize(from + 0.001) - p.denormalize(from);
+            assert!(step(at) < 0.03, "{} Hz at zero", step(at));
+            let steps: Vec<f32> = (0..9).map(|i| step(at + (1.0 - at) * i as f32 / 9.0)).collect();
+            assert!(steps.windows(2).all(|w| w[1] > w[0] * 1.5), "{steps:?}");
+        }
+        let p = Param::with_curve("Shift", -5000.0, 5000.0, 0.3, "Hz", Curve::Fine);
+        let shown = |hz: f32| p.format(p.normalize(hz));
+        assert_eq!([0.3, -12.5, 440.0, 0.0].map(shown), ["+0.30 Hz", "-12.5 Hz", "+440 Hz", "0.00 Hz"]);
+        assert_eq!(p.denormalize(0.5), 0.0, "no shift in the middle");
+    }
+
+    #[test]
+    fn a_note_value_is_as_long_as_it_is_called() {
+        for (i, value) in note_values().iter().enumerate() {
+            for (f, feel) in super::super::division::Feel::ALL.iter().enumerate() {
+                assert_eq!(note_value(i as f32, f as f32), value.beats * feel.factor(), "{}", value.name);
+            }
+        }
     }
 
     #[test]

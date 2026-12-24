@@ -158,6 +158,13 @@ impl NoteEffect for NoteEcho {
         self.played.run(ctx, output);
     }
 
+    /// Of what was played before playback starts no echoes come, only the notes let through.
+    fn recall(&mut self, ctx: &Context, _score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        if Settings::read(params, ctx.scale).through {
+            input.as_slice().iter().for_each(|n| output.push(*n));
+        }
+    }
+
     fn express(&mut self, ctx: &Context, expressions: &mut ExpressionBuffer) {
         self.expressions.run(ctx, expressions);
     }

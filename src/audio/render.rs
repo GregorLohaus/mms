@@ -283,6 +283,63 @@ fn gather(notes: &[(f64, NoteOn)], from: f64, to: f64, shift: f64, out: &mut Not
     }
 }
 
+/// The most notes before where playback starts that the note effects are told of: with no more than
+/// that it takes a millisecond or so at worst.
+const RECALLED: usize = 1024;
+
+/// Tells the note effects among `devices` what was played before `from`, where playback starts, so
+/// what goes by what came before is as it would be had it played up to there. The first `given` of
+/// them don't go on from it: they have been given what is played from there already.
+fn recall(devices: &mut [DeviceSlot], ctx: &Context, score: &dsp::Score, swing: &crate::model::Swing, notes: &[(f64, NoteOn)], from: f64, given: usize) {
+    // Up to the last of them that goes by it.
+    let looks_back = |s: &DeviceSlot| s.enabled && matches!(&s.processor, Some(Processor::NoteEffect(fx)) if fx.looks_back(&s.values));
+    let told = devices.iter().rposition(looks_back).map_or(0, |last| last + 1);
+    let before = &notes[..if told > 0 { notes.partition_point(|(b, _)| *b < from - 1e-6) } else { 0 }];
+    let (mut a, mut b) = (NoteBuffer::default(), NoteBuffer::default());
+    let (mut past, mut made) = (&mut a, &mut b);
+    for together in before[before.len().saturating_sub(RECALLED)..].chunk_by(|a, b| b.0 - a.0 < 1e-6) {
+        let at = together[0].0;
+        let scale = score.scales[..score.scales.partition_point(|m| m.0 <= at + 1e-9)].last().map_or(0, |m| m.1);
+        let ctx = Context { beat: from, scale, swing: swing.at(at), ..*ctx };
+        past.clear();
+        together.iter().for_each(|(_, n)| past.push(*n));
+        for slot in devices[..told].iter_mut().filter(|s| s.enabled) {
+            let Some(Processor::NoteEffect(fx)) = &mut slot.processor else { continue };
+            made.clear();
+            fx.recall(&ctx, score, &slot.values, past, made);
+            // What it moved to where playback starts, or later, is still to come.
+            made.retain(|n| n.beat < from - 1e-6);
+            std::mem::swap(&mut past, &mut made);
+        }
+    }
+    for (j, slot) in devices.iter_mut().enumerate().filter(|(_, s)| s.enabled) {
+        if let Some(Processor::NoteEffect(fx)) = &mut slot.processor {
+            fx.recalled(j >= given);
+        }
+    }
+}
+
+/// How many of `devices`, from the first, are given a clip's notes before they fall, `known` as far
+/// past the block.
+fn ahead_of_time(devices: &mut [DeviceSlot], tempo: f64, mut known: f64) -> usize {
+    for j in 0..devices.len() {
+        if known <= 0.0 {
+            return j;
+        }
+        let (slot, after) = devices[j..].split_first_mut().expect("a device");
+        if let Some(Processor::NoteEffect(fx)) = slot.processor.as_mut().filter(|_| slot.enabled) {
+            known = known_after(fx.as_mut(), &slot.values, tempo, known, lookahead(after, tempo));
+        }
+    }
+    devices.len()
+}
+
+/// How far past the block a clip's notes are known after `fx`, before which it is `known` and after
+/// which it is `wanted`.
+fn known_after(fx: &mut dyn dsp::NoteEffect, params: &[f32], tempo: f64, known: f64, wanted: f64) -> f64 {
+    if fx.played().is_some() { (known - fx.lookahead(params, tempo)).clamp(0.0, wanted) } else { 0.0 }
+}
+
 /// How far ahead of when they fall the first of `devices` wants a clip's notes, in beats: as far as
 /// the note effects look ahead one after the other, up to one that only makes its notes as they fall.
 fn lookahead(devices: &mut [DeviceSlot], tempo: f64) -> f64 {
@@ -573,6 +630,7 @@ impl Effects<'_> {
                 }
                 let heard = dsp::peak(block, len);
                 fx.comes_late(slot.late);
+                fx.hear(ctx, self.notes.as_slice());
                 fx.follow_bars(self.bars);
                 if let Some(cycle) = &slot.cycle {
                     fx.follow(cycle);
@@ -658,13 +716,12 @@ impl Effects<'_> {
     fn play(&mut self, inst: &mut dyn dsp::Instrument, values: &[f32], samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>], ctx: &Context, outs: &mut [Block], multi: bool) {
         let notes = self.notes.as_slice();
         let len = ctx.len;
-        let at = |n: &NoteOn| if ctx.beats_per_sample > 0.0 { (((n.beat - ctx.beat) / ctx.beats_per_sample).round().max(0.0) as usize).min(len.saturating_sub(1)) } else { 0 };
         // In the order they fall; notes on one sample keep theirs (an end before a start). An
         // insertion sort, so nothing is allocated.
         let count = notes.len().min(128);
         let mut order = [(0usize, 0usize); 128];
         for (k, n) in notes.iter().take(count).enumerate() {
-            let entry = (at(n), k);
+            let entry = (ctx.sample_at(n.beat), k);
             let mut p = k;
             while p > 0 && order[p - 1].0 > entry.0 {
                 order[p] = order[p - 1];
@@ -1328,6 +1385,7 @@ impl Renderer {
         let playing = self.playing;
         let (loop_start, loop_end) = self.snapshot.loop_range;
         let wrap = (self.snapshot.looping && loop_end > loop_start && ctx.beat < loop_end).then_some((loop_start, loop_end));
+        let rounded = playing && self.wrap_from.is_some();
         let from = if playing { self.wrap_from.take().unwrap_or(ctx.beat) } else { ctx.beat };
         let chase = playing && self.count_in.is_none() && std::mem::take(&mut self.chase);
         for t in self.snapshot.tracks.iter_mut().filter(|t| t.fed) {
@@ -1413,13 +1471,18 @@ impl Renderer {
                 }
             }
             let ahead = lookahead(&mut track.devices, ctx.tempo);
+            // How far past the block a clip's notes are known, on the way through the devices.
+            let mut known = wrap.map_or(ahead, |(s, e)| ahead.min(e - s));
+            // What comes round the loop is given from here on, before the song is there.
+            let mut round = false;
             if playing {
-                let ahead = wrap.map_or(ahead, |(s, e)| ahead.min(e - s));
+                let ahead = known;
                 let from = track.state.ahead.map_or(from.min(ctx.beat), |g| g.until(ctx.beat, wrap));
                 // What is past the loop's end isn't this pass's, unless what comes is wanted ahead; and
                 // never back over what was given when the lookahead was longer.
                 let now = wrap.map_or(end, |(_, e)| end.min(e));
                 let to = if ahead > 0.0 { end + ahead } else { now }.max(from);
+                round = ahead > 0.0 && wrap.is_some_and(|(_, e)| from <= e && to > e);
                 match wrap {
                     Some((s, e)) if to > e => {
                         gather(&track.notes, from, e, 0.0, &mut self.notes_a);
@@ -1467,13 +1530,21 @@ impl Renderer {
                     _ => {}
                 }
             }
-            let TrackSnapshot { devices, state, taps, ears, .. } = track;
+            let TrackSnapshot { devices, state, notes, taps, ears, .. } = track;
+            let score = dsp::Score { bars: &self.snapshot.bars, scales: &self.snapshot.meters, round: wrap.filter(|_| playing), lap: self.rounds, known, wanted: 0.0 };
+            if chase || round {
+                let given = ahead_of_time(devices, ctx.tempo, known);
+                if chase {
+                    recall(devices, &ctx, &score, &self.snapshot.swing, notes, from, if rounded { given } else { 0 });
+                }
+                if round {
+                    recall(&mut devices[..given], &ctx, &score, &self.snapshot.swing, notes, loop_start, 0);
+                }
+            }
             for n in state.let_go.as_slice() {
                 self.notes_a.push(*n);
             }
             state.let_go.clear();
-            // How far past the block a clip's notes are known, on the way through the devices.
-            let mut known = wrap.map_or(ahead, |(s, e)| ahead.min(e - s));
             for j in 0..devices.len() {
                 let (slot, after) = devices[j..].split_first_mut().expect("a device");
                 if let Some(Processor::NoteEffect(fx)) = &mut slot.processor {
@@ -1484,20 +1555,23 @@ impl Renderer {
                         continue;
                     }
                     self.notes_b.clear();
+                    fx.follow(slot.pattern.as_ref());
                     let wanted = lookahead(after, ctx.tempo);
-                    let score = dsp::Score { bars: &self.snapshot.bars, scales: &self.snapshot.meters, round: wrap.filter(|_| playing), lap: self.rounds, known, wanted };
-                    fx.process_in(&ctx, &score, &slot.values, &self.notes_a, &mut self.notes_b);
+                    fx.process_in(&ctx, &dsp::Score { known, wanted, ..score }, &slot.values, &self.notes_a, &mut self.notes_b);
                     fx.express(&ctx, &mut self.expressions);
-                    known = if fx.played().is_some() { (known - fx.lookahead(&slot.values, ctx.tempo)).clamp(0.0, wanted) } else { 0.0 };
+                    known = known_after(fx.as_mut(), &slot.values, ctx.tempo, known, wanted);
                     if let Some(tx) = self.flows.as_mut().filter(|_| self.shared.tapped(slot.id)) {
                         use super::note_fx::Seen;
+                        if rounded {
+                            let _ = tx.push((slot.id, Seen::Round(loop_end, loop_start)));
+                        }
                         let (went_in, came_out) = (self.notes_a.as_slice().iter(), self.notes_b.as_slice().iter());
                         for seen in went_in.map(|n| Seen::In(*n)).chain(came_out.map(|n| Seen::Out(*n))) {
                             let _ = tx.push((slot.id, seen));
                         }
                         // Where it is, every fourth block: plenty for a picture.
                         if (ctx.frame / dsp::SLICE as u64).is_multiple_of(4) {
-                            let _ = tx.push((slot.id, Seen::Now(ctx.beat + len as f64 * beats_per_sample)));
+                            let _ = tx.push((slot.id, Seen::Now(ctx.beat + len as f64 * beats_per_sample, fx.arpeggio())));
                         }
                     }
                     std::mem::swap(&mut self.notes_a, &mut self.notes_b);
@@ -1647,6 +1721,8 @@ impl Renderer {
             if after >= total {
                 self.count_in = None;
                 self.playing = true;
+                // What was timed by the clock it was counted in on ends with that.
+                self.release_clips();
                 self.shared.counting.store(false, Ordering::Release);
             } else {
                 self.count_in = Some((total, after));

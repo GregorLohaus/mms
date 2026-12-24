@@ -264,6 +264,22 @@ fn notes_are_expressed_and_layers_set() {
     assert!(mms.call("note_layers", json!({ "action": "set", "clip": clip, "layer": 0, "spread": 9 })).unwrap_err().contains("from 0 to 0.25 beats"));
 }
 
+#[test]
+fn an_arpeggiators_steps_are_written() {
+    let mut mms = Quiet::new();
+    let track = mms.app.project.tracks[0].id.0;
+    let device = mms.get("devices", json!({ "action": "add", "track": track, "name": "Arpeggiator" }))["device"].clone();
+    for (action, given) in [("length", json!({ "length": 2 })), ("velocity", json!({ "step": 1, "velocity": 150 })), ("ratchet", json!({ "step": 1, "times": 3 })), ("semitones", json!({ "step": 1, "semitones": -12 })), ("step", json!({ "step": 0, "play": "rest" })), ("double", json!({}))] {
+        let mut given = given;
+        (given["action"], given["device"]) = (action.into(), device.clone());
+        mms.get("step_pattern", given);
+    }
+    let told = mms.get("get_device", json!({ "action": "pattern", "device": device }));
+    assert_eq!(told["length"], 4);
+    assert_eq!(told["steps"][3], json!({ "play": "note", "velocity": 150, "ratchet": 3, "semitones": -12 }));
+    assert_eq!(told["steps"][2]["play"], "rest");
+}
+
 /// Everything that is only told is there to be told, of a project with one of each device.
 #[test]
 fn all_that_is_told_can_be_asked_for() {
@@ -277,7 +293,7 @@ fn all_that_is_told_can_be_asked_for() {
         mms.get("get_clips", json!({ "action": action, "clip": clip }));
     }
     mms.get("get_clips", json!({ "action": "markers", "clip": animation }));
-    for (name, action) in [("Drum Machine", "kit"), ("Acid Synth", "pattern"), ("Sampler", "zones"), ("Time", "cycle"), ("Drum Machine", "outputs"), ("Polysynth", "presets"), ("Reverb", "modulators"), ("Color", "inputs")] {
+    for (name, action) in [("Drum Machine", "kit"), ("Acid Synth", "pattern"), ("Arpeggiator", "pattern"), ("Sampler", "zones"), ("Time", "cycle"), ("Drum Machine", "outputs"), ("Polysynth", "presets"), ("Reverb", "modulators"), ("Color", "inputs")] {
         let device = mms.get("devices", json!({ "action": "add", "track": track, "name": name }))["device"].clone();
         let told = mms.get("get_device", json!({ "action": action, "device": device }));
         assert!(told.as_object().is_some_and(|o| !o.is_empty()), "{name} {action}: {told}");

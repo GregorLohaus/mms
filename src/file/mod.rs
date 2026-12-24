@@ -13,7 +13,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::model::drum_machine::{DrumPattern, LINE, PADS, PATTERNS, Source};
 use crate::model::{
     AutomationLane, AutomationPoint, AutomationShape, Clip, ClipContent, ClipKind, Cycle, Device, DeviceKind, MIN_LAUNCHER_ROWS, MediaRef, Note,
-    Param, ParamTarget, Pattern, PluginFormat, PluginRef, Project, Settings, Step, Track, Tuning, Uid,
+    Param, ParamTarget, Pattern, Row, PluginFormat, PluginRef, Project, Settings, Step, Track, Tuning, Uid,
 };
 use crate::history::{self, History};
 use crate::session::{Selection, TimeSelection};
@@ -104,14 +104,29 @@ fn read_tuning(el: &Element) -> Option<Tuning> {
 fn pattern_element(p: &Pattern) -> Element {
     Element::new("pattern")
         .attr("length", p.length)
-        .children(p.steps.iter().map(|s| Element::new("step").attr("note", s.note).attr("play", s.play.key()).attr("accent", s.accent).attr("slide", s.slide)))
+        .children(p.steps.iter().map(|s| {
+            Element::new("step")
+                .attr("note", s.note)
+                .attr("play", s.play.key())
+                .attr("accent", s.accent)
+                .attr("slide", s.slide)
+                .attr_opt("velocity", (s.velocity != 100).then_some(s.velocity))
+                .attr_opt("ratchet", (s.ratchet != 1).then_some(s.ratchet))
+        }))
 }
 
 fn read_pattern(el: &Element) -> Result<Pattern, String> {
     let mut pattern = Pattern { length: 1, steps: [Step::default(); Pattern::MAX] };
     for (slot, s) in pattern.steps.iter_mut().zip(el.all("step")) {
         let play = s.get("play").and_then(crate::model::pattern::Play::from_key).ok_or("a step plays as note, tie or rest")?;
-        *slot = Step { note: s.parse::<u8>("note")?.min(127), play, accent: s.parse_or("accent", false)?, slide: s.parse_or("slide", false)? };
+        *slot = Step {
+            note: s.parse::<u8>("note")?.min(127),
+            play,
+            accent: s.parse_or("accent", false)?,
+            slide: s.parse_or("slide", false)?,
+            velocity: s.parse_or("velocity", 100u8)?.clamp(1, Step::HARDEST),
+            ratchet: s.parse_or("ratchet", 1u8)?.clamp(1, Step::MOST_RATCHET),
+        };
     }
     pattern.set_length(el.parse("length")?);
     Ok(pattern)
@@ -1249,6 +1264,37 @@ mod tests {
     }
 
     #[test]
+    fn an_impulse_response_travels_with_whichever_device_plays_through_it() {
+        let dir = std::env::temp_dir().join(format!("mms-impulse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["Reverb", "Amp"] {
+            let source = dir.join(format!("{name}.wav"));
+            let bytes = format!("RIFF fake {name} impulse").into_bytes();
+            std::fs::write(&source, &bytes).unwrap();
+            let mut project = Project::empty();
+            let t = project.add_track("Guitar");
+            let id = project.new_id();
+            let mut device = crate::model::Device::create(name, id).unwrap();
+            device.load_impulse(source.clone());
+            let params: Vec<f32> = device.params.iter().map(|p| p.value).collect();
+            project.track_mut(t).unwrap().devices.push(device);
+            let path = dir.join(format!("{name}.mmsp"));
+            save(&project, &Selection::default(), None, &path).unwrap();
+
+            let media = crate::media_store::id_for(&source);
+            std::fs::remove_file(&source).unwrap();
+            crate::media_store::adopt(&media, &dir.join("elsewhere").join(&media));
+            let loaded = load(&path).unwrap();
+            let device = &loaded.project.tracks.iter().find(|x| x.id == t).unwrap().devices[0];
+            let local = device.samples[0].as_ref().unwrap().path.clone().unwrap();
+            assert_ne!(local, source);
+            assert_eq!(std::fs::read(&local).unwrap(), bytes, "{name}");
+            assert!(device.params.iter().zip(&params).all(|(p, was)| (p.value - was).abs() < 1e-4), "{name} still plays through it");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn demo_round_trips() {
         let mut project = Project::demo();
         project.tracks[1].clips[0].name = "Quotes \" & <brackets>".into();
@@ -1547,6 +1593,13 @@ mod tests {
         pattern.steps[3] = crate::model::Step { play: crate::model::pattern::Play::Tie, ..pattern.steps[3] };
         pattern.set_length(12);
         project.tracks[2].devices.push(acid);
+        // An arpeggio's steps, each with how hard, how often and how far off it plays.
+        let mut arpeggiator = Device::create("Arpeggiator", project.new_id()).unwrap();
+        let steps = arpeggiator.pattern.as_mut().unwrap();
+        steps.vary(7);
+        steps.steps[5] = crate::model::Step { velocity: 200, ratchet: 8, ..crate::model::Step::note(12) };
+        steps.set_length(7);
+        project.tracks[2].devices.push(arpeggiator);
         // A kit changed from the one it starts with: a pad's sound and place, and a pattern.
         let mut drums = Device::create("Drum Machine", project.new_id()).unwrap();
         let kit = drums.kit.as_mut().unwrap();

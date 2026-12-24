@@ -91,17 +91,20 @@ impl NoteBuffer {
         }
     }
 
+    pub fn retain(&mut self, keep: impl Fn(&NoteOn) -> bool) {
+        let mut kept = 0;
+        for i in 0..self.len {
+            if keep(&self.notes[i]) {
+                self.notes[kept] = self.notes[i];
+                kept += 1;
+            }
+        }
+        self.len = kept;
+    }
+
     /// How many more it takes; those past it are left out.
     pub fn room(&self) -> usize {
         self.notes.len() - self.len
-    }
-
-    /// Takes out the note at `index`; the last one takes its place.
-    pub fn remove(&mut self, index: usize) -> NoteOn {
-        let note = self.as_slice()[index];
-        self.len -= 1;
-        self.notes[index] = self.notes[self.len];
-        note
     }
 
     pub fn as_slice(&self) -> &[NoteOn] {
@@ -138,6 +141,16 @@ pub struct Context {
     /// The most times faster than the output a built-in device may run what it shapes: 1, 2 or 4,
     /// as the settings ask (see `config::Oversampling`).
     pub oversample: usize,
+}
+
+impl Context {
+    /// The sample of the block a note at `beat` falls on.
+    pub fn sample_at(&self, beat: f64) -> usize {
+        if self.beats_per_sample <= 0.0 {
+            return 0;
+        }
+        (((beat - self.beat) / self.beats_per_sample).round().max(0.0) as usize).min(self.len.saturating_sub(1))
+    }
 }
 
 pub use crate::model::ExpressionKind;
@@ -328,6 +341,9 @@ pub trait Effect: Send {
     /// How many samples late what reaches it is, by the devices before it, for an effect that keeps to
     /// the song; given before each block.
     fn comes_late(&mut self, _samples: u32) {}
+    /// The notes its track plays in the block, for an effect tuned by them; given before each block,
+    /// once it knows how late what they sound as reaches it.
+    fn hear(&mut self, _ctx: &Context, _notes: &[NoteOn]) {}
     /// Where the song's bars are, for an effect that counts from them; given before each block.
     fn follow_bars(&mut self, _bars: &crate::model::Bars) {}
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, _key: Option<&Block>) {
@@ -445,6 +461,26 @@ pub trait NoteEffect: Send {
     fn lookahead(&self, _params: &[f32], _tempo: f64) -> f64 {
         0.0
     }
+    /// The device's step pattern, for one that plays one; given before each block.
+    fn follow(&mut self, _pattern: Option<&crate::model::Pattern>) {}
+    /// Whether it plays by what came before, so that it and those before it are to `recall`.
+    fn looks_back(&self, _params: &[f32]) -> bool {
+        false
+    }
+    /// Playback is about to start at `ctx.beat`: `input` is what was struck at one moment before that,
+    /// given in the order it was, for one that plays by what came before. `output` gets what it made of
+    /// it then, for the note effect after it. (`ctx.scale` and `ctx.swing` are those there.)
+    fn recall(&mut self, _ctx: &Context, _score: &Score, _params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        input.as_slice().iter().for_each(|n| output.push(*n));
+    }
+    /// That was all there is to `recall`, if anything, and whether it goes on from there: not when the song goes
+    /// round its loop and it has been given what comes then already, having recalled what is before
+    /// that sooner.
+    fn recalled(&mut self, _goes_on: bool) {}
+    /// What its arpeggio is doing, for its picture, when it plays one.
+    fn arpeggio(&self) -> Option<super::arp::View> {
+        None
+    }
 }
 
 pub trait PluginProcessor: Send {
@@ -483,9 +519,10 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
         "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
+        "Amp" => Processor::Effect(Box::new(super::amp::Amp::new(sample_rate as f64))),
         "Saturator" => Processor::Effect(Box::new(super::saturator::Saturator::new(sample_rate as f64))),
         "Transpose" => Processor::NoteEffect(Box::<super::note_fx::Transpose>::default()),
-        "Arpeggiator" => Processor::NoteEffect(Box::new(super::note_fx::Arpeggiator::default())),
+        "Arpeggiator" => Processor::NoteEffect(Box::<super::arp::Arpeggiator>::default()),
         "Note Echo" => Processor::NoteEffect(Box::<super::note_echo::NoteEcho>::default()),
         "Chord" => Processor::NoteEffect(Box::<super::chord::Chord>::default()),
         "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
@@ -508,6 +545,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Freeze" => Processor::Effect(Box::new(super::freeze::Freeze::new(sample_rate as f64))),
         "Phaser" => Processor::Effect(Box::new(super::phaser::Phaser::new(sample_rate as f64))),
         "Delay" => Processor::Effect(Box::new(super::delay::Delay::new(sample_rate as f64))),
+        "Frequency Shifter" => Processor::Effect(Box::new(super::frequency_shifter::FrequencyShifter::new(sample_rate as f64))),
         "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
         "Rotary" => Processor::Effect(Box::new(super::rotary::Rotary::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
@@ -830,6 +868,12 @@ impl Biquad {
         let den = rustfft::num_complex::Complex64::new(1.0 + self.a1 * w.cos() + self.a2 * (2.0 * w).cos(), -(self.a1 * w.sin() + self.a2 * (2.0 * w).sin()));
         let h = num / den;
         (h.norm(), -h.arg() / w)
+    }
+
+    /// How much of the power of a tone it passes, `cos` the cosine of how far the tone turns in a sample.
+    pub(super) fn power(&self, cos: f64) -> f64 {
+        let square = |c0: f64, c1: f64, c2: f64| (c0 - c2) * (c0 - c2) + c1 * c1 + 2.0 * cos * (c1 * (c0 + c2) + 2.0 * cos * c0 * c2);
+        square(self.b0, self.b1, self.b2) / square(1.0, self.a1, self.a2)
     }
 
     pub(super) fn run(&mut self, x: f64, ch: usize) -> f64 {

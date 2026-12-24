@@ -2,35 +2,22 @@
 //! octaves with rows for accents, slides and ties under it. The rows are shaded by the project's
 //! scale at the playhead, as the piano roll's are; with Snap on, notes go only where it has them.
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Stroke, pos2, vec2};
 
+use super::axis::SongTime;
+use super::step_row::{self, Graph, Lane, Shows, Timing, pattern, set_pattern};
 use super::synth_editor::{choice, knobs, value};
-use super::axis::{SongTime, Steps};
 use super::widgets::Table;
 use super::{theme, widgets};
 use crate::audio::note_fx::snap_to_scale;
 use crate::model::pattern::{Play, note_name};
-use crate::model::{ParamTarget, Pattern, Scale, Track, Uid, acid};
+use crate::model::{Groove, ParamTarget, Pattern, Scale, Track, Uid, acid};
 use crate::session::Session;
 
-const WIDTH: f32 = 664.0;
-const KEYS_W: f32 = 30.0;
+const WIDTH: f32 = 712.0;
 const ROW_H: f32 = 6.5;
 const OCTAVES: u8 = 3;
-const FLAG_H: f32 = 16.0;
-
-fn pattern(track: &Track, device: Uid) -> Option<Pattern> {
-    track.devices.iter().find(|d| d.id == device).and_then(|d| d.pattern)
-}
-
-fn set_pattern(track: &mut Track, device: Uid, session: &mut Session, pattern: Pattern) {
-    if let Some(d) = track.devices.iter_mut().find(|d| d.id == device)
-        && d.pattern != Some(pattern)
-    {
-        d.pattern = Some(pattern);
-        session.action_label = Some("Edit Pattern".into());
-    }
-}
+const FLAGS: [Lane; 3] = [Lane { name: "Accent", shows: Shows::Dot }, Lane { name: "Slide", shows: Shows::Dot }, Lane { name: "Tie", shows: Shows::Dot }];
 
 /// The step playing now, while the song runs the sequencer.
 fn playing_step(track: &Track, device: Uid, session: &Session, time: &SongTime, length: usize) -> Option<usize> {
@@ -61,15 +48,13 @@ fn grid(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Ses
     // Three octaves from the C at or below the lowest note.
     let lowest = p.playing().iter().filter(|s| s.play != Play::Rest).map(|s| played(s.note)).min().unwrap_or(Pattern::ROOT);
     let base = (lowest / 12 * 12).min(127 - OCTAVES * 12);
-    let height = rows as f32 * ROW_H + FLAG_H * 3.0 + 6.0;
-    let (painter, response) = table.graph("Steps", height, Sense::click());
-    let rect = response.rect;
-    let notes = Rect::from_min_size(rect.min + vec2(KEYS_W, 0.0), vec2(rect.width() - KEYS_W, rows as f32 * ROW_H));
     let playhead = session.transport.playhead;
-    let step_beats = crate::model::note_value(value(track, device, acid::RATE, playhead), value(track, device, acid::FEEL, playhead)).max(1e-3);
-    // The steps as they are heard, through the swing.
-    let timing = Steps::new(time, playhead, notes.left(), notes.right(), n, step_beats);
-    let span = |i: usize| (timing.x(i), timing.x(i + 1));
+    let beats = crate::model::note_value(value(track, device, acid::RATE, playhead), value(track, device, acid::FEEL, playhead));
+    let graph = Graph::new(table, rows as f32 * ROW_H + 6.0, &FLAGS, &Timing { song: time, at: playhead, count: n, beats, own: Groove::default() });
+    let painter = &graph.painter;
+    let rect = graph.response.rect;
+    let notes = Rect::from_min_size(graph.above.min, vec2(graph.above.width(), rows as f32 * ROW_H));
+    let span = |i: usize| graph.span(i);
     let y_of = |note: u8| notes.bottom() - (note.saturating_sub(base) as f32 + 1.0) * ROW_H;
     // Rows: shaded by the scale (its root picked out and named), else the black keys darker; each C
     // labelled.
@@ -95,19 +80,7 @@ fn grid(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Ses
             painter.text(pos2(rect.left() + 3.0, y + ROW_H * 0.5), Align2::LEFT_CENTER, note_name(note), FontId::proportional(9.0), theme::text_dim());
         }
     }
-    let flags_top = notes.bottom() + 6.0;
-    for (row, name) in ["Accent", "Slide", "Tie"].into_iter().enumerate() {
-        let y = flags_top + row as f32 * FLAG_H + FLAG_H * 0.5;
-        painter.text(pos2(rect.left() + 3.0, y), Align2::LEFT_CENTER, name, FontId::proportional(9.0), theme::text_dim());
-    }
-    // Steps: every fourth line stronger, the playing one lit.
-    let playing = playing_step(track, device, session, time, n);
-    timing.draw(&painter, Rect::from_min_max(notes.min, pos2(notes.right(), rect.bottom())));
-    if let Some(i) = playing {
-        let (a, b) = span(i);
-        painter.rect_filled(Rect::from_x_y_ranges(a..=b, rect.y_range()), 0.0, theme::text().gamma_multiply(0.08));
-        table.ui().ctx().request_repaint();
-    }
+    graph.lines(playing_step(track, device, session, time, n));
     // The notes, a tie carrying the one before on, a slide reaching into the next.
     let steps = p.playing().to_vec();
     let mut sounding: Option<u8> = None;
@@ -131,42 +104,29 @@ fn grid(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Ses
             painter.line_segment([pos2(x + cell_w - 2.0, y_of(note) + ROW_H * 0.5), to], Stroke::new(1.5_f32, fill));
         }
     }
-    for (i, step) in steps.iter().enumerate() {
-        let x = (timing.x(i) + timing.x(i + 1)) / 2.0;
-        for (row, on) in [step.accent, step.slide, step.play == Play::Tie].into_iter().enumerate() {
-            let at = pos2(x, flags_top + row as f32 * FLAG_H + FLAG_H * 0.5);
-            if on {
-                painter.circle_filled(at, 4.0, color);
+    if let Some(pos) = graph.response.hover_pos().filter(|p| notes.contains(*p)) {
+        let i = graph.steps.at(pos.x);
+        let (a, b) = span(i);
+        // With Snap on, the row pointed at gives the nearest note of the scale.
+        let note = played((base as f32 + ((notes.bottom() - pos.y) / ROW_H).floor()).clamp(0.0, 127.0) as u8);
+        painter.rect_stroke(Rect::from_x_y_ranges(a..=b, y_of(note)..=y_of(note) + ROW_H), 0.0, Stroke::new(1.0_f32, theme::text()), egui::StrokeKind::Inside);
+        painter.text(pos2(b + 3.0, y_of(note)), Align2::LEFT_CENTER, note_name(note), FontId::proportional(9.5), theme::text());
+        if graph.response.clicked() {
+            let step = &mut p.steps[i];
+            if step.play == Play::Note && played(step.note) == note {
+                step.play = Play::Rest;
             } else {
-                painter.circle_stroke(at, 3.5, Stroke::new(1.0_f32, theme::text_dim().gamma_multiply(0.5)));
+                step.note = note;
+                step.play = Play::Note;
             }
         }
     }
-    let hover = response.hover_pos();
-    if let Some(pos) = hover.filter(|p| p.x >= notes.left()) {
-        let i = timing.at(pos.x);
-        let (a, b) = span(i);
-        if notes.contains(pos) {
-            // With Snap on, the row pointed at gives the nearest note of the scale.
-            let note = played((base as f32 + ((notes.bottom() - pos.y) / ROW_H).floor()).clamp(0.0, 127.0) as u8);
-            painter.rect_stroke(Rect::from_x_y_ranges(a..=b, y_of(note)..=y_of(note) + ROW_H), 0.0, Stroke::new(1.0_f32, theme::text()), egui::StrokeKind::Inside);
-            painter.text(pos2(b + 3.0, y_of(note)), Align2::LEFT_CENTER, note_name(note), FontId::proportional(9.5), theme::text());
-            if response.clicked() {
-                let step = &mut p.steps[i];
-                if step.play == Play::Note && played(step.note) == note {
-                    step.play = Play::Rest;
-                } else {
-                    step.note = note;
-                    step.play = Play::Note;
-                }
-            }
-        } else if pos.y >= flags_top && response.clicked() {
-            let step = &mut p.steps[i];
-            match ((pos.y - flags_top) / FLAG_H) as usize {
-                0 => step.accent = !step.accent,
-                1 => step.slide = !step.slide,
-                _ => step.play = if step.play == Play::Tie { Play::Note } else { Play::Tie },
-            }
+    for edit in graph.lanes(|lane, i| [steps[i].accent, steps[i].slide, steps[i].play == Play::Tie][lane] as i32) {
+        let (step, on) = (&mut p.steps[edit.step], edit.value != 0);
+        match edit.lane {
+            0 => step.accent = on,
+            1 => step.slide = on,
+            _ => step.play = if on { Play::Tie } else { Play::Note },
         }
     }
     set_pattern(track, device, session, p);
@@ -193,18 +153,8 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         );
     });
     knobs(table, track, device, session, seq, &[(acid::RATE, "Rate"), (acid::FEEL, "Feel"), (acid::GATE, "Gate")]);
-    table.row(&format!("{} steps", p.length), |ui| {
-        if widgets::segment(ui, false, "−").on_hover_text("One step fewer").clicked() {
-            p.set_length(p.length - 1);
-        }
-        if widgets::segment(ui, false, "+").on_hover_text("One step more").clicked() {
-            p.set_length(p.length + 1);
-        }
-        for (label, tip, steps) in [("◀", "Move every step one earlier", -1), ("▶", "Move every step one later", 1)] {
-            if widgets::segment(ui, false, label).on_hover_text(tip).clicked() {
-                p.shift(steps);
-            }
-        }
+    table.row("Steps", |ui| {
+        step_row::tools(ui, &mut p, seq, session);
         for (label, tip, semitones) in [("Oct −", "Every note an octave down", -12), ("Oct +", "Every note an octave up", 12)] {
             if widgets::segment(ui, false, label).on_hover_text(tip).clicked() {
                 p.transpose(semitones);

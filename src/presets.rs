@@ -489,7 +489,7 @@ pub fn delete(device: &str, kind: DeviceKind, name: &str) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::pattern::Play;
+    use crate::model::pattern::{Play, Row};
     use crate::model::{AutomationPoint, AutomationShape, Step, Uid};
 
     fn device(name: &str) -> Device {
@@ -560,7 +560,7 @@ mod tests {
         }
         if let Some(pattern) = &mut d.pattern {
             pattern.randomize(5);
-            pattern.steps[2] = Step { play: Play::Tie, ..pattern.steps[2] };
+            pattern.steps[2] = Step { play: Play::Tie, velocity: 35, ratchet: 3, ..pattern.steps[2] };
             pattern.steps[20] = Step::note(50).accented().sliding();
             pattern.set_length(9);
         }

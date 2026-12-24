@@ -139,6 +139,11 @@ impl Settings {
     }
 }
 
+/// `n` as it plays, unless it is dropped.
+fn made(settings: &Settings, score: &Score, n: &NoteOn) -> Option<NoteOn> {
+    settings.plays(n, score.place(n.beat)).map(|velocity| NoteOn { velocity, ..*n })
+}
+
 #[derive(Default)]
 pub struct Velocity {
     played: Played,
@@ -152,11 +157,16 @@ impl NoteEffect for Velocity {
             if self.played.ends(ctx, n) {
                 continue;
             }
-            if let Some(velocity) = settings.plays(n, score.place(n.beat)) {
-                self.played.play(ctx, n, NoteOn { velocity, ..*n });
+            if let Some(note) = made(&settings, score, n) {
+                self.played.play(ctx, n, note);
             }
         }
         self.played.run(ctx, output);
+    }
+
+    fn recall(&mut self, _ctx: &Context, score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        let settings = Settings::read(params);
+        input.as_slice().iter().filter_map(|n| made(&settings, score, n)).for_each(|n| output.push(n));
     }
 
     fn played(&mut self) -> Option<&mut Played> {
@@ -219,6 +229,20 @@ mod tests {
         // Half the amount goes half of the way.
         let half = steps(&play(&[(v::MODE, 1.0), (v::VELOCITY, 100.0), (v::AMOUNT, 50.0)], &[struck(0.0, 60, 40.0)], 64));
         assert!((half[0] - 70.0).abs() < 1e-4, "{half:?}");
+    }
+
+    #[test]
+    fn what_is_recalled_is_what_was_played() {
+        let set = [(v::IN_LOW, 40.0), (v::OUTSIDE, 1.0), (v::RANDOM, 30.0)];
+        let notes: Vec<NoteOn> = (0..40).map(|k| struck(k as f64 * 0.1, 60, 10.0 + 2.0 * k as f32)).collect();
+        let (mut input, mut recalled) = (NoteBuffer::default(), NoteBuffer::default());
+        notes.iter().for_each(|n| input.push(*n));
+        let bars = crate::model::Bars::new(&[]);
+        let score = Score { bars: &bars, scales: &[], round: None, lap: 0, known: 0.0, wanted: 0.0 };
+        Velocity::default().recall(&context(5.0, 64, 0), &score, &params(&set), &input, &mut recalled);
+        let same = |notes: &[NoteOn]| notes.iter().map(|n| (n.beat.to_bits(), n.velocity.to_bits())).collect::<Vec<_>>();
+        assert_eq!(recalled.as_slice().len(), 25, "the softer ones are dropped");
+        assert_eq!(same(recalled.as_slice()), same(&play(&set, &notes, 64)));
     }
 
     #[test]

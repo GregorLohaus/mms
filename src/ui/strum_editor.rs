@@ -212,7 +212,7 @@ mod tests {
         let mut flow = Flow::default();
         let mut hear = |now: f64, seen: &[Seen]| {
             seen.iter().for_each(|s| flow.take(*s));
-            flow.take(Seen::Now(now));
+            flow.take(Seen::Now(now, None));
             // A beat a second, over 60 ms, of keys that come within 30.
             let heard = Heard { flow: &flow, tempo: 60.0 };
             let was = Last { chord: SHOWN.to_vec(), turned: true };

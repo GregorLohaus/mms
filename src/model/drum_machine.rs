@@ -2,6 +2,7 @@
 //! and patterns, each started by a note of its own that no pad plays.
 
 use super::device::Curve;
+use super::pattern::Row;
 use super::{Device, Param, Uid};
 
 pub const PADS: usize = 16;
@@ -258,10 +259,6 @@ impl DrumPattern {
         Self { note, length: 16, steps: [[0; MAX_STEPS]; PADS] }
     }
 
-    pub fn set_length(&mut self, length: usize) {
-        self.length = length.clamp(1, MAX_STEPS);
-    }
-
     /// Sets a pad's steps from a line like `x...X...o...`: `.` off, `o` soft, `x` normal, `X` accent.
     pub fn set_line(&mut self, pad: usize, line: &str) {
         for (i, c) in line.chars().take(MAX_STEPS).enumerate() {
@@ -277,10 +274,26 @@ impl DrumPattern {
     pub fn is_empty(&self) -> bool {
         self.steps.iter().all(|row| row[..self.length].iter().all(|l| *l == 0))
     }
+}
 
-    /// Twice as long, the steps there are played again in the new half.
-    pub fn double(&mut self) {
-        let n = self.length;
+impl Row for DrumPattern {
+    const MOST: usize = MAX_STEPS;
+
+    fn length(&self) -> usize {
+        self.length.clamp(1, MAX_STEPS)
+    }
+
+    fn set_length(&mut self, length: usize) {
+        self.length = length.clamp(1, MAX_STEPS);
+    }
+
+    fn shift(&mut self, by: isize) {
+        let n = self.length();
+        self.steps.iter_mut().for_each(|row| super::pattern::shift(row, n, by));
+    }
+
+    fn double(&mut self) {
+        let n = self.length();
         if n * 2 > MAX_STEPS {
             return;
         }

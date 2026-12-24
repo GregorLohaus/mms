@@ -53,7 +53,7 @@ pub static DEVICE: Tool<Run> = Tool {
         reads("modulators", "its modulators, their curves and what they move", &[super::DEVICE], Run::Does(modulators)),
         reads("presets", "the presets there are for it, and the one it is on", &[super::DEVICE], Run::Does(presets)),
         reads("outputs", "what a device with several outputs has on each", &[super::DEVICE], Run::Does(outputs)),
-        reads("pattern", "the Acid Synth's step pattern", &[super::DEVICE], Run::Does(pattern)),
+        reads("pattern", "the steps of an Acid Synth or an Arpeggiator", &[super::DEVICE], Run::Does(pattern)),
         reads("kit", "the Drum Machine's pads and patterns", &[super::DEVICE], Run::Does(kit)),
         reads("zones", "the Sampler's zones and the slices of its loop", &[super::DEVICE], Run::Says("sampler {device} list", Gives::Text("sampler"))),
         reads("cycle", "the Time device's cycle", &[super::DEVICE], Run::Does(cycle)),
@@ -442,8 +442,12 @@ fn outputs(app: &mut App, _: &egui::Context, args: &Args) -> Told {
 }
 
 fn pattern(app: &mut App, _: &egui::Context, args: &Args) -> Told {
-    let pattern = app.device_at(args)?.1.pattern.ok_or("this device plays no pattern")?;
-    let steps = pattern.playing().iter().map(|s| told(json!({ "note": note_name(s.note), "play": s.play.key(), "accent": s.accent, "slide": s.slide })));
+    let (_, d) = app.device_at(args)?;
+    let pattern = d.pattern.ok_or("this device plays no pattern")?;
+    let steps = pattern.playing().iter().map(|s| match d.name.as_str() {
+        "Arpeggiator" => json!({ "play": s.play.key(), "velocity": s.velocity, "ratchet": s.ratchet, "semitones": s.semitones() }),
+        _ => told(json!({ "note": note_name(s.note), "play": s.play.key(), "accent": s.accent, "slide": s.slide })),
+    });
     Ok(json!({ "length": pattern.length, "steps": steps.collect::<Vec<_>>() }).into())
 }
 

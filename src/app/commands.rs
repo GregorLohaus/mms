@@ -107,7 +107,8 @@ audio-inputs   (the input device, its channels, and what a track's input can be 
 track-process <track> own|shared | plugin-process <device> own|shared (every instance of that plugin) | plugin-reload <device>
 editor <device> open|close
 params <device> [filter]
-pattern <device> [list] | length <1-32> | step <i> <note C1|36> [accent] [slide] | step <i> rest|tie | accent|slide <i> on|off | clear | random [seed] | shift <steps> | transpose <semitones>   (the Acid Synth's step sequence; steps count from 0)
+pattern <device> [list] | length <1-32> | step <i> <note C1|36> [accent] [slide] | step <i> rest|tie | accent|slide <i> on|off | clear | random [seed] | shift <steps> | double | transpose <semitones>   (the Acid Synth's step sequence; steps count from 0)
+pattern <device> step <i> note|rest|tie | velocity <i> <1-200> | ratchet <i> <1-8> | semitones <i> <-24..24>   (the Arpeggiator's steps: how hard in percent of the key, how often, how far from it; list, length, clear, random, shift and double as above)
 sampler <device> [list] | zones | slices | add <path>... [on <key>] | import <path.sfz|folder> | zone <id> [<setting>=<value>...] | duplicate|remove <id>... | clear | slice <path> | cut hits|equal|hand [<seconds>...] | sensitivity <0..1> | parts <1-128> | first <key> | whole on|off   (the Sampler's zones and the loop it slices; files are gone through in the background, list saying when they are in; a zone's settings are root, keys=C2,E3, keyFade, velocities=1,80, velocityFade, tune, track, gain, pan, start, end, loop=off|forward|ping-pong|until-release, loopStart, loopEnd, loopFade (times in seconds of the file), robin, choke, play=held|whole|release, and sample=<path>; without a value one goes back to what a new zone has)
 kit <device> [list] | pad <1-16> name <text> | note <C1|36> | editor open|close | source synth|kick|sample | choke <0-4> | set <param name> <value> | preset <name> | sample <path> | pattern add | pattern <n> [list] | note <note> | length <1-64> | line <pad> <.oxX...> | step <pad> <step from 1> <.|o|x|X> | clear | double | duplicate | remove | play | stop   (the Drum Machine's pads and patterns; up to 16 patterns; play holds the pattern's note live on its track, its editor open)
 preset <device> [list] | load <name> | next | previous | save <name> | delete <name>   (a built-in device's presets: built in, or yours in presets/devices/ of the config folder; list marks the one it is on with *, and says when it is changed from it; next and previous step through them round the ends)
@@ -142,7 +143,7 @@ synth-editor <track> [close]
 synth-sample <track> <osc> <path>
 fm-algorithm <device> [<1-32>]   (joins an FM Synth's operators as that algorithm of a DX7 has them; without a number, says which it is)
 fm-voice <device> <voice from 1>|list <path.syx>   (sets an FM Synth as a voice of a DX7's .syx file, or lists the file's)
-reverb-impulse <device> <path>
+impulse <device> <path>   (the response a Reverb or an Amp's cabinet plays)
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
 browse [dir]
 preview-file <path> | preview-info | preview-stop [close]
@@ -1358,10 +1359,10 @@ impl App {
                 crate::ui::fm_editor::load_voice(&mut self.project.tracks[t], id, voice, &mut self.session);
                 ok(voice.name.clone())
             }
-            "reverb-impulse" => {
+            "impulse" => {
                 let (t, d) = self.device(args, 1)?;
-                if d.name != "Reverb" || d.plugin.is_some() {
-                    return Err(format!("device {} is no Reverb", d.id.0));
+                if !d.plays_impulse() {
+                    return Err(format!("device {} is no Reverb and no Amp", d.id.0));
                 }
                 let id = d.id;
                 let path = PathBuf::from(args.get(2..).filter(|a| !a.is_empty()).ok_or("missing path")?.join(" "));
@@ -2744,9 +2745,9 @@ impl App {
                 ok(out.trim_end().to_string())
             }
             "pattern" => {
-                use crate::model::pattern::{Play, note_name, parse_note};
+                use crate::model::pattern::{Pattern, Play, Row, Step, note_name, parse_note};
                 let (t, d) = self.device(args, 1)?;
-                let id = d.id;
+                let (id, arpeggio) = (d.id, d.name == "Arpeggiator");
                 let mut pattern = d.pattern.ok_or("this device plays no pattern")?;
                 let index = |i: usize| -> Result<usize, String> {
                     let n: usize = arg(args, i, "step")?;
@@ -2763,6 +2764,10 @@ impl App {
                     None | Some("list") => {
                         let mut out = format!("length={}", pattern.length);
                         for (i, step) in pattern.playing().iter().enumerate() {
+                            if arpeggio {
+                                let _ = write!(out, "\n{i} {} {:+} velocity={} ratchet={}", step.play.key(), step.semitones(), step.velocity, step.ratchet);
+                                continue;
+                            }
                             let _ = write!(out, "\n{i} {} {}", note_name(step.note), step.play.key());
                             for (flag, name) in [(step.accent, " accent"), (step.slide, " slide")] {
                                 if flag {
@@ -2777,11 +2782,12 @@ impl App {
                         let i = index(3)?;
                         let what = args.get(4).ok_or("expected a note, rest or tie")?;
                         match Play::from_key(what) {
-                            Some(play) if play != Play::Note => pattern.steps[i].play = play,
+                            Some(play) if play != Play::Note || arpeggio => pattern.steps[i].play = play,
+                            _ if arpeggio => return Err("expected note, rest or tie".into()),
                             _ => {
                                 let note = parse_note(what).ok_or_else(|| format!("{what} is not a note"))?;
                                 let flag = |name: &str| args[5..].iter().any(|a| a == name);
-                                pattern.steps[i] = crate::model::Step { note, play: Play::Note, accent: flag("accent"), slide: flag("slide") };
+                                pattern.steps[i] = Step { accent: flag("accent"), slide: flag("slide"), ..Step::note(note) };
                             }
                         }
                     }
@@ -2793,8 +2799,25 @@ impl App {
                         let i = index(3)?;
                         pattern.steps[i].slide = on(4)?;
                     }
+                    Some("velocity") => {
+                        let i = index(3)?;
+                        pattern.steps[i].velocity = arg::<u8>(args, 4, "percent")?.clamp(1, Step::HARDEST);
+                    }
+                    Some("ratchet") => {
+                        let i = index(3)?;
+                        pattern.steps[i].ratchet = arg::<u8>(args, 4, "times")?.clamp(1, Step::MOST_RATCHET);
+                    }
+                    Some("semitones") => {
+                        let i = index(3)?;
+                        pattern.steps[i].set_semitones(arg(args, 4, "semitones")?);
+                    }
+                    Some("clear") if arpeggio => pattern = Pattern { length: pattern.length, ..Pattern::even() },
                     Some("clear") => pattern.clear(),
-                    Some("random") => pattern.randomize(args.get(3).and_then(|s| s.parse().ok()).unwrap_or_else(crate::model::pattern::fresh_seed)),
+                    Some("random") => {
+                        let seed = args.get(3).and_then(|s| s.parse().ok()).unwrap_or_else(crate::model::pattern::fresh_seed);
+                        if arpeggio { pattern.vary(seed) } else { pattern.randomize(seed) }
+                    }
+                    Some("double") => pattern.double(),
                     Some("shift") => pattern.shift(arg(args, 3, "steps")?),
                     Some("transpose") => pattern.transpose(arg(args, 3, "semitones")?),
                     Some(other) => return Err(format!("unknown pattern action {other}")),
@@ -2922,7 +2945,7 @@ impl App {
             }
             "kit" => {
                 use crate::model::drum_machine::{self as dm, Source};
-                use crate::model::pattern::{note_name, parse_note};
+                use crate::model::pattern::{Row, note_name, parse_note};
                 let (t, d) = self.device(args, 1)?;
                 let id = d.id;
                 let mut kit = d.kit.clone().ok_or("this device has no kit")?;

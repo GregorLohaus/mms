@@ -25,6 +25,8 @@ pub struct Strum {
     /// The chord coming together of keys, and the one of notes known beforehand.
     keys: Vec<Caught>,
     clip: Vec<Caught>,
+    /// Room for one that is recalled.
+    past: Vec<Caught>,
     strokes: Vec<Stroke>,
     /// How long after each key was struck the last note of its chord is, in beats.
     last: [f64; 128],
@@ -35,8 +37,16 @@ pub struct Strum {
 impl Default for Strum {
     fn default() -> Self {
         let room = || Vec::with_capacity(MOST);
-        Self { played: Played::default(), keys: room(), clip: room(), strokes: Vec::with_capacity(MOST), last: [0.0; 128], turned: false }
+        Self { played: Played::default(), keys: room(), clip: room(), past: room(), strokes: Vec::with_capacity(MOST), last: [0.0; 128], turned: false }
     }
+}
+
+/// The note the `stroke` for `note` plays, in a strum from `first` to `last`, no sooner than `ready`.
+fn struck(hand: &Hand, note: &NoteOn, stroke: &Stroke, first: f64, last: f64, ready: f64) -> NoteOn {
+    // With no time to spread over, each is where it was.
+    let beat = if hand.time <= 0.0 { note.beat.max(ready) } else { first + stroke.after };
+    let end = if note.end < f64::INFINITY { hand.end(beat, last, note.end, note.end - note.beat) } else { note.end };
+    NoteOn { pitch: stroke.pitch, velocity: note.velocity * stroke.level as f32, beat, end, ..*note }
 }
 
 impl Strum {
@@ -46,8 +56,9 @@ impl Strum {
         self.played.ends_after(ctx, n, |made| hand.end(made.wait, last, made.held, made.held) - made.held);
     }
 
-    /// Goes over the chord of `notes`, now all there, no sooner than `ready`; `live` for keys.
-    fn strum(&mut self, ctx: &Context, score: &Score, hand: &Hand, notes: &mut Vec<Caught>, live: bool, ready: f64) {
+    /// The strokes over the chord of `notes`, put in order, no sooner than `ready`, and when the first
+    /// and the last of them are; `live` for keys.
+    fn strokes(&mut self, ctx: &Context, score: &Score, hand: &Hand, notes: &mut [Caught], live: bool, ready: f64) -> (f64, f64) {
         notes.sort_unstable_by_key(|c| c.note.pitch);
         let mut pitches = [0; MOST];
         for (p, c) in pitches.iter_mut().zip(notes.iter()) {
@@ -67,23 +78,25 @@ impl Strum {
         // In no order, but in the same one whenever it plays here: from where it is in the song.
         let mut seed = scrambled((at * 960.0).round() as i64 as u64);
         hand.strokes(chord, turned, || (white(&mut seed) + 1.0) / 2.0, &mut self.strokes);
-        if self.strokes.len() > 1 {
-            self.turned = !self.turned;
-        }
         let whole = self.strokes.iter().map(|s| s.after).fold(0.0, f64::max);
         // Where there is no time to start before the beat (a key, the song starting on it, or its loop,
         // which would cut off what came before) all of it is later, still a strum.
         let ready = score.round.map(|r| r.1).filter(|end| start >= end - 1e-9).map_or(ready, |end| ready.max(end));
         let first = (if hand.ends_on_beat { start - whole } else { start }).max(ready);
-        let last = first + whole;
+        (first, first + whole)
+    }
+
+    /// Goes over the chord of `notes`, now all there, no sooner than `ready`; `live` for keys.
+    fn strum(&mut self, ctx: &Context, score: &Score, hand: &Hand, notes: &mut Vec<Caught>, live: bool, ready: f64) {
+        let (first, last) = self.strokes(ctx, score, hand, notes, live, ready);
+        if self.strokes.len() > 1 {
+            self.turned = !self.turned;
+        }
         for (i, Caught { note, let_go }) in notes.drain(..).enumerate() {
             self.played.ends(ctx, &note);
             self.last[note.pitch as usize & 127] = last - note.beat;
             for stroke in self.strokes.iter().filter(|s| s.note == i) {
-                // With no time to spread over, each is where it was.
-                let beat = if hand.time <= 0.0 { note.beat.max(ready) } else { first + stroke.after };
-                let end = if note.end < f64::INFINITY { hand.end(beat, last, note.end, note.end - note.beat) } else { note.end };
-                self.played.play(ctx, &note, NoteOn { pitch: stroke.pitch, velocity: note.velocity * stroke.level as f32, beat, end, ..note });
+                self.played.play(ctx, &note, struck(hand, &note, stroke, first, last, ready));
             }
             if let Some(beat) = let_go {
                 self.end(ctx, hand, &NoteOn { beat, ..NoteOn::off(note.pitch) });
@@ -144,6 +157,19 @@ impl NoteEffect for Strum {
         }
         (self.keys, self.clip) = (keys, clip);
         self.played.run(ctx, output);
+    }
+
+    /// What was struck at one moment is a chord; one whose notes were a little apart is taken for more.
+    fn recall(&mut self, ctx: &Context, score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        let hand = Hand::new(params, ctx.tempo);
+        let mut chord = std::mem::take(&mut self.past);
+        for notes in input.as_slice().chunks(MOST) {
+            chord.clear();
+            chord.extend(notes.iter().map(|n| Caught { note: *n, let_go: None }));
+            let (first, last) = self.strokes(ctx, score, &hand, &mut chord, false, f64::NEG_INFINITY);
+            self.strokes.iter().for_each(|s| output.push(struck(&hand, &chord[s.note].note, s, first, last, f64::NEG_INFINITY)));
+        }
+        self.past = chord;
     }
 
     fn played(&mut self) -> Option<&mut Played> {

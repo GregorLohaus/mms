@@ -177,17 +177,30 @@ impl Settings {
 pub struct Humanize {
     played: Played,
     chord: Chord,
+    /// The last chord before where playback starts.
+    past: Chord,
+}
+
+/// Where in the song what is played at `beat` is drawn: each pass of the loop is as the first, or
+/// where the song would be had it gone on.
+fn drawn_at(s: &Settings, score: &Score, beat: f64) -> f64 {
+    match score.round {
+        Some((from, to)) if s.anew => beat + score.lap as f64 * (to - from),
+        _ => score.place(beat),
+    }
+}
+
+/// What `n`, one of `input`, becomes after `chord`, or None where it is left out.
+fn made(ctx: &Context, score: &Score, s: &Settings, input: &NoteBuffer, n: &NoteOn, chord: &mut Chord) -> Option<NoteOn> {
+    let hardest = input.as_slice().iter().filter(|o| (o.beat - n.beat).abs() < 1e-6).fold(n.velocity, |v, o| v.max(o.velocity));
+    s.made(n, hardest as f64, |beat| drawn_at(s, score, beat), score.scale(ctx, n), chord)
 }
 
 impl NoteEffect for Humanize {
     fn process_in(&mut self, ctx: &Context, score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
         self.played.heed(score);
         let s = Settings::new(params, ctx.tempo);
-        // Each pass of the loop is as the first, or where the song would be had it gone on.
-        let place = |beat: f64| match score.round {
-            Some((from, to)) if s.anew => beat + score.lap as f64 * (to - from),
-            _ => score.place(beat),
-        };
+        let place = |beat: f64| drawn_at(&s, score, beat);
         let end = ctx.beat + ctx.len as f64 * ctx.beats_per_sample;
         for n in input.as_slice() {
             if self.played.ends_after(ctx, n, |made| made.wait + made.held * s.longer(place(made.struck), made.key)) {
@@ -195,8 +208,7 @@ impl NoteEffect for Humanize {
             }
             // One playback started in the middle of still has the beat it was struck at.
             let n = &NoteOn { beat: if n.beat.is_finite() { n.beat } else { ctx.beat }, ..*n };
-            let hardest = input.as_slice().iter().filter(|o| (o.beat - n.beat).abs() < 1e-6).fold(n.velocity, |v, o| v.max(o.velocity));
-            let Some(mut note) = s.made(n, hardest as f64, place, score.scale(ctx, n), &mut self.chord) else { continue };
+            let Some(mut note) = made(ctx, score, &s, input, n, &mut self.chord) else { continue };
             // One that wasn't known beforehand can't come before it does.
             if n.beat < end {
                 note.beat = note.beat.max(n.beat);
@@ -211,6 +223,20 @@ impl NoteEffect for Humanize {
             self.played.play(ctx, n, note);
         }
         self.played.run(ctx, output);
+    }
+
+    fn recall(&mut self, ctx: &Context, score: &Score, params: &[f32], input: &NoteBuffer, output: &mut NoteBuffer) {
+        let s = Settings::new(params, ctx.tempo);
+        for n in input.as_slice() {
+            made(ctx, score, &s, input, n, &mut self.past).into_iter().for_each(|n| output.push(n));
+        }
+    }
+
+    fn recalled(&mut self, goes_on: bool) {
+        let past = std::mem::take(&mut self.past);
+        if goes_on {
+            self.chord = past;
+        }
     }
 
     fn played(&mut self) -> Option<&mut Played> {

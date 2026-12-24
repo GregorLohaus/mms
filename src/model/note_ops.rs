@@ -174,6 +174,16 @@ impl Direction {
         Self::ALL.into_iter().find(|d| d.key() == key)
     }
 
+    /// The arpeggio's pattern it is, of `arp::PATTERNS`.
+    fn pattern(self) -> usize {
+        match self {
+            Direction::Up => super::arp::UP,
+            Direction::Down => super::arp::DOWN,
+            Direction::UpDown => super::arp::UP_DOWN,
+            Direction::Random => super::arp::RANDOM,
+        }
+    }
+
     /// Its name for a strum, where up and down takes turns chord by chord.
     pub fn strum_label(self) -> &'static str {
         match self {
@@ -226,26 +236,13 @@ pub fn arpeggiate_with(notes: &mut Vec<Note>, selected: &BTreeSet<u32>, grid: f6
         for octave in 0..settings.octaves.max(1) {
             voices.extend(chord_notes.iter().filter(|n| n.pitch as u32 + 12 * octave as u32 <= 127).map(|n| Note { pitch: n.pitch + 12 * octave, ..n.clone() }));
         }
-        let order: Vec<usize> = match settings.direction {
-            Direction::Up | Direction::Random => (0..voices.len()).collect(),
-            Direction::Down => (0..voices.len()).rev().collect(),
-            Direction::UpDown => (0..voices.len()).chain((1..voices.len().saturating_sub(1)).rev()).collect(),
-        };
         let start = chord_notes[0].start;
         let end = chord_notes.iter().map(Note::end).fold(start, f64::max);
         let steps = ((end - start) / grid).round().max(1.0) as usize;
         // Random steps are picked from the chord's start, so a chord always plays the same way.
-        let mut seed = (start * 960.0).round() as u64 ^ 0x9E37_79B9_7F4A_7C15;
+        let seed = (start * 960.0).round() as u64;
         for k in 0..steps {
-            let voice = match settings.direction {
-                Direction::Random => {
-                    seed ^= seed << 13;
-                    seed ^= seed >> 7;
-                    seed ^= seed << 17;
-                    &voices[(seed % voices.len() as u64) as usize]
-                }
-                _ => &voices[order[k % order.len()]],
-            };
+            let voice = &voices[super::arp::rung(settings.direction.pattern(), voices.len(), k as u64, seed)];
             let at = start + k as f64 * grid;
             arpeggios.push(Note { start: at, length: (grid * settings.gate.clamp(0.05, 1.0)).min(end - at), ..voice.clone() });
         }

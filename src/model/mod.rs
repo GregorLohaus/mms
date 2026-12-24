@@ -7,12 +7,14 @@ pub mod chord;
 mod clip;
 mod device;
 mod device_board;
+pub mod displace;
 pub mod division;
 pub mod drum_machine;
 mod drawing;
 pub mod dx7;
 pub mod filter;
 pub mod fm;
+pub mod freeze;
 pub mod fretboard;
 mod graph;
 pub mod humanize;
@@ -26,6 +28,7 @@ mod meter;
 pub mod organ;
 mod modulator;
 pub mod pattern;
+pub mod note_echo;
 pub mod phaser;
 pub mod note_ops;
 mod ranges;
@@ -33,6 +36,7 @@ pub mod rotary;
 mod returns;
 pub mod sampler;
 pub mod scale;
+mod source;
 mod settings;
 mod slices;
 pub mod strum;
@@ -46,7 +50,7 @@ pub use launcher::{MIN_ROWS as MIN_LAUNCHER_ROWS, Slot, looped};
 pub use launcher::fill as launcher_fill;
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
 pub use clip::{comp, AudioTake, Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, curve_text, cut_note, fade_curve, fresh_note_id, parse_curve, simplify_curve, warp_source, write_curve_part, saved_markers};
-pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, de_esser, delay, distortion, drum, duck, dynamic_eq, eq, gate, glow, key, kick, layer, limiter, lookahead, makeup, multiband, pitch_correct, pitch_shifter, poly, reverb, saturator, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, utility, vocoder, winds, Sidechain};
+pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, de_esser, delay, distortion, drum, duck, dynamic_eq, eq, gate, glow, key, kick, layer, limiter, lookahead, makeup, multiband, pitch_correct, pitch_shifter, poly, reverb, saturator, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, utility, vocoder, winds};
 pub use device_board::DeviceBoard;
 pub use pattern::{Pattern, Step};
 pub use graph::{Edge, Flow, Graph};
@@ -56,6 +60,7 @@ pub use modulator::{MAP_AMOUNT, Modulation, Modulator, Source as ModSource, leng
 pub use returns::TrackSend;
 pub use ranges::{Material, SliceBoard};
 pub use time_ranges::{TimeBoard, View};
+pub use source::{AudioSource, Outlet};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind, nearest_note};
 pub use settings::{AudioExport, Settings, default_roots};
 pub use slices::{Segment, Slice, Slices, Voice};
@@ -103,7 +108,7 @@ pub struct Track {
     /// Its output turned upside down, after its volume and pan: what it sends on is inverted.
     pub invert: bool,
     pub arm: bool,
-    /// The audio input it records and monitors.
+    /// What it records and monitors: an audio input, or another track's sound.
     pub input: TrackInput,
     /// When it lets its input through to be heard.
     pub monitor: Monitor,
@@ -112,7 +117,7 @@ pub struct Track {
     pub group: bool,
     /// It plays what the others send to it rather than clips (see `returns`).
     pub is_return: bool,
-    /// What it sends to each return there is (see `Project::fit_sends`).
+    /// What it sends to each return there is (see `Project::fit_routing`).
     pub sends: Vec<TrackSend>,
     pub parent: Option<Uid>,
     pub collapsed: bool,
@@ -237,6 +242,22 @@ impl Track {
             moved = true;
         }
         moved.then_some(value.clamp(0.0, 1.0))
+    }
+
+    /// How far what goes at `target`'s pace, in its own units per beat, has come from the song's start
+    /// to `beat`. While automation or modulators move the pace it goes faster and slower with them;
+    /// taken as its pace now times the beat, it would jump.
+    pub fn summed(&self, target: ParamTarget, beat: f64) -> f64 {
+        /// How many beats go by between looks at a pace that moves.
+        const STEP: f64 = 0.125;
+        let Some(param) = self.param(target) else { return 0.0 };
+        let at = |beat: f64| param.denormalize(self.live_value(target, beat).unwrap_or(param.value)) as f64;
+        if self.live_value(target, beat).is_none() {
+            return at(beat) * beat;
+        }
+        let steps = (beat / STEP).floor().max(0.0);
+        let left = beat - steps * STEP;
+        (0..steps as usize).map(|k| at((k as f64 + 0.5) * STEP)).sum::<f64>() * STEP + at(steps * STEP + left * 0.5) * left
     }
 
     /// Whether a note's expression on this track moves `target` for that note alone (a parameter of
@@ -368,8 +389,8 @@ impl Track {
         }
     }
 
-    /// Has what stands in for `device` take its place everywhere.
-    pub fn keep_stand_in(&mut self, device: Uid) {
+    /// Has what stands in for `device` take its place in its chain (see `Project::keep_stand_in`).
+    fn keep_stand_in(&mut self, device: Uid) {
         if let Some(stand_in) = self.devices.iter_mut().find(|d| d.stands_in_for == Some(device)) {
             stand_in.stands_in_for = None;
             self.remove_device(device);
@@ -461,7 +482,7 @@ impl Project {
         let id = self.new_id();
         let color = PALETTE[self.tracks.len() % PALETTE.len()];
         self.tracks.insert(self.first_return(), Track::new(id, name, color));
-        self.fit_sends();
+        self.fit_routing();
         id
     }
 
@@ -530,7 +551,7 @@ impl Project {
 
     /// Copies tracks (a group with everything inside it) right after their originals, with every clip,
     /// device, plugin state and automation lane. References inside a copied block follow the copy;
-    /// references to tracks outside it (a sidechain from the kick, a video input) stay as they were.
+    /// references to tracks outside it (a sidechain from the kick, an input, a video input) stay as they were.
     /// Returns the new top-level tracks.
     pub fn duplicate_tracks(&mut self, ids: &[Uid]) -> Vec<Uid> {
         let mut roots: Vec<usize> = ids.iter().filter_map(|id| self.track_index(*id)).collect();
@@ -566,11 +587,8 @@ impl Project {
             for track in &mut copy {
                 track.parent = track.parent.map(follow);
                 track.sends.iter_mut().for_each(|s| s.to = follow(s.to));
+                track.sources_follow(follow);
                 for device in &mut track.devices {
-                    device.sidechain = device.sidechain.map(|s| match s {
-                        Sidechain::Track(t) => Sidechain::Track(follow(t)),
-                        Sidechain::Chain(b) => Sidechain::Chain(Branch { source: follow(b.source), ..b }),
-                    });
                     device.branch = device.branch.map(|b| Branch { source: follow(b.source), ..b });
                     device.stands_in_for = device.stands_in_for.map(follow);
                     for input in &mut device.inputs {
@@ -595,7 +613,7 @@ impl Project {
             created.push(copy[0].id);
             self.tracks.splice(end..end, copy);
         }
-        self.fit_sends();
+        self.fit_routing();
         created.reverse();
         created
     }
@@ -675,7 +693,7 @@ impl Project {
         for (k, t) in moved.into_iter().enumerate() {
             self.tracks.insert(at + k, t);
         }
-        self.fit_sends();
+        self.fit_routing();
         true
     }
 
@@ -723,7 +741,7 @@ impl Project {
         }
         self.sections.sort_by(|a, b| a.start.total_cmp(&b.start));
         self.sections.dedup_by(|b, a| a.start == b.start);
-        self.fit_sends();
+        self.fit_routing();
     }
 
     /// Sees to it that each stand-in plays only where what it stands in for is on and isn't
@@ -777,7 +795,7 @@ impl Project {
             let tracks: std::collections::HashSet<Uid> = self.tracks.iter().map(|t| t.id).collect();
             self.slots.retain(|s| tracks.contains(&s.track));
             // And with a return what was sent to it.
-            self.fit_sends();
+            self.fit_routing();
         }
     }
 
@@ -794,7 +812,7 @@ impl Project {
         let (a, b) = if up { (other, index) } else { (index, other) };
         let b_end = self.block_end(b);
         self.tracks[a..b_end].rotate_left(b - a);
-        self.fit_sends();
+        self.fit_routing();
         true
     }
 
@@ -1277,7 +1295,7 @@ impl Project {
         device(&mut p, synths, "EQ", &[(eq::band(0, eq::GAIN), -2.0), (eq::band(2, eq::GAIN), 1.5)]);
         let pump = device(&mut p, synths, "Ducker", &[(duck::AMOUNT, 45.0), (duck::LENGTH, 210.0), (duck::CURVE, 30.0), (duck::THRESHOLD, -24.0)]);
         if let Some(d) = p.track_mut(synths).and_then(|t| t.devices.iter_mut().find(|d| d.id == pump)) {
-            d.sidechain = Some(Sidechain::Track(kick));
+            d.sidechain = Some(AudioSource::Track(kick));
         }
         let master = p.master.id;
         device(&mut p, master, "Compressor", &[(0, -8.0), (1, 2.0), (2, 20.0)]);
@@ -1482,6 +1500,23 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_goes_at_an_automated_pace_has_come_as_far_as_the_pace_was_fast() {
+        let mut track = Track::new(Uid(1), "Video", Color32::WHITE);
+        track.devices.push(Device::create("Displace", Uid(2)).unwrap());
+        let target = ParamTarget::Device { device: Uid(2), param: displace::SPEED };
+        let speed = track.param(target).unwrap().clone();
+        assert!((track.summed(target, 1000.0) - 250.0).abs() < 1e-2, "at rest, as fast as it is set");
+        // One a beat for four beats, and then two.
+        let lane = track.ensure_lane(target);
+        track.automation[lane].points = vec![AutomationPoint::new(0.0, speed.normalize(1.0)), AutomationPoint { shape: AutomationShape::Hold, ..AutomationPoint::new(4.0, speed.normalize(2.0)) }];
+        for (beat, far) in [(0.0, 0.0), (3.0, 3.0), (4.0, 4.0), (6.03, 8.06), (500.0, 996.0)] {
+            assert!((track.summed(target, beat) - far).abs() < 1e-2, "{} at beat {beat}, not {far}", track.summed(target, beat));
+        }
+        let steps: Vec<f64> = (0..200).map(|k| track.summed(target, 3.0 + k as f64 * 0.01)).collect();
+        assert!(steps.windows(2).all(|w| (0.0..0.03).contains(&(w[1] - w[0]))), "and never jumps");
+    }
 
     #[test]
     fn a_band_split_keeps_the_chain_on_a_band_it_has_no_more() {
@@ -2027,7 +2062,7 @@ mod warp_tests {
         synth.params[0].value = 0.123;
         synth.plugin = None;
         let mut duck = Device::create("Ducker", p.new_id()).unwrap();
-        duck.sidechain = Some(Sidechain::Track(kick));
+        duck.sidechain = Some(AudioSource::Track(kick));
         let (synth_id, duck_id) = (synth.id, duck.id);
         let clip = p.new_clip(ClipKind::Midi, 0.0, 4.0);
         let t = p.track_mut(bass).unwrap();
@@ -2051,7 +2086,7 @@ mod warp_tests {
         let (new_synth, new_duck) = (&child.devices[0], &child.devices[1]);
         assert!(new_synth.id != synth_id && new_duck.id != duck_id);
         assert_eq!(new_synth.params, original.devices[0].params);
-        assert_eq!(new_duck.sidechain, Some(Sidechain::Track(kick)), "a sidechain from outside the copy keeps its source");
+        assert_eq!(new_duck.sidechain, Some(AudioSource::Track(kick)), "a sidechain from outside the copy keeps its source");
         assert_eq!(child.automation[0].target, ParamTarget::Device { device: new_synth.id, param: 0 }, "automation follows the copied device");
         assert_eq!(child.automation[0].points, original.automation[0].points);
         assert_eq!(numbered("Bass"), "Bass 2");

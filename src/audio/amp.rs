@@ -8,8 +8,8 @@
 //!
 //! Each of the amplifiers is what is in its `Circuit`: how many tubes, how each is set, what is lost
 //! between them, its tone stack's parts, how much its power amp feeds back and how far it gives. A
-//! louder one isn't heard as a better one: `Circuit::level` works out how loud a tone as loud as music
-//! comes out as the Gain and the Master have it and takes that off at once, and what is measured
+//! louder one isn't heard as a better one: `Circuit::level` works out how loud a tone as loud as a guitar
+//! rings comes out as the Gain and the Master have it and takes that off at once, and what is measured
 //! (`makeup`) trims it over the next seconds.
 
 use std::sync::Arc;
@@ -35,9 +35,9 @@ pub const LATENCY: usize = 2 * oversample::DELAY;
 /// How hard its probe says the tubes are driven (`Probe::key`): a sound that gets as far as where they
 /// bend it is this far under 0 dB.
 pub const DRIVEN_DB: f32 = 24.0;
-/// How loud the tone is that the level is worked out by: a guitar's as it rings, some 6 dB under what it
-/// is as it is struck, as what holds it there longest is what is heard as how loud it is.
-const MUSIC: f64 = 0.12;
+/// How loud the tone is that the level is worked out by: as a guitar rings, some 6 dB under how it is
+/// struck, as that is most of what is heard of it.
+const RINGS: f64 = 0.12;
 /// How long going from one amplifier or cabinet to another takes to get to silence and back, in seconds,
 /// and how long the next has to settle in between.
 const SWITCH: f64 = 0.006;
@@ -201,13 +201,13 @@ impl Knobs {
 }
 
 impl Circuit {
-    /// What brings a tone as loud as music out as loud as it came in, by how far each part bends it: at
-    /// the frequency the parts are all as loud as they are set at, so only the drive counts, not the
-    /// tone.
+    /// What brings a tone as loud as a guitar rings (`RINGS`) out as loud as it came in, by how far each
+    /// part bends it: at the frequency the parts are all as loud as they are set at, so only the drive
+    /// counts, not the tone.
     fn level(&self, parts: Parted, knobs: &Knobs) -> f64 {
         // A sine's four Chebyshev points, which any curve's average over it is found by.
         const POINTS: [f64; 4] = [-0.923880, -0.382683, 0.382683, 0.923880];
-        let mut loud = MUSIC;
+        let mut loud = RINGS;
         if parts.preamp {
             for (i, tube) in self.tubes.iter().enumerate() {
                 let into = loud * tube.gain * if i == self.gain_at { knobs.gain + knobs.bright * 0.3 } else { 1.0 };
@@ -219,7 +219,7 @@ impl Circuit {
         if parts.power {
             loud = self.power.loud(loud * knobs.master, &knobs.set);
         }
-        MUSIC / loud.max(1e-9)
+        RINGS / loud.max(1e-9)
     }
 }
 

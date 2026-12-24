@@ -564,7 +564,7 @@ impl Instrument for Sampler {
     fn note_on(&mut self, note: NoteOn, params: &[f32]) {
         let mode = param(params, model::VOICES, 0.0).round() as usize;
         if note.is_off() {
-            self.keys.release(&mut self.notes, note.pitch, mode, false);
+            self.keys.release(&mut self.notes, note, mode, false);
             return;
         }
         self.struck += 1;

@@ -561,7 +561,7 @@ impl Organ {
 impl Instrument for Organ {
     fn note_on(&mut self, note: NoteOn, params: &[f32]) {
         if note.is_off() {
-            self.keys.release(&mut self.pressed, note.pitch, poly::POLY, false);
+            self.keys.release(&mut self.pressed, note, poly::POLY, false);
             return;
         }
         // The percussion is struck again only once every key has been up.

@@ -91,7 +91,13 @@ pub enum Curve {
     Square,
     Log,
     Steps,
+    /// Finest at zero and by ever larger steps away from it, to either side where the range goes both
+    /// ways: near zero hundredths of a unit, further out about as a logarithm.
+    Fine,
 }
+
+/// How much of a `Curve::Fine` is fine: the size of its steps grows as cosh over this far.
+const FINE: f32 = 9.0;
 
 /// How a parameter's value runs over its knob, from 0 to 1: what it takes to move it by a share of
 /// its range where no `Param` can go (the audio thread).
@@ -112,7 +118,16 @@ impl ParamScale {
             Curve::Linear | Curve::Steps => linear,
             Curve::Square => linear.sqrt(),
             Curve::Log => ((value / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
+            Curve::Fine => {
+                let (least, most) = (self.fine(self.min), self.fine(self.max));
+                ((self.fine(value) - least) / (most - least)).clamp(0.0, 1.0)
+            }
         }
+    }
+
+    /// How far from zero along a `Curve::Fine` `value` is, 1 at the end farther from it.
+    fn fine(&self, value: f32) -> f32 {
+        (value / self.min.abs().max(self.max.abs()) * FINE.sinh()).asinh() / FINE
     }
 
     pub fn denormalize(&self, value: f32) -> f32 {
@@ -121,6 +136,11 @@ impl ParamScale {
             Curve::Steps => (self.min + value * (self.max - self.min)).round(),
             Curve::Square => self.min + value * value * (self.max - self.min),
             Curve::Log => self.min * (self.max / self.min).powf(value),
+            Curve::Fine => {
+                let (least, most) = (self.fine(self.min), self.fine(self.max));
+                let far = least + value * (most - least);
+                (self.min.abs().max(self.max.abs()) * (far * FINE).sinh() / FINE.sinh()).clamp(self.min, self.max)
+            }
         }
     }
 }
@@ -242,6 +262,11 @@ impl Param {
             let sign = if self.min < 0.0 && v > 0.0 { "+" } else { "" };
             return format!("{sign}{v:.0} {}", self.unit).trim_end().to_string();
         }
+        if self.curve == Curve::Fine {
+            let sign = if self.min < 0.0 && v > 0.0 { "+" } else { "" };
+            let digits = if v.abs() < 9.995 { 2 } else if v.abs() < 99.95 { 1 } else { 0 };
+            return format!("{sign}{v:.digits$} {}", self.unit);
+        }
         if range >= 1000.0 {
             format!("{v:.0} {}", self.unit)
         } else if range >= 20.0 {
@@ -309,7 +334,8 @@ pub struct Device {
     pub params: Vec<Param>,
     pub plugin: Option<PluginRef>,
     pub samples: Vec<Option<super::MediaRef>>,
-    pub sidechain: Option<Sidechain>,
+    /// What its key input takes, on another track.
+    pub sidechain: Option<super::AudioSource>,
     pub inputs: Vec<VideoInput>,
     pub extras: Vec<Extra>,
     pub modulators: Vec<super::Modulator>,
@@ -391,31 +417,6 @@ impl ChainKind {
 pub struct Branch {
     pub source: super::Uid,
     pub output: usize,
-}
-
-/// Where a device's key input (its sidechain) comes from: a track's audio before its fader, or
-/// what comes out of the parallel chain on an output of a multi-output device on another track.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Sidechain {
-    Track(super::Uid),
-    Chain(Branch),
-}
-
-impl Sidechain {
-    /// In the file and on the socket: a track's id, or `device:output` (from 1) for a chain.
-    pub fn key(self) -> String {
-        match self {
-            Sidechain::Track(t) => t.0.to_string(),
-            Sidechain::Chain(b) => format!("{}:{}", b.source.0, b.output + 1),
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        match text.split_once(':') {
-            Some((device, output)) => Some(Sidechain::Chain(Branch { source: super::Uid(device.parse().ok()?), output: output.parse::<usize>().ok()?.checked_sub(1)? })),
-            None => Some(Sidechain::Track(super::Uid(text.parse().ok()?))),
-        }
-    }
 }
 
 /// A shape drawn with automation's points over a cycle of `length` beats, repeating from the
@@ -518,6 +519,14 @@ pub struct VideoInput {
     pub optional: bool,
     pub main: bool,
     pub source: Option<super::Uid>,
+}
+
+impl VideoInput {
+    /// The track whose picture a built-in effect takes in, chosen as a plugin's inputs are; `mask`
+    /// is whether it masks by it.
+    fn of_track(clip: &str, label: &str, mask: bool) -> Vec<Self> {
+        vec![Self { clip: clip.into(), label: label.into(), mask, optional: true, main: false, source: None }]
+    }
 }
 
 impl Device {
@@ -706,11 +715,7 @@ pub mod delay {
     /// The longest echo it keeps room for.
     pub const MAX_SECONDS: f32 = 6.0;
 
-    /// The note value an echo takes with Sync on, in beats; none with it off.
-    pub fn beats(params: &[f32]) -> Option<f64> {
-        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
-        (p(SYNC, 1.0) >= 0.5).then(|| super::super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)))
-    }
+    pub const TIMING: super::super::division::Timing = super::super::division::Timing { time: TIME, sync: SYNC, division: DIVISION, feel: FEEL };
 
     /// How long an echo of `beats` takes at `tempo`, in seconds, or one of `ms` with no beats.
     pub fn lasts(beats: Option<f64>, ms: f64, tempo: f64) -> f64 {
@@ -719,7 +724,7 @@ pub mod delay {
 
     /// How long an echo takes, in seconds, from the real values of its parameters.
     pub fn seconds(params: &[f32], tempo: f64) -> f32 {
-        lasts(beats(params), params.get(TIME).copied().unwrap_or(375.0) as f64, tempo) as f32
+        lasts(TIMING.beats(params), params.get(TIME).copied().unwrap_or(375.0) as f64, tempo) as f32
     }
 }
 
@@ -1414,11 +1419,7 @@ pub mod pitch_shifter {
     /// The furthest it moves, in semitones.
     pub const FURTHEST: f32 = 24.0;
 
-    /// The note value the Delay takes with Sync on, in beats; none with it off.
-    pub fn beats(params: &[f32]) -> Option<f64> {
-        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
-        (p(SYNC, 0.0) >= 0.5).then(|| super::super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)))
-    }
+    pub const TIMING: super::super::division::Timing = super::super::division::Timing { time: TIME, sync: SYNC, division: DIVISION, feel: FEEL };
 
     /// How far each side's pitch and its formants are moved, in semitones, `pitch` semitones up with
     /// the sides `detune` cents apart, `keep` percent of the formants kept where they are and those
@@ -1941,7 +1942,7 @@ impl Device {
     pub fn takes_key(&self) -> bool {
         match self.plugin {
             Some(_) => matches!(self.kind, DeviceKind::AudioFx | DeviceKind::Instrument),
-            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter"),
+            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter" | "Freeze"),
         }
     }
 
@@ -2076,6 +2077,11 @@ impl Device {
         self.name == "Mask" && self.plugin.is_none()
     }
 
+    /// Whether it is an effect of the app's own that is set to take in another track's picture.
+    pub fn takes_track(&self) -> bool {
+        self.is_mask() && self.choice(mask::SHAPE) == mask::TRACK || self.name == "Displace" && self.plugin.is_none() && self.choice(super::displace::SOURCE) == super::displace::TRACK
+    }
+
     /// Whether it puts something somewhere in the picture, which handles in the preview move.
     pub fn is_placed(&self) -> bool {
         self.is_mask() || self.name == "Transform" && self.plugin.is_none()
@@ -2094,9 +2100,9 @@ impl Device {
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Layer"],
-            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Strum", "Transpose", "Velocity"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
-            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask"],
+            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Strum", "Transpose", "Velocity"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
+            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask", "Displace"],
         }
     }
 
@@ -2155,6 +2161,7 @@ impl Device {
             ),
             "Rotary" => (DeviceKind::AudioFx, super::rotary::params()),
             "Phaser" => (DeviceKind::AudioFx, super::phaser::params()),
+            "Freeze" => (DeviceKind::AudioFx, super::freeze::params()),
             "Arpeggiator" => (
                 DeviceKind::NoteFx,
                 vec![
@@ -2164,6 +2171,7 @@ impl Device {
                     Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
+            "Note Echo" => (DeviceKind::NoteFx, super::note_echo::params()),
             "Chord" => (DeviceKind::NoteFx, super::chord::params()),
             "Humanize" => (DeviceKind::NoteFx, super::humanize::params()),
             "Quantize" => (
@@ -2373,6 +2381,7 @@ impl Device {
             "Glow" => (DeviceKind::VideoFx, glow_params()),
             "Chroma Key" => (DeviceKind::VideoFx, key_params()),
             "Mask" => (DeviceKind::VideoFx, mask::params()),
+            "Displace" => (DeviceKind::VideoFx, super::displace::params()),
             _ => return None,
         };
         Some(Self {
@@ -2388,7 +2397,11 @@ impl Device {
                 _ => Vec::new(),
             },
             sidechain: None,
-            inputs: if name == "Mask" { mask::inputs() } else { Vec::new() },
+            inputs: match name {
+                "Mask" => VideoInput::of_track("Matte", "Mask from", true),
+                "Displace" => VideoInput::of_track("Map", "Moved by", false),
+                _ => Vec::new(),
+            },
             extras: Vec::new(),
             // What each note's pressure and timbre do, as an MPE controller is played.
             modulators: {

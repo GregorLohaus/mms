@@ -2,7 +2,7 @@
 //! several of them in a row make one mask. Its parameters, and what is done to a path's points,
 //! which are parameters too, so each can be automated.
 
-use super::device::{Curve, Param, VideoInput};
+use super::device::{Curve, Param};
 use super::{AutomationPoint, ParamTarget, Track, Uid};
 
 pub const SHAPE: usize = 0;
@@ -91,11 +91,6 @@ pub(super) fn params() -> Vec<Param> {
         params.push(Param::new(&format!("Point {} Curve", k + 1), 0.0, 100.0, 0.0, "%"));
     }
     params
-}
-
-/// The track whose picture is the mask, chosen as a plugin's inputs are.
-pub(super) fn inputs() -> Vec<VideoInput> {
-    vec![VideoInput { clip: "Matte".into(), label: "Mask from".into(), mask: true, optional: true, main: false, source: None }]
 }
 
 /// Whether `param` does anything for a mask of `shape` with `points`.

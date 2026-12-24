@@ -479,7 +479,7 @@ impl Instrument for WindSynth {
                 }
                 return;
             }
-            for v in self.voices.iter_mut().filter(|v| v.active && v.note == note.pitch && v.end.is_infinite()) {
+            for v in self.voices.iter_mut().filter(|v| v.active && v.note == note.pitch && note.ends(v.end)) {
                 v.released = true;
             }
             return;

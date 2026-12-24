@@ -14,7 +14,7 @@ use super::synth_editor::{choice, knobs, value};
 use super::theme;
 use super::widgets::{Handle, Table, handles};
 use crate::audio::lfo::wave_at;
-use crate::model::{Sidechain, Track, Uid, auto_filter as a};
+use crate::model::{Outlet, Track, Uid, auto_filter as a};
 use crate::session::Session;
 
 /// How loud what it follows is, below what comes in and goes out: how far it moves the cutoff of all
@@ -24,7 +24,7 @@ const HEARD: Lane<'static> = Lane { name: "ENVELOPE", height: 34.0, range: [-24.
 /// `filter::KINDS` as they fit in a row.
 const KINDS: [&str; 9] = ["Low 12", "Band 12", "High 12", "Low 24", "Band 24", "High 24", "Ladder", "Comb", "Formant"];
 
-pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[(Sidechain, String)]) {
+pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[Outlet]) {
     let playhead = session.transport.playhead;
     let (color, lfo, envelope) = (theme::accent(), theme::clip_loop(), theme::arm());
     let params: Vec<f32> = (0..=a::OUTPUT).map(|i| value(track, device, i, playhead)).collect();

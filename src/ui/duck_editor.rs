@@ -263,7 +263,7 @@ pub(super) fn legend(ui: &mut Ui, heard: &str) {
     }
 }
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &[(crate::model::Sidechain, String)]) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &[crate::model::Outlet]) {
     table.set_width(WIDTH);
     let color = theme::solo();
     sidechain_row(table, track, device, sources, |ui| {

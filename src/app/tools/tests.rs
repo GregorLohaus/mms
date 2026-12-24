@@ -196,6 +196,39 @@ fn an_agent_makes_a_song_with_the_tools() {
 }
 
 #[test]
+fn a_track_takes_the_sound_of_a_device_deep_in_another() {
+    let mut mms = Quiet::new();
+    let [drums, voice] = [0, 1].map(|i| mms.app.project.tracks[i].id.0);
+    let device = |mms: &mut Quiet, more: Value| {
+        let mut args = json!({ "action": "add", "track": drums });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        mms.get("devices", args)["device"].clone()
+    };
+    let machine = device(&mut mms, json!({ "name": "Drum Machine" }));
+    let reverb = device(&mut mms, json!({ "name": "Reverb", "output_of": machine, "output": 1 }));
+    // Found in the tree by its name, taken by its key.
+    let sources = mms.get("get_library", json!({ "action": "audio_sources", "track": voice }))["sources"].clone();
+    let within = |of: &Value, name: &str| of.as_array().unwrap().iter().find(|o| o["name"] == name).unwrap_or_else(|| panic!("{name} in {of}")).clone();
+    assert_eq!(sources.as_array().unwrap().len(), 1, "not itself");
+    let kick = within(&within(&sources[0]["within"], "Drum Machine")["within"], "Kick");
+    let key = within(&kick["within"], "Reverb")["key"].clone();
+    assert_eq!((&key, &kick["key"]), (&json!(format!("device:{reverb}")), &json!(format!("output:{machine}:1"))));
+    let input = |track: u64, input: &Value| json!({ "action": "input", "track": track, "input": input });
+    assert!(mms.get("tracks", input(voice, &key))["input"].as_str().unwrap().contains("\"Drum Machine\" Kick Reverb"));
+    assert_eq!(mms.get("get_state", json!({}))["tracks"][1]["input"], key);
+    assert!(mms.call("tracks", input(drums, &json!(format!("track:{voice}")))).unwrap_err().contains("round in a loop"));
+    assert!(mms.call("tracks", input(voice, &json!("device:4000"))).is_err());
+    // And a device listens to one.
+    let ducker = mms.get("devices", json!({ "action": "add", "track": voice, "name": "Ducker" }))["device"].clone();
+    for (args, is) in [(json!({ "source": kick["key"] }), kick["key"].clone()), (json!({}), Value::Null)] {
+        let mut args = args;
+        args.as_object_mut().unwrap().extend(json!({ "action": "key_input", "device": ducker }).as_object().unwrap().clone());
+        mms.get("devices", args);
+        assert_eq!(mms.get("get_state", json!({}))["tracks"][1]["devices"][0]["key_input"], is);
+    }
+}
+
+#[test]
 fn notes_are_expressed_and_layers_set() {
     let mut mms = Quiet::new();
     let track = mms.app.project.tracks[0].id.0;
@@ -266,7 +299,7 @@ fn an_agent_sets_up_a_sampler() {
     sampler(&mut mms, &mut |s| assert_eq!(s.slicing.hand, [0.5, 1.25]));
 }
 
-const LIBRARY_ACTIONS: [&str; 9] = ["devices", "plugins", "missing_plugins", "files", "projects", "midi_inputs", "settings", "themes", "layouts"];
+const LIBRARY_ACTIONS: [&str; 10] = ["devices", "plugins", "missing_plugins", "files", "projects", "audio_sources", "midi_inputs", "settings", "themes", "layouts"];
 
 #[test]
 fn an_agent_reaches_the_app_over_http() {

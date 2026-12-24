@@ -19,9 +19,13 @@ pub mod de_esser;
 pub mod dynamics;
 mod echo_line;
 pub mod eq;
+mod expression;
 pub mod filter;
 pub mod filter_bank;
 mod follower;
+pub mod freeze;
+pub mod grains;
+mod held;
 pub mod humanize;
 pub mod hysteresis;
 pub mod lfo;
@@ -40,6 +44,7 @@ mod line;
 mod makeup;
 pub mod meter;
 pub mod modal;
+mod note_echo;
 pub mod note_fx;
 pub mod offline;
 pub mod organ;
@@ -66,6 +71,7 @@ pub mod wow;
 mod wind_body;
 pub mod winds;
 pub mod synth;
+mod tap;
 mod tape;
 mod thiran;
 pub mod time;
@@ -223,6 +229,8 @@ pub struct Probe {
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note
     /// numbers between notes (0 where there is no pitch).
     pub pitch: [f32; 3],
+    /// How far what a Freeze holds is in, from 0 to 1.
+    pub held: f32,
     /// How far each of a Dynamic EQ's bands has moved its gain, and how loud it hears its part, in dB.
     pub moving: [[f32; 2]; crate::model::dynamic_eq::BANDS],
     /// Where in the song, as written, what comes out of a Beat Repeat is, and what it is repeating was
@@ -380,7 +388,7 @@ struct Running {
     metered: rtrb::Consumer<[f32; 2]>,
     probes: rtrb::Consumer<(Uid, Probe)>,
     taps: rtrb::Consumer<Tapped>,
-    grains: rtrb::Consumer<(Uid, usize, synth::GrainView)>,
+    grains: rtrb::Consumer<(Uid, usize, grains::GrainView)>,
     bands: rtrb::Consumer<(Uid, vocoder::BandView)>,
     flows: rtrb::Consumer<(Uid, note_fx::Seen)>,
     sample_rate: f32,
@@ -424,13 +432,15 @@ pub struct Inputs {
 }
 
 /// Which input a track records from, and its channels there (see `recording::Spec`).
-pub fn record_source(input: crate::model::TrackInput) -> Option<(u8, (usize, usize), bool)> {
+pub fn record_source(track: &crate::model::Track) -> Option<(recording::Input, (usize, usize), bool)> {
     use crate::model::TrackInput;
-    match input {
+    use recording::Input;
+    match track.input {
         TrackInput::None => None,
-        TrackInput::Mono(c) => Some((0, (c.into(), c.into()), true)),
-        TrackInput::Stereo(c) => Some((0, (c.into(), usize::from(c) + 1), false)),
-        TrackInput::System => Some((1, (0, 1), false)),
+        TrackInput::Mono(c) => Some((Input::Device, (c.into(), c.into()), true)),
+        TrackInput::Stereo(c) => Some((Input::Device, (c.into(), usize::from(c) + 1), false)),
+        TrackInput::System => Some((Input::System, (0, 1), false)),
+        TrackInput::Source(_) => Some((Input::Inside(track.id), (0, 1), false)),
     }
 }
 
@@ -836,9 +846,9 @@ impl AudioEngine {
     }
 
     /// Moves the watched devices' sound into `out`, keeping the last `keep` samples of each.
-    /// The watched instruments' grains since last asked, each oscillator's latest into `out` with
+    /// The watched devices' grains since last asked, each oscillator's latest into `out` with
     /// when it came.
-    pub fn take_grains(&mut self, out: &mut HashMap<(Uid, usize), (synth::GrainView, std::time::Instant)>) {
+    pub fn take_grains(&mut self, out: &mut HashMap<(Uid, usize), (grains::GrainView, std::time::Instant)>) {
         if let Some(running) = &mut self.running {
             while let Ok((id, osc, view)) = running.grains.pop() {
                 out.insert((id, osc), (view, std::time::Instant::now()));

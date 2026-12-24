@@ -33,16 +33,19 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let picked = |i: usize| values[i].round() as usize;
     let ring = picked(f::MODE) == f::RING;
     let keyed = ring && picked(f::CARRIER) == f::KEY;
-    table.blocks(2, |row| {
-        row.block_of(SIDE_W, |table| {
-            table.title("Shift", "over two turns of the LFO");
-            motion(table, track, device, session, &values, tempo, [color, right]);
+    // By the key the Shift and its LFO move nothing: there is only the spectrum to see.
+    if !keyed {
+        table.blocks(2, |row| {
+            row.block_of(SIDE_W, |table| {
+                table.title("Shift", "over two turns of the LFO");
+                motion(table, track, device, session, &values, tempo, [color, right]);
+            });
+            row.block(|table| {
+                table.title("Partials", "where a tone's go, from the bottom to the top");
+                partials(table, track, device, session, &values, [color, right]);
+            });
         });
-        row.block(|table| {
-            table.title("Partials", "where a tone's go, from the bottom to the top");
-            partials(table, track, device, session, &values, [color, right]);
-        });
-    });
+    }
     before_after(table, device, session, color);
     let mut picks = |table: &mut Table<'_>, track: &mut Track, heading: &str, index: usize, labels: &[&str], about: &str| {
         table.heading_with(heading, |ui| {
@@ -125,10 +128,6 @@ fn partials(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let plot = Rect::from_min_max(rect.min + vec2(0.0, 22.0), rect.max - vec2(0.0, 18.0));
     let ring = values[f::MODE].round() as usize == f::RING;
     let carrier = values[f::CARRIER].round() as usize;
-    if ring && carrier == f::KEY {
-        widgets::placeholder(&painter, plot, "Each of the sound's partials moved up and down by each of the key's");
-        return;
-    }
     let sides = latest(session, device).map_or_else(|| f::sides(values[f::SHIFT] as f64, values[f::SPREAD] as f64, 0.0, [0.0; 2]).map(|hz| hz as f32), |p| p.swept);
     // How far, and how loud, each of what a side makes of a partial is moved.
     let ways = |hz: f32| -> Vec<(f32, f32)> {

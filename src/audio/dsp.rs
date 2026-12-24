@@ -514,6 +514,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
         "Beat Repeat" => Processor::Effect(Box::new(super::beat_repeat::BeatRepeat::new(sample_rate as f64))),
         "Pitch Correct" => Processor::Effect(Box::new(super::pitch_correct::PitchCorrect::new(sample_rate as f64))),
+        "Harmonizer" => Processor::Effect(Box::new(super::harmonizer::Harmonizer::new(sample_rate as f64))),
         "Pitch Shifter" => Processor::Effect(Box::new(super::pitch_shifter::PitchShifter::new(sample_rate as f64))),
         "Vocoder" => Processor::Effect(Box::new(super::vocoder::Vocoder::new(sample_rate as f64))),
         "Multiband" => Processor::Effect(Box::new(super::dynamics::Multiband::new(sample_rate as f64))),

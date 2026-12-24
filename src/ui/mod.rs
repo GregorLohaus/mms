@@ -28,6 +28,7 @@ pub mod filter_plot;
 pub mod fm_editor;
 mod freeze_editor;
 pub mod fx_editor;
+pub mod harmonizer_editor;
 mod glow_editor;
 pub mod hints;
 pub mod history_panel;

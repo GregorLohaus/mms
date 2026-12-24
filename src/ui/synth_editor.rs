@@ -213,6 +213,19 @@ pub(super) fn combo(ui: &mut Ui, track: &mut Track, device: Uid, index: usize) -
     false
 }
 
+/// The row a device picks its scale in: one of `scale::choices` by the parameter `scale`, and for one of
+/// its own the root by `root`. True where another was picked.
+pub(super) fn scale_row(table: &mut Table<'_>, track: &mut Track, device: Uid, [scale, root]: [usize; 2], playhead: f64) -> bool {
+    table.row("Scale", |ui| {
+        if value(track, device, scale, playhead).round() < 2.0 {
+            return combo(ui, track, device, scale);
+        }
+        let mut changed = false;
+        widgets::columns(ui, 2, |ui, k| changed |= combo(ui, track, device, if k == 0 { scale } else { root }));
+        changed
+    })
+}
+
 /// Switches the first free slot (of `count` from `base`, `params` apart, the `on` field) on.
 fn add_slot(track: &mut Track, device: Uid, base: usize, count: usize, params: usize, on: usize) -> bool {
     for k in 0..count {
@@ -663,7 +676,7 @@ pub(super) fn mpe(table: &mut Table<'_>, track: &mut Track, device: Uid, session
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && (device.kind == crate::model::DeviceKind::NoteFx || matches!(device.name.as_str(), "Polysynth" | "FM Synth" | "Sampler" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Organ" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Glow" | "Vocoder" | "Mask" | "Displace") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
+    device.plugin.is_none() && (device.kind == crate::model::DeviceKind::NoteFx || matches!(device.name.as_str(), "Polysynth" | "FM Synth" | "Sampler" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Organ" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Harmonizer" | "Utility" | "Glow" | "Vocoder" | "Mask" | "Displace") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
 }
 
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
@@ -720,6 +733,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Time" => super::time_editor::body(table, track, device, session, &time, beats_per_bar),
                         "Beat Repeat" => super::repeat_editor::body(table, track, device, session, &time),
                         "Pitch Correct" => super::pitch_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),
+                        "Harmonizer" => super::harmonizer_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),
                         "FM Synth" => super::fm_editor::body(table, track, device, session),
                         "Humanize" => super::humanize_editor::body(table, track, device, session, tempo),
                         "Strum" => super::strum_editor::body(table, track, device, session, tempo),

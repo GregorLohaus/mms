@@ -167,6 +167,101 @@ impl Shifter {
         let Engine::Voice(voice, _) = &self.engine else { return None };
         voice.pitch()
     }
+
+    /// What the Voice way found of the pitch last, a little before it is heard: for what is to be made
+    /// of it to be known by then.
+    pub fn found(&self) -> Option<&psola::Found> {
+        let Engine::Voice(voice, _) = &self.engine else { return None };
+        voice.last()
+    }
+}
+
+/// How long the sound takes to give way to another mode's, and that one to come in, in seconds.
+const SWITCH: f64 = 0.005;
+
+/// A shifter for each of an effect's modes, one of them at work, and the sound as late as what comes
+/// of it. Asked for another, what the one made ends before the other starts from nothing: one isn't
+/// as late as the other, so they can't fade over.
+pub struct Modes<const N: usize> {
+    shifters: [Shifter; N],
+    /// Which is at work, none before the first was asked for.
+    at_work: Option<usize>,
+    /// How much of it is heard, less and less until another starts, and how much of what comes in it
+    /// takes, from nothing as it starts.
+    heard: f64,
+    takes: f64,
+    step: f64,
+    /// How late each is, with what is done to it after, what came in by sample (a ring), and how many
+    /// did.
+    late: [usize; N],
+    dry: Vec<[f64; 2]>,
+    taken: usize,
+}
+
+impl<const N: usize> Modes<N> {
+    /// One for each of `ways` that makes up to `voices` of a sound at `rate`, which are heard `after`
+    /// samples more.
+    pub fn new(ways: [Way; N], rate: f64, voices: usize, after: usize) -> Self {
+        let late = ways.map(|way| way.latency(rate) + after);
+        let most = late.iter().max().map_or(0, |late| late + 1);
+        Self {
+            shifters: ways.map(|way| Shifter::new(way, rate, voices)),
+            at_work: None,
+            heard: 1.0,
+            takes: 1.0,
+            step: 1.0 / (SWITCH * rate),
+            late,
+            dry: vec![[0.0; 2]; most.next_power_of_two()],
+            taken: 0,
+        }
+    }
+
+    /// Which is at work: `asked` the first time.
+    pub fn at_work(&mut self, asked: usize) -> usize {
+        *self.at_work.get_or_insert(asked)
+    }
+
+    /// Goes on by a sample, `x` coming in and mode `asked` for: how much of `x` the one at work now is
+    /// to take, and the sound as late as what comes of it.
+    pub fn run(&mut self, asked: usize, x: [f64; 2]) -> [[f64; 2]; 2] {
+        let mut mode = self.at_work(asked);
+        if asked == mode {
+            self.heard = (self.heard + self.step).min(1.0);
+        } else {
+            self.heard -= self.step;
+            if self.heard <= 0.0 {
+                mode = asked;
+                (self.at_work, self.heard, self.takes) = (Some(mode), 0.0, 0.0);
+                self.shifters[mode].clear();
+            }
+        }
+        self.takes = (self.takes + self.step).min(1.0);
+        let mask = self.dry.len() - 1;
+        self.dry[self.taken & mask] = x;
+        let held = self.dry[self.taken.wrapping_sub(self.late[mode]) & mask];
+        self.taken += 1;
+        [x.map(|v| v * eased(self.takes)), held]
+    }
+
+    /// How much of what comes of it is to be heard now.
+    pub fn heard(&self) -> f64 {
+        eased(self.heard)
+    }
+
+    /// The one at work.
+    pub fn shifter(&mut self) -> &mut Shifter {
+        &mut self.shifters[self.at_work.unwrap_or(0)]
+    }
+
+    /// How long the Grain way's grains are, in seconds (see `Shifter::set_grain`).
+    pub fn set_grain(&mut self, seconds: f64) {
+        self.shifters.iter_mut().for_each(|shifter| shifter.set_grain(seconds));
+    }
+}
+
+/// `x` from 0 to 1 without a corner at either end.
+pub(super) fn eased(x: f64) -> f64 {
+    x * x * (3.0 - 2.0 * x)
 }
 
 /// How many times as strong as a hop before a partial must be to have started anew.

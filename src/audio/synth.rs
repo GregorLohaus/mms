@@ -13,6 +13,7 @@ use rustfft::num_complex::Complex;
 use super::dsp::{Block, Context, Expression, Glides, Instrument, NoteOn, Ramp, Route, SLICE, midi_hz, param};
 use super::filter::{self, Drive, Filter, FilterState};
 use super::oversample::{self, Decimator, hermite};
+use super::grains::{GrainView, Grains, Start};
 use super::voices::{self, Drift, EnvShape, Envelope, HELD, Keys, LEAST_RELEASE, Lfo, Note, STEAL_FADE, STRETCH, Took, UNISON, Unison, lfo_rate, ms, pan_gains, random};
 use super::sample::{self, SampleMips, read_frames, sample_mips};
 use crate::audio_data::AudioBuffer;
@@ -424,71 +425,15 @@ impl voices::Voice for Voice {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Grain {
-    /// Where in the sample it is, in frames, and how far it moves each output sample.
-    at: f64,
-    step: f64,
-    /// Output samples played and to play.
-    age: u32,
-    length: u32,
-    left: f64,
-    right: f64,
-}
-
 /// The grains of one oscillator of a voice, and where in the sample they are taken from.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Granulator {
-    grains: [Grain; GRAINS],
+    grains: Grains<GRAINS>,
     /// Where the next grain starts, as a fraction of the sample; moved by Scan.
     scan: f64,
     started: bool,
     /// How many frames the sample it plays has.
     frames: usize,
-    /// Output samples until the next grain.
-    wait: f64,
-    next: usize,
-}
-
-impl Default for Granulator {
-    fn default() -> Self {
-        Self { grains: [Grain::default(); GRAINS], scan: 0.0, started: false, frames: 0, wait: 0.0, next: 0 }
-    }
-}
-
-/// The most grains a picture of an oscillator shows at once, from all its voices.
-pub const SHOWN_GRAINS: usize = 64;
-
-/// A grain as its picture shows it, in fractions of the sample: the stretch it reads over its life,
-/// where it is now, and how loud its window is there.
-#[derive(Clone, Copy, Default, Debug)]
-pub struct ShownGrain {
-    pub from: f32,
-    pub to: f32,
-    pub at: f32,
-    pub level: f32,
-}
-
-/// What a Granular oscillator is doing, for its picture: the grains sounding in all its voices, and
-/// where the newest voice's scan has got to.
-#[derive(Clone, Copy, Debug)]
-pub struct GrainView {
-    pub grains: [ShownGrain; SHOWN_GRAINS],
-    pub count: usize,
-    pub scan: f32,
-}
-
-impl Granulator {
-    /// Its grains sounding, as their picture shows them.
-    fn shown(&self) -> impl Iterator<Item = ShownGrain> + '_ {
-        let frames = self.frames.max(1) as f64;
-        self.grains.iter().filter(|g| g.age < g.length).map(move |g| ShownGrain {
-            from: ((g.at - g.age as f64 * g.step) / frames) as f32,
-            to: ((g.at + (g.length - g.age) as f64 * g.step) / frames) as f32,
-            at: (g.at / frames) as f32,
-            level: (0.5 - 0.5 * (TAU * g.age as f64 / g.length as f64).cos()) as f32,
-        })
-    }
 }
 
 /// The settings a Granular oscillator plays with, read once per block.
@@ -518,44 +463,23 @@ impl Granulator {
         }
         let seconds = frames as f64 / buffer.rate as f64;
         self.scan = (self.scan + settings.scan / seconds / sr).rem_euclid(1.0);
-        // No more overlap than there is room for: one cut off halfway for the next clicked each time.
         let length = (settings.size / 1000.0 * sr).max(16.0);
-        let every = (sr / settings.density.max(0.1)).max(length / GRAINS as f64);
-        self.wait -= 1.0;
-        if self.wait <= 0.0 {
-            self.wait += every;
+        let every = Grains::<GRAINS>::every(length, settings.density, sr);
+        let start = || {
             let start = (self.scan + (random(seed) * 2.0 - 1.0) * settings.spray).rem_euclid(1.0);
             let unison = if spread > 1 { (random(seed) * spread as f64) as usize % spread } else { 0 };
             let place = if spread > 1 { unison as f64 / (spread - 1) as f64 * 2.0 - 1.0 } else { 0.0 };
             let cents = (random(seed) * 2.0 - 1.0) * settings.jitter + place * detune * 100.0;
             let (left, right) = pan_gains(place * 0.7);
-            self.grains[self.next] = Grain {
-                at: start * (frames - 1) as f64,
-                step: ratio * 2f64.powf(cents / 1200.0) * buffer.rate as f64 / sr,
-                age: 0,
-                length: length as u32,
-                left,
-                right,
-            };
-            self.next = (self.next + 1) % GRAINS;
-        }
-        let (mut l, mut r) = (0f64, 0f64);
-        for g in self.grains.iter_mut().filter(|g| g.age < g.length) {
-            if g.at as usize + 1 >= frames {
-                g.age = g.length;
-                continue;
-            }
-            // A raised-cosine window, so grains fade in and out without clicks.
-            let window = 0.5 - 0.5 * (TAU * g.age as f64 / g.length as f64).cos();
-            let (sl, sr2) = match mips {
-                Some(m) => m.read(sample::quick(), g.at, g.step),
-                None => read_frames(sample::quick(), [&buffer.left, &buffer.right], g.at),
-            };
-            l += sl * window * g.left;
-            r += sr2 * window * g.right;
-            g.at += g.step;
-            g.age += 1;
-        }
+            Start { at: start * (frames - 1) as f64, step: ratio * 2f64.powf(cents / 1200.0) * buffer.rate as f64 / sr, left, right, next: every }
+        };
+        let read = |at: f64, step: f64| {
+            (at as usize + 1 < frames).then(|| match mips {
+                Some(m) => m.read(sample::quick(), at, step),
+                None => read_frames(sample::quick(), [&buffer.left, &buffer.right], at),
+            })
+        };
+        let (l, r) = self.grains.next(length, start, read);
         // As many grains overlap as start in one grain's length; keep the level steady.
         let norm = 1.0 / (length / every).max(1.0).sqrt();
         (l * norm, r * norm)
@@ -917,12 +841,7 @@ impl Instrument for Polysynth {
         }
         let playing = || self.voices.iter().filter(move |v| v.note.active && v.grains[osc].started);
         let newest = playing().max_by_key(|v| v.note.age)?;
-        let mut view = GrainView { grains: [ShownGrain::default(); SHOWN_GRAINS], count: 0, scan: newest.grains[osc].scan as f32 };
-        for grain in playing().flat_map(|v| v.grains[osc].shown()).take(SHOWN_GRAINS) {
-            view.grains[view.count] = grain;
-            view.count += 1;
-        }
-        Some(view)
+        Some(GrainView::of(playing().flat_map(|v| v.grains[osc].grains.shown(0.0, v.grains[osc].frames.max(1) as f64)), newest.grains[osc].scan as f32))
     }
 
     fn note_on(&mut self, note: NoteOn, params: &[f32]) {

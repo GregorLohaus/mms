@@ -521,6 +521,14 @@ pub struct VideoInput {
     pub source: Option<super::Uid>,
 }
 
+impl VideoInput {
+    /// The track whose picture a built-in effect takes in, chosen as a plugin's inputs are; `mask`
+    /// is whether it masks by it.
+    fn of_track(clip: &str, label: &str, mask: bool) -> Vec<Self> {
+        vec![Self { clip: clip.into(), label: label.into(), mask, optional: true, main: false, source: None }]
+    }
+}
+
 impl Device {
     /// Every file it plays, each in its slot: its samples', or a Sampler's zones' in their order and
     /// then its loop's.
@@ -1934,7 +1942,7 @@ impl Device {
     pub fn takes_key(&self) -> bool {
         match self.plugin {
             Some(_) => matches!(self.kind, DeviceKind::AudioFx | DeviceKind::Instrument),
-            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Frequency Shifter" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter"),
+            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Frequency Shifter" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter" | "Freeze"),
         }
     }
 
@@ -2042,6 +2050,11 @@ impl Device {
         self.name == "Mask" && self.plugin.is_none()
     }
 
+    /// Whether it is an effect of the app's own that is set to take in another track's picture.
+    pub fn takes_track(&self) -> bool {
+        self.is_mask() && self.choice(mask::SHAPE) == mask::TRACK || self.name == "Displace" && self.plugin.is_none() && self.choice(super::displace::SOURCE) == super::displace::TRACK
+    }
+
     /// Whether it puts something somewhere in the picture, which handles in the preview move.
     pub fn is_placed(&self) -> bool {
         self.is_mask() || self.name == "Transform" && self.plugin.is_none()
@@ -2061,8 +2074,8 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Strum", "Transpose", "Velocity"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
-            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
+            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask", "Displace"],
         }
     }
 
@@ -2121,6 +2134,7 @@ impl Device {
             "Rotary" => (DeviceKind::AudioFx, super::rotary::params()),
             "Phaser" => (DeviceKind::AudioFx, super::phaser::params()),
             "Frequency Shifter" => (DeviceKind::AudioFx, super::frequency_shifter::params()),
+            "Freeze" => (DeviceKind::AudioFx, super::freeze::params()),
             "Arpeggiator" => (
                 DeviceKind::NoteFx,
                 vec![
@@ -2340,6 +2354,7 @@ impl Device {
             "Glow" => (DeviceKind::VideoFx, glow_params()),
             "Chroma Key" => (DeviceKind::VideoFx, key_params()),
             "Mask" => (DeviceKind::VideoFx, mask::params()),
+            "Displace" => (DeviceKind::VideoFx, super::displace::params()),
             _ => return None,
         };
         Some(Self {
@@ -2355,7 +2370,11 @@ impl Device {
                 _ => Vec::new(),
             },
             sidechain: None,
-            inputs: if name == "Mask" { mask::inputs() } else { Vec::new() },
+            inputs: match name {
+                "Mask" => VideoInput::of_track("Matte", "Mask from", true),
+                "Displace" => VideoInput::of_track("Map", "Moved by", false),
+                _ => Vec::new(),
+            },
             extras: Vec::new(),
             // What each note's pressure and timbre do, as an MPE controller is played.
             modulators: {

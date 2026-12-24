@@ -105,29 +105,35 @@ fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::au
     painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5_f32, theme::select()));
 }
 
-/// What a Granular oscillator does, over its sample: where its grains are taken from (Spray either
-/// side of the Position, or of where Scan has moved it to while it plays, wrapping round), and, while
-/// it plays, each grain sounding as the stretch it reads, shaped by its window and as bright as its
-/// window is loud, with where it has got to. Silent, one grain's length shows at the Position, and
-/// how many overlap.
-#[allow(clippy::too_many_arguments)]
-fn granular_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, position: f32, spray: f32, size_ms: f32, density: f32, view: Option<&crate::audio::synth::GrainView>, color: Color32) {
-    if !waveform(painter, rect, buffer, color.gamma_multiply(if view.is_some() { 0.35 } else { 0.6 }), NO_SAMPLE) {
-        return;
-    }
+/// Where grains are taken from, in fractions of the sound they are taken from: about where, how far to
+/// either side, how long one is as it was heard there; and how many sound at once.
+pub(super) struct GrainPlace {
+    pub position: f32,
+    pub spray: f32,
+    pub length: f32,
+    pub overlap: f32,
+    /// Whether what is past one end of the sound is at the other: a sample goes round, what was heard
+    /// doesn't.
+    pub wraps: bool,
+}
+
+/// What grains do, over a picture of the sound: where they are taken from (Spray either side of the
+/// Position, or of where they have got to while they play), and, while they play, each one sounding
+/// as the stretch it reads, shaped by its window and as bright as its window is loud, with where it
+/// has got to. Silent, one grain's length shows at the Position, and how many overlap.
+pub(super) fn grain_picture(painter: &egui::Painter, rect: Rect, place: &GrainPlace, view: Option<&crate::audio::grains::GrainView>, color: Color32) {
     let x = |f: f32| rect.left() + f * rect.width();
-    // Where grains come from: Spray either side of the Position, or of where the scan has got to.
-    let centre = view.map_or(position, |v| v.scan);
-    let (from, to) = (centre - spray, centre + spray);
+    let centre = view.map_or(place.position, |v| v.scan);
+    let (from, to) = (centre - place.spray, centre + place.spray);
     let band = |a: f32, b: f32| painter.rect_filled(Rect::from_min_max(pos2(x(a.max(0.0)), rect.top()), pos2(x(b.min(1.0)), rect.bottom())), 0.0, color.gamma_multiply(0.12));
     band(from, to);
-    if from < 0.0 {
+    if from < 0.0 && place.wraps {
         band(from + 1.0, 1.0);
     }
-    if to > 1.0 {
+    if to > 1.0 && place.wraps {
         band(0.0, to - 1.0);
     }
-    painter.line_segment([pos2(x(position), rect.top()), pos2(x(position), rect.bottom())], Stroke::new(1.5_f32, theme::select()));
+    painter.line_segment([pos2(x(place.position), rect.top()), pos2(x(place.position), rect.bottom())], Stroke::new(1.5_f32, theme::select()));
     // A grain: its window over the stretch it reads, standing on the bottom.
     let hump = |a: f32, b: f32, height: f32, fill: Color32, stroke: Stroke| {
         let points: Vec<_> = (0..=24)
@@ -155,13 +161,8 @@ fn granular_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::
             painter.text(rect.left_top() + vec2(4.0, 3.0), Align2::LEFT_TOP, format!("{} sounding", view.count), FontId::proportional(10.0), theme::text_dim());
         }
         None => {
-            // One grain's length at the sample's own pitch, and how many sound at once.
-            if let Some(b) = buffer {
-                let length = size_ms / 1000.0 * b.rate as f32 / b.len().max(1) as f32;
-                hump(position, position + length, tall * 0.6, color.gamma_multiply(0.15), Stroke::new(1.0_f32, color.gamma_multiply(0.7)));
-            }
-            let overlap = (density * size_ms / 1000.0).clamp(1.0, crate::audio::synth::GRAINS as f32);
-            painter.text(rect.left_top() + vec2(4.0, 3.0), Align2::LEFT_TOP, format!("{overlap:.0} at once"), FontId::proportional(10.0), theme::text_dim());
+            hump(place.position, place.position + place.length, tall * 0.6, color.gamma_multiply(0.15), Stroke::new(1.0_f32, color.gamma_multiply(0.7)));
+            painter.text(rect.left_top() + vec2(4.0, 3.0), Align2::LEFT_TOP, format!("{:.0} at once", place.overlap), FontId::proportional(10.0), theme::text_dim());
         }
     }
 }
@@ -289,7 +290,18 @@ fn oscillator(row: &mut Blocks<'_>, track: &mut Track, device: Uid, osc: usize, 
             poly::GRANULAR => {
                 let view = session.grains.get(&(device, osc)).filter(|(_, when)| when.elapsed().as_secs_f32() < 0.25).map(|(view, _)| view);
                 graph.on_hover_text("Grains are taken from the shaded stretch: Spray either side of the Position (the bright line), moving with Scan while it plays. Each grain sounding is drawn over the stretch of the sample it reads, as bright as it is loud, with a line where it has got to.");
-                granular_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, v(track, poly::GRAIN_SPRAY) / 100.0, v(track, poly::GRAIN_SIZE), v(track, poly::GRAIN_DENSITY), view, color);
+                let rect = rect.shrink(4.0);
+                if waveform(&painter, rect, buffer.as_deref(), color.gamma_multiply(if view.is_some() { 0.35 } else { 0.6 }), NO_SAMPLE) {
+                    let (size, frames) = (v(track, poly::GRAIN_SIZE) / 1000.0, buffer.as_ref().map_or(1, |b| b.len().max(1)) as f32);
+                    let place = GrainPlace {
+                        position: v(track, poly::POSITION) / 100.0,
+                        spray: v(track, poly::GRAIN_SPRAY) / 100.0,
+                        length: size * buffer.as_ref().map_or(0, |b| b.rate) as f32 / frames,
+                        overlap: (v(track, poly::GRAIN_DENSITY) * size).clamp(1.0, crate::audio::synth::GRAINS as f32),
+                        wraps: true,
+                    };
+                    grain_picture(&painter, rect, &place, view, color);
+                }
             }
             poly::ADDITIVE => {
                 // The partials drawn in the top, the wave they make under them.
@@ -651,7 +663,7 @@ pub(super) fn mpe(table: &mut Table<'_>, track: &mut Track, device: Uid, session
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && (device.kind == crate::model::DeviceKind::NoteFx || matches!(device.name.as_str(), "Polysynth" | "FM Synth" | "Sampler" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Organ" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Glow" | "Vocoder" | "Mask") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
+    device.plugin.is_none() && (device.kind == crate::model::DeviceKind::NoteFx || matches!(device.name.as_str(), "Polysynth" | "FM Synth" | "Sampler" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Organ" | "Drum Machine" | "Acid Synth" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Utility" | "Glow" | "Vocoder" | "Mask" | "Displace") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
 }
 
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
@@ -693,7 +705,11 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                 let note_effect = project.tracks[index].devices.iter().any(|d| d.id == device && d.kind == crate::model::DeviceKind::NoteFx);
                 let (time, beats_per_bar, tempo) = (super::axis::SongTime::of(project), project.beats_per_bar, project.tempo);
                 let scale = project.meter_at(session.transport.playhead).scale;
-                let masked = (name == "Mask").then(|| super::mask_editor::shown(table.ui(), project, &project.tracks[index], device, session, media));
+                let pictured = match name.as_str() {
+                    "Mask" => Some(super::mask_editor::shown(table.ui(), project, &project.tracks[index], device, session, media)),
+                    "Displace" => Some(super::displace_editor::shown(table.ui(), project, &project.tracks[index], device, session, media)),
+                    _ => None,
+                };
                 let track = &mut project.tracks[index];
                 super::window::fitted_body(table, id, |table| {
                     let ui = table.ui();
@@ -715,11 +731,8 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Organ" => super::organ_editor::body(table, track, device, session),
                         "Acid Synth" => super::acid_editor::body(table, track, device, session, &time, scale),
                         "Drum Machine" => super::drum_machine_editor::body(table, track, device, session, media, &time, tempo),
-                        "Mask" => {
-                            if let Some(shown) = &masked {
-                                super::mask_editor::body(table, track, device, session, shown);
-                            }
-                        }
+                        "Mask" => super::mask_editor::body(table, track, device, session, pictured.as_ref().expect("made for it")),
+                        "Displace" => super::displace_editor::body(table, track, device, session, pictured.as_ref().expect("made for it")),
                         "Ducker" => super::duck_editor::body(table, track, device, session, &keys),
                         "Glow" => super::glow_editor::body(table, track, device, session),
                         "Utility" => super::utility_editor::body(table, track, device, session),

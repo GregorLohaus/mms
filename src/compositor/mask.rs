@@ -2,13 +2,11 @@
 //! Masks next to one another in a chain make one mask: each adds to what those before it keep,
 //! takes from it, or keeps only what both do.
 
-use std::sync::Arc;
-
 use eframe::egui_wgpu::wgpu;
 
+use super::other::{Other, covered};
 use super::passes::{Depth, Fragment, Frame, Passes};
-use super::{Camera, Compositor, Layer, Picture};
-use crate::model::Uid;
+use super::{Camera, Compositor, Picture};
 use crate::model::mask::Point;
 
 /// A Mask device at a moment.
@@ -45,19 +43,9 @@ pub enum Shape {
 /// Another track's picture as a mask.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Source {
-    pub track: Uid,
+    pub other: Other,
     /// By how bright it is, not how opaque.
     pub brightness: bool,
-    /// What that track shows, given to it by whoever has the tracks' pictures; none where it shows
-    /// nothing.
-    pub matte: Option<Arc<Matte>>,
-}
-
-/// A track's picture with all its own effects, on a clear canvas of this size.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Matte {
-    pub layers: Vec<Layer>,
-    pub canvas: [u32; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,9 +128,12 @@ fn flattened(points: &[([f32; 2], f32)]) -> Vec<([f32; 2], usize)> {
 }
 
 impl Mask {
-    /// Another track's picture it is made of.
-    pub(super) fn matte(&self) -> Option<&Matte> {
-        if let Shape::Track(source) = &self.shape { source.matte.as_deref() } else { None }
+    pub(super) fn other(&self) -> Option<&Other> {
+        if let Shape::Track(source) = &self.shape { Some(&source.other) } else { None }
+    }
+
+    pub(super) fn other_mut(&mut self) -> Option<&mut Other> {
+        if let Shape::Track(source) = &mut self.shape { Some(&mut source.other) } else { None }
     }
 
     /// Half its width and height in lines of the picture.
@@ -270,11 +261,6 @@ impl Mask {
     }
 }
 
-/// How much of a canvas a picture covers at rest, across and down, by how wide each is.
-fn covered(picture: f32, canvas: f32) -> [f32; 2] {
-    [(picture / canvas).min(1.0), (canvas / picture).min(1.0)]
-}
-
 /// How big a matte over a picture `size` pixels big is made that is then softened by `soften` of
 /// them, and by how much smaller: nothing fine is left in a far softened one.
 fn softened(size: [u32; 2], soften: f32) -> ([u32; 2], f32) {
@@ -360,17 +346,13 @@ impl Compositor {
         let soften = (inside + outside) / 4.0;
         let grow = mask.expand * lines / 1080.0 + (outside - inside) / 2.0;
         let (size, smaller) = softened(picture.size, soften);
-        let canvas = source.matte.as_ref().map_or([1, 1], |m| m.canvas);
-        let frame = self.passes.frame(canvas, Depth::Picture);
-        let layers: Vec<&Layer> = source.matte.iter().flat_map(|m| &m.layers).filter(|l| l.shows()).collect();
-        self.draw_layers(encoder, &self.raster_pipeline, &layers, canvas, camera, &frame.view, wgpu::Color::TRANSPARENT);
+        let frame = self.other(encoder, &source.other, camera);
         let (s, c) = mask.rotation.sin_cos();
         let width = lines * picture.aspect;
-        let wide = canvas[0] as f32 / canvas[1] as f32;
         let scale = mask.scale.max(1e-4);
-        let fit = covered(picture.aspect, wide);
+        let fit = source.other.covered(picture.aspect);
         // How many of the matte's pixels go into one drawn here.
-        let fine = (canvas[1] as f32 * fit[1] / (size[1] as f32 * scale)).ceil().clamp(1.0, 8.0);
+        let fine = (frame.size[1] as f32 * fit[1] / (size[1] as f32 * scale)).ceil().clamp(1.0, 8.0);
         let mut values = vec![(mask.position[0] + 1.0) * 0.5 * width, (1.0 - mask.position[1]) * 0.5 * lines, c, s];
         values.extend([width, lines, width / size[0] as f32, lines / size[1] as f32]);
         values.extend([fit[0], fit[1], scale, if source.brightness { 1.0 } else { 0.0 }]);
@@ -382,9 +364,13 @@ impl Compositor {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use super::super::other::Matte;
     use super::super::tests::{compositor, image, layer, scene};
-    use super::super::{Effect, Transform};
+    use super::super::{Effect, Layer, Transform};
     use super::*;
+    use crate::model::Uid;
 
     fn mask(shape: Shape) -> Mask {
         Mask { shape, combine: Combine::Add, invert: false, position: [0.0; 2], size: [0.6; 2], scale: 1.0, rotation: 0.0, feather: [0.0; 2], expand: 0.0, opacity: 1.0 }
@@ -552,7 +538,7 @@ mod tests {
     fn bar(brightness: bool, matte: bool) -> Shape {
         let half = Transform { position: [-0.5, 0.0, 0.0], scale: 1.0, ..Default::default() };
         let picture = Layer { aspect: 8.0 / 9.0, opacity: 0.5, effects: vec![Effect::Transform(half)], ..layer(image(9, [128, 128, 128, 255], [240, 270])) };
-        Shape::Track(Source { track: Uid(2), brightness, matte: matte.then(|| Arc::new(Matte { layers: vec![picture], canvas: SIZE })) })
+        Shape::Track(Source { other: Other { track: Uid(2), matte: matte.then(|| Arc::new(Matte { layers: vec![picture], canvas: SIZE })) }, brightness })
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! What the devices that play their input from another moment share (Time, Beat Repeat): a `Tape`
-//! of what was heard, a `Clock` that says where in the song the sound coming out is, and a
-//! `Player` that plays the tape from the place it is given for each sample and splices where that
-//! jumps, without a click. A sample goes through them so:
+//! What the devices that play their input from another moment share (Time, Beat Repeat, Freeze): a
+//! `Tape` of what was heard, stretches of it set `Aside`, a `Clock` that says where in the song the
+//! sound coming out is, and a `Player` that plays the tape from the place it is given for each sample
+//! and splices where that jumps, without a click. A sample goes through them so:
 //!
 //! ```ignore
 //! let news = clock.follow(ctx); // at the block's start
@@ -65,33 +65,84 @@ pub(super) struct Tape {
     late: usize,
     /// The first sample that may be reached back to: from when the song was started or stopped.
     pub(super) first: u64,
-    /// A stretch set aside, from which sample on and up to where it has been copied so far; empty
-    /// for a tape that sets nothing aside.
-    aside: [Vec<f32>; 2],
-    kept: Option<(u64, u64)>,
+    /// What is set aside of it; no room for any in a tape that sets nothing aside.
+    aside: Aside,
 }
 
 /// How many samples of what is set aside are copied with each one written.
 const COPIED: u64 = 4;
 
+/// A stretch of a tape set aside: it stays when the tape has long gone round, until another is.
+pub(super) struct Aside {
+    buffer: [Vec<f32>; 2],
+    /// From which sample on, and up to where it has been copied so far.
+    kept: Option<(u64, u64)>,
+}
+
+impl Aside {
+    /// One with room for `len` samples.
+    pub(super) fn new(len: usize) -> Self {
+        Self { buffer: [vec![0.0; len], vec![0.0; len]], kept: None }
+    }
+
+    /// Sets aside what is from sample `from` on, which is still on the tape, as much as there is room
+    /// for, also what is still to come.
+    pub(super) fn keep(&mut self, from: u64) {
+        self.kept = Some((from, from));
+    }
+
+    /// Copies some more of it from `tape`, once for each sample written.
+    pub(super) fn copy(&mut self, tape: &Tape) {
+        self.copy_from(&tape.buffer, tape.written);
+    }
+
+    fn copy_from(&mut self, tape: &[Vec<f32>; 2], written: u64) {
+        let Some((from, to)) = self.kept else { return };
+        let end = (to + COPIED).min(written).min(from + self.buffer[0].len() as u64);
+        for k in to..end {
+            let j = (k % tape[0].len() as u64) as usize;
+            for (aside, tape) in self.buffer.iter_mut().zip(tape) {
+                aside[(k - from) as usize] = tape[j];
+            }
+        }
+        self.kept = Some((from, end));
+    }
+
+    /// Sample `k` when it is here.
+    #[inline]
+    fn sample(&self, k: u64) -> Option<[f64; 2]> {
+        let (from, _) = self.kept.filter(|(from, to)| (*from..*to).contains(&k))?;
+        let j = (k - from) as usize;
+        Some([self.buffer[0][j] as f64, self.buffer[1][j] as f64])
+    }
+
+    /// Sample `k`, from `tape` as long as it isn't here; silence where neither has it or it is from
+    /// before `first`.
+    pub(super) fn heard(&self, tape: &Tape, k: i64, first: u64) -> [f64; 2] {
+        if k < first as i64 {
+            return [0.0; 2];
+        }
+        let k = k as u64;
+        self.sample(k).unwrap_or_else(|| if (tape.oldest()..tape.written).contains(&k) { tape.on_tape(k) } else { [0.0; 2] })
+    }
+}
+
 impl Tape {
     /// One that keeps `seconds` and comes out `late` samples after it went in (at least `AHEAD`).
     pub(super) fn new(rate: f64, seconds: f64, late: usize) -> Self {
         let len = (rate * seconds) as usize + 4;
-        Self { buffer: [vec![0.0; len], vec![0.0; len]], written: 0, late, first: 0, aside: [Vec::new(), Vec::new()], kept: None }
+        Self { buffer: [vec![0.0; len], vec![0.0; len]], written: 0, late, first: 0, aside: Aside::new(0) }
     }
 
     /// The same, able to set `seconds` aside (see `keep`).
     pub(super) fn setting_aside(self, rate: f64, seconds: f64) -> Self {
-        let len = (rate * seconds) as usize;
-        Self { aside: [vec![0.0; len], vec![0.0; len]], ..self }
+        Self { aside: Aside::new((rate * seconds) as usize), ..self }
     }
 
     /// Sets aside what is from `at` on (and just before it), as much as there is room for, also what
     /// is still to come: it stays when the tape has long gone round, until something else is.
     pub(super) fn keep(&mut self, at: f64) {
-        let from = (at as u64).saturating_sub(BEFORE).max(self.oldest());
-        self.kept = Some((from, from));
+        self.aside.keep((at as u64).saturating_sub(BEFORE).max(self.oldest()));
     }
 
     pub(super) fn write(&mut self, [l, r]: [f32; 2]) {
@@ -99,25 +150,17 @@ impl Tape {
         self.buffer[0][w] = l;
         self.buffer[1][w] = r;
         self.written += 1;
-        if let Some((from, to)) = self.kept {
-            let end = (to + COPIED).min(self.written).min(from + self.aside[0].len() as u64);
-            for k in to..end {
-                let j = (k % self.buffer[0].len() as u64) as usize;
-                for (aside, buffer) in self.aside.iter_mut().zip(&self.buffer) {
-                    aside[(k - from) as usize] = buffer[j];
-                }
-            }
-            self.kept = Some((from, end));
-        }
+        self.aside.copy_from(&self.buffer, self.written);
     }
 
     /// Sample `k`, from what is set aside when it is there.
     fn sample(&self, k: u64) -> [f64; 2] {
-        let (from, j) = match self.kept {
-            Some((from, to)) if (from..to).contains(&k) => (&self.aside, (k - from) as usize),
-            _ => (&self.buffer, (k % self.buffer[0].len() as u64) as usize),
-        };
-        [from[0][j] as f64, from[1][j] as f64]
+        self.aside.sample(k).unwrap_or_else(|| self.on_tape(k))
+    }
+
+    fn on_tape(&self, k: u64) -> [f64; 2] {
+        let j = (k % self.buffer[0].len() as u64) as usize;
+        [self.buffer[0][j] as f64, self.buffer[1][j] as f64]
     }
 
     /// How many samples were written: where the next one goes.
@@ -126,13 +169,13 @@ impl Tape {
     }
 
     /// The oldest sample kept.
-    fn oldest(&self) -> u64 {
+    pub(super) fn oldest(&self) -> u64 {
         self.written.saturating_sub(self.buffer[0].len() as u64 - 4)
     }
 
     /// The oldest kept without a gap up to `at`: what is set aside around it, or the tape.
     fn oldest_to(&self, at: f64) -> u64 {
-        match self.kept {
+        match self.aside.kept {
             Some((from, to)) if (from as f64..to as f64).contains(&at) => from.min(self.oldest()),
             _ => self.oldest(),
         }

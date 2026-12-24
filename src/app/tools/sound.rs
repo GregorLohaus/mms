@@ -289,7 +289,7 @@ pub static CONTENT: Tool<Run> = Tool {
         changes("wavetable", "has an oscillator of a Polysynth play a wavetable", &[DEVICE, OSCILLATOR, TABLE], Run::Does(|app, _, args| on_device(app, args, "Polysynth", |app, t, id| app.set_table(t, id, args.need("oscillator")?, &args.need::<String>("table")?)))),
         changes("oscillator_sample", "has an oscillator of a Polysynth play a sound file", &[DEVICE, OSCILLATOR, PATH], Run::Does(|app, _, args| on_device(app, args, "Polysynth", |app, t, id| app.load_oscillator(t, id, args.need("oscillator")?, args.need("path")?)))),
         changes("click_sample", "gives a Kick Synth a sound file as its click", &[DEVICE, PATH], Run::Does(|app, _, args| on_device(app, args, "Kick Synth", |app, t, id| app.load_click(t, id, args.need("path")?)))),
-        changes("impulse", "gives a Reverb a sound file as its impulse response", &[DEVICE, PATH], Run::Says("reverb-impulse {device} {path}", Gives::Nothing)),
+        changes("impulse", "gives a Reverb, or an Amp as its cabinet, a sound file as its impulse response", &[DEVICE, PATH], Run::Says("impulse {device} {path}", Gives::Nothing)),
         changes("cycle_length", "sets how long the Time device's cycle is", &[DEVICE, CYCLE_LENGTH], Run::Says("cycle {device} length {length}", Gives::Nothing)),
         changes("add_cycle_point", "adds a point to the cycle: 0.5 is its start, 1 its end and 0 the start of the one before; gives its index", &[DEVICE, Param { needed: true, ..POINT_BEAT }, Param { needed: true, ..POINT_VALUE }], Run::Says("cycle {device} point add {beat} {value}", Gives::Number("point"))),
         changes("remove_cycle_point", "takes a point of the cycle away", &[DEVICE, POINT], Run::Says("cycle {device} point remove {point}", Gives::Nothing)),

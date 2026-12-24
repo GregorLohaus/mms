@@ -1964,6 +1964,33 @@ impl Device {
         }
     }
 
+    /// Its parameter that has it play through an impulse response, and what that is at then: a Reverb's
+    /// Mode, an Amp's Speaker.
+    fn impulse_param(&self) -> Option<(usize, usize)> {
+        match self.name.as_str() {
+            _ if self.plugin.is_some() => None,
+            "Reverb" => Some((reverb::MODE, reverb::CONVOLUTION)),
+            "Amp" => Some((super::amp::SPEAKER, super::amp::LOADED)),
+            _ => None,
+        }
+    }
+
+    pub fn plays_impulse(&self) -> bool {
+        self.impulse_param().is_some()
+    }
+
+    /// Gives one that plays an impulse response the file at `path` for it, and has it play that.
+    pub fn load_impulse(&mut self, path: std::path::PathBuf) {
+        let Some((param, value)) = self.impulse_param() else { return };
+        let mut media = super::MediaRef::default();
+        media.set_path(path);
+        self.samples.resize(1, None);
+        self.samples[0] = Some(media);
+        if let Some(p) = self.params.get_mut(param) {
+            p.value = p.normalize(value as f32);
+        }
+    }
+
     /// How late a built-in device makes its sound, in samples at `sample_rate`: a compressor's
     /// lookahead, the Polysynth's coming down from the rate its voices run at.
     pub fn builtin_latency(&self, sample_rate: f32) -> u32 {
@@ -1972,6 +1999,7 @@ impl Device {
                 "Polysynth" | "FM Synth" | "Sampler" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
                 "Saturator" => return crate::audio::saturator::LATENCY as u32,
+                "Amp" => return crate::audio::amp::LATENCY as u32,
                 "Auto Filter" => return crate::audio::auto_filter::LATENCY as u32,
                 // It hears two of the lowest periods it finds before it knows the pitch.
                 "Pitch Correct" => return crate::audio::pitch_correct::latency(sample_rate as f64) as u32,
@@ -1987,9 +2015,9 @@ impl Device {
                 "Organ" => return crate::audio::organ::LATENCY as u32,
                 "Beat Repeat" => return crate::audio::beat_repeat::LATENCY as u32,
                 // Convolving, it is a partition late; a hall isn't.
-                "Reverb" => return if self.params.get(reverb::MODE).is_some_and(|p| p.denormalize(p.value).round() as usize == reverb::CONVOLUTION) { crate::audio::reverb::PARTITION as u32 } else { 0 },
+                "Reverb" => return if self.params.get(reverb::MODE).is_some_and(|p| p.denormalize(p.value).round() as usize == reverb::CONVOLUTION) { crate::audio::convolve::PARTITION as u32 } else { 0 },
                 // A sampled body is a partition late too.
-                "String Synth" => return if self.params.get(strings::BODY).is_some_and(|p| p.denormalize(p.value).round() as usize == strings::SAMPLE_BODY) { crate::audio::reverb::PARTITION as u32 } else { 0 },
+                "String Synth" => return if self.params.get(strings::BODY).is_some_and(|p| p.denormalize(p.value).round() as usize == strings::SAMPLE_BODY) { crate::audio::convolve::PARTITION as u32 } else { 0 },
                 _ => {}
             }
         }
@@ -2076,7 +2104,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Strum", "Transpose", "Velocity"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask", "Displace"],
         }
     }
@@ -2114,6 +2142,7 @@ impl Device {
                 ],
             ),
             "Saturator" => (DeviceKind::AudioFx, saturator_params()),
+            "Amp" => (DeviceKind::AudioFx, super::amp::params()),
             "Auto Filter" => (DeviceKind::AudioFx, super::auto_filter::params()),
             "Chorus" => (
                 DeviceKind::AudioFx,
@@ -2368,7 +2397,7 @@ impl Device {
                 "Polysynth" => vec![None; poly::OSC_COUNT],
                 "Kick Synth" | "Drum Synth" => vec![None; 1],
                 "Drum Machine" => vec![None; super::drum_machine::PADS],
-                "Reverb" | "String Synth" => vec![None; 1],
+                "Reverb" | "String Synth" | "Amp" => vec![None; 1],
                 _ => Vec::new(),
             },
             sidechain: None,

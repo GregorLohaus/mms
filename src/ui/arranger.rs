@@ -1798,9 +1798,9 @@ impl Arranger {
                         let split = row.left() + row.width() * 0.55;
                         let mut child = ui.new_child(UiBuilder::new().max_rect(row));
                         child.set_clip_rect(visible);
-                        crate::ui::track_input::cells(&mut child, Rect::from_x_y_ranges(row.left()..=split, row.y_range()), Rect::from_x_y_ranges(split..=row.right(), row.y_range()), track, session.inputs.as_ref());
+                        crate::ui::track_input::cells(&mut child, Rect::from_x_y_ranges(row.left()..=split, row.y_range()), Rect::from_x_y_ranges(split..=row.right(), row.y_range()), project, index, session.inputs.as_ref());
                     }
-                    header_chips(ui, area, visible, rect, track, true);
+                    header_chips(ui, area, visible, rect, &mut project.tracks[index], true);
                 }
                 Row::Bus { index, .. } => {
                     let track = match index {

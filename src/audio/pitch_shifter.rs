@@ -53,7 +53,7 @@ impl Effect for PitchShifter {
         let input = peak(buf, ctx.len);
         let asked = (param(params, p::MODE, 0.0).round() as usize).min(WAYS.len() - 1);
         let glide = self.glides.begin(params, ctx.len);
-        let (beats, ms, least) = (p::beats(params), param(params, p::TIME, 0.0), NEAREST / self.rate);
+        let (beats, ms, least) = (p::TIMING.beats(params), param(params, p::TIME, 0.0), NEAREST / self.rate);
         let late = WAYS[self.modes.at_work(asked)].latency(self.rate) as f64 / self.rate;
         let lasts = |beats| crate::model::delay::lasts(beats, ms, ctx.tempo);
         self.echoes.set(beats, |beats| [lasts(beats) + least; 2]);

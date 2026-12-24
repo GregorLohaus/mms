@@ -4,6 +4,9 @@ use std::collections::VecDeque;
 
 use super::dsp::{Context, NoteBuffer, NoteEffect, NoteOn, Score, param};
 
+/// Beats closer than this are the same moment.
+pub const SAME: f64 = 1e-9;
+
 /// What the renderer tells of a note effect whose editor is open.
 #[derive(Clone, Copy, Debug)]
 pub enum Seen {
@@ -130,6 +133,8 @@ pub struct Made {
     pub wait: f64,
     /// How long its key has been held, in beats, as it is let go.
     pub held: f64,
+    /// Which of its key's notes it is, as its device counts them (see `play_nth`).
+    pub nth: usize,
 }
 
 impl Default for Played {
@@ -184,6 +189,11 @@ impl Played {
 
     /// Plays `note`, made of `from`, at its beat: this block or one to come.
     pub fn play(&mut self, ctx: &Context, from: &NoteOn, note: NoteOn) {
+        self.play_nth(ctx, from, note, 0);
+    }
+
+    /// The same, `nth` of what `from` makes, for a device that ends or gives up each its own way.
+    pub fn play_nth(&mut self, ctx: &Context, from: &NoteOn, note: NoteOn, nth: usize) {
         self.follow(ctx);
         // Never so soft that it would be the end of one.
         let mut note = NoteOn { pitch: note.pitch.min(127), velocity: note.velocity.clamp(1.0 / 127.0, 1.0), ..note };
@@ -194,8 +204,45 @@ impl Played {
             note.beat = note.beat.max(if known { ctx.beat } else { struck });
         }
         if self.room(2) {
-            self.made.push(Made { key: from.pitch, pitch: note.pitch, channel: note.channel, struck, end: note.end, wait: note.beat - struck, held: 0.0 });
+            self.made.push(Made { key: from.pitch, pitch: note.pitch, channel: note.channel, struck, end: note.end, wait: note.beat - struck, held: 0.0, nth });
             self.wait(note);
+        }
+    }
+
+    /// Whether `echo`, the `nth` (from 1: a note's own, 0, are left alone) of a note, may start with no
+    /// more than `most` sounding: where they all do, the one gone furthest from its note, the oldest
+    /// of those, ends there for one nearer to its own.
+    pub fn make_room(&mut self, echo: &NoteOn, most: usize, nth: usize) -> bool {
+        let from = |m: &Made| m.struck + m.wait;
+        let bit = |pitch: u8| 1u128 << (pitch & 127);
+        loop {
+            // The pitches held, which sound once for all of their keys (and for this one, if it is), and
+            // those that sound more than once.
+            let mut held = if echo.end == f64::INFINITY { bit(echo.pitch) } else { 0 };
+            let (mut once, mut again, mut count) = (0, 0, 0);
+            for m in self.made.iter().filter(|m| from(m) <= echo.beat + SAME && m.end > echo.beat + SAME) {
+                if m.end < f64::INFINITY {
+                    count += (m.nth > 0) as usize;
+                } else if m.nth > 0 {
+                    count += (held & bit(m.pitch) == 0) as usize;
+                    held |= bit(m.pitch);
+                }
+                again |= once & bit(m.pitch);
+                once |= bit(m.pitch);
+            }
+            if count < most.max(1) {
+                return true;
+            }
+            // Not one struck at this same moment, nor one whose pitch would sound on without it.
+            let gives_way = |m: &Made| m.nth >= nth.max(1) && from(m) < echo.beat - SAME && m.end > echo.beat + SAME && again & bit(m.pitch) == 0;
+            let furthest = (0..self.made.len()).filter(|i| gives_way(&self.made[*i])).max_by(|a, b| {
+                let (a, b) = (&self.made[*a], &self.made[*b]);
+                a.nth.cmp(&b.nth).then(from(b).total_cmp(&from(a)))
+            });
+            let Some(i) = furthest else { return false };
+            let made = self.made.remove(i);
+            let off = if made.end < f64::INFINITY { NoteOn::cut(made.pitch, echo.beat) } else { NoteOn { beat: echo.beat, ..NoteOn::off(made.pitch) } };
+            self.wait(off.on_channel(made.channel));
         }
     }
 
@@ -211,9 +258,12 @@ impl Played {
         while output.room() >= 2
             && let Some(note) = self.waiting.pop_if(|n| n.beat < until || n.beat <= ctx.beat)
         {
+            // One struck at this same moment but after it doesn't sound yet.
+            let still_waits = || self.waiting.iter().rev().take_while(|w| w.beat <= note.beat).any(|w| w.pitch == note.pitch && !w.is_off());
+            let before = |from: f64| from < note.beat - SAME || from < note.beat + SAME && !still_waits();
             let keys = &mut self.sounding[note.pitch as usize & 127];
             if note.is_off() && note.end.is_finite() {
-                let sounds = |m: &Made| m.pitch == note.pitch && m.end < f64::INFINITY && m.struck + m.wait <= note.beat && m.end > note.beat;
+                let sounds = |m: &Made| m.pitch == note.pitch && m.end < f64::INFINITY && before(m.struck + m.wait) && m.end > note.beat;
                 if *keys == 0 && !self.made.iter().any(sounds) {
                     output.push(note);
                 }
@@ -247,8 +297,13 @@ impl Played {
 
     /// The song goes round its loop, where a clip's notes end; those still to come out do then.
     pub fn release_timed(&mut self) {
-        let end = self.next.min(self.pass_end());
+        let end = self.passed();
         self.made.retain(|m| m.end == f64::INFINITY || m.struck + m.wait >= end);
+    }
+
+    /// The beat all that belongs to this pass of the song's loop has been played up to.
+    pub fn passed(&self) -> f64 {
+        self.next.min(self.pass_end())
     }
 
     /// Where what belongs to this pass of the song's loop ends.
@@ -501,8 +556,7 @@ pub fn snap_to_scale(pitch: u8, mask: u16, mode: usize) -> Option<u8> {
 /// The next note over `pitch` (or under it) in the scale `mask`, of all twelve where the song has
 /// none; None past the end of the keyboard.
 pub fn scale_step(pitch: u8, mask: u16, up: bool) -> Option<u8> {
-    let mask = if mask == 0 { 0xFFF } else { mask };
-    (1..=12).filter_map(|d| pitch.checked_add_signed(if up { d } else { -d })).find(|p| *p < 128 && mask & 1 << (p % 12) != 0)
+    u8::try_from(crate::model::scale::stepped(pitch as i32, if up { 1 } else { -1 }, mask)).ok().filter(|p| *p < 128)
 }
 
 /// The pitch a note plays at after Key Filters in `modes`, one after the other, with the scale
@@ -604,12 +658,13 @@ pub mod rig {
     }
 
     /// The keys still down after `heard`, as an instrument has them: a start presses one, an end
-    /// lifts it. One that ends without having started is an error, as is one started twice.
+    /// lifts it. One that ends without having started is an error, as is one started twice; a cut may
+    /// be of a clip's note, which ends by itself.
     pub fn hanging(heard: &[NoteOn]) -> Vec<u8> {
         let mut down = std::collections::BTreeSet::new();
         for n in heard {
             if n.is_off() {
-                assert!(down.remove(&n.pitch), "{} ends, which isn't sounding: {n:?}", n.pitch);
+                assert!(down.remove(&n.pitch) || n.end.is_finite(), "{} ends, which isn't sounding: {n:?}", n.pitch);
             } else if n.end == f64::INFINITY {
                 assert!(down.insert(n.pitch), "{} starts while it sounds: {n:?}", n.pitch);
             }

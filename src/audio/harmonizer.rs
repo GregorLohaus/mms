@@ -422,7 +422,7 @@ mod tests {
         let x = sung_up();
         for steps in [2, -3, 4, -7, 7] {
             for k in [0, 3] {
-                let (mean, worst) = off_tune(&run(&x, &values(&only(k, &[(h::STEPS, steps as f32)]))), |note| (note + crate::model::steps_from(c_major(), note, steps) as i64) as f64);
+                let (mean, worst) = off_tune(&run(&x, &values(&only(k, &[(h::STEPS, steps as f32)]))), |note| crate::model::scale::stepped(note as i32, steps, c_major()) as f64);
                 assert!(mean < 1.0 && worst < 3.0, "voice {} {steps:+} steps: {mean:.2} ct off on average, {worst:.2} at worst", k + 1);
             }
         }
@@ -481,7 +481,7 @@ mod tests {
             let at = |t: f64| from as f64 + (to - from) as f64 * if t < 0.6 { 0.0 } else { ((t - 0.6) / f64::max(slide, 1e-9)).min(1.0) };
             let x: Vec<[f64; 2]> = vowel(&sung(1.2, |t| hz(at(t)), 1.0).0).iter().map(|v| [*v; 2]).collect();
             let probes = play(&Song { scale: c_major(), ..SONG }, &x, |_| p.clone()).1;
-            let by = crate::model::steps_from(c_major(), to, 2) as f32;
+            let by = (crate::model::scale::stepped(to, 2, c_major()) - to) as f32;
             let last = probes.iter().rposition(|p| p.pitch[0] > 0.0 && (p.voices[0] - p.pitch[0] - by).abs() > 0.05).unwrap();
             let took = ((last + 1) * SLICE - latency(h::LINE, RATE)) as f64 / RATE - 0.6;
             assert!(took < most, "{from} to {to} over {slide} s: its third is there after {:.0} ms", took * 1000.0);

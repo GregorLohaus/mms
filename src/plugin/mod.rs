@@ -241,7 +241,7 @@ impl NoteTracker {
         for n in notes {
             let p = n.pitch as usize & 127;
             if n.is_off() {
-                if self.on[p] && self.end[p].is_infinite() {
+                if self.on[p] && n.ends(self.end[p]) {
                     self.on[p] = false;
                     off(n.pitch, self.channel[p]);
                 }

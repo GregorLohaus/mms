@@ -3,7 +3,7 @@
 
 use super::Param;
 use super::device::Curve;
-use super::{NOTE_NAMES, scale, steps_from};
+use super::{NOTE_NAMES, Scale, ScaleKind, scale};
 
 /// Whether it hears one line, whose note it follows, or a chord, which has none.
 pub const MODE: usize = 0;
@@ -94,11 +94,18 @@ pub fn mask(params: &[f32], song: u16) -> u16 {
 }
 
 /// How far from the line voice `k` is while the line is on `note`, in semitones, with the scale's
-/// notes in `mask`; none for a voice that is off.
+/// notes in `mask`; none for a voice that is off. Every note being in it, there is no scale to count
+/// in: a step is a major scale's on `note`, so two are a third and seven an octave all the same.
 pub fn interval(params: &[f32], k: usize, mask: u16, note: i64) -> Option<i32> {
     let picked = |field: usize| params.get(voice(k, field)).map_or(0, |v| v.round() as i32);
     match picked(BY) as usize {
-        BY_STEPS => Some(steps_from(mask, note, picked(STEPS))),
+        BY_STEPS => {
+            let (mask, note) = match mask & 0xFFF {
+                0 | 0xFFF => (Scale { root: 0, kind: ScaleKind::Major }.mask(), 0),
+                mask => (mask, note as i32),
+            };
+            Some(scale::stepped(note, picked(STEPS), mask) - note)
+        }
         BY_SEMITONES => Some(picked(SEMITONES)),
         _ => None,
     }
@@ -127,6 +134,26 @@ mod tests {
         for (index, name) in [(GLIDE, "Glide"), (SPREAD, "Spread"), (DRY, "Dry"), (VOICES, "Voices"), (voice(0, BY), "Voice 1 Moves By"), (voice(1, SEMITONES), "Voice 2 Semitones"), (voice(3, DRIFT), "Voice 4 Drift")] {
             assert_eq!(params[index].name, name);
         }
+    }
+
+    #[test]
+    fn a_step_is_the_scales_over_each_note() {
+        let steps = |mask, note, steps: i32| {
+            let mut params: Vec<f32> = params().iter().map(|p| p.denormalize(p.value)).collect();
+            params[voice(0, STEPS)] = steps as f32;
+            interval(&params, 0, mask, note).unwrap()
+        };
+        let c_major = Scale { root: 0, kind: ScaleKind::Major }.mask();
+        // A third over each note of C major, and a fourth under it.
+        assert_eq!([60, 62, 64, 65, 67, 69, 71].map(|n| steps(c_major, n, 2)), [4, 3, 3, 4, 4, 3, 3]);
+        assert_eq!([60, 62, 64, 65, 67, 69, 71].map(|n| steps(c_major, n, -3)), [-5, -5, -5, -5, -5, -5, -6]);
+        assert_eq!([7, -7, 0, 14].map(|k| steps(c_major, 62, k)), [12, -12, 0, 24]);
+        let a_minor_pentatonic = Scale { root: 9, kind: ScaleKind::MinorPentatonic }.mask();
+        assert_eq!([57, 60, 62, 64, 67].map(|n| steps(a_minor_pentatonic, n, 2)), [5, 4, 5, 5, 5]);
+        for none in [0, 0xFFF] {
+            assert_eq!([2, 4, -2, -3, 7].map(|k| steps(none, 61, k)), [4, 7, -3, -5, 12], "without a scale, a major scale's");
+        }
+        assert_eq!(interval(&params().iter().map(|p| p.denormalize(p.value)).collect::<Vec<_>>(), 2, c_major, 60), None, "one that is off");
     }
 
     #[test]

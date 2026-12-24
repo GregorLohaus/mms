@@ -151,6 +151,7 @@ pub fn describe(ops: &[Op], after: &Element) -> String {
         ("track", "automationOpen") => "Toggle Automation".into(),
         ("track", "ownProcess") => "Plugin Process".into(),
         ("device", "enabled") => "Toggle Device".into(),
+        ("device", "sidechain") => "Sidechain".into(),
         ("device", "folded") => format!("{} {}", if new.as_deref() == Some("true") { "Fold" } else { "Unfold" }, el.and_then(|e| e.get("type")).unwrap_or("Device")),
         ("device", "modulatorsFolded") => if new.as_deref() == Some("true") { "Fold Modulators" } else { "Unfold Modulators" }.into(),
         ("point", _) => "Edit Automation".into(),
@@ -661,6 +662,8 @@ mod tests {
             })),
             ("delete track", Box::new(|p, s| {
                 p.tracks.remove(1);
+                // As the app does every frame: it keyed another's Ducker.
+                p.fit_routing();
                 s.prune(p);
             })),
             ("tempo", Box::new(|p, _| p.tempo = 97.5)),

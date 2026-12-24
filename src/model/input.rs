@@ -1,5 +1,7 @@
-//! What a track hears from outside mms: the channels of the audio input it records and monitors,
-//! and when it lets them through.
+//! What a track takes its sound from beside its clips: the channels of the audio input it records and
+//! monitors, or another track's sound (see `source`), and when it lets them through.
+
+use super::AudioSource;
 
 /// Which input a track records and monitors. Channels are counted from 0 here and from 1 where
 /// they are shown. The choice is the project's, and each computer plays it from its own input.
@@ -13,16 +15,19 @@ pub enum TrackInput {
     Stereo(u16),
     /// What the computer plays, from every program but mms.
     System,
+    /// What another track plays, or what comes out of one of its devices.
+    Source(AudioSource),
 }
 
 impl TrackInput {
-    /// As saved and on the socket: `none`, `3`, `3+4`, `system`.
+    /// As saved and on the socket: `none`, `3`, `3+4`, `system`, or a source's own key.
     pub fn key(self) -> String {
         match self {
             TrackInput::None => "none".into(),
             TrackInput::Mono(c) => format!("{}", c + 1),
             TrackInput::Stereo(c) => format!("{}+{}", c + 1, c + 2),
             TrackInput::System => "system".into(),
+            TrackInput::Source(source) => source.key(),
         }
     }
 
@@ -36,11 +41,12 @@ impl TrackInput {
                     let (a, b) = (channel(a)?, channel(b)?);
                     (b == a + 1).then_some(TrackInput::Stereo(a))
                 }
-                None => channel(key).map(TrackInput::Mono),
+                None => channel(key).map(TrackInput::Mono).or_else(|| AudioSource::from_key(key).map(TrackInput::Source)),
             },
         }
     }
 
+    /// A source goes by names only its project knows: see `Project::source_names`.
     pub fn label(self) -> String {
         match self {
             TrackInput::None => "No Input".into(),
@@ -53,7 +59,7 @@ impl TrackInput {
     /// device's `device` channels come first, then the system's two.
     pub fn channels(self, device: usize) -> Option<(usize, usize)> {
         match self {
-            TrackInput::None => None,
+            TrackInput::None | TrackInput::Source(_) => None,
             TrackInput::Mono(c) => (usize::from(c) < device).then_some((c.into(), c.into())),
             TrackInput::Stereo(c) => (usize::from(c) + 1 < device).then_some((c.into(), usize::from(c) + 1)),
             TrackInput::System => Some((device, device + 1)),

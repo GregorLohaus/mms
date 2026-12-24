@@ -170,7 +170,7 @@ fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: 
     // line up.
     let row = |k: f32| Rect::from_min_size(pos2(rect.left() + 4.0, top + k * INPUT_H), vec2(rect.width() - 8.0, INPUT_H));
     if project.tracks[index].takes_clips() {
-        crate::ui::track_input::cells(ui, row(0.0), row(1.0), &mut project.tracks[index], session.inputs.as_ref());
+        crate::ui::track_input::cells(ui, row(0.0), row(1.0), project, index, session.inputs.as_ref());
     }
     let mut top = top + 2.0 * INPUT_H + 4.0;
     if !returns.is_empty() {

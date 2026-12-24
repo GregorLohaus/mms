@@ -850,7 +850,7 @@ impl NoteTracker {
             let p = n.pitch as usize & 127;
             if n.is_off() {
                 // Ended below, with the others.
-                if self.on[p] && self.end[p].is_infinite() {
+                if self.on[p] && n.ends(self.end[p]) {
                     self.end[p] = n.beat;
                 }
                 continue;

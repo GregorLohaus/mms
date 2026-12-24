@@ -138,24 +138,38 @@ pub fn mask(choice: usize, root: usize, song: u16) -> u16 {
     }
 }
 
+/// `pitch` so many `steps` up the scale of the notes in `mask` (down, below 0), wherever that is:
+/// past the keys' ends too. From a note that isn't in it the first step is to the next that is.
+pub fn stepped(pitch: i32, steps: i32, mask: u16) -> i32 {
+    let mask = if mask & 0xFFF == 0 { 0xFFF } else { mask & 0xFFF };
+    let count = mask.count_ones() as i32;
+    let (mut at, way) = (pitch + 12 * (steps / count), steps.signum());
+    for _ in 0..(steps % count).abs() {
+        at += way;
+        while mask & 1 << at.rem_euclid(12) == 0 {
+            at += way;
+        }
+    }
+    // Whole octaves alone leave a note outside of it there.
+    while steps != 0 && mask & 1 << at.rem_euclid(12) == 0 {
+        at -= way;
+    }
+    at
+}
+
+/// `pitch` as a key: past either end of them it comes back by octaves.
+pub fn onto_keys(pitch: i32) -> u8 {
+    let past = if pitch > 127 { pitch - 127 } else { -pitch };
+    let octaves = (past.max(0) + 11) / 12;
+    (pitch - pitch.signum() * 12 * octaves) as u8
+}
+
 /// The note nearest `x` (a MIDI note number, between notes) of those in `mask`, a bit for each of the
 /// twelve; the nearest of all where it has none.
 pub fn nearest_note(mask: u16, x: f64) -> f64 {
     let base = x.round();
     let inside = |note: &f64| mask & 1 << (*note as i64).rem_euclid(12) != 0;
     (0..=12).flat_map(|d| [base - d as f64, base + d as f64]).filter(inside).min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs())).unwrap_or(base)
-}
-
-/// How many semitones over `note` the scale's `steps`th note over it is, or under it for fewer than
-/// none, of those in `mask`. Every note being in it, there is no scale to count in: a step is a major
-/// scale's on `note`, so two are a third and seven an octave all the same.
-pub fn steps_from(mask: u16, note: i64, steps: i32) -> i32 {
-    let (mask, note) = match mask & 0xFFF {
-        0 | 0xFFF => (Scale { root: 0, kind: ScaleKind::Major }.mask(), 0),
-        mask => (mask, note),
-    };
-    let inside = |by: i32| mask & 1 << (note + by as i64).rem_euclid(12) != 0;
-    (0..steps.abs()).fold(0, |from, _| (1..=12).map(|d| from + d * steps.signum()).find(|by| inside(*by)).unwrap_or(from))
 }
 
 #[cfg(test)]
@@ -175,6 +189,15 @@ mod tests {
     }
 
     #[test]
+    fn steps_follow_a_scale_and_what_leaves_the_keys_comes_back() {
+        let c_major = Scale { root: 0, kind: ScaleKind::Major }.mask();
+        assert_eq!([0, 1, 2, 7, 9, -1, -8].map(|s| stepped(60, s, c_major)), [60, 62, 64, 72, 76, 59, 47]);
+        assert_eq!([1, 2, -1, 7, 8, -7].map(|s| stepped(61, s, c_major)), [62, 64, 60, 72, 74, 50], "from outside of it, into it");
+        assert_eq!([5, -30].map(|s| stepped(61, s, 0)), [66, 31], "no scale is every note");
+        assert_eq!([0, 127, 128, 139, 140, 200, -1, -12, -13].map(onto_keys), [0, 127, 116, 127, 116, 116, 11, 0, 11]);
+    }
+
+    #[test]
     fn the_nearest_note_is_one_of_the_scales() {
         let c_major = Scale { root: 0, kind: ScaleKind::Major }.mask();
         assert_eq!(nearest_note(c_major, 60.4), 60.0);
@@ -182,21 +205,5 @@ mod tests {
         assert_eq!(nearest_note(c_major, 60.9), 60.0);
         assert_eq!(nearest_note(1 << 9, 60.0), 57.0);
         assert_eq!(nearest_note(0, 60.4), 60.0);
-    }
-
-    #[test]
-    fn steps_are_counted_in_the_scale() {
-        let c_major = Scale { root: 0, kind: ScaleKind::Major }.mask();
-        // A third over each note of C major, and a fourth under it.
-        assert_eq!([60, 62, 64, 65, 67, 69, 71].map(|n| steps_from(c_major, n, 2)), [4, 3, 3, 4, 4, 3, 3]);
-        assert_eq!([60, 62, 64, 65, 67, 69, 71].map(|n| steps_from(c_major, n, -3)), [-5, -5, -5, -5, -5, -5, -6]);
-        assert_eq!([7, -7, 0, 14].map(|k| steps_from(c_major, 62, k)), [12, -12, 0, 24]);
-        let a_minor_pentatonic = Scale { root: 9, kind: ScaleKind::MinorPentatonic }.mask();
-        assert_eq!([57, 60, 62, 64, 67].map(|n| steps_from(a_minor_pentatonic, n, 2)), [5, 4, 5, 5, 5]);
-        // From a note that isn't in it, the scale's first over or under it.
-        assert_eq!([1, -1].map(|k| steps_from(c_major, 61, k)), [1, -1]);
-        for none in [0, 0xFFF] {
-            assert_eq!([2, 4, -2, -3, 7].map(|k| steps_from(none, 61, k)), [4, 7, -3, -5, 12], "without a scale, a major scale's");
-        }
     }
 }

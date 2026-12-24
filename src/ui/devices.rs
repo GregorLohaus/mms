@@ -3,7 +3,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Response, Sc
 use super::theme;
 use super::widgets::{self, Handle, List, Pick, Table};
 use crate::keymap;
-use crate::model::{Branch, Device, DeviceBoard, DeviceKind, Param, ParamTarget, Project, Sidechain, Track, Uid};
+use crate::model::{Branch, Device, DeviceBoard, DeviceKind, Outlet, Param, ParamTarget, Project, Track, Uid};
 use crate::multiplayer::On;
 use crate::plugin::{PluginHost, PluginInfo};
 use crate::session::{Focus, Selection, Session};
@@ -64,31 +64,23 @@ pub fn param_control(ui: &mut Ui, track: &mut Track, target: ParamTarget, sessio
     param_menu(response, track, target, session);
 }
 
-/// What a device on track `track` can take its sidechain from: the other tracks, and the parallel
-/// chains on their multi-output devices' outputs.
-pub fn key_sources(project: &Project, track: Uid) -> Vec<(Sidechain, String)> {
-    let mut out = Vec::new();
-    for t in project.tracks.iter().filter(|t| t.id != track) {
-        out.push((Sidechain::Track(t.id), t.name.clone()));
-        for (i, d) in t.devices.iter().enumerate() {
-            for (output, name, _) in t.listed_outputs(i) {
-                out.push((Sidechain::Chain(Branch { source: d.id, output }), format!("{} › {} › {name}", t.name, d.name)));
-            }
+/// Picks a device's sidechain from `sources` (see `Project::key_sources`).
+pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[Outlet]) {
+    let names = device.sidechain.map(|key| sources.iter().map(|o| o.names_to(key)).find(|names| !names.is_empty()).unwrap_or_default());
+    let text = names.as_ref().map_or("No sidechain".into(), |names| super::sources::short(names));
+    let response = widgets::Dropdown::new(("sidechain", device.id)).show(ui, text, |ui| {
+        widgets::menu_value(ui, &mut device.sidechain, None, "No sidechain");
+        if let Some(key) = super::sources::rows(ui, sources, device.sidechain) {
+            device.sidechain = Some(key);
         }
-    }
-    out
-}
-
-pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[(Sidechain, String)]) {
-    let choices = std::iter::once((None, "No sidechain".to_string())).chain(sources.iter().map(|(k, n)| (Some(*k), n.clone())));
-    crate::ui::widgets::Dropdown::new(("sidechain", device.id))
-        .show_value(ui, &mut device.sidechain, choices)
-        .on_hover_text("Sidechain source: a track's audio before its fader, or what comes out of a parallel chain on a device's output, sent to the device's key input");
+    });
+    let from = names.map_or(String::new(), |names| format!("\nFrom {}", names.join(" › ")));
+    response.on_hover_text(format!("Sidechain source, sent to the device's key input: what another track plays, or what comes out of one of its devices{from}"));
 }
 
 /// A keyed device's row for its sidechain in its editor; `end` adds what goes at the row's end (see
 /// `at_end`).
-pub(super) fn sidechain_row(table: &mut Table<'_>, track: &mut Track, device: Uid, sources: &[(Sidechain, String)], end: impl FnOnce(&mut Ui)) {
+pub(super) fn sidechain_row(table: &mut Table<'_>, track: &mut Track, device: Uid, sources: &[Outlet], end: impl FnOnce(&mut Ui)) {
     table.heading_with("Sidechain", |ui| {
         end(ui);
         if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
@@ -225,6 +217,11 @@ pub fn card_params(device: &Device) -> Vec<usize> {
     if device.plugin.is_none() && device.name == "Chord" {
         use crate::model::chord;
         return vec![chord::CHORD, chord::SCALE, chord::INVERSION, chord::VOICING, chord::LEADING, chord::BASS];
+    }
+    if device.plugin.is_none() && device.name == "Note Echo" {
+        use crate::model::note_echo as echo;
+        let time = echo::TIMING.knobs(device.params[echo::SYNC].value >= 0.5).into_iter().map(|(param, _)| param);
+        return time.chain([echo::REPEATS, echo::VELOCITY, echo::LENGTH, echo::TRANSPOSE]).collect();
     }
     if device.plugin.is_none() && device.name == "Vocoder" {
         use crate::model::vocoder;
@@ -732,7 +729,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
     };
     let mut action = None;
     let sources = video_sources(project, track_id);
-    let keys = key_sources(project, track_id);
+    let keys = project.key_sources(track_id);
     let (time, beats_per_bar) = (super::axis::SongTime::of(project), project.beats_per_bar);
     // Escape leaves mapping modulators first, and only then lets the devices go.
     let leaves_mapping = session.mapping.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape));

@@ -12,6 +12,7 @@ use super::duck_editor::{Lane, detector, heard_db, legend, scope, scope_over};
 use super::response::Response;
 use super::synth_editor::{choice, knob, knobs, load_row, value};
 use super::theme;
+use super::transfer::Transfer;
 use super::widgets::{self, Handle, Table, handles, name_area};
 use crate::audio::bands::span_db;
 use crate::audio::dynamics::compressor_curve;
@@ -245,57 +246,6 @@ fn eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sessi
     table.ui().data_mut(|d| d.insert_temp(selected_key, selected));
 }
 
-/// A square graph of the level coming in, across, against the level going out, up, both from `floor`
-/// dB to 0, with what passes as it came for a line from corner to corner.
-struct Transfer {
-    painter: egui::Painter,
-    response: egui::Response,
-    rect: Rect,
-    floor: f32,
-}
-
-impl Transfer {
-    fn new(table: &mut Table<'_>, floor: f32) -> Self {
-        let (painter, response) = table.graph("Curve", table.width(), Sense::drag());
-        let graph = Self { painter, rect: response.rect, response, floor };
-        for db in (1..).map(|k| -12.0 * k as f32).take_while(|db| *db > floor) {
-            let stroke = Stroke::new(1.0_f32, theme::grid_sub());
-            graph.painter.line_segment([graph.at(db, 0.0), graph.at(db, floor)], stroke);
-            graph.painter.line_segment([graph.at(floor, db), graph.at(0.0, db)], stroke);
-        }
-        graph.painter.line_segment([graph.rect.left_bottom(), graph.rect.right_top()], Stroke::new(1.0_f32, theme::grid_beat()));
-        graph
-    }
-
-    fn at(&self, input: f32, output: f32) -> Pos2 {
-        let share = |db: f32| 1.0 - db / self.floor;
-        pos2(self.rect.left() + share(input) * self.rect.width(), self.rect.bottom() - share(output) * self.rect.height())
-    }
-
-    /// The levels at `pos`: coming in, and going out.
-    fn levels(&self, pos: Pos2) -> (f32, f32) {
-        let db = |share: f32| (1.0 - share) * self.floor;
-        (db((pos.x - self.rect.left()) / self.rect.width()), db((self.rect.bottom() - pos.y) / self.rect.height()))
-    }
-
-    /// What each level coming in goes out at.
-    fn curve(&self, stroke: Stroke, out: impl Fn(f32) -> f32) {
-        let steps = self.rect.width() as usize;
-        let points = (0..=steps).map(|i| self.floor * (1.0 - i as f32 / steps as f32)).map(|db| self.at(db, out(db).max(self.floor * 2.0)));
-        self.painter.add(Shape::line(points.collect(), stroke));
-    }
-
-    /// Where the level is now.
-    fn now(&self, input: f32, output: f32) {
-        self.painter.circle_filled(self.at(input.clamp(self.floor, 0.0), output.clamp(self.floor, 0.0)), 3.5, theme::text());
-    }
-
-    /// The `line`th line of what it says at its top.
-    fn reading(&self, line: usize, text: String) {
-        self.painter.text(self.rect.left_top() + vec2(6.0, 4.0 + 14.0 * line as f32), Align2::LEFT_TOP, text, FontId::monospace(10.0), theme::text_dim());
-    }
-}
-
 /// `level` in dB, down to -100.
 fn in_db(level: f32) -> f32 {
     20.0 * level.max(1e-5).log10()
@@ -307,7 +257,7 @@ fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
     table.blocks(2, |row| {
         row.block_of(SIDE_W, |table| {
             table.title("Curve", "input to output level");
-            let graph = Transfer::new(table, -60.0);
+            let graph = Transfer::new(table, [-60.0, 0.0], 12.0);
             let (threshold, ratio, knee_db) = (value(track, device, c::THRESHOLD, playhead), value(track, device, c::RATIO, playhead), value(track, device, c::KNEE, playhead));
             // In Auto, the curve and dot are lifted by the makeup it has found, the knob on top.
             let auto = latest(session, device).and_then(|p| p.makeup);
@@ -386,7 +336,7 @@ fn limiter(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut 
     table.blocks(2, |row| {
         row.block_of(SIDE_W, |table| {
             table.title("Curve", "drag the knee for gain and ceiling");
-            let graph = Transfer::new(table, -60.0);
+            let graph = Transfer::new(table, [-60.0, 0.0], 12.0);
             let (gain, ceiling) = (value(track, device, limiter::GAIN, playhead), value(track, device, limiter::CEILING, playhead));
             let out = |db: f32| (db + gain).min(ceiling);
             graph.curve(Stroke::new(2.0_f32, color), out);
@@ -430,7 +380,7 @@ fn gate(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Ses
     table.blocks(2, |row| {
         row.block_of(SIDE_W, |table| {
             table.title("Curve", "as it opens and as it closes");
-            let graph = Transfer::new(table, FLOOR);
+            let graph = Transfer::new(table, [FLOOR, 0.0], 12.0);
             for (level, color) in marks {
                 graph.painter.line_segment([graph.at(level, FLOOR), graph.at(level, 0.0)], Stroke::new(1.0_f32, color.gamma_multiply(0.4)));
             }

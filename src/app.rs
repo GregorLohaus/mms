@@ -1306,7 +1306,7 @@ impl eframe::App for App {
             heard,
             ..
         } = self;
-        arranger.follow_playhead(session);
+        arranger.follow_playhead(session, ctx.pixels_per_point());
 
         egui::TopBottomPanel::top("transport")
             .exact_height(transport::HEIGHT)

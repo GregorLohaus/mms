@@ -294,8 +294,8 @@ fn focus_clip(project: &Project, session: &mut Session, id: Uid) {
 
 fn clip_rect(axis: &TimeAxis, row: Rect, clip: &Clip) -> Rect {
     Rect::from_min_max(
-        pos2(axis.x(clip.start).round(), row.top()),
-        pos2(axis.x(clip.end()).round(), row.bottom()),
+        pos2(axis.line(clip.start), row.top()),
+        pos2(axis.line(clip.end()), row.bottom()),
     )
 }
 
@@ -393,7 +393,7 @@ pub fn paint_clip(painter: &Painter, rect: Rect, clip: &Clip, color: Color32, ax
     if clip.active_loop().is_some() {
         let mark = theme::contrast_text(head_color);
         for piece in clip.pieces().iter().skip(1) {
-            let x = axis.x(piece.start).round() + 0.5;
+            let x = axis.line(piece.start) + 0.5;
             if x > rect.right() - 2.0 {
                 continue;
             }
@@ -718,7 +718,8 @@ impl Arranger {
     /// While playing with Follow on, keeps the playhead in the middle of the view. Called before
     /// any panel is drawn, so that the timeline editor, which shows the arranger's time, shows it
     /// as the arranger does in the same frame rather than as it was the frame before.
-    pub fn follow_playhead(&mut self, session: &Session) {
+    pub fn follow_playhead(&mut self, session: &Session, pixels_per_point: f32) {
+        self.axis.on_pixels(pixels_per_point);
         let transport = &session.transport;
         if transport.playing && transport.follow && self.content_rect.is_positive() && !matches!(self.drag, Drag::Seek) {
             self.axis.follow(self.content_rect, transport.playhead);
@@ -1792,13 +1793,13 @@ impl Arranger {
                     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
                     let peak = session.meters.get(&track.id).copied().unwrap_or_default();
                     widgets::paint_meter(&p, Rect::from_min_max(pos2(rect.right() - 9.0, rect.top() + 26.0), pos2(rect.right() - 4.0, rect.bottom() - 6.0)), peak);
-                    // Its input and monitoring, where the header is tall enough for a row of them.
-                    let row = Rect::from_min_max(pos2(text_x - 5.0, rect.top() + 38.0), pos2(rect.right() - 14.0, rect.top() + 56.0));
+                    // Its input and monitoring along its bottom, where it is tall enough for a row of them,
+                    // the line under them that of the header.
+                    let row = Rect::from_min_max(pos2(text_x - 8.0, rect.bottom() - widgets::rows_height(1) - 0.5), pos2(rect.right() - 13.0, rect.bottom() + 0.5));
                     if !track.group && rect.height() >= 58.0 && row.intersects(area) {
-                        let split = row.left() + row.width() * 0.55;
                         let mut child = ui.new_child(UiBuilder::new().max_rect(row));
                         child.set_clip_rect(visible);
-                        crate::ui::track_input::cells(&mut child, Rect::from_x_y_ranges(row.left()..=split, row.y_range()), Rect::from_x_y_ranges(split..=row.right(), row.y_range()), project, index, session.inputs.as_ref());
+                        crate::ui::track_input::row(&mut child, row, project, index, session.inputs.as_ref());
                     }
                     header_chips(ui, area, visible, rect, &mut project.tracks[index], true);
                 }

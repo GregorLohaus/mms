@@ -1,4 +1,4 @@
-//! A track's input and when it is heard, as cells its header in the arranger and its strip in the
+//! A track's input and when it is heard, as cells of a table its header in the arranger and its strip in the
 //! mixer show: the same choices in both.
 
 use eframe::egui::{Rect, Ui};
@@ -7,9 +7,28 @@ use super::{sources, widgets};
 use crate::audio::Inputs;
 use crate::model::{Monitor, Project, TrackInput};
 
-/// The cell picking the input of the track at `index` at `input`, and the one picking when it is heard
-/// at `monitor`.
-pub fn cells(ui: &mut Ui, input: Rect, monitor: Rect, project: &mut Project, index: usize, inputs: Option<&Inputs>) {
+/// The two beside one another along `rect`, a track's header in the arranger.
+pub fn row(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, inputs: Option<&Inputs>) {
+    widgets::table_in(ui, ("track_input", project.tracks[index].id), rect, |table| {
+        table.line(|ui| {
+            widgets::columns(ui, 2, |ui, k| match k {
+                0 => input(ui, project, index, inputs),
+                _ => monitor(ui, project, index),
+            });
+        });
+    });
+}
+
+/// One over the other at `rect`'s top, a narrow strip in the mixer.
+pub fn rows(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, inputs: Option<&Inputs>) {
+    widgets::table_in(ui, ("track_input", project.tracks[index].id), rect, |table| {
+        table.line(|ui| input(ui, project, index, inputs));
+        table.line(|ui| monitor(ui, project, index));
+    });
+}
+
+/// The cell picking the input of the track at `index`.
+fn input(ui: &mut Ui, project: &mut Project, index: usize, inputs: Option<&Inputs>) {
     let (channels, system) = inputs.map_or((0, false), |i| (if i.device.is_some() { i.channels } else { 0 }, i.system.is_ok()));
     let mut choices = TrackInput::choices(channels, system);
     let (id, current) = (project.tracks[index].id, project.tracks[index].input);
@@ -21,7 +40,7 @@ pub fn cells(ui: &mut Ui, input: Rect, monitor: Rect, project: &mut Project, ind
     }
     let mut picked = current;
     let label = names.as_ref().map_or_else(|| current.label(), |names| sources::short(names));
-    let response = widgets::Dropdown::new(("track_input", id)).picks_on_enter().show_in(ui, input, &label, |ui| {
+    let response = widgets::Dropdown::new(("track_input", id)).picks_on_enter().show_small(ui, &label, |ui| {
         for choice in choices {
             widgets::menu_value(ui, &mut picked, choice, choice.label());
         }
@@ -45,9 +64,14 @@ pub fn cells(ui: &mut Ui, input: Rect, monitor: Rect, project: &mut Project, ind
     let from = names.map(|names| format!("From {}", names.join(" › ")));
     let says: Vec<String> = std::iter::once("What the track records and monitors".to_string()).chain(from).chain(why).collect();
     response.on_hover_text(says.join("\n"));
-    let current = &mut project.tracks[index].monitor;
+}
+
+/// The one picking when it is heard.
+fn monitor(ui: &mut Ui, project: &mut Project, index: usize) {
+    let track = &mut project.tracks[index];
+    let (id, current) = (track.id, &mut track.monitor);
     widgets::Dropdown::new(("track_monitor", id))
-        .show_in(ui, monitor, &format!("Monitor {}", current.label()), |ui| {
+        .show_small(ui, &format!("Monitor {}", current.label()), |ui| {
             for m in Monitor::ALL {
                 widgets::menu_value(ui, current, m, m.label());
             }

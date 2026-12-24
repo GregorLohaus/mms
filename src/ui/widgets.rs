@@ -1364,6 +1364,16 @@ impl Dropdown {
         response
     }
 
+    /// The drop-down as the rest of a table's row in the small type of `show_in`, for cells too
+    /// narrow to say `text` in the type of the others.
+    pub fn show_small(self, ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui)) -> Response {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(ui)), Sense::hover());
+        ui.painter().rect_filled(rect, 0.0, ui.visuals().widgets.inactive.weak_bg_fill);
+        let response = self.show_in(ui, rect, text, add);
+        sides(ui, rect);
+        response
+    }
+
     /// The list of a drop-down whose button is drawn by its caller, as part of something larger (a
     /// parameter's row, with its name and its value and `dropdown_arrow`): it opens under `button`
     /// when that is clicked, as tall as any drop-down's before it scrolls.
@@ -1376,7 +1386,7 @@ impl Dropdown {
         let s = ui.spacing();
         let fitted = widest + 2.0 * s.button_padding.x + s.icon_spacing + s.icon_width;
         let width = if fills_row(ui) { ui.available_width() } else { fitted };
-        let cell = egui::ComboBox::from_id_salt(self.id).selected_text(text).width(width).height(DROPDOWN_LIST_H).show_ui(ui, |ui| keyed_list(ui, self.picks, add)).response;
+        let cell = egui::ComboBox::from_id_salt(self.id).selected_text(text).width(width).height(DROPDOWN_LIST_H).truncate().show_ui(ui, |ui| keyed_list(ui, self.picks, add)).response;
         sides(ui, cell.rect);
         cell
     }

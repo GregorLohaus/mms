@@ -57,7 +57,7 @@ pub fn paint_passes(painter: &egui::Painter, rect: Rect, clip: &Clip, axis: &Tim
         return;
     }
     for piece in clip.pieces().iter().skip(1) {
-        let x = axis.x(piece.start).round() + 0.5;
+        let x = axis.line(piece.start) + 0.5;
         if x < rect.left() || x > rect.right() {
             continue;
         }
@@ -593,6 +593,7 @@ impl ClipEditor {
         // Following the arranger, its time is the arranger's, each beat where the arranger has it
         // across the screen (so under it they line up); on its own, it fits the clips shown.
         self.roll.axis.left = ruler.left();
+        self.roll.axis.on_pixels(ui.ctx().pixels_per_point());
         // What is on the grid is drawn where it is heard, through the song's swing.
         self.roll.axis.swing(project.swing());
         match follow.as_deref() {

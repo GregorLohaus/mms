@@ -230,11 +230,17 @@ mod tests {
 
     #[test]
     fn other_files_say_their_rate_and_are_read_at_it() {
-        let source = put("tone.wav", &written(1, 16, &(0..4410).map(|i| [(i as f64 * 0.05).sin() * 0.5; 2]).collect::<Vec<_>>(), None));
-        for kind in ["flac", "aiff"] {
-            let path = std::env::temp_dir().join(format!("mms-audio-file-{}-tone.{kind}", std::process::id()));
-            let made = crate::platform::command("ffmpeg").args(["-v", "error", "-y", "-i"]).arg(&source).arg(&path).status().unwrap();
-            assert!(made.success());
+        let tone: Vec<i16> = (0..4410).map(|i| ((i as f64 * 0.05).sin() * 16384.0).round() as i16).collect();
+        // Written here, as the app's own ffmpeg reads these but writes no AIFF.
+        let chunk = |id: &[u8; 4], body: Vec<u8>| [&id[..], &(body.len() as u32).to_be_bytes(), &body].concat();
+        let rate = [0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0]; // 44100, as the 80 bits of an extended float
+        let common = [&2u16.to_be_bytes()[..], &4410u32.to_be_bytes(), &16u16.to_be_bytes(), &rate].concat();
+        let samples = [vec![0; 8], tone.iter().flat_map(|s| [s.to_be_bytes(), s.to_be_bytes()].concat()).collect()].concat();
+        let aiff = put("tone.aiff", &chunk(b"FORM", [b"AIFF".to_vec(), chunk(b"COMM", common), chunk(b"SSND", samples)].concat()));
+        let source = put("tone.wav", &written(1, 16, &tone.iter().map(|s| [*s as f64 / 32768.0; 2]).collect::<Vec<_>>(), None));
+        let flac = source.with_extension("flac");
+        assert!(crate::platform::command("ffmpeg").args(["-v", "error", "-y", "-i"]).arg(&source).arg(&flac).status().unwrap().success());
+        for (kind, path) in [("flac", flac), ("aiff", aiff)] {
             assert_eq!(describe(&path).map(|d| d.rate), Some(44100), "{kind}");
             let read = read(&path).unwrap();
             assert_eq!((read.rate, read.len()), (44100, 4410), "{kind}");

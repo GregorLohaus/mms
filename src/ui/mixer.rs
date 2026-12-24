@@ -16,8 +16,6 @@ const GAP: f32 = 8.0;
 const ADD_W: f32 = 30.0;
 /// The least of a strip its knob, fader and buttons under it need, over which its sends go.
 const CONTROLS_H: f32 = 250.0;
-/// A row of a strip's input and monitoring.
-const INPUT_H: f32 = 18.0;
 
 fn header(ui: &mut Ui, rect: Rect, project: &mut Project, index: Option<usize>, session: &Session) -> f32 {
     let (id, name, color, group, collapsed, members, devices) = {
@@ -168,11 +166,11 @@ fn strip(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, session: 
     let top = header(ui, rect, project, Some(index), session);
     // Its input and monitoring, a row each; a group's strip and a return's keep their room so faders
     // line up.
-    let row = |k: f32| Rect::from_min_size(pos2(rect.left() + 4.0, top + k * INPUT_H), vec2(rect.width() - 8.0, INPUT_H));
+    let inputs = Rect::from_min_size(pos2(rect.left() + 4.0, top), vec2(rect.width() - 8.0, widgets::rows_height(2) + 1.0));
     if project.tracks[index].takes_clips() {
-        crate::ui::track_input::cells(ui, row(0.0), row(1.0), project, index, session.inputs.as_ref());
+        crate::ui::track_input::rows(ui, inputs, project, index, session.inputs.as_ref());
     }
-    let mut top = top + 2.0 * INPUT_H + 4.0;
+    let mut top = inputs.bottom() + 4.0;
     if !returns.is_empty() {
         // As many as there is room for, the rest scrolled to.
         let most = (rect.bottom() - reserve - top - CONTROLS_H).max(widgets::rows_height(1));

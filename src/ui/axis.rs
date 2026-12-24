@@ -17,6 +17,11 @@ pub struct TimeAxis {
     /// Where this axis's beat 0 is in the song's time, which the swing is in: a clip's content
     /// time is the song's shifted.
     origin: f64,
+    /// How large a pixel of the screen is, in points, for a view to scroll by whole ones; 0 where
+    /// that isn't known, for one that doesn't.
+    pixel: f32,
+    /// How far, in beats, it has been scrolled past the pixel it is on.
+    rest: f64,
 }
 
 impl TimeAxis {
@@ -24,12 +29,12 @@ impl TimeAxis {
     pub const MAX_ZOOM: f32 = 1200.0;
 
     pub fn new(px_per_beat: f32) -> Self {
-        Self { left: 0.0, scroll: 0.0, px_per_beat, swing: None, origin: 0.0 }
+        Self { left: 0.0, scroll: 0.0, px_per_beat, swing: None, origin: 0.0, pixel: 0.0, rest: 0.0 }
     }
 
     /// From `left`, `px_per_beat` across, scrolled to `scroll`.
     pub fn at(left: f32, scroll: f64, px_per_beat: f32) -> Self {
-        Self { left, scroll, px_per_beat, swing: None, origin: 0.0 }
+        Self { left, scroll, px_per_beat, swing: None, origin: 0.0, pixel: 0.0, rest: 0.0 }
     }
 
     /// Swinging the grid as `swing` does, from the song's start.
@@ -50,6 +55,32 @@ impl TimeAxis {
 
     pub fn x(&self, beat: f64) -> f32 {
         self.left + ((beat - self.scroll) * self.px_per_beat as f64) as f32
+    }
+
+    /// Where a line at `beat` is drawn to be sharp: `x` on a pixel's edge. As the view scrolls by
+    /// whole pixels too, all that is drawn in it moves as one, rather than each line at a moment of
+    /// its own.
+    pub fn line(&self, beat: f64) -> f32 {
+        let pixel = if self.pixel > 0.0 { self.pixel } else { 1.0 };
+        // What is right between two pixels always goes to the same one, however its place comes out.
+        (self.x(beat) / pixel + 1e-3).round() * pixel
+    }
+
+    /// Has it scroll by whole pixels, of a screen with so many `per_point`.
+    pub fn on_pixels(&mut self, per_point: f32) {
+        self.pixel = 1.0 / per_point;
+    }
+
+    /// Scrolls to `scroll`, the pixel nearest to it, keeping what is left over for the next time.
+    fn scroll_to(&mut self, scroll: f64) {
+        let scroll = scroll.max(0.0);
+        self.scroll = if self.pixel > 0.0 {
+            let pixels = self.px_per_beat as f64 / self.pixel as f64;
+            (scroll * pixels).round() / pixels
+        } else {
+            scroll
+        };
+        self.rest = scroll - self.scroll;
     }
 
     pub fn beat(&self, x: f32) -> f64 {
@@ -87,27 +118,36 @@ impl TimeAxis {
         Self { scroll: self.scroll - by, origin: self.origin + by, ..self.clone() }
     }
 
+    /// The beat on the grid nearest to `beat`: on the song's, whose lines the view shows, wherever
+    /// in it this axis starts.
+    pub fn on_grid(&self, beat: f64, snap: crate::session::Snap, bypass: bool) -> f64 {
+        snap.apply(beat + self.origin, bypass) - self.origin
+    }
+
     pub fn width(&self, beats: f64) -> f32 {
         (beats * self.px_per_beat as f64) as f32
     }
 
     pub fn pan(&mut self, dx: f32) {
-        self.scroll = (self.scroll - (dx / self.px_per_beat) as f64).max(0.0);
+        self.scroll_to(self.scroll + self.rest - (dx / self.px_per_beat) as f64);
     }
 
     pub fn zoom_at(&mut self, x: f32, factor: f32) {
-        let anchor = self.beat(x);
+        let anchor = self.beat(x) + self.rest;
         self.px_per_beat = (self.px_per_beat * factor).clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
-        self.scroll = (anchor - ((x - self.left) / self.px_per_beat) as f64).max(0.0);
+        self.scroll_to(anchor - ((x - self.left) / self.px_per_beat) as f64);
     }
 
     pub fn visible(&self, rect: Rect) -> (f64, f64) {
         (self.beat(rect.left()), self.beat(rect.right()))
     }
 
+    /// Scrolls to have `beat` in the middle of `rect`, always on the same pixel there.
     pub fn follow(&mut self, rect: Rect, beat: f64) {
-        let (start, end) = self.visible(rect);
-        self.scroll = (beat - (end - start) * 0.5).max(0.0);
+        let pixel = if self.pixel > 0.0 { self.pixel } else { 1.0 };
+        let middle = ((rect.center().x - self.left) / pixel).round() * pixel;
+        self.scroll_to(beat - (middle / self.px_per_beat) as f64);
+        self.rest = 0.0;
     }
 
     /// Scrolls to `beat` unless it is well in sight in `rect` already.
@@ -218,7 +258,7 @@ pub fn draw_grid(painter: &Painter, rect: Rect, axis: &TimeAxis, bars: &Bars, sn
             1 => theme::grid_beat(),
             _ => sub,
         };
-        let x = axis.x(heard).round() + 0.5;
+        let x = axis.line(heard) + 0.5;
         painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color));
     }
 }
@@ -290,7 +330,7 @@ pub fn draw_ruler(
     let (start, _) = axis.visible(rect);
     let label_every = bar_every(axis, bars.beats_per_bar(start), 48.0);
     for (beat, level, bar) in lines(axis, rect, bars, 8.0, None) {
-        let x = axis.x(beat).round() + 0.5;
+        let x = axis.line(beat) + 0.5;
         let is_label = level == 0 && bar.rem_euclid(label_every) == 0;
         let h = if is_label {
             rect.height()
@@ -324,14 +364,14 @@ pub fn draw_playhead(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64) 
 
 /// A playhead's line in `color`, as someone else's has theirs.
 pub fn draw_playhead_in(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64, color: Color32) {
-    let x = axis.x(beat).round() + 0.5;
+    let x = axis.line(beat) + 0.5;
     if x >= rect.left() && x <= rect.right() {
         painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, color));
     }
 }
 
 pub fn draw_playhead_marker(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64, color: Color32) {
-    let x = axis.x(beat).round() + 0.5;
+    let x = axis.line(beat) + 0.5;
     if x >= rect.left() && x <= rect.right() {
         let b = rect.bottom();
         painter.add(eframe::egui::Shape::convex_polygon(
@@ -345,7 +385,7 @@ pub fn draw_playhead_marker(painter: &Painter, rect: Rect, axis: &TimeAxis, beat
 /// Where playing starts from (the remembered position): a flag at the top of the ruler, under
 /// the loop strip, on a line down it.
 pub fn draw_cue_marker(painter: &Painter, rect: Rect, axis: &TimeAxis, beat: f64) {
-    let x = axis.x(beat).round() + 0.5;
+    let x = axis.line(beat) + 0.5;
     if x < rect.left() || x > rect.right() {
         return;
     }
@@ -465,6 +505,7 @@ pub fn loop_bar(
     let bypass = crate::keymap::active(ui, crate::keymap::Action::SnapBypass);
     let response = ui.interact(ruler, id, Sense::click_and_drag());
     crate::ui::widgets::name_area(&response, "Loop of the clip");
+    let on_grid = |beat: f64| axis.on_grid(beat, snap, bypass);
     let before = *region;
     let edge_at = |x: f32, r: Option<(f64, f64)>| -> Option<LoopGrab> {
         let (a, b) = r?;
@@ -483,20 +524,20 @@ pub fn loop_bar(
     if response.drag_started_by(eframe::egui::PointerButton::Primary)
         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
     {
-        let grab = edge_at(origin.x, *region).unwrap_or(LoopGrab::New(snap.apply(axis.beat(origin.x), bypass)));
+        let grab = edge_at(origin.x, *region).unwrap_or(LoopGrab::New(on_grid(axis.beat(origin.x))));
         ui.data_mut(|d| d.insert_temp(key, grab));
     }
     let grab: Option<LoopGrab> = ui.data(|d| d.get_temp(key));
     if response.dragged()
         && let (Some(grab), Some(pos)) = (grab, response.interact_pointer_pos())
     {
-        let beat = snap.apply(axis.beat(pos.x), bypass);
+        let beat = on_grid(axis.beat(pos.x));
         let min = snap.min_length();
         *region = match (grab, *region) {
             (LoopGrab::Start, Some((_, b))) => Some((beat.min(b - min), b)),
             (LoopGrab::End, Some((a, _))) => Some((a, beat.max(a + min))),
             (LoopGrab::Body(anchor, a, b), _) => {
-                let shift = snap.apply(a + axis.beat(pos.x) - anchor, bypass) - a;
+                let shift = on_grid(a + axis.beat(pos.x) - anchor) - a;
                 Some((a + shift, b + shift))
             }
             (LoopGrab::New(anchor), _) if (beat - anchor).abs() >= min => Some((anchor.min(beat), anchor.max(beat))),
@@ -535,6 +576,48 @@ pub fn loop_bar(
 mod tests {
     use super::*;
     use crate::model::{Bars, Groove, Swing};
+
+    #[test]
+    fn a_view_following_the_playhead_moves_all_it_shows_by_the_same_whole_pixels() {
+        let rect = Rect::from_min_max(pos2(210.0, 0.0), pos2(1163.0, 100.0));
+        for (per_point, zoom) in [(1.0, 5.83), (2.0, 5.83), (2.0, 28.0), (1.5, 61.7)] {
+            let mut axis = TimeAxis::new(zoom);
+            axis.left = rect.left();
+            axis.on_pixels(per_point);
+            let marks = [200.0, 208.0, 212.25, 215.0 + 1.0 / 3.0, 231.6];
+            let mut before: Option<(Vec<f32>, f32)> = None;
+            // A few seconds of playing, a frame at a time.
+            for frame in 0..400 {
+                let playhead = 200.0 + frame as f64 * 0.0389;
+                axis.follow(rect, playhead);
+                let lines: Vec<f32> = marks.iter().map(|b| axis.line(*b) * per_point).collect();
+                let at = axis.line(playhead);
+                if let Some((was, playhead_was)) = before {
+                    let moved: Vec<f32> = lines.iter().zip(&was).map(|(a, b)| a - b).collect();
+                    assert!(moved.iter().all(|m| (m - moved[0]).abs() < 1e-2 && (m - m.round()).abs() < 1e-2), "{per_point} {zoom}: {moved:?}");
+                    assert!((at - playhead_was).abs() < 1e-2, "the playhead stays: {at} after {playhead_was}");
+                }
+                before = Some((lines, at));
+            }
+        }
+    }
+
+    #[test]
+    fn a_slow_scroll_by_less_than_a_pixel_at_a_time_gets_there() {
+        let mut axis = TimeAxis::new(30.0);
+        axis.on_pixels(2.0);
+        (0..100).for_each(|_| axis.pan(-0.2));
+        assert!((axis.scroll * 30.0 - 20.0).abs() <= 0.25 + 1e-6, "{}", axis.scroll * 30.0);
+    }
+
+    #[test]
+    fn a_clips_loop_snaps_to_the_grid_it_is_seen_on() {
+        // A clip at beat 80 playing from 68.96 of its content, as one trimmed off the grid does.
+        let content = TimeAxis::new(200.0).shifted(80.0 - 68.96);
+        let snap = crate::session::Snap::Grid(0.25);
+        assert!((content.on_grid(69.0, snap, false) - 68.96).abs() < 1e-9, "beat 80 of the song, where the line is");
+        assert_eq!(content.on_grid(69.0, snap, true), 69.0);
+    }
 
     #[test]
     fn a_patterns_steps_are_heard_through_the_swing_and_clicked_where_heard() {

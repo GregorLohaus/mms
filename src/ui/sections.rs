@@ -108,7 +108,7 @@ impl Strip {
                 painter.rect_filled(body, 0.0, Color32::from_white_alpha(6));
             }
             if m.start > 0.0 {
-                let x = axis.x(m.start).round() + 0.5;
+                let x = axis.line(m.start) + 0.5;
                 painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5_f32, theme::accent()));
             }
             let label_x = x0.max(rect.left()) + 5.0;

@@ -113,6 +113,9 @@ set-param <device> <param index> <0..1>
 param-value <track> volume|pan|send <return>|<device> <param index> [beat]   (where automation and modulators have it)
 modulators <device>
 cycle <device> [length <1/4|1 bar|...> | preset normal|reverse|half speed|tape stop|stutter|freeze | point add <beat> <value 0..1> | point remove <i>]   (the Time device's map: 0.5 is the cycle's start, 1 its end, 0 the cycle before's start)
+set-input <device> <input> [none|<track>] | inputs <device>   (the tracks whose pictures a plugin takes in, or a Mask is made of, its input Matte; inputs lists them by their names)
+handles <device> [off]   (a Mask's or a Transform's handles over the picture in the Preview)
+path <mask> [list] | add <point it comes after> <x> <y> [curve 0-100] | move <point> <x> <y> [curve] | remove <point>   (a Mask's path of 3 to 16 points; points count from 1, x and y are % of half the picture from the mask's middle, across and up)
 key-pick <device> [off]   (the next click on its track's picture in the Preview picks a Chroma Key's colour)
 modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> source cycle|pressure|timbre|pitch | <i> map|unmap volume|pan|send <return>|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
 undo | redo
@@ -135,6 +138,8 @@ kick-sample <track> <path>
 synth-table <track> <osc> basic|pulse|harmonic|formant|sync|fm|sample
 synth-editor <track> [close]
 synth-sample <track> <osc> <path>
+fm-algorithm <device> [<1-32>]   (joins an FM Synth's operators as that algorithm of a DX7 has them; without a number, says which it is)
+fm-voice <device> <voice from 1>|list <path.syx>   (sets an FM Synth as a voice of a DX7's .syx file, or lists the file's)
 impulse <device> <path>   (the response a Reverb or an Amp's cabinet plays)
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
 browse [dir]
@@ -268,7 +273,7 @@ impl App {
     }
 
     /// A MIDI clip's notes, takes, slices and layers.
-    fn midi_mut(&mut self, clip: Uid) -> Result<&mut crate::model::MidiData, String> {
+    pub(super) fn midi_mut(&mut self, clip: Uid) -> Result<&mut crate::model::MidiData, String> {
         match self.project.clip_mut(clip).map(|c| &mut c.content) {
             Some(crate::model::ClipContent::Midi(m)) => Ok(m),
             Some(_) => Err("not a MIDI clip".into()),
@@ -325,6 +330,42 @@ impl App {
                 (crate::model::ParamTarget::Device { device: d.id, param }, 2)
             }
         })
+    }
+
+    /// Has an oscillator of the Polysynth `id` on track `t` play a wavetable.
+    pub(super) fn set_table(&mut self, t: usize, id: Uid, osc: usize, table: &str) -> Result<(), String> {
+        use crate::model::poly;
+        if osc >= poly::OSC_COUNT {
+            return Err("oscillator is 0, 1 or 2".into());
+        }
+        let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
+        let index = poly::TABLES.iter().position(|n| n.eq_ignore_ascii_case(table)).ok_or_else(|| format!("expected one of {}", poly::TABLES.join(", ")))?;
+        for (param, v) in [(poly::MODE, 1.0), (poly::TABLE, index as f32)] {
+            let p = &mut device.params[poly::osc(osc, param)];
+            p.value = p.normalize(v);
+        }
+        self.session.action_label = Some("Wavetable".into());
+        Ok(())
+    }
+
+    /// Has an oscillator of the Polysynth `id` on track `t` play a file.
+    pub(super) fn load_oscillator(&mut self, t: usize, id: Uid, osc: usize, path: PathBuf) -> Result<(), String> {
+        if osc >= crate::model::poly::OSC_COUNT {
+            return Err("oscillator is 0, 1 or 2".into());
+        }
+        let device = self.project.tracks[t].devices.iter_mut().find(|d| d.id == id).ok_or("no such device")?;
+        device.load_oscillator_sample(osc, path);
+        Ok(())
+    }
+
+    /// Gives the Kick Synth `id` on track `t` a file as its click.
+    pub(super) fn load_click(&mut self, t: usize, id: Uid, path: PathBuf) -> Result<(), String> {
+        if !path.is_file() {
+            return Err(format!("no file {}", path.display()));
+        }
+        crate::ui::kick_editor::load_click(&mut self.project.tracks[t], id, path);
+        self.session.action_label = Some("Load Click Sample".into());
+        Ok(())
     }
 
     /// Whether a device of `kind` goes in the chain of the track at `t`, or why not.
@@ -1236,41 +1277,51 @@ impl App {
             "synth-table" => {
                 let t = self.track_index(args, 1)?;
                 let osc: usize = arg(args, 2, "oscillator")?;
-                if osc >= crate::model::poly::OSC_COUNT {
-                    return Err("oscillator is 0, 1 or 2".into());
-                }
-                let name = args.get(3).ok_or("missing table")?.to_lowercase();
-                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.name == "Polysynth" && d.plugin.is_none()).ok_or("no Polysynth on that track")?;
-                let index = crate::model::poly::TABLES.iter().position(|n| n.to_lowercase() == name).ok_or_else(|| format!("expected one of {}", crate::model::poly::TABLES.join(", ")))?;
-                for (param, v) in [(crate::model::poly::MODE, 1.0), (crate::model::poly::TABLE, index as f32)] {
-                    let p = &mut device.params[crate::model::poly::osc(osc, param)];
-                    p.value = p.normalize(v);
-                }
-                self.session.action_label = Some("Wavetable".into());
+                let name = args.get(3).ok_or("missing table")?.clone();
+                let id = self.project.tracks[t].devices.iter().find(|d| d.name == "Polysynth" && d.plugin.is_none()).map(|d| d.id).ok_or("no Polysynth on that track")?;
+                self.set_table(t, id, osc, &name)?;
                 ok("")
             }
             "kick-sample" => {
                 let t = self.track_index(args, 1)?;
-                let path = PathBuf::from(args[2..].join(" "));
-                if !path.is_file() {
-                    return Err(format!("no file {}", path.display()));
-                }
-                let track = &mut self.project.tracks[t];
-                let id = track.devices.iter().find(|d| d.name == "Kick Synth" && d.plugin.is_none()).map(|d| d.id).ok_or("no Kick Synth on that track")?;
-                crate::ui::kick_editor::load_click(track, id, path);
-                self.session.action_label = Some("Load Click Sample".into());
+                let id = self.project.tracks[t].devices.iter().find(|d| d.name == "Kick Synth" && d.plugin.is_none()).map(|d| d.id).ok_or("no Kick Synth on that track")?;
+                self.load_click(t, id, PathBuf::from(args[2..].join(" ")))?;
                 ok("")
             }
             "synth-sample" => {
                 let t = self.track_index(args, 1)?;
                 let osc: usize = arg(args, 2, "oscillator")?;
                 let path = PathBuf::from(args.get(3).ok_or("missing path")?);
-                let device = self.project.tracks[t].devices.iter_mut().find(|d| d.name == "Polysynth" && d.plugin.is_none()).ok_or("no Polysynth on that track")?;
-                if osc >= crate::model::poly::OSC_COUNT {
-                    return Err("oscillator is 0, 1 or 2".into());
-                }
-                device.load_oscillator_sample(osc, path);
+                let id = self.project.tracks[t].devices.iter().find(|d| d.name == "Polysynth" && d.plugin.is_none()).map(|d| d.id).ok_or("no Polysynth on that track")?;
+                self.load_oscillator(t, id, osc, path)?;
                 ok("")
+            }
+            "fm-algorithm" | "fm-voice" => {
+                let (t, d) = self.device(args, 1)?;
+                if d.name != "FM Synth" || d.plugin.is_some() {
+                    return Err(format!("device {} is no FM Synth", d.id.0));
+                }
+                let id = d.id;
+                if command == "fm-algorithm" {
+                    let Some(_) = args.get(2) else {
+                        return Ok(ok(crate::model::fm::algorithm_of(&d.params).map_or("its own".into(), |i| (i + 1).to_string())));
+                    };
+                    let n: usize = arg(args, 2, "algorithm")?;
+                    if !(1..=crate::model::fm::ALGORITHMS.len()).contains(&n) {
+                        return Err("algorithm is 1 to 32".into());
+                    }
+                    crate::ui::fm_editor::load_algorithm(&mut self.project.tracks[t], id, n - 1, &mut self.session);
+                    return Ok(ok(""));
+                }
+                let path = PathBuf::from(args.get(3..).filter(|a| !a.is_empty()).ok_or("missing path")?.join(" "));
+                let voices = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|bytes| crate::model::dx7::read(&bytes))?;
+                if args[2] == "list" {
+                    return Ok(ok(voices.iter().enumerate().map(|(i, v)| format!("{} {}", i + 1, v.name)).collect::<Vec<_>>().join("\n")));
+                }
+                let n: usize = arg(args, 2, "voice")?;
+                let voice = n.checked_sub(1).and_then(|i| voices.get(i)).ok_or_else(|| format!("voice is 1 to {}", voices.len()))?;
+                crate::ui::fm_editor::load_voice(&mut self.project.tracks[t], id, voice, &mut self.session);
+                ok(voice.name.clone())
             }
             "impulse" => {
                 let (t, d) = self.device(args, 1)?;
@@ -3172,6 +3223,70 @@ impl App {
                 }
                 self.session.key_pick = (args.get(2).map(String::as_str) != Some("off")).then_some(d.id);
                 ok("")
+            }
+            "handles" => {
+                let (_, d) = self.device(args, 1)?;
+                if !d.is_placed() {
+                    return Err(format!("device {} is no Mask or Transform", d.id.0));
+                }
+                let on = args.get(2).map(String::as_str) != Some("off");
+                self.session.placing = on.then_some(d.id).or(self.session.placing.filter(|id| *id != d.id));
+                ok("")
+            }
+            "path" => {
+                use crate::model::{ParamTarget, mask};
+                let (t, d) = self.device(args, 1)?;
+                if !d.is_mask() {
+                    return Err(format!("device {} is no Mask", d.id.0));
+                }
+                let id = d.id;
+                let beat = self.session.transport.playhead;
+                let track = &mut self.project.tracks[t];
+                let count = track.mask_points(id);
+                let numbered = |i: usize| match arg::<usize>(args, i, "point")? {
+                    k if (1..=count).contains(&k) => Ok(k - 1),
+                    k => Err(format!("no point {k}: the path has {count}")),
+                };
+                match args.get(2).map(String::as_str) {
+                    None | Some("list") => {
+                        let mut out = String::new();
+                        for k in 0..count {
+                            let at = |field: usize| track.device_value(id, mask::point(k, field), beat);
+                            let _ = writeln!(out, "{} x={:.1} y={:.1} curve={:.0}", k + 1, at(mask::POINT_X), at(mask::POINT_Y), at(mask::POINT_CURVE));
+                        }
+                        ok(out.trim_end())
+                    }
+                    Some("add") => {
+                        let k = numbered(3)? + 1;
+                        let curve = if args.len() > 6 { arg::<f32>(args, 6, "curve")? } else { 0.0 };
+                        let new = mask::Point { x: arg::<f32>(args, 4, "x")? / 100.0, y: arg::<f32>(args, 5, "y")? / 100.0, curve: curve / 100.0 };
+                        if !track.add_mask_point(id, k, new) {
+                            return Err(format!("a path has {} points at most", mask::MOST));
+                        }
+                        self.session.action_label = Some("Add Mask Point".into());
+                        ok((k + 1).to_string())
+                    }
+                    Some("move") => {
+                        let k = numbered(3)?;
+                        let mut set = vec![(mask::POINT_X, arg::<f32>(args, 4, "x")?), (mask::POINT_Y, arg::<f32>(args, 5, "y")?)];
+                        if args.len() > 6 {
+                            set.push((mask::POINT_CURVE, arg::<f32>(args, 6, "curve")?));
+                        }
+                        for (field, value) in set {
+                            track.place(ParamTarget::Device { device: id, param: mask::point(k, field) }, value, beat);
+                        }
+                        self.session.action_label = Some("Move Mask Point".into());
+                        ok("")
+                    }
+                    Some("remove") => {
+                        if !track.remove_mask_point(id, numbered(3)?) {
+                            return Err(format!("a path keeps {} points", mask::LEAST));
+                        }
+                        self.session.action_label = Some("Remove Mask Point".into());
+                        ok("")
+                    }
+                    Some(other) => return Err(format!("path: {other}?")),
+                }
             }
             "param-value" => {
                 let t = self.track_index(args, 1)?;

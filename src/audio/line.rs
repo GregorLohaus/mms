@@ -1,7 +1,10 @@
-//! A delay line, for what is heard later than it came and moves meanwhile: the Reverb's hall, a
-//! cabinet's echoes.
+//! A delay line, for what is heard later than it came and moves meanwhile: the Reverb's hall, a rotary
+//! speaker's horn.
 
 use super::oversample::hermite;
+
+/// How many samples before and after a place in a line `Line::whole` hears.
+pub(super) const WHOLE: usize = 16;
 
 /// A delay line read between samples.
 pub(super) struct Line {
@@ -43,6 +46,13 @@ impl Line {
     pub(super) fn glance(&self, delay: f64) -> f64 {
         let (i, part) = self.place(delay);
         self.sample(i) + (self.sample(i + 1) - self.sample(i)) * part
+    }
+
+    /// Read as clips are, its top end whole, however it moves: for a sound heard as it is. It reaches
+    /// `WHOLE` samples to either side, so no nearer than that.
+    pub(super) fn whole(&self, delay: f64) -> f64 {
+        let (i, part) = self.place(delay);
+        super::stretch::sinc(i as f64 + part, 1.0, |k| [self.sample(k as usize), 0.0])[0]
     }
 
     pub(super) fn write(&mut self, x: f64) {

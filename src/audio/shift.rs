@@ -69,7 +69,7 @@ impl Way {
 }
 
 enum Engine {
-    Tonal(Tonal),
+    Tonal(Box<Tonal>),
     Voice(Voice, Vec<Sides>),
     Grain(Heads),
 }
@@ -111,7 +111,7 @@ impl Shifter {
     /// One that makes up to `voices` of a sound at `rate`.
     pub fn new(way: Way, rate: f64, voices: usize) -> Self {
         let engine = match way {
-            Way::Tonal => Engine::Tonal(Tonal::new(rate, voices)),
+            Way::Tonal => Engine::Tonal(Box::new(Tonal::new(rate, voices))),
             Way::Voice => Engine::Voice(Voice::new(rate), (0..voices).map(|_| Sides { grains: [0..2, 1..2].map(|sides| Grains::new(rate, sides, false)), apart: false }).collect()),
             Way::Grain => Engine::Grain(Heads::new(rate, voices)),
         };
@@ -557,6 +557,8 @@ struct Reading {
     quickly: bool,
     left: f64,
     begun: bool,
+    /// How far it has come in, from 0 to 1.
+    come: f64,
 }
 
 impl Heads {
@@ -612,7 +614,8 @@ impl Heads {
             for (side, (reading, shift)) in voice.iter_mut().zip(shifts).enumerate().take(if alike { 1 } else { 2 }) {
                 let pace = 2f64.powf(shift.pitch / 12.0);
                 if !reading.begun {
-                    *reading = Reading { at: due as f64, old: due as f64, begun: true, ..Default::default() };
+                    // From silence, unless that is where the sound itself starts.
+                    *reading = Reading { at: due as f64, old: due as f64, begun: true, come: if due > 0 { 0.0 } else { 1.0 }, ..Default::default() };
                 }
                 // How long it is read before it is taken up anew: half a grain, or as long as it
                 // neither catches up with the sound nor falls so far back that there is none to compare.
@@ -620,7 +623,7 @@ impl Heads {
                 let half = (0.5 * self.size).min(room / (pace - 1.0).abs().max(1e-9) - self.quick as f64).max(16.0);
                 if next.is_some_and(|(_, until)| until == 0) {
                     // From here on the hit comes when it is due.
-                    *reading = Reading { at: due as f64, old: reading.at, over: 0.0, quickly: true, left: half, begun: true };
+                    *reading = Reading { at: due as f64, old: reading.at, over: 0.0, quickly: true, left: half, ..*reading };
                 } else if reading.over >= 1.0 && reading.left <= 0.0 && next.is_none_or(|(_, until)| until > self.quick) {
                     // Half way through it, it will be as late as it should be.
                     let target = due as f64 + half * (1.0 - pace);
@@ -637,13 +640,18 @@ impl Heads {
                         let fit = stretch::fit(natural as i64, (0.5 * (from + to)).round() as i64, (0.5 * (to - from)) as i64, &self.window, true, |i| if i > newest { 0.0 } else { both[(i & mask) as usize] });
                         fit + (reading.at - natural)
                     };
-                    *reading = Reading { at, old: reading.at, over: 0.0, quickly: false, left: 0.0, begun: true };
+                    *reading = Reading { at, old: reading.at, over: 0.0, quickly: false, left: 0.0, ..*reading };
                 }
                 let mut heard = read(reading.at, pace);
                 if reading.at != reading.old && reading.over < 1.0 {
                     let fade = 0.5 - 0.5 * (std::f64::consts::PI * reading.over).cos();
                     let old = read(reading.old, pace);
                     heard = [0, 1].map(|c| heard[c] * fade + old[c] * (1.0 - fade));
+                }
+                if reading.come < 1.0 {
+                    let come = 0.5 - 0.5 * (std::f64::consts::PI * reading.come).cos();
+                    heard = heard.map(|v| v * come);
+                    reading.come = (reading.come + 0.5 / self.quick as f64).min(1.0);
                 }
                 if alike { *out = heard } else { out[side] = heard[side] }
                 reading.at += pace;
@@ -804,6 +812,55 @@ mod tests {
                 high.iter_mut().for_each(|b| b.highpass(5000.0, 48000.0));
                 let worst = y.iter().map(|v| high.iter_mut().fold(v[0], |v, b| b.run(v, 0))).skip(12000).take(78000).fold(0.0f64, |m, v| m.max(v.abs()));
                 assert!(db(worst) < most, "{way:?}, {name}: {:.1} dB above 5 kHz", db(worst));
+            }
+        }
+    }
+
+    /// A voice comes in without a step wherever in its period it starts, however late its pitch is
+    /// known: it bends hardly more there than further on, where its pulses may have silence between
+    /// them, or than what came in does, moved as far. The steps there were are 0.08 to 1.27 by this.
+    #[test]
+    fn a_voice_starts_without_a_step() {
+        let bend = |x: &[f64]| x.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f64::max);
+        let ease = |x: f64| x * x * (3.0 - 2.0 * x);
+        for hz in [75.0, 110.0, 200.0, 310.0, 640.0] {
+            for silence in [0.0, 4000.0, 4037.0, 4111.0, 4190.0] {
+                // Eased in over 5 ms.
+                let x: Vec<f64> = (0..24000).map(|i| i as f64).map(|i| ease(((i - silence) / 240.0).clamp(0.0, 1.0)) * (TAU * hz * i / 48000.0).sin()).collect();
+                for (pitch, formant) in [(3.0, 0.0), (-8.0, 0.0), (5.0, 5.0), (0.0, -5.0), (0.0, 7.0), (12.0, 0.0), (12.0, 12.0), (-12.0, -12.0)] {
+                    let y = by(Way::Voice, &x, pitch, formant);
+                    // Not to where it is cut off.
+                    let (start, later) = (bend(&y[..12000]), bend(&y[12000..20000]));
+                    let own = bend(&x) * 2f64.powf(f64::max(pitch, formant) / 6.0);
+                    // Grains read so much faster leave gaps between the pulses of a voice this low, and the
+                    // first two may lie differently about them than the rest.
+                    let more = if hz == 75.0 && (pitch, formant) == (0.0, 7.0) { 0.006 } else { 0.0015 };
+                    assert!(start < 2.0 * later.max(own) + more, "{hz} Hz from {silence} moved {pitch}, its formants {formant}: bent by {start:.5} as it starts, by {later:.5} further on");
+                }
+            }
+        }
+    }
+
+    /// A voice asked for again, however long after, comes in from silence and at once, and is what
+    /// it would be.
+    #[test]
+    fn a_voice_asked_for_again_comes_in() {
+        let bend = |x: &[f64]| x.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f64::max);
+        for way in WAYS {
+            for (pitch, formant) in [(0.0, 0.0), (4.0, 4.0), (-5.0, 0.0)] {
+                let shifts = [[Shift::default(); 2], [Shift { pitch, formant }; 2]];
+                let mut shifter = Shifter::new(way, 48000.0, 2);
+                let y: Vec<f64> = (0..120000).map(|i| {
+                    let mut out = [[0.0; 2]; 2];
+                    let voices = if (30000..60011).contains(&i) { 1 } else { 2 };
+                    shifter.tick([(TAU * 200.0 * i as f64 / 48000.0).sin() * 0.5; 2], &shifts[..voices], &mut out[..voices]);
+                    out[1][0]
+                }).collect();
+                let level = |v: &[f64]| (v.iter().map(|v| v * v).sum::<f64>() / v.len() as f64).sqrt();
+                let (again, later) = (bend(&y[60000..80000]), bend(&y[90000..110000]));
+                assert!(again < 2.0 * later + 0.0005, "{way:?}, {pitch:+} st: bent by {again:.5} as it comes in again, by {later:.5} further on");
+                let (again, later) = (level(&y[72000..80000]), level(&y[90000..110000]));
+                assert!((again / later - 1.0).abs() < 0.02 && later > 0.1, "{way:?}, {pitch:+} st: {again:.3} loud as it comes in again, {later:.3} further on");
             }
         }
     }

@@ -349,7 +349,7 @@ struct Side {
     dc: DcBlock,
 }
 
-/// Bends both sides of a sound, `LATENCY` samples late.
+/// Bends both sides of a sound, or the one of a mono sound, `LATENCY` samples late.
 #[derive(Clone)]
 pub struct Shaper {
     /// How many samples of a block the offset of a lopsided shape is found for at a time.
@@ -380,7 +380,7 @@ impl Shaper {
     /// Bends the first `n` samples of `sound`, each by its own of `shapes`, as many times faster than
     /// `rate` as `oversample` asks. What a shape makes above what the output holds is filtered away
     /// coming back down, not folded back; what is left of an offset is cut (under `LOWEST`).
-    pub fn run(&mut self, shapes: &[Shape], sound: &mut [[f64; SLICE]; 2], n: usize, rate: f64, oversample: usize) {
+    pub fn run(&mut self, shapes: &[Shape], sound: &mut [[f64; SLICE]], n: usize, rate: f64, oversample: usize) {
         let f = Self::factor(oversample);
         self.up.set(f);
         self.down.set(f);
@@ -400,10 +400,10 @@ impl Shaper {
                 }
             }
         }
-        let mut fast = [[0f64; SLICE * oversample::FASTEST]; 2];
-        let [fast_l, fast_r] = &mut fast;
-        self.up.run([&sound[0][..n], &sound[1][..n]], [&mut fast_l[..n * f], &mut fast_r[..n * f]]);
-        for (c, fast) in [&mut fast_l[..n * f], &mut fast_r[..n * f]].into_iter().enumerate() {
+        let mut fast = [0f64; SLICE * oversample::FASTEST];
+        let fast = &mut fast[..n * f];
+        for (c, sound) in sound.iter_mut().enumerate() {
+            self.up.channel(c, &sound[..n], fast);
             let side = &mut self.sides[c];
             for (i, period) in fast.chunks_mut(f).enumerate() {
                 let from = std::mem::replace(&mut side.swung, swings[c][i]);
@@ -411,11 +411,9 @@ impl Shaper {
                     *x = side.bend.run(&shapes[i], *x, from + (side.swung - from) * (p + 1) as f64 / f as f64);
                 }
             }
+            sound[..n].fill(0.0);
+            self.down.channel(c, fast, &mut sound[..n]);
         }
-        let [l, r] = sound;
-        l[..n].fill(0.0);
-        r[..n].fill(0.0);
-        self.down.run([&fast_l[..n * f], &fast_r[..n * f]], [&mut l[..n], &mut r[..n]]);
         for (c, sound) in sound.iter_mut().enumerate() {
             let side = &mut self.sides[c];
             for (i, x) in sound[..n].iter_mut().enumerate() {

@@ -71,6 +71,78 @@ fn appearance(ui: &mut egui::Ui) {
     });
 }
 
+/// How long after an agent's last request the settings still call it connected: they come one by one,
+/// with nothing in between that could end.
+const CONNECTED: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether agents can work mms, where, and how one is told so.
+fn agents(ui: &mut egui::Ui, settings: &mut crate::config::Agents, shown: &crate::mcp::server::Shown) {
+    use crate::mcp::agents::Agent;
+    use crate::mcp::server::{Found, State};
+    let status = shown.get();
+    widgets::table(ui, |table| {
+        table.heading("Agents");
+        table.switch("Agents can use mms", &mut settings.on).on_hover_text("Coding agents on this computer get tools to look at the project, change it and work the window, over the Model Context Protocol (MCP). Only those that were given the address can use them");
+        if !settings.on {
+            return;
+        }
+        let (address, found) = match &status.state {
+            State::On(address, found) => (address, *found),
+            State::Failed(why) => {
+                table.warning(why);
+                return;
+            }
+            State::Off | State::Starting => {
+                table.note("Starting…");
+                return;
+            }
+        };
+        let url = address.url();
+        table.row("Address", |ui| {
+            if widgets::at_end(ui, |ui| widgets::segment(ui, false, "Copy").clicked()) {
+                ui.ctx().copy_text(url.clone());
+                settings.moved = false;
+            }
+            crate::report::screen::hide(&widgets::text_cell(ui, &url).on_hover_text("Its end is a key that lets in whoever has it"));
+        });
+        match found {
+            Found::Aside => {
+                table.warning("Another mms is open and has the address that agents were told. This one has another until that one is closed, and agents use this one only if they are told it.");
+            }
+            _ if settings.moved => {
+                table.warning("The address has changed, as another program has taken the port it was at. Agents don't find mms until it is added to them again.");
+            }
+            _ => {}
+        }
+        table.row("Connected", |ui| {
+            let ago = |at: &std::time::Instant| match at.elapsed().as_secs() {
+                0..60 => "now".to_string(),
+                s @ 60..3600 => format!("{} min ago", s / 60),
+                s => format!("{} h ago", s / 3600),
+            };
+            match status.seen.as_slice() {
+                [] => widgets::note_cell(ui, "No agent since mms was started"),
+                seen => widgets::text_cell(ui, seen.iter().map(|(name, at)| format!("{name} ({})", ago(at))).collect::<Vec<_>>().join(", ")),
+            };
+            if status.seen.iter().any(|(_, at)| at.elapsed() < CONNECTED) {
+                ui.ctx().request_repaint_after(CONNECTED);
+            }
+        });
+        table.note("To add mms to an agent, run its command in a terminal:");
+        let current = Agent::ALL.iter().position(|a| *a == settings.shown);
+        if let Some(picked) = table.choices(&Agent::ALL.map(Agent::label), current) {
+            settings.shown = Agent::ALL[picked];
+        }
+        let command = settings.shown.command(&url, settings.moved || found == Found::Aside);
+        crate::report::screen::hide(&table.paragraph(&command));
+        if table.button("Copy Command", true).clicked() {
+            table.ui().ctx().copy_text(command);
+            settings.moved = false;
+        }
+        table.note(settings.shown.note());
+    });
+}
+
 /// A folder in a list: a line with its path (red when it is missing) and the buttons `buttons`
 /// adds at its end, from the right.
 fn folder_line(table: &mut widgets::Table<'_>, dir: &std::path::Path, buttons: impl FnOnce(&mut egui::Ui)) {
@@ -152,6 +224,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             table.row("Relay", |ui| widgets::text_field(ui, &mut settings.relay, "Public ones"))
                 .on_hover_text("Where two computers can't reach one another directly, what they say goes through a relay, encrypted. The address of an iroh relay of your own makes that faster");
         });
+        agents(ui, &mut settings.agents, &session.agents);
         if config != before {
             crate::config::set_settings(config);
         }

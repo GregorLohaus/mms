@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{ParamTarget, Uid, filter};
+use super::{ParamTarget, Uid, filter, fm, mask};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum DeviceKind {
@@ -45,8 +45,11 @@ impl DeviceKind {
 /// The note values a note effect steps on, a whole note to a 32nd, picked by index with a Feel
 /// choice beside it.
 fn note_values() -> Vec<super::division::Value> {
-    super::division::notes(1, 32)
+    super::division::notes(LONGEST, SHORTEST)
 }
+
+const LONGEST: u32 = 1;
+const SHORTEST: u32 = 32;
 
 pub(super) fn note_value_names() -> Vec<String> {
     note_values().into_iter().map(|v| v.name).collect()
@@ -79,10 +82,7 @@ pub fn seconds_to_beats(seconds: f64, tempo: f64) -> f64 {
 
 /// The beats of a note value chosen by its index among the note values and its feel's.
 pub fn note_value(index: f32, feel: f32) -> f64 {
-    let values = note_values();
-    let value = &values[(index.round().max(0.0) as usize).min(values.len() - 1)];
-    let feel = super::division::Feel::ALL[(feel.round().max(0.0) as usize).min(2)];
-    value.beats * feel.factor()
+    super::division::beats(LONGEST, SHORTEST, index.round().max(0.0) as usize, feel.round().max(0.0) as usize)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -530,7 +530,7 @@ impl Device {
     }
 
     pub fn generator(&self) -> bool {
-        !self.inputs.is_empty() && self.inputs.iter().find(|i| i.main).is_none_or(|i| i.optional)
+        self.plugin.is_some() && !self.inputs.is_empty() && self.inputs.iter().find(|i| i.main).is_none_or(|i| i.optional)
     }
 
     pub fn main_input(&self) -> Option<&str> {
@@ -542,15 +542,22 @@ impl Device {
 
     /// Whether it plays each note's MPE expressions into its own parameters, note by note.
     pub fn takes_expression(&self) -> bool {
-        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "String Synth" | "Wind Synth")
+        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "FM Synth" | "String Synth" | "Wind Synth" | "Organ")
+    }
+
+    /// Whether it plays in a tuning, and so in a scale file's (`tuning`).
+    pub fn takes_tuning(&self) -> bool {
+        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "FM Synth")
     }
 
     /// Whether a note's expression can move its parameter `param` for that note alone: any of its
     /// own but a choice and what goes over all its notes together (a Polysynth's chorus; a String
-    /// Synth's body, mics and volume; a Wind Synth's volume).
+    /// Synth's body, mics and volume; a Wind Synth's volume; all of an Organ's but its drawbars).
     pub fn moves_per_note(&self, param: usize) -> bool {
         let together: &[usize] = match self.name.as_str() {
+            "Organ" => return param < super::organ::BARS && self.takes_expression(),
             "Polysynth" => &[poly::CHORUS, poly::CHORUS_RATE, poly::DELAY_FEEDBACK, poly::DELAY_MIX, poly::REVERB_SIZE, poly::REVERB_DECAY, poly::REVERB_DAMPING, poly::REVERB_MIX, poly::ARP_GATE, poly::ARP_OCTAVES, poly::MACRO_BASE, poly::MACRO_BASE + 1, poly::MACRO_BASE + 2, poly::MACRO_BASE + 3],
+            "FM Synth" => &[fm::UNISON, fm::TUNING_ROOT],
             "String Synth" => &[strings::BODY_AMOUNT, strings::MIC_POSITION, strings::MIC_WIDTH, strings::MIC_MIX, strings::VOLUME, strings::SYMPATHY, strings::GLIDE, strings::STRUM],
             _ => &[winds::VOLUME, winds::GLIDE],
         };
@@ -1284,6 +1291,51 @@ pub mod pitch_correct {
     pub const MIX: usize = 6;
 }
 
+/// The Pitch Shifter: the sound moved up or down (see `audio::pitch_shifter`).
+pub mod pitch_shifter {
+    pub const MODE: usize = 0;
+    pub const SEMITONES: usize = 1;
+    pub const CENTS: usize = 2;
+    /// How far the formants are moved, and how much of the pitch's way they are kept from going too.
+    pub const FORMANTS: usize = 3;
+    pub const KEEP: usize = 4;
+    /// How long the Grain mode's grains are.
+    pub const GRAIN: usize = 5;
+    /// How far apart the sides are, the left down and the right up by half of it.
+    pub const DETUNE: usize = 6;
+    /// How late what is moved is heard, in ms or as a note value, and how much of it goes in again.
+    pub const TIME: usize = 7;
+    pub const SYNC: usize = 8;
+    pub const DIVISION: usize = 9;
+    pub const FEEL: usize = 10;
+    pub const FEEDBACK: usize = 11;
+    pub const LOW_CUT: usize = 12;
+    pub const HIGH_CUT: usize = 13;
+    pub const MIX: usize = 14;
+    pub const MODES: [&str; 3] = ["Tonal", "Voice", "Grain"];
+    pub const TONAL: usize = 0;
+    pub const VOICE: usize = 1;
+    pub const GRAINS: usize = 2;
+    /// The furthest it moves, in semitones.
+    pub const FURTHEST: f32 = 24.0;
+
+    /// The note value the Delay takes with Sync on, in beats; none with it off.
+    pub fn beats(params: &[f32]) -> Option<f64> {
+        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
+        (p(SYNC, 0.0) >= 0.5).then(|| super::super::note_value(p(DIVISION, 3.0), p(FEEL, 0.0)))
+    }
+
+    /// How far each side's pitch and its formants are moved, in semitones, `pitch` semitones up with
+    /// the sides `detune` cents apart, `keep` percent of the formants kept where they are and those
+    /// moved `formants` semitones on top.
+    pub fn shifts(pitch: f64, detune: f64, keep: f64, formants: f64) -> [[f64; 2]; 2] {
+        [-0.5, 0.5].map(|side| {
+            let pitch = pitch + detune * side / 100.0;
+            [pitch, pitch * (1.0 - keep / 100.0) + formants]
+        })
+    }
+}
+
 /// The Vocoder: the shape a voice's spectrum has, given to another sound (see `audio::vocoder`).
 pub mod vocoder {
     use super::super::pattern::note_name;
@@ -1808,6 +1860,7 @@ impl Device {
             "Limiter" => Some(limiter::LOOKAHEAD),
             "Gate" => Some(gate::LOOKAHEAD),
             "Reverb" => Some(reverb::MODE),
+            "Pitch Shifter" => Some(pitch_shifter::MODE),
             "String Synth" => Some(strings::BODY),
             _ => None,
         }
@@ -1845,17 +1898,21 @@ impl Device {
     pub fn builtin_latency(&self, sample_rate: f32) -> u32 {
         if self.plugin.is_none() {
             match self.name.as_str() {
-                "Polysynth" => return crate::audio::oversample::DELAY as u32,
+                "Polysynth" | "FM Synth" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
                 "Saturator" => return crate::audio::saturator::LATENCY as u32,
                 "Amp" => return crate::audio::amp::LATENCY as u32,
                 "Auto Filter" => return crate::audio::auto_filter::LATENCY as u32,
                 // It hears two of the lowest periods it finds before it knows the pitch.
                 "Pitch Correct" => return crate::audio::pitch_correct::latency(sample_rate as f64) as u32,
+                // Each mode has to hear a different stretch of the sound to move it.
+                "Pitch Shifter" => return crate::audio::pitch_shifter::latency(self.params.get(pitch_shifter::MODE).map_or(0, |p| p.denormalize(p.value).round() as usize), sample_rate as f64) as u32,
                 "Acid Synth" => return crate::audio::oversample::DELAY as u32,
                 // It shapes a frame at a time.
                 "Transient Shaper" => return crate::audio::transient::latency(sample_rate) as u32,
                 "Time" => return crate::audio::time::LATENCY as u32,
+                "Rotary" => return crate::audio::rotary::EFFECT_LATENCY as u32,
+                "Organ" => return crate::audio::organ::LATENCY as u32,
                 "Beat Repeat" => return crate::audio::beat_repeat::LATENCY as u32,
                 // Convolving, it is a partition late; a hall isn't.
                 "Reverb" => return if self.params.get(reverb::MODE).is_some_and(|p| p.denormalize(p.value).round() as usize == reverb::CONVOLUTION) { crate::audio::convolve::PARTITION as u32 } else { 0 },
@@ -1919,6 +1976,20 @@ impl Device {
         }
     }
 
+    pub fn is_mask(&self) -> bool {
+        self.name == "Mask" && self.plugin.is_none()
+    }
+
+    /// Whether it puts something somewhere in the picture, which handles in the preview move.
+    pub fn is_placed(&self) -> bool {
+        self.is_mask() || self.name == "Transform" && self.plugin.is_none()
+    }
+
+    /// The setting of one of its choices, as it is in itself.
+    pub fn choice(&self, param: usize) -> usize {
+        self.params.get(param).map_or(0, |p| p.denormalize(p.value).round().max(0.0) as usize)
+    }
+
     /// A Chroma Key's screen colour.
     pub fn key_color(&self) -> [u8; 3] {
         [key::RED, key::GREEN, key::BLUE].map(|i| self.params.get(i).map_or(0, |p| p.denormalize(p.value).round() as u8))
@@ -1926,10 +1997,10 @@ impl Device {
 
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Drum Machine", "Acid Synth", "Instrument Layer"],
-            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Transpose"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Vocoder"],
-            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key"],
+            DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Drum Machine", "Acid Synth", "Instrument Layer"],
+            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Strum", "Transpose"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
+            DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask"],
         }
     }
 
@@ -1943,11 +2014,13 @@ impl Device {
     pub fn create(name: &str, id: Uid) -> Option<Self> {
         let (kind, params) = match name {
             "Polysynth" => (DeviceKind::Instrument, polysynth_params()),
+            "FM Synth" => (DeviceKind::Instrument, fm::params()),
             "Kick Synth" => (DeviceKind::Instrument, kick_params()),
             "Drum Synth" => (DeviceKind::Instrument, drum_params()),
             "Acid Synth" => (DeviceKind::Instrument, acid_params()),
             "String Synth" => (DeviceKind::Instrument, string_params()),
             "Wind Synth" => (DeviceKind::Instrument, wind_params()),
+            "Organ" => (DeviceKind::Instrument, super::organ::params()),
             "Drum Machine" => (DeviceKind::Instrument, super::drum_machine::params()),
             "Distortion" => (
                 DeviceKind::AudioFx,
@@ -1983,6 +2056,7 @@ impl Device {
                     Param::choice("Feel", &feel_names(), 0),
                 ],
             ),
+            "Rotary" => (DeviceKind::AudioFx, super::rotary::params()),
             "Phaser" => (DeviceKind::AudioFx, super::phaser::params()),
             "Arpeggiator" => (
                 DeviceKind::NoteFx,
@@ -2009,6 +2083,7 @@ impl Device {
                 DeviceKind::NoteFx,
                 vec![Param::choice("Mode", &["Nearest", "Up", "Down", "Remove"], 0)],
             ),
+            "Strum" => (DeviceKind::NoteFx, super::strum::params()),
             "Transpose" => (
                 DeviceKind::NoteFx,
                 vec![Param::new("Semitones", -24.0, 24.0, 0.0, "st")],
@@ -2118,6 +2193,7 @@ impl Device {
                     Param::new("Mix", 0.0, 100.0, 100.0, "%"),
                 ],
             ),
+            "Pitch Shifter" => (DeviceKind::AudioFx, pitch_shifter_params()),
             "Beat Repeat" => (DeviceKind::AudioFx, super::beat_repeat::params()),
             "Pitch Correct" => (
                 DeviceKind::AudioFx,
@@ -2180,6 +2256,7 @@ impl Device {
             ),
             "Glow" => (DeviceKind::VideoFx, glow_params()),
             "Chroma Key" => (DeviceKind::VideoFx, key_params()),
+            "Mask" => (DeviceKind::VideoFx, mask::params()),
             _ => return None,
         };
         Some(Self {
@@ -2195,7 +2272,7 @@ impl Device {
                 _ => Vec::new(),
             },
             sidechain: None,
-            inputs: Vec::new(),
+            inputs: if name == "Mask" { mask::inputs() } else { Vec::new() },
             extras: Vec::new(),
             // What each note's pressure and timbre do, as an MPE controller is played.
             modulators: {
@@ -2203,6 +2280,8 @@ impl Device {
                 use super::ModSource::{Pressure, Timbre};
                 match name {
                     "Polysynth" => vec![expression(Pressure, &[(poly::CUTOFF, 0.2)]), expression(Timbre, &[(poly::CUTOFF, 0.2)])],
+                    // An electric piano: pressing makes it tremble, sliding brightens it.
+                    "FM Synth" => vec![expression(Pressure, &[(fm::LFO_PITCH, 0.15), (fm::BRIGHTNESS, 0.1)]), expression(Timbre, &[(fm::BRIGHTNESS, 0.25)])],
                     // A plucked string: pressing brightens it, sliding moves where it is plucked.
                     "String Synth" => vec![expression(Pressure, &[(strings::DAMPING, -0.3)]), expression(Timbre, &[(strings::POSITION, 0.3)])],
                     // A clarinet: pressing blows harder with vibrato, sliding brightens it.
@@ -2229,6 +2308,28 @@ impl Device {
             plugin: None,
         })
     }
+}
+
+/// Moving nothing, all of it heard: as the sound comes until the Semitones are turned.
+fn pitch_shifter_params() -> Vec<Param> {
+    use pitch_shifter as p;
+    vec![
+        Param::choice("Mode", &p::MODES, p::TONAL),
+        Param::new("Semitones", -p::FURTHEST, p::FURTHEST, 0.0, "st"),
+        Param::new("Cents", -100.0, 100.0, 0.0, "ct"),
+        Param::new("Formants", -12.0, 12.0, 0.0, "st"),
+        Param::new("Keep Formants", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Grain", 10.0, 100.0, 40.0, "ms", Curve::Log),
+        Param::new("Detune", 0.0, 100.0, 0.0, "ct"),
+        Param::with_curve("Delay", 0.0, 2000.0, 0.0, "ms", Curve::Square),
+        Param::choice("Delay Sync", &["Off", "On"], 0),
+        Param::choice("Delay Division", &note_value_names(), 3),
+        Param::choice("Delay Feel", &feel_names(), 0),
+        Param::new("Feedback", 0.0, 100.0, 0.0, "%"),
+        Param::with_curve("Low Cut", 20.0, 2000.0, 20.0, "Hz", Curve::Log),
+        Param::with_curve("High Cut", 1000.0, 20000.0, 20000.0, "Hz", Curve::Log),
+        Param::new("Mix", 0.0, 100.0, 100.0, "%"),
+    ]
 }
 
 /// A 303-style bass line: one saw or square through a resonant filter, played by its own step

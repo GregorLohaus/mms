@@ -81,9 +81,10 @@ impl Svf {
 pub(super) struct Pole(f64);
 
 impl Pole {
-    /// How much of the way to what comes in one with its corner at `hz` goes in a sample.
+    /// How much of the way to what comes in one with its corner at `hz` goes in a sample. On an output so
+    /// slow that it has nothing up there (a headset's), the corner is at its top.
     pub(super) fn part(hz: f64, rate: f64) -> f64 {
-        let g = warped(hz, rate);
+        let g = warped(hz.min(rate * 0.49), rate);
         g / (1.0 + g)
     }
 

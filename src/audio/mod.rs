@@ -1,6 +1,6 @@
 pub mod acid;
 pub mod auto_filter;
-mod bands;
+pub mod bands;
 pub mod beat_repeat;
 mod body;
 mod chord;
@@ -11,6 +11,7 @@ pub mod drum;
 pub mod drum_machine;
 pub mod draw;
 pub mod dsp;
+pub mod de_esser;
 pub mod dynamics;
 mod echo_line;
 pub mod eq;
@@ -31,17 +32,20 @@ mod system_mac;
 pub mod recording;
 pub mod kick;
 mod layer;
+mod line;
 mod makeup;
 pub mod meter;
 pub mod modal;
 pub mod note_fx;
 pub mod offline;
+pub mod organ;
 pub mod oversample;
 pub mod pitch_correct;
 pub mod pitch_shifter;
 pub mod psola;
 pub mod reverb;
 mod render;
+pub mod rotary;
 pub mod saturator;
 pub mod scope;
 pub mod shaping;
@@ -190,6 +194,8 @@ pub const PROBE_HISTORY: usize = 2048;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Probe {
+    /// The level it goes by: its key's, or what it hears of its input; a de-esser's, its band's
+    /// against what is under it.
     pub key: f32,
     pub input: f32,
     pub output: f32,
@@ -202,6 +208,8 @@ pub struct Probe {
     pub turn: i64,
     /// Where an effect's sweep is on each side, in Hz: a phaser's, a filter's cutoff.
     pub swept: [f32; 2],
+    /// Where a rotary speaker's horn and its drum are round their turns, from 0 (facing the front) to 1.
+    pub turns: [f32; 2],
     /// A compressor's automatic makeup now, in dB; none with its makeup set by hand.
     pub makeup: Option<f32>,
     /// A Pitch Correct's pitch found, what it made of it and the note it pulls to, as MIDI note

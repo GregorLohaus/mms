@@ -1,5 +1,5 @@
 //! What turns a sound down by how loud it, or its key, is: the Compressor, Limiter, Multiband and
-//! Ducker, and the parts they and the Gate (`gate.rs`) share.
+//! Ducker, and the parts they, the De-esser (`de_esser.rs`) and the Gate (`gate.rs`) share.
 
 use std::f64::consts::{PI, TAU};
 
@@ -636,7 +636,7 @@ impl PeakHold {
 }
 
 /// The mean of the last few values given it.
-struct Mean {
+pub(super) struct Mean {
     last: Vec<f64>,
     at: usize,
     sum: f64,
@@ -644,19 +644,19 @@ struct Mean {
 
 impl Mean {
     /// Room for `most` values.
-    fn new(most: usize) -> Self {
+    pub(super) fn new(most: usize) -> Self {
         Self { last: Vec::with_capacity(most), at: 0, sum: 0.0 }
     }
 
     /// Starts over on the last `count` values, all of them `value`.
-    fn start(&mut self, count: usize, value: f64) {
+    pub(super) fn start(&mut self, count: usize, value: f64) {
         self.last.clear();
         self.last.resize(count, value);
         self.sum = count as f64 * value;
         self.at = 0;
     }
 
-    fn next(&mut self, value: f64) -> f64 {
+    pub(super) fn next(&mut self, value: f64) -> f64 {
         self.sum += value - self.last[self.at];
         self.last[self.at] = value;
         self.at = (self.at + 1) % self.last.len();

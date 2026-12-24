@@ -1,27 +1,28 @@
-//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Limiter, Gate, Distortion, Saturator, Chorus, Delay and Reverb (the
-//! Auto Filter's and the Phaser's have files of their own). Each
+//! Editors for the built-in audio effects: EQ, Compressor, Multiband, Limiter, De-esser, Gate, Distortion, Saturator, Chorus, Delay and Reverb (the
+//! Auto Filter's, the Phaser's and the Rotary's have files of their own). Each
 //! shows what the effect does (a response or transfer curve, copies, echoes, a room) with handles for its main
-//! settings, plus a live view of its input and output while the song plays: levels, and for the EQ
-//! and Multiband the spectrum before and after.
+//! settings, plus a live view of its input and output while the song plays: levels, and for the EQ,
+//! Multiband and De-esser the spectrum before and after.
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::spectrum::{self, frequency_grid, log_x, x_hz};
 use super::devices::sidechain_row;
-use super::duck_editor::{Lane, legend, scope, scope_over};
+use super::duck_editor::{Lane, detector, heard_db, legend, scope, scope_over};
 use super::response::Response;
 use super::synth_editor::{choice, knob, knobs, load_row, value};
 use super::theme;
 use super::transfer::Transfer;
 use super::widgets::{self, Handle, Table, handles, name_area};
+use crate::audio::bands::span_db;
 use crate::audio::dynamics::compressor_curve;
 use crate::audio::eq::{EqBand, eq_curves};
 use crate::audio::gate::gate_curve;
 use crate::media_cache::MediaCache;
-use crate::model::{ParamTarget, Sidechain, Track, Uid, compressor as c, eq, gate as g, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};
+use crate::model::{ParamTarget, Sidechain, Track, Uid, compressor as c, de_esser as de, eq, gate as g, limiter, lookahead, makeup, multiband as mb, reverb as r, transient};
 use crate::session::Session;
 
-const WIDTH: f32 = 640.0;
+pub(super) const WIDTH: f32 = 640.0;
 pub(super) const PLOT_H: f32 = 180.0;
 /// How tall the levels going in and out are.
 pub(super) const SCOPE_H: f32 = 120.0;
@@ -420,7 +421,7 @@ fn gate(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Ses
         });
         row.block(|table| {
             table.title_with("Levels", "", |ui| legend(ui, "Heard"));
-            let heard = Lane { name: "HEARD", height: 64.0, floor: FLOOR, marks: &marks };
+            let heard = Lane { name: "HEARD", height: 64.0, range: [FLOOR, 0.0], marks: &marks };
             scope_over(table, device, session, SCOPE_H + 64.0, Some(heard), true, "Play the song or a note to see what it hears and when it opens");
             knobs(table, track, device, session, color, &[(g::THRESHOLD, "Threshold"), (g::HYSTERESIS, "Hysteresis"), (g::RATIO, "Ratio"), (g::RANGE, "Range"), (g::KNEE, "Knee"), (g::ATTACK, "Attack"), (g::HOLD, "Hold"), (g::RELEASE, "Release"), (g::KEY_LOW, "Key Low"), (g::KEY_HIGH, "Key High")]);
             lookahead_row(table, track, device, g::LOOKAHEAD, session, color);
@@ -466,44 +467,66 @@ fn transient_shaper(table: &mut Table<'_>, track: &mut Track, device: Uid, sessi
     });
 }
 
-fn multiband(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session) {
+/// How far down a plot of bands reaches, in dB: its top is a band as it was.
+const TURNED: f32 = 24.0;
+
+/// Three bands of a sound side by side, for `bands`: what each is called and its colour, and the
+/// parameter and name of each edge between them.
+struct Bands<'a> {
+    names: [&'a str; 3],
+    colors: [Color32; 3],
+    edges: [(usize, &'a str); 2],
+}
+
+/// Its bands over the spectrum of what goes through `device`, what each is turned down by hanging
+/// from its top, and their edges to drag. `more` draws what else there is, and may give another
+/// handle: what that sets is given back while it is dragged, and to how many dB down.
+fn bands(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, look: &Bands, more: impl FnOnce(&egui::Painter, Rect, &Response) -> Option<Handle<'static, usize>>) -> Option<(usize, f32)> {
     let playhead = session.transport.playhead;
-    let colors = [theme::wave_low(), theme::wave_mid(), theme::wave_high()];
-    table.title("Bands", "drag the crossovers; each band compresses on its own");
     let (painter, response) = table.graph("Bands", PLOT_H * 0.75, Sense::drag());
     let rect = response.rect;
-    let cross = [value(track, device, mb::LOW_CROSS, playhead), value(track, device, mb::HIGH_CROSS, playhead)];
+    let cross = look.edges.map(|(field, _)| value(track, device, field, playhead));
     let edges = [rect.left(), log_x(rect, cross[0]), log_x(rect, cross[1]), rect.right()];
     let band = |b: usize| Rect::from_x_y_ranges(edges[b]..=edges[b + 1], rect.y_range());
-    for (b, color) in colors.iter().enumerate() {
+    for (b, color) in look.colors.iter().enumerate() {
         painter.rect_filled(band(b), 0.0, color.gamma_multiply(0.12));
     }
-    frequency_grid(&painter, rect);
-    spectrum::paint(table.ui(), &painter, rect, device, session, colors, [edges[1], edges[2]]);
-    let reduction = latest(session, device).map(|p| p.bands);
-    if let Some(m) = latest(session, device).and_then(|p| p.makeup) {
+    let plot = Response::new(&painter, rect, [-TURNED, 0.0]);
+    spectrum::paint(table.ui(), &painter, rect, device, session, look.colors, [edges[1], edges[2]]);
+    let latest = latest(session, device);
+    if let Some(m) = latest.and_then(|p| p.makeup) {
         painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("auto makeup {m:+.1} dB"), FontId::monospace(10.0), theme::text_dim());
     }
-    for b in 0..3 {
+    for (b, color) in look.colors.iter().enumerate() {
         let band = band(b);
-        if let Some(r) = reduction {
-            let db = -20.0 * r[b].max(1e-4).log10();
-            let bar = Rect::from_x_y_ranges(band.x_range(), rect.top()..=rect.top() + (db / 24.0).clamp(0.0, 1.0) * rect.height());
-            painter.rect_filled(bar, 0.0, colors[b].gamma_multiply(0.55));
+        if let Some(p) = latest {
+            let bar = Rect::from_x_y_ranges(band.x_range(), rect.top()..=plot.db_y((20.0 * p.bands[b].max(1e-4).log10()).clamp(-TURNED, 0.0)));
+            painter.rect_filled(bar, 0.0, color.gamma_multiply(0.55));
         }
-        painter.text(pos2(band.center().x, rect.bottom() - 14.0), Align2::CENTER_CENTER, mb::BANDS[b], FontId::proportional(10.0), colors[b]);
+        painter.text(pos2(band.center().x, rect.bottom() - 14.0), Align2::CENTER_CENTER, look.names[b], FontId::proportional(10.0), *color);
     }
     for (x, hz) in edges[1..].iter().zip(cross) {
         painter.line_segment([pos2(*x, rect.top()), pos2(*x, rect.bottom())], Stroke::new(1.5_f32, theme::text()));
-        painter.text(pos2(x + 4.0, rect.top() + 4.0), Align2::LEFT_TOP, format!("{hz:.0} Hz"), FontId::monospace(9.5), theme::text_dim());
+        // Beside its line, on the side it fits.
+        let (at, align) = if x + 60.0 < rect.right() { (4.0, Align2::LEFT_TOP) } else { (-4.0, Align2::RIGHT_TOP) };
+        painter.text(pos2(x + at, rect.top() + 4.0), align, format!("{hz:.0} Hz"), FontId::monospace(9.5), theme::text());
     }
-    let crossover = |field, name, x| Handle::new(field, name, pos2(x, rect.center().y - 6.0), theme::text());
-    let held = handles(&painter, &response, &[crossover(mb::LOW_CROSS, "Low Crossover", edges[1]), crossover(mb::HIGH_CROSS, "High Crossover", edges[2])]);
-    if let Some((field, pos)) = held.dragged() {
-        let (least, most) = if field == mb::LOW_CROSS { (40.0, 1000.0) } else { (500.0, 12000.0) };
-        set(track, device, field, x_hz(rect, pos.x).clamp(least, most));
-        session.action_label = Some("Crossover".into());
+    let edge = |k: usize| Handle::new(look.edges[k].0, look.edges[k].1, pos2(edges[k + 1], rect.center().y - 6.0), theme::text());
+    let mut all = vec![edge(0), edge(1)];
+    all.extend(more(&painter, rect, &plot));
+    let (field, pos) = handles(&painter, &response, &all).dragged()?;
+    if let Some((_, name)) = look.edges.iter().find(|(edge, _)| *edge == field) {
+        set(track, device, field, x_hz(rect, pos.x));
+        session.action_label = Some((*name).into());
+        return None;
     }
+    Some((field, -plot.y_db(pos.y)))
+}
+
+fn multiband(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session) {
+    let colors = [theme::wave_low(), theme::wave_mid(), theme::wave_high()];
+    table.title("Bands", "drag the crossovers; each band compresses on its own");
+    bands(table, track, device, session, &Bands { names: mb::BANDS, colors, edges: [(mb::LOW_CROSS, "Low Crossover"), (mb::HIGH_CROSS, "High Crossover")] }, |_, _, _| None);
     table.blocks(3, |row| {
         for (b, color) in colors.into_iter().enumerate() {
             row.block(|table| {
@@ -515,6 +538,73 @@ fn multiband(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mu
     knobs(table, track, device, session, theme::text_dim(), &[(mb::KNEE, "Knee"), (mb::MIX, "Mix"), (mb::OUTPUT, "Output")]);
     makeup_row(table, track, device, mb::MAKEUP_MODE, "Output", session, theme::text_dim());
     lookahead_row(table, track, device, mb::LOOKAHEAD, session, theme::text_dim());
+}
+
+/// The De-esser: its band over the spectrum, how far it is turned down now and at most, what an ess
+/// is told by against where one starts, and its levels.
+fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[(Sidechain, String)]) {
+    let playhead = session.transport.playhead;
+    let (color, rest) = (theme::clip_loop(), theme::text_dim());
+    let chosen = |track: &Track, index: usize| value(track, device, index, playhead).round() as usize;
+    let (amount, whole) = (value(track, device, de::AMOUNT, playhead), chosen(track, de::MODE) == de::WHOLE);
+    let [low, high] = crate::audio::de_esser::edges(value(track, device, de::LOW, playhead) as f64, value(track, device, de::HIGH, playhead) as f64);
+    let now = latest(session, device).map(|p| -20.0 * p.gain.max(1e-5).log10());
+    let rate = session.tap_rate as f64;
+    table.title("Band", "where esses are; drag its edges, and how far they go down at most");
+    let curves = |painter: &egui::Painter, rect: Rect, plot: &Response| {
+        let freqs = plot.freqs();
+        let turned = |down: f32| -> Vec<f32> { freqs.iter().map(|hz| if whole { -down } else { span_db(*hz as f64, [low, high], -down as f64, rate) as f32 }).collect() };
+        painter.extend(Shape::dashed_line(&plot.line(&freqs, &turned(amount)), Stroke::new(1.4_f32, color), 6.0, 4.0));
+        if let Some(now) = now {
+            plot.paint(painter, &freqs, &turned(now), Stroke::new(2.0_f32, theme::text()));
+        }
+        // On the curve, which on a slow output (a headset's) ends before the band does.
+        let middle = log_x(rect, (low * high.min(rate * 0.45)).sqrt() as f32);
+        Some(Handle::new(de::AMOUNT, "Amount", pos2(middle, plot.db_y(-amount)), color))
+    };
+    if let Some((index, down)) = bands(table, track, device, session, &Bands { names: ["", "Esses", ""], colors: [rest, color, rest], edges: [(de::LOW, "Low Edge"), (de::HIGH, "High Edge")] }, curves) {
+        set(track, device, index, down);
+        session.action_label = Some("De-esser".into());
+    }
+    let level = chosen(track, de::DETECT) == de::LEVEL;
+    table.blocks(2, |row| {
+        row.block(|table| {
+            table.title("Detector", if level { "the band's level; drag where an ess starts" } else { "the band over the rest; drag where an ess starts" });
+            let (index, range) = if level { (de::THRESHOLD, [-72.0, 0.0]) } else { (de::SENSITIVITY, [-36.0, 36.0]) };
+            let set_to = value(track, device, index, playhead);
+            let threshold = if level { set_to } else { de::over(set_to as f64) as f32 };
+            let lane = Lane { name: "Detector", height: SCOPE_H, range, marks: &[(threshold, color)] };
+            let graph = detector(table, device, session, &lane, "Play the song or a note to see what it goes by");
+            let rect = graph.response.rect;
+            let handle = Handle::new(index, if level { "Threshold" } else { "Sensitivity" }, pos2(rect.right() - 12.0, graph.y(threshold)), color);
+            if let Some((_, pos)) = handles(&graph.painter, &graph.response, &[handle]).dragged() {
+                let db = graph.db(pos.y);
+                set(track, device, index, if level { db } else { de::sensitivity(db as f64) as f32 });
+                session.action_label = Some("De-esser".into());
+            }
+            let reading = latest(session, device).map(|p| heard_db(&p)).filter(|db| *db > range[0]).map_or(String::new(), |db| format!("  now {db:+.1} dB"));
+            graph.painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("an ess over {threshold:+.1} dB{reading}"), FontId::monospace(10.0), theme::text_dim());
+        });
+        row.block(|table| {
+            table.title("Levels", "input, output and gain reduction");
+            scope(table, device, session, SCOPE_H, false, true);
+        });
+    });
+    let mut pick = |table: &mut Table<'_>, name: &str, index: usize, labels: &[&str], about: &str| {
+        table.heading_with(name, |ui| {
+            if choice(ui, track, device, index, labels, color) {
+                session.action_label = Some("De-esser".into());
+            }
+            widgets::note_cell(ui, about);
+        });
+    };
+    pick(table, "Detect", de::DETECT, &de::DETECTS, if level { "an ess is where the band is loud" } else { "an ess is where the band stands out, however loud the voice" });
+    pick(table, "Mode", de::MODE, &de::MODES, if whole { "an ess is turned down in the whole sound" } else { "only the band is turned down" });
+    pick(table, "Listen", de::LISTEN, &de::LISTENS, "to what it takes out, or to the band it hears");
+    lookahead_row(table, track, device, de::LOOKAHEAD, session, color);
+    sidechain_row(table, track, device, keys, |_| {});
+    let start = if level { (de::THRESHOLD, "Threshold") } else { (de::SENSITIVITY, "Sensitivity") };
+    knobs(table, track, device, session, color, &[(de::LOW, "Low Edge"), (de::HIGH, "High Edge"), start, (de::AMOUNT, "Amount"), (de::ATTACK, "Attack"), (de::RELEASE, "Release"), (de::LINK, "Link")]);
 }
 
 /// Echoes as `echoes` draws them: which parameters set them (the Time, its Division and Feel, the
@@ -893,18 +983,24 @@ fn saturator(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mu
     makeup_row(table, track, device, s::MAKEUP_MODE, "Output", session, color);
 }
 
-/// Where an effect's wave is as it plays, in turns of it, held where it was while it doesn't.
-pub(super) fn wave_phase(ui: &Ui, session: &Session, device: Uid) -> f64 {
-    let id = egui::Id::new(("wave_phase", device));
+/// Where what turns in a device is as it plays (a wave, a speaker's rotors), as `read` finds it in its
+/// probe; held where it was while it doesn't.
+pub(super) fn turning<T: Clone + Default + Send + Sync + 'static>(ui: &Ui, session: &Session, device: Uid, read: impl FnOnce(&crate::audio::Probe) -> T) -> T {
+    let id = egui::Id::new(("turning", device));
     match latest(session, device) {
         Some(p) => {
             ui.ctx().request_repaint();
-            let turns = p.turn as f64 + p.phase as f64;
-            ui.data_mut(|d| d.insert_temp(id, turns));
-            turns
+            let at = read(&p);
+            ui.data_mut(|d| d.insert_temp(id, at.clone()));
+            at
         }
-        None => ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(0.0),
+        None => ui.data(|d| d.get_temp::<T>(id)).unwrap_or_default(),
     }
+}
+
+/// Where an effect's wave is as it plays, in turns of it.
+pub(super) fn wave_phase(ui: &Ui, session: &Session, device: Uid) -> f64 {
+    turning(ui, session, device, |p| p.turn as f64 + p.phase as f64)
 }
 
 /// The Chorus's wave as a loop, further out where it makes a copy later, with each copy where it is
@@ -1090,7 +1186,7 @@ pub(super) fn before_after(table: &mut Table<'_>, device: Uid, session: &Session
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 14] = ["EQ", "Compressor", "Multiband", "Limiter", "Gate", "Transient Shaper", "Distortion", "Saturator", "Auto Filter", "Chorus", "Phaser", "Delay", "Reverb", "Pitch Shifter"];
+pub const EFFECTS: [&str; 16] = ["EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Pitch Shifter"];
 
 #[allow(clippy::too_many_arguments)]
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[(Sidechain, String)]) {
@@ -1100,6 +1196,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Compressor" => compressor(table, track, device, session, keys),
         "Multiband" => multiband(table, track, device, session),
         "Limiter" => limiter(table, track, device, session),
+        "De-esser" => de_esser(table, track, device, session, keys),
         "Gate" => gate(table, track, device, session, keys),
         "Transient Shaper" => transient_shaper(table, track, device, session),
         "Delay" => delay(table, track, device, session, tempo),
@@ -1109,6 +1206,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Saturator" => saturator(table, track, device, session),
         "Auto Filter" => super::auto_filter_editor::body(table, track, device, session, keys),
         "Chorus" => chorus(table, track, device, session),
+        "Rotary" => super::rotary_editor::body(table, track, device, session),
         "Phaser" => super::phaser_editor::body(table, track, device, session),
         _ => {}
     }

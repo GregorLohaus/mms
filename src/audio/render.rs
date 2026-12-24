@@ -1415,6 +1415,7 @@ impl Renderer {
                     fx.follow(slot.pattern.as_ref());
                     let wanted = lookahead(after, ctx.tempo);
                     fx.process_in(&ctx, &dsp::Score { known, wanted, ..score }, &slot.values, &self.notes_a, &mut self.notes_b);
+                    fx.express(&ctx, &mut self.expressions);
                     known = known_after(fx.as_mut(), &slot.values, ctx.tempo, known, wanted);
                     if let Some(tx) = self.flows.as_mut().filter(|_| self.shared.tapped(slot.id)) {
                         use super::note_fx::Seen;

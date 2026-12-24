@@ -740,6 +740,115 @@ fn swing_plays_written_notes_late_on_every_second_unit() {
 }
 
 #[test]
+fn a_note_echo_rings_on_past_its_clip_and_round_the_loop_and_stops_with_the_song() {
+    use crate::model::note_echo as echo;
+    let halves: &[(usize, f32)] = &[(echo::DIVISION, 1.0), (echo::REPEATS, 3.0), (echo::VELOCITY, 90.0)];
+    let near = |heard: &[f64], expected: &[f64]| assert!(heard.len() == expected.len() && heard.iter().zip(expected).all(|(h, e)| (h - e).abs() < 0.01), "{heard:?}, not {expected:?}");
+    // The clip ends at 8; stopped at 11, the last echo doesn't come.
+    let mut rig = Rig::new();
+    rig.sync(&quantize_project(&[6.0], &[("Note Echo", halves)]), false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    near(&onsets(&capture(&mut rig, 7.0)), &[6.0, 8.0, 10.0, 12.0]);
+    let mut rig = Rig::new();
+    rig.sync(&quantize_project(&[6.0], &[("Note Echo", halves)]), false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    near(&onsets(&capture(&mut rig, 5.5)), &[6.0, 8.0, 10.0]);
+    rig.commands.push(Command::Pause).ok();
+    near(&onsets(&capture(&mut rig, 3.0)), &[]);
+    // One echo each time round four beats.
+    let mut project = quantize_project(&[3.0], &[("Note Echo", &[(echo::DIVISION, 1.0), (echo::REPEATS, 1.0)])]);
+    project.loop_range = (0.0, 4.0);
+    let mut rig = Rig::new();
+    rig.sync(&project, true);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    near(&onsets(&capture(&mut rig, 5.0)), &[3.0, 5.0, 7.0, 9.0]);
+}
+
+#[test]
+fn a_note_echo_renders_as_it_plays() {
+    use crate::model::note_echo as echo;
+    let project = quantize_project(&[0.5, 1.3, 2.0], &[("Note Echo", &[(echo::FEEL, 1.0), (echo::UNTIL, 1.0), (echo::TRANSPOSE, 5.0), (echo::RANGE, 2.0), (echo::SPACING, 90.0)])]);
+    let mut rig = Rig::new();
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let live = capture(&mut rig, 5.0);
+    let mut offline = super::offline::Offline::new(snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new()), SR, 0.0);
+    let mut buf = vec![0f32; live.len() * 2];
+    // In pieces of another size than the live ones.
+    buf.chunks_mut(2 * 1000).for_each(|b| offline.render(b));
+    let render: Vec<f32> = buf.iter().step_by(2).copied().collect();
+    // How loud each ten milliseconds are, from the first sound on: a render may be oversampled more.
+    let levels = |x: &[f32]| {
+        let first = x.iter().position(|x| x.abs() > 1e-3).unwrap();
+        x[first..].chunks_exact(480).map(|w| (w.iter().map(|x| x * x).sum::<f32>() / 480.0).sqrt()).collect::<Vec<_>>()
+    };
+    let (live, render) = (levels(&live), levels(&render));
+    let off = live.iter().zip(&render).fold(0f32, |most, (a, b)| most.max((a - b).abs()));
+    let loud = live.iter().fold(0f32, |most, x| most.max(*x));
+    assert!(loud > 0.05 && off < loud * 0.02, "{off} apart of {loud}");
+}
+
+#[test]
+fn an_echo_that_gives_way_is_silent_in_every_instrument_that_plays_chords() {
+    use crate::model::note_echo as echo;
+    // Long notes a clip plays, only the first echo of each heard, a beat after it and one at a time.
+    let play = |instrument: &str, notes: &[(u8, f64)], most: f32| {
+        let mut project = quantize_project(&[], &[("Note Echo", &[(echo::DIVISION, 2.0), (echo::REPEATS, 1.0), (echo::VELOCITY, 100.0), (echo::THROUGH, 0.0), (echo::MOST, most)])]);
+        let id = project.new_id();
+        let track = project.tracks.iter_mut().find(|t| t.devices.len() == 2).unwrap();
+        track.devices[1] = Device::create(instrument, id).unwrap();
+        if let crate::model::ClipContent::Midi(m) = &mut track.clips[0].content {
+            for (pitch, start) in notes {
+                m.add(crate::model::Note::new(*pitch, *start, 6.0, 0.8));
+            }
+        }
+        let mut rig = Rig::new();
+        rig.sync(&project, false);
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        // From two seconds in, when what gave way has died away.
+        let all = capture(&mut rig, 3.0);
+        all[(2.0 * SR) as usize..].to_vec()
+    };
+    // How loud the older one's fundamental is, where the newer has no partial.
+    let older = |x: &[f32]| {
+        let (turn, len) = (std::f64::consts::TAU * super::dsp::midi_hz(60.0) / SR as f64, x.len() as f64);
+        let window = |i: f64| 1.0 - (std::f64::consts::TAU * i / len).cos();
+        let sum = |wave: fn(f64) -> f64| x.iter().enumerate().map(|(i, x)| *x as f64 * window(i as f64) * wave(turn * i as f64)).sum::<f64>();
+        sum(f64::sin).hypot(sum(f64::cos)) / len
+    };
+    for instrument in ["Polysynth", "FM Synth", "Wind Synth", "Organ"] {
+        let [both, one] = [16.0, 1.0].map(|most| play(instrument, &[(60, 0.0), (67, 0.5)], most));
+        assert!(older(&both) > 1e-3 && older(&one) < older(&both) * 0.02, "{instrument}: {} with room, {} without", older(&both), older(&one));
+        assert!(rms(&one) > 1e-3, "{instrument}: the newer one sounds");
+    }
+}
+
+#[test]
+fn a_held_keys_echoes_sound_while_stopped_and_end_after_it() {
+    use crate::model::note_echo as echo;
+    // Only the echoes, a quarter second apart: three of them.
+    let mut project = quantize_project(&[], &[("Note Echo", &[(echo::THROUGH, 0.0), (echo::REPEATS, 3.0), (echo::VELOCITY, 100.0)])]);
+    let keys = project.tracks.iter().find(|t| t.devices.len() == 2).unwrap().id;
+    let mut live = LiveRig::new(&project, Some(keys), false);
+    live.rig.run(0.1);
+    live.note(60, 0.9);
+    assert!(live.rig.run(0.2).0 < 1e-3, "nothing before the first");
+    assert!(live.rig.run(0.6).0 > 0.05, "they sound while the key is held");
+    live.note(60, 0.0);
+    assert!(live.rig.run(0.1).0 > 0.05, "and as much longer than it as they came later");
+    live.rig.run(1.5);
+    assert!(live.rig.run(0.3).0 < 1e-3, "then they are over");
+    // Taken away with a key held and echoes to come, it leaves nothing sounding.
+    live.note(60, 0.9);
+    live.rig.run(0.6);
+    project.track_mut(keys).unwrap().devices.remove(0);
+    live.rig.sync(&project, false);
+    live.note(60, 0.0);
+    live.rig.run(1.0);
+    assert!(live.rig.run(0.5).0 < 1e-3, "nor does one taken away");
+}
+
+#[test]
 fn notes_start_on_their_own_sample_not_their_blocks() {
     // A block is 64 samples; notes between block starts still start where they fall, as late as
     // the Polysynth's coming down from its oversampling (made up for by the latency compensation).
@@ -2746,17 +2855,23 @@ fn a_loops_every_pass_is_as_the_first_whatever_is_given_ahead() {
 #[test]
 fn a_note_cut_short_ends_there_on_every_instrument() {
     use super::dsp::{Block, Context, NoteOn, Processor};
-    for name in ["Polysynth", "FM Synth", "String Synth", "Wind Synth", "Organ"] {
+    use crate::model::{acid, poly};
+    // As they are at first, the Polysynth with its arpeggiator too, the Acid Synth without its pattern.
+    let instruments = [("Polysynth", None), ("Polysynth", Some((poly::ARP, 1.0))), ("Acid Synth", Some((acid::SEQUENCER, acid::OFF as f32))), ("FM Synth", None), ("String Synth", None), ("Wind Synth", None), ("Organ", None)];
+    for (name, set) in instruments {
         let device = Device::create(name, Uid(1)).unwrap();
-        let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
-        let last = |cut: bool| {
+        let mut params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+        if let Some((i, value)) = set {
+            params[i] = value;
+        }
+        let last = |end: Option<NoteOn>| {
             let Some(Processor::Instrument(mut synth)) = super::dsp::create(name, 48000.0) else { panic!("{name}") };
             let step = 2.0 / 48000.0;
             synth.note_on(NoteOn { beat: 0.0, end: 100.0, ..NoteOn::held(60, 0.8) }, &params);
             let mut loudest = 0.0f32;
             for b in 0..1500u64 {
-                if cut && b == 200 {
-                    synth.note_on(NoteOn::cut(60, 0.0), &params);
+                if let Some(end) = end.filter(|_| b == 200) {
+                    synth.note_on(end, &params);
                 }
                 let beat = (b * 64) as f64 * step;
                 let ctx = Context { sample_rate: 48000.0, beat, position: beat, beats_per_sample: step, len: 64, tempo: 120.0, playing: true, frame: b * 64, scale: 0, swing: Default::default(), oversample: 2, behind: 0.0 };
@@ -2768,7 +2883,10 @@ fn a_note_cut_short_ends_there_on_every_instrument() {
             }
             loudest
         };
-        assert!(last(false) > 1e-3 && last(true) < last(false) * 0.03, "{name}: {} cut, {} not", last(true), last(false));
+        let [plays, cut, let_go] = [None, Some(NoteOn::cut(60, 0.0)), Some(NoteOn::off(60))].map(last);
+        assert!(plays > 1e-3 && cut < plays * 0.03, "{name}: {cut} cut, {plays} not");
+        // The end of a key on its pitch isn't its own.
+        assert!(let_go > plays * 0.5, "{name}: {let_go} with a key let go, {plays} without");
     }
 }
 

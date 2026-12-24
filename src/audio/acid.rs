@@ -130,11 +130,14 @@ impl AcidSynth {
         &self.held[..self.count]
     }
 
-    fn release(&mut self, pitch: u8) {
-        if let Some(i) = self.held().iter().position(|h| h.pitch == pitch) {
+    /// Lets go of the note `off` ends, if it is held.
+    fn release(&mut self, off: NoteOn) -> bool {
+        let ended = self.held().iter().position(|h| h.pitch == off.pitch && off.ends(h.end));
+        if let Some(i) = ended {
             self.held.copy_within(i + 1..self.count, i);
             self.count -= 1;
         }
+        ended.is_some()
     }
 
     /// Strikes a note: the envelopes start again, the pitch jumps.
@@ -201,7 +204,10 @@ impl Instrument for AcidSynth {
         let s = Settings::read(params);
         if note.is_off() {
             let top = self.held().last().map(|h| h.pitch);
-            self.release(note.pitch);
+            // A key let go of leaves a clip's note on its pitch.
+            if !self.release(note) && self.count > 0 {
+                return;
+            }
             if s.sequencer == acid::OFF {
                 match self.held().last().copied() {
                     Some(h) if top == Some(note.pitch) => self.glide(self.played(h.pitch as i32, &s), h.velocity > 0.79),
@@ -216,7 +222,7 @@ impl Instrument for AcidSynth {
             self.keys_from = None;
             self.step = None;
         }
-        self.release(note.pitch);
+        self.release(NoteOn::cut(note.pitch, note.beat));
         if self.count == HELD {
             self.held.copy_within(1.., 0);
             self.count -= 1;
@@ -270,7 +276,7 @@ impl Instrument for AcidSynth {
         // Timed notes end where their notes do.
         while let Some(i) = self.held().iter().position(|h| ctx.beat >= h.end) {
             let pitch = self.held[i].pitch;
-            self.note_on(NoteOn::off(pitch), params);
+            self.note_on(NoteOn::cut(pitch, ctx.beat), params);
         }
         let attack = 1.0 - (-dt / ATTACK).exp();
         let release = 1.0 - (-dt / RELEASE).exp();

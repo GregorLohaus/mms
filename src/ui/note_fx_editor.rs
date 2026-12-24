@@ -27,6 +27,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Chord" => super::chord_editor::body(table, track, device, session, scale),
         "Humanize" => super::humanize_editor::body(table, track, device, session, tempo),
         "Strum" => super::strum_editor::body(table, track, device, session, tempo),
+        "Note Echo" => super::note_echo_editor::body(table, track, device, session, tempo, scale),
         "Velocity" => super::velocity_editor::body(table, track, device, session),
         name => {
             table.set_width(WIDTH);

@@ -503,10 +503,10 @@ impl Arpeggio {
                 continue;
             }
             if note.is_off() {
-                for k in self.keys[..self.count].iter_mut().filter(|k| k.root == root && k.down && k.end.is_infinite()) {
+                for k in self.keys[..self.count].iter_mut().filter(|k| k.root == root && k.down && note.ends(k.end)) {
                     // One pressed only just now is still heard.
                     if pressed >> (root & 127) & 1 == 1 {
-                        k.end = beat + TAP;
+                        k.end = k.end.min(beat + TAP);
                     } else {
                         k.down = false;
                     }
@@ -852,6 +852,13 @@ mod tests {
     const ON: Step = Step::note(Pattern::ROOT);
     const REST: Step = Step::rest(Pattern::ROOT);
     const TIE: Step = Step { play: Play::Tie, ..ON };
+
+    #[test]
+    fn a_clips_note_is_left_out_once_it_is_cut_but_not_as_a_key_on_its_pitch_is_let_go() {
+        let with = |end: NoteOn| pitches(&played(&[], Pattern::even(), &[chord(0.0, 2.0), vec![end]].concat(), 2.0));
+        assert_eq!(with(NoteOn { beat: 1.0, ..NoteOn::off(64) }), [60, 64, 67, 60, 64, 67, 60, 64]);
+        assert_eq!(with(NoteOn::cut(64, 1.0)), [60, 64, 67, 60, 60, 67, 60, 67]);
+    }
 
     #[test]
     fn it_steps_through_the_held_keys_on_the_grid() {

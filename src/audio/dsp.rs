@@ -440,6 +440,9 @@ pub trait NoteEffect: Send {
             played.let_go(output);
         }
     }
+    /// What the notes express, after `process` had them: one that plays them again later gives those
+    /// their own.
+    fn express(&mut self, _ctx: &Context, _expressions: &mut ExpressionBuffer) {}
     /// How far ahead it wants to hear a clip's notes, in beats. Those before it that keep their notes
     /// (`played`) let them out as much sooner; one without makes its own only as they fall, so there
     /// is nothing to hear ahead after it.
@@ -507,6 +510,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Saturator" => Processor::Effect(Box::new(super::saturator::Saturator::new(sample_rate as f64))),
         "Transpose" => Processor::NoteEffect(Box::<super::note_fx::Transpose>::default()),
         "Arpeggiator" => Processor::NoteEffect(Box::<super::arp::Arpeggiator>::default()),
+        "Note Echo" => Processor::NoteEffect(Box::<super::note_echo::NoteEcho>::default()),
         "Chord" => Processor::NoteEffect(Box::<super::chord::Chord>::default()),
         "Quantize" => Processor::NoteEffect(Box::<super::note_fx::Quantize>::default()),
         "Strum" => Processor::NoteEffect(Box::<super::strum::Strum>::default()),

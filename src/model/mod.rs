@@ -26,6 +26,7 @@ mod meter;
 pub mod organ;
 mod modulator;
 pub mod pattern;
+pub mod note_echo;
 pub mod phaser;
 pub mod note_ops;
 mod ranges;

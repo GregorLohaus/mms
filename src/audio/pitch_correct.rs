@@ -344,38 +344,12 @@ pub(super) mod tests {
 
     /// The same at the pitch `hz` has at each moment, the lowest partial `first` times as loud.
     pub fn sung(seconds: f64, hz: impl Fn(f64) -> f64, first: f64) -> (Vec<f64>, Vec<f64>) {
-        let n = (RATE * seconds) as usize;
-        let (mut phase, mut x, mut f) = (0.0f64, Vec::with_capacity(n), Vec::with_capacity(n));
-        for i in 0..n {
-            let freq = hz(i as f64 / RATE);
-            let harmonics = ((RATE * 0.45) / freq).floor() as usize;
-            // A sawtooth's partials: every harmonic, each as loud as 1/k.
-            let v: f64 = (1..=harmonics.min(60)).map(|k| (k as f64 * phase).sin() / k as f64 * if k == 1 { first } else { 1.0 }).sum();
-            x.push(v * 0.3);
-            f.push(freq);
-            phase += std::f64::consts::TAU * freq / RATE;
-        }
-        (x, f)
+        super::super::measure::sung(RATE, seconds, hz, first, 60)
     }
 
-    /// The same through three formants (two-pole resonators at a vowel's F1–F3), as a voice's
-    /// throat and mouth shape its pulses.
+    /// The same through a vowel's formants.
     pub fn vowel(x: &[f64]) -> Vec<f64> {
-        let mut out = x.to_vec();
-        for (f, bw) in [(700.0, 110.0), (1220.0, 120.0), (2600.0, 160.0)] {
-            let r = (-std::f64::consts::PI * bw / RATE).exp();
-            let (a1, a2) = (2.0 * r * (std::f64::consts::TAU * f / RATE).cos(), -r * r);
-            let gain = 1.0 - r;
-            let (mut y1, mut y2) = (0.0, 0.0);
-            let input = out.clone();
-            for (o, v) in out.iter_mut().zip(&input) {
-                let y = gain * v + a1 * y1 + a2 * y2;
-                (y2, y1) = (y1, y);
-                *o = y;
-            }
-        }
-        let peak = out.iter().fold(0f64, |m, v| m.max(v.abs()));
-        out.iter().map(|v| v / peak * 0.5).collect()
+        super::super::measure::vowel(x, RATE)
     }
 
     pub fn detect(x: &[f64]) -> Vec<(f64, Option<f64>)> {

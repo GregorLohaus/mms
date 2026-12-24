@@ -236,12 +236,13 @@ impl Cabinet {
             Some(n) => (echo.late.at + echo.late.step * n as f64, echo.loud.at + echo.loud.step * n as f64),
             None => (echo.late.at, echo.loud.at),
         });
-        let level = 1.0 / level(|hz| self.passes_with(&ends, hz).norm_sqr());
+        let level = 1.0 / level(|hz| self.power(&ends, hz));
         self.level.aim(level, over);
     }
 
-    /// What it makes of a tone at `hz` with each echo as late and as loud as `echoes` says.
-    fn passes_with(&self, echoes: &[(f64, f64); ECHOES], hz: f64) -> Complex64 {
+    /// How much of the power of a tone at `hz` it passes with each echo as late and as loud as `echoes`
+    /// says.
+    fn power(&self, echoes: &[(f64, f64); ECHOES], hz: f64) -> f64 {
         let turn = std::f64::consts::TAU * hz / self.rate;
         let back = Complex64::from_polar(1.0, -turn);
         let heard = echoes.iter().zip(&self.echoes).filter(|((_, loud), _)| *loud != 0.0).map(|((late, loud), echo)| {
@@ -250,17 +251,13 @@ impl Cabinet {
             let dulled = (1.0 + (1.0 - back) / (1.0 + back) / g).inv();
             dulled * Complex64::from_polar(*loud, -turn * late)
         });
-        let whole = Complex64::new(1.0, 0.0) + heard.sum::<Complex64>();
-        self.filters.iter().fold(whole, |sum, filter| {
-            let (gain, late) = filter.at(hz, self.rate);
-            sum * Complex64::from_polar(gain, -turn * late)
-        })
+        (1.0 + heard.sum::<Complex64>()).norm_sqr() * self.filters.iter().map(|filter| filter.power(back.re)).product::<f64>()
     }
 
     /// How loud `hz` comes out, as a gain, once the microphone is where it is going.
     pub(super) fn passes(&self, hz: f64) -> f64 {
         let ends = self.echoes.map(|echo| (echo.late.at, echo.loud.at));
-        self.passes_with(&ends, hz.min(self.rate * 0.49)).norm() * self.level.at
+        self.power(&ends, hz.min(self.rate * 0.49)).sqrt() * self.level.at
     }
 
     /// Plays the first `n` samples of `sound` through it, or of one side of it that both have.

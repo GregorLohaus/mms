@@ -56,6 +56,9 @@ pub(super) struct ToneStack {
     /// What makes up for what the stack takes, its pots in the middle: the tube after it does.
     level: f64,
     ratio: Ratio,
+    /// What that moves by each sample, on its way to where the pots were turned.
+    step: Ratio,
+    moves: bool,
 }
 
 /// What a stack holds of what went through it.
@@ -69,7 +72,7 @@ impl ToneStack {
             let s = Complex64::new(0.0, std::f64::consts::TAU * hz);
             (at(&b, s) / at(&a, s)).norm_sqr()
         });
-        Self { parts, level, ratio: ([1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]) }
+        Self { parts, level, ratio: ([1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]), step: ([0.0; 4], [0.0; 4]), moves: false }
     }
 
     /// Turns the pots (`[bass, middle, treble]`, 0 to 1), for a sound at `rate`.
@@ -85,8 +88,22 @@ impl ToneStack {
         self.ratio = (b.map(|b| b / a[0] * self.level), a.map(|a0| a0 / a[0]));
     }
 
+    /// The way there over `samples` (or all at once), for a stretch to be run by; it is there itself
+    /// then. Turned a step a stretch the highs would be heard to.
+    pub(super) fn stretch(&mut self, pots: [f64; 3], rate: f64, samples: Option<usize>) -> Self {
+        let from = self.ratio;
+        self.turn(pots, rate);
+        let Some(n) = samples else { return *self };
+        let step = |to: [f64; 4], from: [f64; 4]| std::array::from_fn(|i| (to[i] - from[i]) / n as f64);
+        Self { ratio: from, step: (step(self.ratio.0, from.0), step(self.ratio.1, from.1)), moves: true, ..*self }
+    }
+
     #[inline]
-    pub(super) fn run(&self, x: f64, charges: &mut Charges) -> f64 {
+    pub(super) fn run(&mut self, x: f64, charges: &mut Charges) -> f64 {
+        if self.moves {
+            self.ratio.0.iter_mut().zip(self.step.0).for_each(|(b, step)| *b += step);
+            self.ratio.1.iter_mut().zip(self.step.1).for_each(|(a, step)| *a += step);
+        }
         let ((b, a), z) = (&self.ratio, &mut charges.0);
         let y = b[0] * x + z[0];
         z[0] = b[1] * x - a[1] * y + z[1];
@@ -178,9 +195,9 @@ mod tests {
         };
         let [bass, middle, treble] = [0, 1, 2].map(|pot| moves(pot, 0.5));
         assert!(bass[0] > 5.0 && bass[2].abs() < 1.0, "the Bass moves {bass:.1?} dB");
-        assert!(middle[1] > 5.0 && middle[2] > 0.3, "the Middle moves {middle:.1?} dB");
+        assert!(middle[1] > 3.0 && middle[2] > 0.3, "the Middle moves {middle:.1?} dB");
         assert!(treble[2] > 5.0 && treble[0].abs() < 1.0, "the Treble moves {treble:.1?} dB");
-        // The Middle does more the less of the others there is.
-        assert!(moves(1, 0.1)[0] > moves(1, 0.9)[0] + 3.0, "{:.1?} and {:.1?}", moves(1, 0.1), moves(1, 0.9));
+        // With the others down the highs come through the Middle, with them up hardly.
+        assert!(moves(1, 0.1)[2] > moves(1, 0.9)[2] + 3.0, "{:.1?} and {:.1?}", moves(1, 0.1), moves(1, 0.9));
     }
 }

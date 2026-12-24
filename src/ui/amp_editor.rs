@@ -3,7 +3,7 @@
 
 use eframe::egui::{Align2, FontId, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 
-use super::duck_editor::{Lane, scope_over};
+use super::duck_editor::{Lane, legend, scope_over};
 use super::fx_editor::{PLOT_H, SCOPE_H, SIDE_W, latest, load_impulse, makeup_row, set};
 use super::response::Response;
 use super::spectrum;
@@ -18,7 +18,7 @@ use crate::session::Session;
 /// How far the response reaches, in dB.
 const RANGE: [f32; 2] = [-30.0, 18.0];
 /// How hard the tubes are driven, below what comes in and goes out: over the line they bend it.
-const DRIVE: Lane<'static> = Lane { name: "DRIVE", height: 30.0, floor: -2.0 * crate::audio::amp::DRIVEN_DB, marks: &[] };
+const DRIVE: Lane<'static> = Lane { name: "DRIVE", height: 30.0, range: [-2.0 * crate::audio::amp::DRIVEN_DB, 0.0], marks: &[] };
 
 /// Where on the picture the microphone is, and back: from the cone's middle up to its edge, and further
 /// off to the right, the first centimetres the widest.
@@ -157,7 +157,7 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
             table.heading_with("Microphone", |ui| changed |= choice(ui, track, device, a::MICROPHONE, &a::MICROPHONES, cabinet));
             knobs(table, track, device, session, cabinet, &[(a::POSITION, "Position"), (a::DISTANCE, "Distance"), (a::ANGLE, "Angle")]);
         }
-        table.title("Levels", "input and output, how far the supply gives, and how hard the tubes are driven");
+        table.title_with("Levels", "how far the supply gives, and how hard the tubes are driven", |ui| legend(ui, "Drive"));
         scope_over(table, device, session, SCOPE_H, Some(Lane { marks: &[(-crate::audio::amp::DRIVEN_DB, theme::text_dim())], ..DRIVE }), true, "Play something to see how hard it is driven");
         table.heading_with("Input", |ui| changed |= choice(ui, track, device, a::INPUT, &a::INPUTS, color));
         knobs(table, track, device, session, color, &[(a::GATE, "Gate"), (a::OUTPUT, "Output"), (a::MIX, "Mix")]);

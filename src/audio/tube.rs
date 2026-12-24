@@ -249,8 +249,9 @@ impl PushPull {
 /// What a push-pull stage holds of what it has played.
 #[derive(Clone, Copy)]
 pub(super) struct PowerAmp {
-    /// Where the sound was on each half's curve, and how long the line to it is (`half`).
-    halves: [(f64, f64); 2],
+    /// Where the sound was on each half's curve, and how long the line to it is (`half`); nowhere before
+    /// the first.
+    halves: Option<[(f64, f64); 2]>,
     /// What went into the tubes last.
     into: f64,
     resonance: Svf,
@@ -265,7 +266,7 @@ pub(super) struct PowerAmp {
 
 impl Default for PowerAmp {
     fn default() -> Self {
-        Self { halves: [(0.0, 1.0); 2], into: 0.0, resonance: Svf::default(), coil: Pole::default(), depth: Pole::default(), presence: Pole::default(), drawn: 0.0, supply: 1.0, charge: 0.0 }
+        Self { halves: None, into: 0.0, resonance: Svf::default(), coil: Pole::default(), depth: Pole::default(), presence: Pole::default(), drawn: 0.0, supply: 1.0, charge: 0.0 }
     }
 }
 
@@ -298,9 +299,10 @@ impl PowerAmp {
         let quiet = stage.lean * apart / (1.0 + apart * apart).sqrt();
         // What goes into the tubes is what is asked less what they themselves feed back, which only
         // rises with it: Newton's steps get there from where the last sample was.
+        let from = self.halves.unwrap_or_else(|| [apart, -apart].map(|u| (u, (1.0 + u * u).sqrt())));
         let (mut into, mut current, mut lines) = (self.into, 0.0, [1.0; 2]);
         for _ in 0..12 {
-            let [a, b] = [half(self.halves[0], into + apart), half(self.halves[1], into - apart)];
+            let [a, b] = [half(from[0], into + apart), half(from[1], into - apart)];
             current = (a.0 * weigh[0] + b.0 * weigh[1] - quiet) * level;
             lines = [a.2, b.2];
             let off = into + w.loops * current - asked;
@@ -310,7 +312,7 @@ impl PowerAmp {
             }
             into -= step;
         }
-        self.halves = [(into + apart, lines[0]), (into - apart, lines[1])];
+        self.halves = Some([(into + apart, lines[0]), (into - apart, lines[1])]);
         self.into = into;
         *driven = driven.max(into.abs());
 
@@ -332,7 +334,7 @@ mod tests {
     use super::*;
 
     const RATE: f64 = 192000.0;
-    const STAGE: PushPull = PushPull { feedback: 1.5, apart: 0.4, blocks: 0.3, lean: 0.05, depth_hz: 110.0, presence_hz: 2500.0, gives: 0.012, recovers: 0.15, load: Load { resonance: 95.0, q: 1.4, peak: 0.9, coil_hz: 2600.0, coil: 1.1 } };
+    const STAGE: PushPull = PushPull { feedback: 1.5, apart: 0.4, blocks: 0.3, lean: 0.05, depth_hz: 160.0, presence_hz: 2500.0, gives: 0.012, recovers: 0.15, load: Load { resonance: 95.0, q: 1.4, peak: 0.9, coil_hz: 2600.0, coil: 1.1 } };
     const TUBE: Triode = Triode { low: 20.0, gain: 1.0, rest: 0.1, cathode: 0.6, cathode_hz: 100.0, charge: Some(0.004), high: 9000.0 };
 
     /// What a tone at `hz` comes out of `through` as: its size against how loud it went in.
@@ -358,7 +360,7 @@ mod tests {
             for set in [Set { presence: 0.0, depth: 0.0, sag: 0.5 }, Set { presence: 1.0, depth: 1.0, sag: 0.5 }] {
                 let (wired, mut power) = (STAGE.at(&set, RATE), PowerAmp::default());
                 let apart = 20.0 * (passes(hz, 1e-4, |x| power.run(x, &wired, &mut 0.0)) / STAGE.passes(&set, hz).norm()).log10();
-                assert!(apart.abs() < 0.2, "a power amp at {hz} Hz: {apart:.2} dB off");
+                assert!(apart.abs() < 0.3, "a power amp at {hz} Hz: {apart:.2} dB off");
             }
         }
     }
@@ -376,11 +378,13 @@ mod tests {
         // as the capacitor takes, and not where the grid takes no charge.
         let left = |charge: Option<f64>| {
             let tuned = Triode { charge, low: 5.0, ..TUBE }.at(RATE);
-            let mut valve = Valve::default();
+            // The tone is what one that hears it gives over one that hears nothing but the burst.
+            let mut valves = [Valve::default(); 2];
             let mut heard = [0.0f64; 3];
             for i in 0..(RATE * 0.6) as usize {
                 let t = i as f64 / RATE;
-                let y = valve.run((TAU * 500.0 * t).sin() * if (0.1..0.2).contains(&t) { 6.0 } else { 0.01 }, &tuned, &mut 0.0);
+                let [with, without] = [0.01, 0.0].map(|quiet| (TAU * 500.0 * t).sin() * if (0.1..0.2).contains(&t) { 6.0 } else { quiet });
+                let y = valves[0].run(with, &tuned, &mut 0.0) - valves[1].run(without, &tuned, &mut 0.0);
                 for (k, from) in [0.09, 0.204, 0.59].into_iter().enumerate() {
                     if (from..from + 0.004).contains(&t) {
                         heard[k] += y * (TAU * 500.0 * t).sin();

@@ -473,6 +473,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "EQ" => Processor::Effect(Box::new(super::eq::Eq::new(sample_rate as f64))),
         "Compressor" => Processor::Effect(Box::new(super::dynamics::Compressor::new(sample_rate as f64))),
         "Limiter" => Processor::Effect(Box::new(super::dynamics::Limiter::new(sample_rate as f64))),
+        "De-esser" => Processor::Effect(Box::new(super::de_esser::DeEsser::new(sample_rate as f64))),
         "Gate" => Processor::Effect(Box::new(super::gate::Gate::new(sample_rate as f64))),
         "Transient Shaper" => Processor::Effect(Box::new(super::transient::TransientShaper::new(sample_rate as f64))),
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
@@ -796,6 +797,12 @@ impl Biquad {
         let den = rustfft::num_complex::Complex64::new(1.0 + self.a1 * w.cos() + self.a2 * (2.0 * w).cos(), -(self.a1 * w.sin() + self.a2 * (2.0 * w).sin()));
         let h = num / den;
         (h.norm(), -h.arg() / w)
+    }
+
+    /// How much of the power of a tone it passes, `cos` the cosine of how far the tone turns in a sample.
+    pub(super) fn power(&self, cos: f64) -> f64 {
+        let square = |c0: f64, c1: f64, c2: f64| (c0 - c2) * (c0 - c2) + c1 * c1 + 2.0 * cos * (c1 * (c0 + c2) + 2.0 * cos * c0 * c2);
+        square(self.b0, self.b1, self.b2) / square(1.0, self.a1, self.a2)
     }
 
     pub(super) fn run(&mut self, x: f64, ch: usize) -> f64 {

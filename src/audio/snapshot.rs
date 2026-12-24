@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use std::sync::Arc;
 
+use super::convolve::{Impulse, Prompt, Response};
 use super::dsp::{self, Block, NoteBuffer, NoteOn, Processor};
 use super::tap::{self, At, Tap};
 use super::stretch::{self, Stretcher};
@@ -567,10 +568,14 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                 apart: false,
                 samples: {
                     let samples: Vec<_> = d.samples.iter().map(|m| m.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| b.media.as_mut()?.audio(p))).collect();
-                    if matches!(d.name.as_str(), "Reverb" | "String Synth") && d.plugin.is_none() {
+                    if d.plugin.is_none() {
                         // Its impulse response is built here, before the audio thread needs it.
                         for buffer in samples.iter().flatten() {
-                            crate::audio::reverb::ensure_impulse(buffer, b.sample_rate as u32);
+                            match d.name.as_str() {
+                                "Reverb" | "String Synth" => drop(Impulse::ensure(buffer, b.sample_rate as u32)),
+                                "Amp" => drop(Prompt::ensure(buffer, b.sample_rate as u32)),
+                                _ => {}
+                            }
                         }
                     }
                     if d.name == "Polysynth" && d.plugin.is_none() {

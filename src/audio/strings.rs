@@ -11,7 +11,7 @@ use rustfft::num_complex::Complex64;
 use super::body::BodyEngine;
 use super::dsp::{Biquad, Block, Context, Expression, ExpressionKind, Glides, Instrument, NoteOn, Route, Routes, db_to_gain, midi_hz, param, white};
 use super::oversample::hermite;
-use super::reverb::{Convolver, Found, PARTITION};
+use super::convolve::{Convolver, Found, Impulse, PARTITION};
 use super::thiran::Thiran;
 use crate::audio_data::AudioBuffer;
 use crate::model::strings as s;
@@ -515,7 +515,7 @@ pub struct StringSynth {
     mic_lp: [Biquad; 2],
     /// A sampled body's convolution, and the microphones held back as long as it takes.
     convolver: Convolver,
-    found: Found,
+    found: Found<Impulse>,
     mic_delay: Vec<[f64; 2]>,
     mic_at: usize,
     /// What the bridge took from every string last stretch, sample by sample, for sympathy.
@@ -1669,11 +1669,11 @@ mod tests {
         let mut seed = 7u32;
         let ir: Vec<f32> = (0..4800).map(|i| super::super::dsp::white(&mut seed) as f32 * (-(i as f32) / 800.0).exp()).collect();
         let buffer = Arc::new(AudioBuffer::new(48000, ir.clone(), ir));
-        super::super::reverb::ensure_impulse(&buffer, 48000);
+        <Impulse as super::super::convolve::Response>::ensure(&buffer, 48000);
         let x = play_notes(&values(&[(s::BODY, s::SAMPLE_BODY as f32), (s::MIC_MIX, 0.0), (s::BODY_AMOUNT, 60.0)]), &[(0.0, 9.0, 48, 1.0)], rate, 1.2, &[Some(buffer)]);
         let dry = play_notes(&values(&[(s::BODY, 0.0), (s::MIC_MIX, 0.0)]), &[(0.0, 9.0, 48, 1.0)], rate, 1.2, &[]);
         let starts = |x: &[f32]| x.iter().position(|v| v.abs() > 1e-4).unwrap_or(0);
-        assert!((starts(&x) as i64 - starts(&dry) as i64 - super::super::reverb::PARTITION as i64).abs() <= 4);
+        assert!((starts(&x) as i64 - starts(&dry) as i64 - PARTITION as i64).abs() <= 4);
         assert!(x.iter().all(|v| v.is_finite() && v.abs() < 1.5));
     }
 

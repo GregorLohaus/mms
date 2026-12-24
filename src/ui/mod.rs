@@ -3,6 +3,7 @@ pub mod arranger;
 pub mod audio_settings;
 pub mod browser;
 pub mod audio_editor;
+pub mod amp_editor;
 pub mod auto_filter_editor;
 pub mod automation;
 pub mod bank;

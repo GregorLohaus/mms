@@ -407,7 +407,6 @@ impl Still {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::dsp::SLICE;
     use rustfft::FftPlanner;
     use rustfft::num_complex::Complex;
     use std::f64::consts::TAU;

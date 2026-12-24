@@ -40,6 +40,11 @@ pub fn param_knob_labeled(ui: &mut Ui, track: &mut Track, target: ParamTarget, c
     param_control(ui, track, target, session, |ui, param, automated, mods, editable| widgets::knob_labeled(ui, param, automated, color, label, mods, editable));
 }
 
+/// An organ's drawbar for `target` in `rect`, `label` over it.
+pub fn param_drawbar(ui: &mut Ui, rect: Rect, track: &mut Track, target: ParamTarget, color: Color32, session: &mut Session, label: &str) {
+    param_control(ui, track, target, session, |ui, param, automated, mods, editable| widgets::drawbar(ui, rect, param, automated, color, label, mods, editable));
+}
+
 /// A knob for `target` as `draw` draws it, given where automation and modulators have the parameter,
 /// how far each modulator moves it and whether it may be changed: with its menu, and what else goes
 /// with every knob.

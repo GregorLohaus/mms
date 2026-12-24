@@ -28,7 +28,7 @@ use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
 use super::dsp::{Biquad, Block, Context, Effect, Glides, SLICE, param, peak};
-use super::oversample::hermite;
+use super::line::Line;
 use super::stereo;
 use super::stretch;
 use crate::audio_data::AudioBuffer;
@@ -80,58 +80,6 @@ const BLUR: [[f64; 3]; 2] = [[67.0, 113.0, 179.0], [61.0, 127.0, 191.0]];
 /// seconds.
 const RESIZE: f64 = 0.08;
 const SETTLE: f64 = 0.03;
-
-/// A delay line read between samples.
-struct Line {
-    /// A power of two long, so going round it is a mask.
-    buffer: Vec<f64>,
-    at: usize,
-}
-
-impl Line {
-    /// One that can be read up to `delay` samples back.
-    fn new(delay: f64) -> Self {
-        Self { buffer: vec![0.0; (delay as usize + 4).next_power_of_two()], at: 0 }
-    }
-
-    /// Where what went in `delay` samples before what goes in next is (1 is what just went in): the
-    /// sample before it, and how far past that.
-    fn place(&self, delay: f64) -> (usize, f64) {
-        let len = self.buffer.len();
-        let back = self.at as f64 + len as f64 - delay.clamp(1.0, (len - 3) as f64);
-        (back as usize, back.fract())
-    }
-
-    fn sample(&self, i: usize) -> f64 {
-        self.buffer[i & (self.buffer.len() - 1)]
-    }
-
-    /// What went in `delay` samples ago, read between samples by a cubic (read by straight lines, a
-    /// loop's feedback dulled its tail more at 44.1 kHz than at 96); within a sample of what just
-    /// went in, by a straight line, as there is nothing newer to read round.
-    fn read(&self, delay: f64) -> f64 {
-        if delay < 2.0 {
-            return self.glance(delay);
-        }
-        let (i, part) = self.place(delay);
-        hermite(self.sample(i - 1), self.sample(i), self.sample(i + 1), self.sample(i + 2), part)
-    }
-
-    /// Read by a straight line, for what is heard once and doesn't go round.
-    fn glance(&self, delay: f64) -> f64 {
-        let (i, part) = self.place(delay);
-        self.sample(i) + (self.sample(i + 1) - self.sample(i)) * part
-    }
-
-    fn write(&mut self, x: f64) {
-        self.buffer[self.at] = x;
-        self.at = (self.at + 1) & (self.buffer.len() - 1);
-    }
-
-    fn clear(&mut self) {
-        self.buffer.fill(0.0);
-    }
-}
 
 /// An allpass: every frequency comes out as loud as it went in, spread out in time.
 struct Allpass {

@@ -4,6 +4,7 @@
 use eframe::egui::{Color32, Ui};
 
 use super::devices::param_row;
+use super::fx_editor::set;
 use super::piano::{Mark, Piano, Shown};
 use super::piano_roll::note_name;
 use super::synth_editor::{choice, combo, knob, value};
@@ -39,12 +40,6 @@ fn interval_name(over: i32) -> String {
         12..24 => HIGH[within].into(),
         24 => "15".into(),
         _ => format!("high {}", CLOSE[within]),
-    }
-}
-
-fn set(track: &mut Track, device: Uid, index: usize, real: f32) {
-    if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
-        p.value = p.normalize(real);
     }
 }
 

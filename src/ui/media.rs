@@ -28,18 +28,7 @@ pub fn import_file(
     if !midi && ClipKind::from_path(path).is_none() {
         return Err(format!("{} is not an audio, video or MIDI file", path.display()));
     }
-    let index = match track.filter(|t| *t < project.tracks.len()) {
-        Some(t) if !project.tracks[t].group => t,
-        Some(t) => {
-            let group = project.tracks[t].id;
-            let id = project.add_track_in(stem.clone(), Some(group));
-            project.track_index(id).unwrap_or(project.tracks.len() - 1)
-        }
-        None => {
-            project.add_track(stem.clone());
-            project.tracks.len() - 1
-        }
-    };
+    let index = project.track_for_clip(track, &stem);
     if midi {
         let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let imported = crate::midi_file::read(&data)?;

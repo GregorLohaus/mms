@@ -805,6 +805,14 @@ impl Step {
             Step::Builtin(_) => &[],
         }
     }
+
+    /// The built-in effects of a step that has them.
+    pub fn effects_mut(&mut self) -> &mut [crate::compositor::Effect] {
+        match self {
+            Step::Plugin(_) => &mut [],
+            Step::Builtin(effects) => effects,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

@@ -992,6 +992,109 @@ fn a_note_playback_starts_in_the_middle_of_is_drawn_from_where_it_was_struck() {
     }
 }
 
+/// Makes each of a clip's notes a chord: a third and a fifth go with it.
+fn triads(project: &mut Project) {
+    for clip in project.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
+        if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+            let starts: Vec<f64> = m.notes.iter().map(|n| n.start).collect();
+            for (start, pitch) in starts.iter().flat_map(|s| [(*s, 64), (*s, 67)]) {
+                m.add(crate::model::Note::new(pitch, start, 0.2, 0.8));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_strum_ends_on_the_beat_to_the_sample_whatever_passes_its_notes_on_and_goes_by_the_bar() {
+    use crate::model::strum as s;
+    // Up on the beats and down between, over a 32nd: 3000 samples.
+    let starts: Vec<f64> = (2..14).map(|k| k as f64 / 2.0).collect();
+    let set: &[(usize, f32)] = &[(s::SYNC, 1.0), (s::BEAT, 1.0), (s::VELOCITY, 0.0)];
+    let play = |fx: &[(&str, &[(usize, f32)])], start: f64, buffer: usize| notes_of(&note_run(&starts, fx, triads, None, start, 3.0, buffer));
+    let alone = play(&[("Strum", set)], 0.0, 512);
+    let mut due: Vec<(u64, u8)> = Vec::new();
+    for (k, start) in starts.iter().enumerate().take_while(|(_, s)| **s < 6.0) {
+        let up = if k % 2 == 0 { [60, 64, 67] } else { [67, 64, 60] };
+        due.extend(up.iter().zip([3000, 1500, 0]).map(|(p, before)| ((start * 24000.0) as u64 - before, *p)));
+    }
+    let near = |heard: &[(u64, u8, f32)], due: &[(u64, u8)]| heard.iter().zip(due).all(|(h, d)| h.0.abs_diff(d.0) <= 1 && h.1 == d.1);
+    assert!(alone.len() >= due.len() && near(&alone, &due), "{alone:?}");
+    for buffer in [64, 333] {
+        assert!(near(&play(&[("Strum", set)], 0.0, buffer), &due), "in buffers of {buffer}");
+    }
+    // (`quantize_project` puts the first of these last.)
+    let quantize: (&str, &[(usize, f32)]) = ("Quantize", &[(0, 4.0)]);
+    for before in [vec![("Transpose", &[] as &[(usize, f32)])], vec![quantize], vec![quantize, ("Key Filter", &[]), ("Transpose", &[])]] {
+        let chain: Vec<_> = std::iter::once(("Strum", set)).chain(before.iter().copied()).collect();
+        assert!(near(&play(&chain, 0.0, 512), &due), "after {before:?}");
+    }
+    // From the middle it goes on as it was; the chord it starts right on is only as much later.
+    let from = play(&[("Strum", set)], 1.5, 512);
+    assert_eq!(from[..3].iter().map(|n| (n.0, n.1)).collect::<Vec<_>>(), [(0, 67), (1500, 64), (3000, 60)]);
+    let rest: Vec<(u64, u8)> = due[6..].iter().map(|(at, p)| (at - 36000, *p)).collect();
+    assert!(near(&from[3..], &rest), "{from:?}");
+}
+
+#[test]
+fn a_strummed_loop_plays_each_pass_whole() {
+    use crate::model::strum as s;
+    // Ending on the beat, and starting there with a last chord still being struck as the loop goes round.
+    for (beat, last) in [(1.0, None), (0.0, Some(3.95))] {
+        let starts: Vec<f64> = (0..8).map(|k| k as f64 / 2.0).chain(last).collect();
+        let heard = note_run(&starts, &[("Strum", &[(s::SYNC, 1.0), (s::BEAT, beat)])], triads, Some((0.0, 4.0)), 0.0, 8.0, 512);
+        for w in heard.windows(2) {
+            if let [Heard::Note(at, n), Heard::Cut(cut)] = w {
+                assert!(cut - at > 1000, "{n:?} is cut off right after it started");
+            }
+        }
+        let passes: Vec<Vec<(u64, u8)>> = (0..4).map(|k| notes_of(&heard).iter().filter(|n| n.0 / 96000 == k).map(|n| (n.0 % 96000, n.1)).collect()).collect();
+        assert!(passes.iter().all(|p| p[0] == (0, 60)), "the first starts with the loop: {passes:?}");
+        assert!(passes[1..].iter().all(|p| p.len() == starts.len() * 3 && *p == passes[1]), "{passes:?}");
+    }
+}
+
+#[test]
+fn a_strum_whose_time_moves_gives_no_note_twice_and_none_too_few() {
+    use crate::model::{ParamTarget, strum as s};
+    let starts: Vec<f64> = (0..15).map(|k| k as f64 / 2.0).collect();
+    for round in [None, Some((1.0, 4.5))] {
+        let moving = |p: &mut Project| {
+            triads(p);
+            let track = p.tracks.iter_mut().find(|t| t.devices.iter().any(|d| d.name == "Strum")).unwrap();
+            let device = track.devices.iter().find(|d| d.name == "Strum").unwrap().id;
+            let lane = track.ensure_lane(ParamTarget::Device { device, param: s::TIME });
+            // Between none and an eighth.
+            track.automation[lane].points = (0..80).map(|k| crate::model::AutomationPoint::new(k as f64 * 0.21, (k % 2) as f32 * 0.7)).collect();
+        };
+        let heard = notes_of(&note_run(&starts, &[("Strum", &[(s::BEAT, 1.0)])], moving, round, 0.0, 3.0, 512));
+        // Six beats: a chord every half of one, the last of them maybe begun.
+        assert!((36..=39).contains(&heard.len()), "{round:?}: {}: {heard:?}", heard.len());
+    }
+}
+
+#[test]
+fn what_is_heard_ahead_of_a_change_of_scale_gets_the_scale_where_it_plays() {
+    use crate::model::{Scale, ScaleKind, strum as s};
+    // C minor, then C major from the second bar: the third of the chord there is E, and E flat before.
+    let scales = |p: &mut Project| {
+        p.scale = Some(Scale { root: 0, kind: ScaleKind::Minor });
+        let meter = p.meter_at(0.0);
+        p.sections.push(crate::model::Section { start: 4.0, scale: Some(Scale { root: 0, kind: ScaleKind::Major }), ..meter });
+    };
+    let set: &[(usize, f32)] = &[(s::BEAT, 1.0), (s::TIME, 200.0), (s::DIRECTION, 0.0)];
+    let played = |fx: &str, edit: &dyn Fn(&mut Project)| notes_of(&note_run(&[3.0, 4.0], &[("Strum", set), (fx, &[])], edit, None, 0.0, 2.5, 512));
+    for heard in [
+        played("Key Filter", &|p| {
+            triads(p);
+            scales(p);
+        }),
+        played("Chord", &scales),
+    ] {
+        assert_eq!(heard.iter().map(|n| n.1).collect::<Vec<_>>(), [60, 63, 67, 60, 64, 67], "{heard:?}");
+        assert!(heard[2].0 == 72000 && heard[5].0 == 96000, "on the beat: {heard:?}");
+    }
+}
+
 #[test]
 fn key_filter_snaps_notes_to_the_project_scale() {
     use super::note_fx::KeyFilter;
@@ -2411,6 +2514,15 @@ fn notes_out(rig: &mut Rig, device: Uid, seconds: f32) -> Vec<super::dsp::NoteOn
     out
 }
 
+/// What comes out of `device` with the song played from `beat` up to `to`, at 120 BPM.
+fn notes_from(project: &Project, device: Uid, beat: f64, to: f64) -> Vec<super::dsp::NoteOn> {
+    let mut rig = Rig::new();
+    rig.sync(project, false);
+    rig.commands.push(Command::Seek { beat, seq: 1 }).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    notes_out(&mut rig, device, ((to - beat) / 2.0) as f32)
+}
+
 #[test]
 fn keys_played_with_the_song_stopped_show_in_a_note_effects_picture() {
     let (mut project, keys, _) = synth_project();
@@ -2468,13 +2580,7 @@ fn an_arpeggio_is_the_same_wherever_the_song_starts() {
     for restart in [arp::SONG, arp::KEYS, arp::BAR] {
         for hold in [0.0, 1.0] {
             let (project, _, id) = arpeggio_project(&[(arp::RESTART, restart as f32), (arp::HOLD, hold), (arp::PATTERN, arp::SHUFFLE as f32), (arp::OCTAVES, 2.0), (arp::SWING, 40.0)]);
-            let from = |beat: f64| {
-                let mut rig = Rig::new();
-                rig.sync(&project, false);
-                rig.commands.push(Command::Seek { beat, seq: 1 }).ok();
-                rig.commands.push(Command::Play { count_in: 0.0 }).ok();
-                notes_out(&mut rig, id, ((15.0 - beat) / 2.0) as f32)
-            };
+            let from = |beat: f64| notes_from(&project, id, beat, 15.0);
             let whole = from(0.0);
             assert!(whole.len() > 25, "{}", whole.len());
             for beat in [2.3, 5.0, 9.1, 12.0] {
@@ -2482,6 +2588,35 @@ fn an_arpeggio_is_the_same_wherever_the_song_starts() {
                 assert_eq!(after(from(beat)), after(whole.clone()), "restart {restart}, hold {hold}, from {beat}");
             }
         }
+    }
+}
+
+#[test]
+fn an_arpeggio_of_strummed_chords_is_the_same_wherever_the_song_starts() {
+    use crate::model::{arp, strum};
+    // In the order the strings are struck, which are more than the keys, each chord on from the last.
+    let (mut project, keys, _) = arpeggio_project(&[(arp::RESTART, arp::KEYS as f32), (arp::HOLD, 1.0), (arp::PATTERN, arp::AS_PLAYED as f32)]);
+    let id = project.new_id();
+    let mut device = Device::create("Strum", id).unwrap();
+    for (i, v) in [(strum::TUNING, 1.0), (strum::DIRECTION, 1.0), (strum::TIME, 200.0)] {
+        device.params[i].value = device.params[i].normalize(v);
+    }
+    let track = project.track_mut(keys).unwrap();
+    track.devices.insert(0, device);
+    if let crate::model::ClipContent::Midi(m) = &mut track.clips[0].content {
+        *m = Default::default();
+        for (k, chord) in [[60, 64, 67], [57, 60, 64], [62, 65, 69], [55, 59, 62]].into_iter().enumerate() {
+            for pitch in chord {
+                m.add(crate::model::Note::new(pitch, k as f64 * 4.0, 1.5, 0.8));
+            }
+        }
+    }
+    let arpeggiator = track.devices[1].id;
+    let from = |beat: f64| notes_from(&project, arpeggiator, beat, 15.0);
+    let whole = from(0.0);
+    assert!(whole.iter().map(|n| n.pitch).collect::<std::collections::BTreeSet<_>>().len() > 8, "more than the keys");
+    for beat in [1.1, 2.3, 6.6, 11.9] {
+        assert_eq!(passed(&from(beat), beat + 0.01, 14.0 - beat), passed(&whole, beat + 0.01, 14.0 - beat), "from {beat}");
     }
 }
 
@@ -2536,13 +2671,7 @@ fn chords_led_on_are_the_same_wherever_the_song_starts() {
     // Another scale halfway: what was before is recalled in its own.
     project.scale = Some(Scale { root: 0, kind: ScaleKind::Major });
     project.sections.push(Section { scale: Some(Scale { root: 7, kind: ScaleKind::Minor }), start: 4.0, ..project.meter_at(0.0) });
-    let from = |beat: f64| {
-        let mut rig = Rig::new();
-        rig.sync(&project, false);
-        rig.commands.push(Command::Seek { beat, seq: 1 }).ok();
-        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
-        notes_out(&mut rig, id, ((15.9 - beat) / 2.0) as f32)
-    };
+    let from = |beat: f64| notes_from(&project, id, beat, 15.9);
     let whole = from(0.0);
     assert!(whole.len() >= 16 * 4, "{}", whole.len());
     for beat in [0.5, 2.2, 3.95, 5.0, 6.3, 9.4, 12.6] {
@@ -2565,9 +2694,9 @@ fn passed(notes: &[super::dsp::NoteOn], from: f64, beats: f64) -> Vec<(i64, u8, 
 
 #[test]
 fn a_loops_every_pass_is_as_the_first_whatever_is_given_ahead() {
-    use crate::model::{chord, humanize};
+    use crate::model::{chord, humanize, strum};
     // At a tempo no block ends on a beat at. Humanize, after the others, is given their notes ahead.
-    for (tempo, names) in [(133.7, &["Arpeggiator"][..]), (133.7, &["Chord"]), (97.3, &["Chord", "Humanize"]), (120.0, &["Quantize", "Chord", "Humanize"]), (111.1, &["Chord", "Humanize", "Arpeggiator"])] {
+    for (tempo, names) in [(133.7, &["Arpeggiator"][..]), (133.7, &["Chord"]), (97.3, &["Chord", "Humanize"]), (120.0, &["Quantize", "Chord", "Humanize"]), (111.1, &["Chord", "Humanize", "Arpeggiator"]), (133.7, &["Chord", "Strum", "Arpeggiator"])] {
         let (mut project, keys, _) = synth_project();
         project.tempo = tempo;
         let mut clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 16.0);
@@ -2583,6 +2712,7 @@ fn a_loops_every_pass_is_as_the_first_whatever_is_given_ahead() {
             let set: &[(usize, f32)] = match *name {
                 "Chord" => &[(chord::LEADING, 1.0)],
                 "Humanize" => &[(humanize::TIMING, 0.0), (humanize::LEAN, -20.0), (humanize::OCTAVES, 30.0)],
+                "Strum" => &[(strum::TUNING, 1.0), (strum::BEAT, 1.0)],
                 _ => &[],
             };
             set.iter().for_each(|(i, v)| device.params[*i].value = device.params[*i].normalize(*v));
@@ -2619,7 +2749,7 @@ fn a_loops_every_pass_is_as_the_first_whatever_is_given_ahead() {
 #[test]
 fn a_note_cut_short_ends_there_on_every_instrument() {
     use super::dsp::{Block, Context, NoteOn, Processor};
-    for name in ["Polysynth", "String Synth", "Wind Synth"] {
+    for name in ["Polysynth", "FM Synth", "String Synth", "Wind Synth"] {
         let device = Device::create(name, Uid(1)).unwrap();
         let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
         let last = |cut: bool| {
@@ -2643,4 +2773,223 @@ fn a_note_cut_short_ends_there_on_every_instrument() {
         };
         assert!(last(false) > 1e-3 && last(true) < last(false) * 0.03, "{name}: {} cut, {} not", last(true), last(false));
     }
+}
+
+/// Sets what `from` sends to the return `to`, in dB.
+fn send(project: &mut Project, from: Uid, to: Uid, db: f32, pre: bool) {
+    let send = project.track_mut(from).unwrap().send_mut(to).expect("there is a send");
+    (send.amount.value, send.pre) = (send.amount.normalize(db), pre);
+    project.fit_sends();
+}
+
+/// A device that only makes what goes through it 1, 5 or 10 `ms` late.
+fn late(project: &mut Project, track: Uid, ms: u32) {
+    use crate::model::{compressor as c, lookahead};
+    let mut device = Device::create("Compressor", project.new_id()).unwrap();
+    let choice = lookahead::CHOICES.iter().position(|c| *c == format!("{ms} ms")).expect("a lookahead there is");
+    for (param, value) in [(c::LOOKAHEAD, choice as f32), (c::MIX, 0.0), (c::MAKEUP, 0.0)] {
+        device.params[param].value = device.params[param].normalize(value);
+    }
+    project.track_mut(track).unwrap().devices.push(device);
+}
+
+/// How loud the body of a tone is as `project` plays it, with room up to where the mix is clipped.
+fn heard(project: &Project) -> f32 {
+    let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let mut project = project.clone();
+    quiet(&mut project);
+    rig.sync(&project, false);
+    rms(&capture(&mut rig, 2.5)[(1.2 * SR) as usize..(2.4 * SR) as usize])
+}
+
+/// Turns the master 20 dB down.
+fn quiet(project: &mut Project) {
+    project.master.volume.value = project.master.volume.normalize(-20.0);
+}
+
+#[test]
+fn a_return_plays_what_is_sent_to_it_as_loud_as_the_send_says() {
+    let (mut project, _) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let tone = project.tracks[0].id;
+    let plain = heard(&project);
+    let reverb = project.add_return(None);
+    let level = |project: &Project| heard(project) / plain;
+    let near = |level: f32, expected: f32, why: &str| assert!((level - expected).abs() < 2e-3, "{why}: {level}, not {expected}");
+    near(level(&project), 1.0, "nothing is sent yet");
+    let half = -6.0206;
+    send(&mut project, tone, reverb, half, false);
+    near(level(&project), 1.5, "the track, and half of it from the return");
+    // The fader takes what is sent after it down too, not what is sent before it.
+    let fader = &mut project.track_mut(tone).unwrap().volume;
+    fader.value = fader.normalize(half);
+    near(level(&project), 0.75, "after the fader");
+    send(&mut project, tone, reverb, half, true);
+    near(level(&project), 1.0, "before the fader");
+    let fader = &mut project.track_mut(tone).unwrap().volume;
+    fader.value = 0.0;
+    near(level(&project), 0.5, "with the fader down");
+    // Muted, a track sends nothing, before its fader or after; soloed, its return is heard with it.
+    project.track_mut(tone).unwrap().mute = true;
+    near(level(&project), 0.0, "muted");
+    let fader = &mut project.track_mut(tone).unwrap().volume;
+    fader.value = fader.default;
+    let track = project.track_mut(tone).unwrap();
+    (track.mute, track.solo) = (false, true);
+    near(level(&project), 1.5, "soloed");
+    project.track_mut(tone).unwrap().solo = false;
+    project.track_mut(reverb).unwrap().solo = true;
+    near(level(&project), 0.5, "the return soloed, which what feeds it isn't heard beside");
+    let track = project.track_mut(reverb).unwrap();
+    (track.mute, track.solo) = (true, false);
+    near(level(&project), 1.0, "the return muted");
+    // On to another return, from a group, and turned over there.
+    project.track_mut(reverb).unwrap().mute = false;
+    let second = project.add_return(None);
+    send(&mut project, reverb, second, 0.0, false);
+    near(level(&project), 2.0, "the first return again from the second");
+    project.track_mut(second).unwrap().invert = true;
+    near(level(&project), 1.0, "against it");
+    let group = project.group_tracks(&[tone]).unwrap();
+    send(&mut project, group, second, 0.0, false);
+    near(level(&project), 0.0, "and against the group's output too");
+}
+
+#[test]
+fn what_is_sent_lines_up_with_what_isnt() {
+    let (mut project, _) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let tone = project.tracks[0].id;
+    // Each path turned over against the other: silence where they are in step to the sample.
+    let first = project.add_return(None);
+    let second = project.add_return(None);
+    late(&mut project, first, 5);
+    project.track_mut(first).unwrap().invert = true;
+    send(&mut project, tone, first, 0.0, true);
+    assert!(heard(&project) < 1e-5, "a late return: {}", heard(&project));
+    // A late track beside it, in a late group.
+    let copy = project.duplicate_tracks(&[tone])[0];
+    late(&mut project, copy, 10);
+    let group = project.group_tracks(&[copy]).unwrap();
+    late(&mut project, group, 1);
+    assert!(heard(&project) < 1e-5, "with a late track sent there too: {}", heard(&project));
+    // On from one late return to the next, which takes the tracks from before their faders too: the
+    // tone twice, less it twice from the first, and the second's 2 − 2.
+    late(&mut project, second, 10);
+    late(&mut project, second, 1);
+    send(&mut project, first, second, 0.0, false);
+    send(&mut project, tone, second, 0.0, true);
+    send(&mut project, group, second, 0.0, false);
+    assert!(heard(&project) < 1e-5, "through two of them: {}", heard(&project));
+    // They are there: without the second's share of one, that is what is left.
+    let plain = 0.05 / 2f32.sqrt();
+    send(&mut project, tone, second, -60.0, true);
+    assert!((heard(&project) - plain).abs() < 1e-4, "{}", heard(&project));
+}
+
+#[test]
+fn a_key_from_a_parallel_chain_waits_for_what_it_keys() {
+    use crate::model::{Branch, Sidechain};
+    let mut project = Project::empty();
+    let (drums, pad) = (project.add_track("Drums"), project.add_track("Pad"));
+    let machine = project.new_id();
+    let mut device = Device::create("Band Split", machine).unwrap();
+    device.enabled = true;
+    project.track_mut(drums).unwrap().devices.push(device);
+    // What comes after the split makes the track late, not what its bands play.
+    late(&mut project, drums, 10);
+    late(&mut project, pad, 1);
+    let mut ducker = Device::create("Ducker", project.new_id()).unwrap();
+    ducker.sidechain = Some(Sidechain::Chain(Branch { source: machine, output: 0 }));
+    project.track_mut(pad).unwrap().devices.push(ducker);
+    let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
+    let keyed = snapshot.tracks[1].devices.last().unwrap();
+    assert!(keyed.sidechain.is_some());
+    assert_eq!(keyed.key_delay.len(), 48, "1 ms, as late as the pad is there");
+    assert_eq!((snapshot.tracks[0].delay.len(), snapshot.tracks[1].delay.len()), (0, 432), "and the pad 9 ms for the drums");
+}
+
+/// The largest step from one sample to the next.
+fn steepest(signal: &[f32]) -> f32 {
+    signal.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_send_goes_up_and_down_without_a_click() {
+    for ms in [0, 10] {
+        let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+        let tone = project.tracks[0].id;
+        let back = project.add_return(None);
+        // Another track that is late, so what is sent waits in a delay line there.
+        if ms > 0 {
+            let slow = project.add_track("Slow");
+            late(&mut project, slow, ms);
+            send(&mut project, slow, back, 0.0, false);
+        }
+        quiet(&mut project);
+        rig.sync(&project, false);
+        capture(&mut rig, 1.3);
+        let mut out = Vec::new();
+        for db in [0.0, -60.0, -12.0, 6.0, -60.0] {
+            send(&mut project, tone, back, db, false);
+            rig.sync(&project, false);
+            out.extend(capture(&mut rig, 0.1));
+        }
+        // As steep as the tone at the most it gets to, and what going there over 64 samples adds.
+        let steep = 0.05 * 3.0 * (std::f32::consts::TAU * 440.0 / SR + 1.0 / 64.0);
+        assert!(steepest(&out) < steep, "{ms} ms: {} at most {steep}", steepest(&out));
+        // Eleven times round.
+        let last = &out[out.len() - 1200..];
+        assert!((rms(last) - 0.05 / 2f32.sqrt()).abs() < 1e-4, "{ms} ms: off again, the track alone: {}", rms(last));
+    }
+}
+
+#[test]
+fn sends_sound_the_same_however_the_blocks_fall() {
+    let (mut project, _) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let tone = project.tracks[0].id;
+    let back = project.add_return(None);
+    late(&mut project, back, 5);
+    let id = project.new_id();
+    project.track_mut(back).unwrap().insert_device(Device::create("Reverb", id).unwrap());
+    send(&mut project, tone, back, -3.0, false);
+    let play = |block: usize| {
+        let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+        rig.sync(&project, false);
+        let mut out = vec![0f32; 2 * 96_000];
+        out.chunks_mut(2 * block).for_each(|buf| rig.renderer.process(buf));
+        out
+    };
+    let (whole, parts) = (play(512), play(100));
+    assert!(rms(&whole) > 0.1);
+    let off = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(off(&whole, &parts) < 1e-3, "{}", off(&whole, &parts));
+    // Rendered to a file it is the same, from where the mix begins.
+    let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, rig.media.as_mut(), &mut HashSet::new());
+    let latency = snapshot.latency as usize;
+    assert_eq!(latency, 240);
+    let mut file = vec![0f32; 2 * 90_000];
+    super::offline::Offline::new(snapshot, SR, 0.0).render(&mut file);
+    assert!(off(&whole[2 * latency..], &file) < 1e-3, "{}", off(&whole[2 * latency..], &file));
+}
+
+#[test]
+fn a_returns_tail_goes_on_after_what_was_sent_to_it() {
+    let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let tone = project.tracks[0].id;
+    let back = project.add_return(None);
+    let id = project.new_id();
+    project.track_mut(back).unwrap().insert_device(Device::create("Reverb", id).unwrap());
+    send(&mut project, tone, back, 0.0, true);
+    rig.sync(&project, false);
+    let out = capture(&mut rig, 3.5);
+    let after = &out[(3.05 * SR) as usize..(3.3 * SR) as usize];
+    assert!(rms(after) > 1e-3, "the clip ends at 3 s, its reverb doesn't: {}", rms(after));
+    // And it is metered as every track is.
+    let mut peak = 0f32;
+    while let Ok(m) = rig.meters.pop() {
+        if m.id == back {
+            peak = peak.max(m.peak[0]);
+        }
+    }
+    assert!(peak > 0.05, "{peak}");
 }

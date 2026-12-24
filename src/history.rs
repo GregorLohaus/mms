@@ -78,6 +78,13 @@ pub fn describe(ops: &[Op], after: &Element) -> String {
         true if !content.is_empty() => return if content.iter().all(|op| matches!(op, Op::Remove { .. })) { "Remove from Clip Bank".into() } else { "Edit Clip Bank".into() },
         _ => content.into_iter().filter(|op| !banked(op)).collect(),
     };
+    // What was sent to a return goes with it, and comes back with it.
+    let sent = |op: &&Op| op.path().iter().any(|key| key == "sends");
+    if !content.is_empty() && content.iter().all(sent) {
+        let pre = content.iter().any(|op| matches!(op, Op::Set { key, .. } if key == "pre"));
+        return if pre { "Send Before or After Fader" } else { "Send" }.into();
+    }
+    let content: Vec<&Op> = content.into_iter().filter(|op| !sent(op)).collect();
     // The first that is one of these, and how many of its kind there are with it.
     let first = |wanted: fn(&Op) -> bool| {
         let found = content.iter().copied().find(|op| wanted(op))?;
@@ -92,6 +99,7 @@ pub fn describe(ops: &[Op], after: &Element) -> String {
             "device" => format!("{verb} {}", element.get("type").unwrap_or("Device")),
             "note" => format!("{verb} {}", plural(n, "Note", "Notes")),
             "clip" => format!("{verb} {}", plural(n, "Clip", "Clips")),
+            "track" if element.get("return").is_some() => format!("{verb} Return"),
             "track" => format!("{verb} {}", plural(n, "Track", "Tracks")),
             "point" => format!("{verb} Automation {}", plural(n, "Point", "Points")),
             "lane" => format!("{verb} Automation Lane"),

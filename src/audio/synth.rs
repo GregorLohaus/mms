@@ -4,7 +4,7 @@
 //! a modulation matrix; one note at a time or many, chords and an arpeggiator; a chorus, a delay
 //! and a reverb after the voices.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 use std::sync::{Arc, OnceLock};
 
 use rustfft::FftPlanner;
@@ -1209,7 +1209,8 @@ impl Polysynth {
                         continue;
                     }
                     let rate = lfo_rate(p(poly::LFO_SYNC, 0.0).round() as usize, p(poly::LFO_RATE, 5.0), p(poly::LFO_TRACK, 0.0) / 100.0, v.note.pitch, tempo);
-                    let value = v.lfos[l].advance(rate, p(poly::LFO_DELAY, 0.0) / 1000.0, p(poly::LFO_SHAPE, 0.0).round() as usize, n, sr, &mut v.noise);
+                    let wave = poly::LFO_WAVES[(p(poly::LFO_SHAPE, 0.0).round() as usize).min(poly::LFO_WAVES.len() - 1)];
+                    let value = v.lfos[l].advance(rate, p(poly::LFO_DELAY, 0.0) / 1000.0, wave, n, sr, &mut v.noise);
                     lfo_values[l] = value;
                     lfo_pitch += value * p(poly::LFO_PITCH, 0.0) / 100.0;
                     lfo_cut += value * p(poly::LFO_CUTOFF, 0.0) / 100.0 * 3.0;

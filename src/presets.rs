@@ -238,7 +238,7 @@ impl Preset {
         if let Some(wanted) = &self.expressions {
             set_expressions(device, wanted);
         }
-        if device.name == "Polysynth" {
+        if device.takes_tuning() {
             device.tuning = self.tuning.clone();
         }
         unknown
@@ -505,7 +505,7 @@ mod tests {
             kit.patterns[added].set_length(18);
             kit.patterns.remove(0);
         }
-        if name == "Polysynth" {
+        if d.takes_tuning() {
             d.tuning = Some(Tuning { name: "Odd & Even".into(), cents: vec![111.73, 203.91, 1200.0] });
         }
         if d.takes_expression() {
@@ -820,7 +820,7 @@ mod tests {
         use crate::audio::dsp::{Block, Context, NoteOn, Processor, SLICE, create};
         let rate = 48000.0;
         let presets = all_built_in();
-        for device in ["Polysynth", "Kick Synth", "Drum Synth"] {
+        for device in ["Polysynth", "FM Synth", "Kick Synth", "Drum Synth"] {
             assert!(built_in(device).len() >= 5, "{device} has its presets");
         }
         let mut heard = std::collections::HashMap::new();
@@ -829,7 +829,7 @@ mod tests {
             preset.apply(&mut device);
             let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
             let chords: &[&[u8]] = match preset.device.as_str() {
-                "Polysynth" => &[&[48], &[60, 64, 67]],
+                "Polysynth" | "FM Synth" => &[&[48], &[60, 64, 67]],
                 "Kick Synth" => &[&[36]],
                 // A kit's kick, snare and closed hat.
                 "Drum Machine" => &[&[36], &[38], &[42]],

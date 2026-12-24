@@ -170,40 +170,7 @@ pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, colo
     }
     param_info(ui, &response, param);
     let painter = ui.painter_at(rect.expand(2.0));
-    let center = pos2(rect.center().x, rect.top() + 2.0 + size / 2.0);
-    let radius = size / 2.0 - 2.0;
-    let start = 0.75 * PI;
-    let sweep = 1.5 * PI;
-    let angle = |v: f32| start + sweep * v;
-    painter.circle_filled(center, radius - 4.0, theme::header());
-    painter.add(Shape::line(
-        arc_points(center, radius, start, start + sweep),
-        Stroke::new(3.0_f32, theme::grid_beat()),
-    ));
-    let bipolar = param.min < 0.0 && param.max > 0.0;
-    let origin = if bipolar { -param.min / (param.max - param.min) } else { 0.0 };
-    let shown = automated.unwrap_or(param.value);
-    let (a, b) = if shown >= origin { (origin, shown) } else { (shown, origin) };
-    if b - a > 0.001 {
-        painter.add(Shape::line(
-            arc_points(center, radius, angle(a), angle(b)),
-            Stroke::new(3.0_f32, color),
-        ));
-    }
-    for (ring, (amount, tint)) in mods.iter().enumerate() {
-        let to = (param.value + amount).clamp(0.0, 1.0);
-        let (a, b) = if to >= param.value { (param.value, to) } else { (to, param.value) };
-        if b - a > 0.001 {
-            painter.add(Shape::line(arc_points(center, radius + 3.5 + ring as f32 * 2.5, angle(a), angle(b)), Stroke::new(1.5_f32, *tint)));
-        }
-    }
-    let tip = center + (radius - 6.0) * vec2(angle(shown).cos(), angle(shown).sin());
-    painter.line_segment([center, tip], Stroke::new(2.0_f32, theme::text()));
-    if automated.is_some() {
-        let base = center + (radius + 3.0) * vec2(angle(param.value).cos(), angle(param.value).sin());
-        painter.circle_filled(base, 2.0, theme::text_dim());
-        painter.circle_stroke(center, radius - 4.0, Stroke::new(1.0_f32, color));
-    }
+    let shown = dial(&painter, pos2(rect.center().x, rect.top() + 2.0 + size / 2.0), size / 2.0 - 2.0, param, automated, color, mods);
     let active = response.hovered() || response.dragged();
     let label = if active {
         param.format(shown)
@@ -218,6 +185,69 @@ pub fn knob_labeled(ui: &mut Ui, param: &mut Param, automated: Option<f32>, colo
         if active { theme::text() } else { theme::text_dim() },
     );
     response
+}
+
+/// A small knob for `param` with its name beside it, or its value while it is pointed at, filling
+/// the rest of `ui`'s row; the rest is as for `knob_labeled`.
+pub fn knob_cell(ui: &mut Ui, param: &mut Param, automated: Option<f32>, color: Color32, mods: &[(f32, Color32)], editable: bool) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(ui)), Sense::click_and_drag());
+    if editable && drag_value(ui, &response, &mut param.value, param.default, 180.0) {
+        response.mark_changed();
+    }
+    param_info(ui, &response, param);
+    let active = response.hovered() || response.dragged();
+    let painter = ui.painter_at(rect);
+    if active {
+        painter.rect_filled(rect, 0.0, hover_tint());
+    }
+    let radius = rect.height() / 2.0 - 4.0;
+    let shown = dial(&painter, pos2(rect.left() + radius + 4.0, rect.center().y + 1.0), radius, param, automated, color, mods);
+    let x = rect.left() + 2.0 * radius + 9.0;
+    let (text, tint) = if active { (param.format(shown), theme::text()) } else { (param.name.clone(), if shown > 0.0 { theme::text() } else { theme::text_dim() }) };
+    let text = egui::WidgetText::from(egui::RichText::new(text).size(10.5)).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.right() - x - 1.0, egui::TextStyle::Body);
+    painter.galley(pos2(x, rect.center().y - text.size().y / 2.0), text, tint);
+    response
+}
+
+/// Draws a knob's dial, everything about it as large as its `radius` has it; the rest is as for
+/// `knob_labeled`. Gives the value it shows.
+fn dial(painter: &egui::Painter, center: Pos2, radius: f32, param: &Param, automated: Option<f32>, color: Color32, mods: &[(f32, Color32)]) -> f32 {
+    let scale = radius / 15.0;
+    let line = (3.0 * scale).max(2.0);
+    let start = 0.75 * PI;
+    let sweep = 1.5 * PI;
+    let angle = |v: f32| start + sweep * v;
+    painter.circle_filled(center, radius - 4.0 * scale, theme::header());
+    painter.add(Shape::line(
+        arc_points(center, radius, start, start + sweep),
+        Stroke::new(line, theme::grid_beat()),
+    ));
+    let bipolar = param.min < 0.0 && param.max > 0.0;
+    // A level starts from where it is left alone: a volume from 0 dB, a send from off.
+    let origin = if param.level { param.default } else if bipolar { -param.min / (param.max - param.min) } else { 0.0 };
+    let shown = automated.unwrap_or(param.value);
+    let (a, b) = if shown >= origin { (origin, shown) } else { (shown, origin) };
+    if b - a > 0.001 {
+        painter.add(Shape::line(
+            arc_points(center, radius, angle(a), angle(b)),
+            Stroke::new(line, color),
+        ));
+    }
+    for (ring, (amount, tint)) in mods.iter().enumerate() {
+        let to = (param.value + amount).clamp(0.0, 1.0);
+        let (a, b) = if to >= param.value { (param.value, to) } else { (to, param.value) };
+        if b - a > 0.001 {
+            painter.add(Shape::line(arc_points(center, radius + 3.5 + ring as f32 * 2.5, angle(a), angle(b)), Stroke::new(1.5_f32, *tint)));
+        }
+    }
+    let tip = center + (radius - 6.0 * scale) * vec2(angle(shown).cos(), angle(shown).sin());
+    painter.line_segment([center, tip], Stroke::new((2.0 * scale).max(1.5), theme::text()));
+    if automated.is_some() {
+        let base = center + (radius + 3.0 * scale) * vec2(angle(param.value).cos(), angle(param.value).sin());
+        painter.circle_filled(base, (2.0 * scale).max(1.2), theme::text_dim());
+        painter.circle_stroke(center, radius - 4.0 * scale, Stroke::new(1.0_f32, color));
+    }
+    shown
 }
 
 pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32) -> Response {
@@ -254,7 +284,13 @@ pub fn fader(ui: &mut Ui, param: &mut Param, automated: Option<f32>, height: f32
 /// choice to click where it has names for its values, else a bar to drag. `automated`, `mods` and
 /// `editable` are as for `knob_labeled`, each modulator's reach a line along the row's foot.
 pub fn param_row(table: &mut Table<'_>, param: &mut Param, automated: Option<f32>, accent: Color32, mods: &[(f32, Color32)], editable: bool) -> Response {
-    let ui = table.ui();
+    let name = param.name.clone();
+    param_cell(table.ui(), param, &name, automated, accent, mods, editable)
+}
+
+/// The same across the rest of `ui`'s row (a cell of `columns`), going by `name` there, or by none
+/// where its row and column say what it is: a number is a whole one then, in the middle, and none a dot.
+pub fn param_cell(ui: &mut Ui, param: &mut Param, name: &str, automated: Option<f32>, accent: Color32, mods: &[(f32, Color32)], editable: bool) -> Response {
     let choices = param.labels.len();
     let sense = if choices >= 2 && editable { Sense::click() } else { Sense::click_and_drag() };
     let (rect, mut response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), sense);
@@ -313,8 +349,14 @@ pub fn param_row(table: &mut Table<'_>, param: &mut Param, automated: Option<f32
             rect.right() - 5.0
         }
     };
-    painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, &param.name, FontId::proportional(10.5), theme::text());
-    painter.text(pos2(end, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), color);
+    painter.text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(10.5), theme::text());
+    if name.is_empty() && choices == 0 {
+        let value = param.denormalize(shown).round();
+        let (text, color) = if value == 0.0 { ("·".into(), color) } else { (format!("{value:.0}"), theme::text()) };
+        painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::monospace(10.0), color);
+    } else {
+        painter.text(pos2(end, rect.center().y), Align2::RIGHT_CENTER, param.format(shown), FontId::monospace(10.0), color);
+    }
     let x = |v: f32| rect.left() + rect.width() * v.clamp(0.0, 1.0);
     for (k, (amount, tint)) in mods.iter().enumerate() {
         let y = rect.bottom() - 1.5 - k as f32 * 2.5;
@@ -340,11 +382,25 @@ pub struct Handle<'a, K> {
     color: Color32,
     bends: bool,
     reach: f32,
+    area: Option<&'a [Pos2]>,
 }
 
 impl<'a, K> Handle<'a, K> {
     pub fn new(sets: K, name: &'a str, at: Pos2, color: Color32) -> Self {
-        Self { sets, name, at, color, bends: false, reach: HANDLE_REACH }
+        Self { sets, name, at, color, bends: false, reach: HANDLE_REACH, area: None }
+    }
+
+    /// All inside a line round (`area`) is taken hold of, where no other is in reach. It has no dot.
+    pub fn area(sets: K, name: &'a str, area: &'a [Pos2]) -> Self {
+        Self { area: Some(area), ..Self::new(sets, name, Pos2::ZERO, Color32::TRANSPARENT) }
+    }
+
+    /// How far `p` is from it, as far as it reaches.
+    fn near(&self, p: Pos2) -> Option<f32> {
+        match self.area {
+            Some(area) => inside(area, p).then_some(self.reach),
+            None => Some(self.at.distance(p)).filter(|d| *d <= self.reach),
+        }
     }
 
     /// It bends the line it is on, where others are where one ends: a ring, not a dot.
@@ -356,6 +412,12 @@ impl<'a, K> Handle<'a, K> {
     pub fn anywhere(self) -> Self {
         Self { reach: f32::INFINITY, ..self }
     }
+}
+
+/// Whether `p` is inside the closed line through `area`.
+fn inside(area: &[Pos2], p: Pos2) -> bool {
+    let sides = area.iter().zip(area.iter().cycle().skip(1));
+    sides.filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y)).count() % 2 == 1
 }
 
 /// What the pointer does with a graph's handles.
@@ -401,7 +463,7 @@ pub fn handles<'a, K: Copy + PartialEq + Send + Sync + 'static>(painter: &egui::
     const BUTTON: egui::PointerButton = egui::PointerButton::Primary;
     let ctx = &graph.ctx;
     let nearest = |p: Pos2| {
-        let near = handles.iter().map(|h| (h, h.at.distance(p))).filter(|(h, d)| *d <= h.reach);
+        let near = handles.iter().filter_map(|h| Some((h, h.near(p)?)));
         near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(h, _)| h.sets)
     };
     let key = graph.id.with("held");
@@ -418,7 +480,7 @@ pub fn handles<'a, K: Copy + PartialEq + Send + Sync + 'static>(painter: &egui::
     if on.is_some() {
         ctx.set_cursor_icon(if dragging { CursorIcon::Grabbing } else { CursorIcon::Grab });
     }
-    for h in handles.iter().rev() {
+    for h in handles.iter().rev().filter(|h| h.area.is_none()) {
         let lit = on.is_some_and(|on| on.sets == h.sets);
         let radius = if lit { 6.0 } else { 4.5 };
         if h.bends {

@@ -6,12 +6,12 @@ use cpal::{FromSample, SizedSample};
 use rtrb::{Consumer, Producer};
 
 use super::dsp::{self, Block, Context, NoteBuffer, NoteOn, Processor, SLICE};
-use super::snapshot::{DeviceSlot, Snapshot, TrackSnapshot};
+use super::snapshot::{DeviceSlot, SendSlot, Snapshot, TrackSnapshot};
 use super::{Command, LiveEvent, Meter, Played, Shared, Tapped};
 use super::input::{MOST_CHANNELS, Reader};
 use super::recording::Piece;
 use crate::audio_data::AudioBuffer;
-use crate::model::Uid;
+use crate::model::{Param, Uid};
 
 /// A file being previewed, looping, at the output's rate.
 struct PreviewLoop {
@@ -218,10 +218,18 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
     if let Some(state) = state {
         std::mem::swap(&mut new.state, state);
     }
-    if let Some(old) = old.tracks.iter_mut().find(|t| t.id == new.id)
-        && old.delay.len() == new.delay.len()
-    {
-        std::mem::swap(&mut new.delay, &mut old.delay);
+    if let Some(old) = old.tracks.iter_mut().find(|t| t.id == new.id) {
+        if old.delay.len() == new.delay.len() {
+            std::mem::swap(&mut new.delay, &mut old.delay);
+        }
+        for send in &mut new.sends {
+            let Some(old) = old.sends.iter_mut().find(|s| s.to == send.to) else { continue };
+            send.gains = old.gains;
+            if old.delay.len() == send.delay.len() {
+                std::mem::swap(&mut send.delay, &mut old.delay);
+                send.held = old.held;
+            }
+        }
     }
 }
 
@@ -365,28 +373,66 @@ fn update_values(track: &mut TrackSnapshot, beat: f64) {
     }
 }
 
+/// The gain a level of `db` is: none from where it is off.
+fn level(db: f32) -> f32 {
+    if db <= Param::OFF + 0.1 { 0.0 } else { dsp::db_to_gain(db as f64) as f32 }
+}
+
+/// The gain at each sample of a slice, going evenly from one to another so a change makes no noise.
+fn ramp(from: f32, to: f32, len: usize) -> impl Fn(usize) -> f32 {
+    let step = (to - from) / len.max(1) as f32;
+    move |i| from + step * (i + 1) as f32
+}
+
+fn mix(into: &mut Block, block: &Block, len: usize) {
+    for i in 0..len {
+        into.l[i] += block.l[i];
+        into.r[i] += block.r[i];
+    }
+}
+
+/// Puts into `into` what a track sends to a return, `out` being what its devices play and `fader`
+/// the gains of its fader. Says whether there is anything.
+fn send(slot: &mut SendSlot, out: &Block, fader: [f32; 2], expression: [f32; 3], ctx: &Context, beat: f64, into: &mut Block) -> bool {
+    let amount = if slot.heard { level(slot.amount.at(beat, expression)) } else { 0.0 };
+    let target = if slot.pre { [amount; 2] } else { fader.map(|gain| gain * amount) };
+    let from = std::mem::replace(&mut slot.gains, target);
+    if from == [0.0; 2] && target == [0.0; 2] && slot.held == 0 {
+        return false;
+    }
+    slot.held = if target == [0.0; 2] && from == target { slot.held.saturating_sub(ctx.len) } else { slot.delay.len() };
+    for (ch, (out, into)) in [(&out.l, &mut into.l), (&out.r, &mut into.r)].into_iter().enumerate() {
+        let gain = ramp(from[ch], target[ch], ctx.len);
+        for (i, (x, y)) in out.iter().zip(into).take(ctx.len).enumerate() {
+            *y = x * gain(i);
+        }
+    }
+    slot.delay.process(into, ctx.len);
+    true
+}
+
 /// Applies a track's volume and pan, as automated at `beat`, and inverts it when it is set to.
-fn fader(track: &mut TrackSnapshot, ctx: &Context, beat: f64) {
+/// Gives the gains it goes to, which are those of what is heard of it elsewhere too.
+fn fader(track: &mut TrackSnapshot, ctx: &Context, beat: f64) -> [f32; 2] {
     let expression = track.state.expression;
-    let db = track.volume.at(beat, expression);
-    let gain = if db <= -59.9 || !track.audible { 0.0 } else { dsp::db_to_gain(db as f64) as f32 };
+    let gain = level(track.volume.at(beat, expression));
     // Inverting ramps through silence over a block, as the gain does, so it doesn't click.
     let gain = if track.invert { -gain } else { gain };
-    let target = super::stereo::pan(track.pan.at(beat, expression) as f64 / 100.0).map(|side| gain * side as f32);
+    let gains = super::stereo::pan(track.pan.at(beat, expression) as f64 / 100.0).map(|side| gain * side as f32);
     let state = &mut track.state;
-    let n = ctx.len.max(1) as f32;
-    for (ch, target) in target.into_iter().enumerate() {
-        let start = state.gains[ch];
-        let step = (target - start) / n;
+    for (ch, gain) in gains.into_iter().enumerate() {
+        let target = if track.audible { gain } else { 0.0 };
+        let gain = ramp(state.gains[ch], target, ctx.len);
         let data = if ch == 0 { &mut state.block.l } else { &mut state.block.r };
         let mut peak = state.peak[ch];
         for (i, x) in data.iter_mut().take(ctx.len).enumerate() {
-            *x *= start + step * (i + 1) as f32;
+            *x *= gain(i);
             peak = peak.max(x.abs());
         }
         state.peak[ch] = peak;
         state.gains[ch] = target;
     }
+    gains
 }
 
 /// Sends a slice of a track's sound to the Meters panel, as much of it as there is room for.
@@ -618,7 +664,7 @@ impl Effects<'_> {
 
 /// Adds a track's input to its sound when it is heard: `playing` while the song plays or counts in.
 fn monitor(inputs: &Inputs, track: &mut TrackSnapshot, len: usize, playing: bool) {
-    if track.group || !track.monitor.hears(track.armed, playing, inputs.recording) {
+    if !track.monitor.hears(track.armed, playing, inputs.recording) {
         return;
     }
     let Some((l, r)) = inputs.pick(track.input) else { return };
@@ -1194,7 +1240,7 @@ impl Renderer {
         let rounded = playing && self.wrap_from.is_some();
         let from = if playing { self.wrap_from.take().unwrap_or(ctx.beat) } else { ctx.beat };
         let chase = playing && self.count_in.is_none() && std::mem::take(&mut self.chase);
-        for t in self.snapshot.tracks.iter_mut().filter(|t| t.group) {
+        for t in self.snapshot.tracks.iter_mut().filter(|t| t.fed) {
             t.state.bus.clear();
         }
         self.scopes.begin(f64::from_bits(self.shared.scope_window.load(Ordering::Relaxed)), self.shared.scope_buckets.load(Ordering::Relaxed) as usize);
@@ -1215,7 +1261,7 @@ impl Renderer {
             }
             let Some(track) = self.snapshot.tracks.get_mut(ti) else { continue };
             update_values(track, written);
-            if track.group {
+            if track.fed {
                 track.state.block = track.state.bus.clone();
             } else {
                 track.state.block.clear();
@@ -1448,20 +1494,24 @@ impl Renderer {
                 slot.outputs = blocks;
             }
             track.state.out = track.state.block.clone();
-            fader(track, &ctx, written);
+            let gains = fader(track, &ctx, written);
             track.delay.process(&mut track.state.block, len);
             if self.shared.metered(track.id) {
                 send_metered(&mut self.metered, &track.state.block, len);
             }
-            let dest = track.dest.filter(|d| *d != ti);
-            let out = track.state.block.clone();
-            let target = match dest.and_then(|d| self.snapshot.tracks.get_mut(d)) {
-                Some(group) => &mut group.state.bus,
-                None => &mut self.master,
-            };
-            for i in 0..len {
-                target.l[i] += out.l[i];
-                target.r[i] += out.r[i];
+            let (dest, out) = (track.dest, track.state.block.clone());
+            match dest.and_then(|d| self.snapshot.tracks.get_mut(d)) {
+                Some(group) => mix(&mut group.state.bus, &out, len),
+                None => mix(&mut self.master, &out, len),
+            }
+            for k in 0..self.snapshot.tracks[ti].sends.len() {
+                let TrackSnapshot { sends, state, .. } = &mut self.snapshot.tracks[ti];
+                let slot = &mut sends[k];
+                if send(slot, &state.out, gains, state.expression, &ctx, written, &mut self.scratch)
+                    && let Some(to) = slot.dest.and_then(|d| self.snapshot.tracks.get_mut(d))
+                {
+                    mix(&mut to.state.bus, &self.scratch, len);
+                }
             }
         }
         self.snapshot.order = order;

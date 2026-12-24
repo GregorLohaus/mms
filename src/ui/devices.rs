@@ -223,6 +223,13 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::vocoder;
         return vec![vocoder::CARRIER, vocoder::NOTE, vocoder::BANDS, vocoder::RELEASE, vocoder::FORMANT, vocoder::SIBILANCE, vocoder::FREEZE, vocoder::MIX];
     }
+    if device.plugin.is_none() && device.name == "Velocity" {
+        use crate::model::velocity as v;
+        if device.params[v::MODE].value >= 0.5 {
+            return vec![v::VELOCITY, v::IN_LOW, v::IN_HIGH, v::KEY_TILT, v::RANDOM, v::AMOUNT];
+        }
+        return vec![v::DRIVE, v::COMPAND, v::OUT_LOW, v::OUT_HIGH, v::RANDOM, v::AMOUNT];
+    }
     // A path's points are moved in the picture, or one at a time in the editor.
     let own = if device.is_mask() { crate::model::mask::POINT_BASE } else { device.params.len() };
     (0..own).filter(|p| in_use(device, *p)).collect()

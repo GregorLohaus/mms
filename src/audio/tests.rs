@@ -1438,6 +1438,31 @@ fn the_playhead_waits_for_the_device_to_play_its_buffer() {
 }
 
 #[test]
+fn a_note_effects_picture_is_on_the_clock_its_notes_are_on() {
+    let mut project = Project::demo();
+    let index = project.tracks.iter().position(|t| t.name == "Chords").unwrap();
+    let id = project.new_id();
+    project.tracks[index].devices.insert(0, Device::create("Transpose", id).unwrap());
+    // Stopped, where keys are played on a clock that isn't the playhead, and as the song plays.
+    for playing in [false, true] {
+        let mut live = LiveRig::new(&project, Some(project.tracks[index].id), playing);
+        let (tx, mut seen) = rtrb::RingBuffer::new(1 << 16);
+        live.rig.renderer.connect_flows(tx);
+        live.rig.shared.taps[0].store(id.0, std::sync::atomic::Ordering::Relaxed);
+        live.rig.run(1.0);
+        live.note(35, 0.8);
+        live.rig.run(0.2);
+        let mut flow = super::note_fx::Flow::default();
+        while let Ok((device, seen)) = seen.pop() {
+            assert_eq!(device, id);
+            flow.take(seen);
+        }
+        let [down, sounding] = flow.sounding();
+        assert!(down & sounding & 1 << 35 != 0, "playing {playing}: {down:b} {sounding:b} at {}", flow.now);
+    }
+}
+
+#[test]
 fn live_chords_through_note_effects_keep_their_level_and_let_go() {
     for fx in [vec!["Key Filter", "Quantize"], vec!["Quantize", "Key Filter"]] {
         let mut project = Project::demo();

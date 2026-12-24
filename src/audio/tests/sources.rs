@@ -661,30 +661,50 @@ fn it_is_exported_as_it_is_heard() {
 #[test]
 #[ignore]
 fn bench_sources() {
-    let mut p = Project::demo();
-    let build = |p: &Project| {
+    let project = |change: &dyn Fn(&mut Project, Uid)| {
+        let mut p = Project::demo();
+        let from = p.tracks.iter().find(|t| t.takes_clips() && !t.clips.is_empty()).unwrap().id;
+        change(&mut p, from);
         let mut rig = Rig::new();
-        rig.sync(p, false);
+        rig.sync(&p, false);
         rig.commands.push(Command::Play { count_in: 0.0 }).ok();
         rig.run(0.5);
-        let mut buf = vec![0f32; BLOCK * 2];
-        let mut best = f64::MAX;
-        for _ in 0..12 {
-            let start = std::time::Instant::now();
-            for _ in 0..90 {
-                rig.renderer.process(&mut buf);
-            }
-            best = best.min(start.elapsed().as_secs_f64() / 90.0);
-        }
-        best * 1e6
+        rig
     };
-    let plain = build(&p);
-    let from = p.tracks.iter().find(|t| t.takes_clips() && !t.clips.is_empty()).unwrap().id;
-    let empty = p.add_track("Empty");
-    let with_empty = build(&p);
-    p.remove_track(empty);
-    let takes = against(&mut p, AudioSource::Track(from));
-    let with = build(&p);
-    p.track_mut(takes).unwrap().arm = true;
-    println!("a block of {BLOCK}: {plain:.1} µs, {with_empty:.1} with an empty track, {with:.1} with that taking another's sound, {:.1} armed", build(&p));
+    let takes = |p: &mut Project, from| against(p, AudioSource::Track(from));
+    let mut rigs = [
+        project(&|_, _| {}),
+        project(&|p, _| {
+            p.add_track("Empty");
+        }),
+        project(&|p, from| {
+            takes(p, from);
+        }),
+        project(&|p, from| {
+            let id = takes(p, from);
+            p.track_mut(id).unwrap().arm = true;
+        }),
+    ];
+    // In turns through the same music, so that whatever else the computer does falls on all.
+    let mut buf = vec![0f32; BLOCK * 2];
+    let mut took = vec![Vec::new(); rigs.len()];
+    for _ in 0..1500 {
+        for (rig, took) in rigs.iter_mut().zip(&mut took) {
+            let start = std::time::Instant::now();
+            rig.renderer.process(&mut buf);
+            took.push(start.elapsed().as_secs_f64() * 1e6);
+        }
+    }
+    let median = |mut all: Vec<f64>| {
+        all.sort_by(f64::total_cmp);
+        all[all.len() / 2]
+    };
+    let more = |i: usize| median(took[i].iter().zip(&took[0]).map(|(a, b)| a - b).collect());
+    println!(
+        "a block of {BLOCK}: {:.1} µs, {:.1} more with an empty track, {:.1} with that taking another's sound, {:.1} armed",
+        median(took[0].clone()),
+        more(1),
+        more(2),
+        more(3)
+    );
 }

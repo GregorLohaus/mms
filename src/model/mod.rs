@@ -17,6 +17,7 @@ pub mod fm;
 pub mod freeze;
 pub mod fretboard;
 mod graph;
+pub mod harmonizer;
 pub mod humanize;
 pub mod ids;
 mod input;

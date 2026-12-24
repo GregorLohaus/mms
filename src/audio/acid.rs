@@ -3,7 +3,6 @@
 //! them pushes the filter further each time. Notes that slide glide into the next without striking
 //! it. It plays its own step pattern, with the song or while a key is held, or the notes it is sent.
 
-use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use super::dsp::{Block, Context, DcBlock, Glides, Instrument, NoteOn, SLICE, blep, db_to_gain, midi_hz, param};
@@ -372,6 +371,7 @@ impl Instrument for AcidSynth {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::TAU;
     use crate::model::pattern::Step;
     use crate::model::{Device, Groove, Uid};
 

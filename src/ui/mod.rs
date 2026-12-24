@@ -23,6 +23,7 @@ pub mod editor;
 mod eq_editor;
 pub mod filter_plot;
 pub mod fm_editor;
+mod freeze_editor;
 pub mod fx_editor;
 mod glow_editor;
 pub mod hints;

@@ -12,6 +12,7 @@ mod drawing;
 pub mod dx7;
 pub mod filter;
 pub mod fm;
+pub mod freeze;
 pub mod fretboard;
 mod graph;
 pub mod humanize;

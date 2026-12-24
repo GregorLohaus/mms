@@ -227,6 +227,10 @@ pub fn card_params(device: &Device) -> Vec<usize> {
         use crate::model::vocoder;
         return vec![vocoder::CARRIER, vocoder::NOTE, vocoder::BANDS, vocoder::RELEASE, vocoder::FORMANT, vocoder::SIBILANCE, vocoder::FREEZE, vocoder::MIX];
     }
+    if device.plugin.is_none() && device.name == "Freeze" {
+        use crate::model::freeze;
+        return vec![freeze::FREEZE, freeze::MODE, freeze::WHEN, freeze::FADE_IN, freeze::FADE_OUT, freeze::PITCH, freeze::LEVEL, freeze::MIX];
+    }
     if device.plugin.is_none() && device.name == "Velocity" {
         use crate::model::velocity as v;
         if device.params[v::MODE].value >= 0.5 {

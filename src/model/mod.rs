@@ -1,3 +1,4 @@
+pub mod amp;
 pub mod arp;
 pub mod auto_filter;
 mod automation;

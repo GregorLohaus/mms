@@ -1,5 +1,5 @@
 //! Editors for the built-in audio effects: Compressor, Multiband, Limiter, De-esser, Gate, Distortion, Saturator, Chorus, Delay and Reverb (the
-//! EQs', the Auto Filter's, the Phaser's and the Rotary's have files of their own). Each
+//! EQs', the Amp's, the Auto Filter's, the Phaser's and the Rotary's have files of their own). Each
 //! shows what the effect does (a response or transfer curve, copies, echoes, a room) with handles for its main
 //! settings, plus a live view of its input and output while the song plays: levels, and for the
 //! Multiband and De-esser the spectrum before and after.
@@ -106,7 +106,7 @@ fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
 
 /// A device's makeup: by hand, or matching the loudness going out to what comes in, `knob` then
 /// a trim on top.
-fn makeup_row(table: &mut Table<'_>, track: &mut Track, device: Uid, index: usize, knob: &str, session: &mut Session, color: Color32) {
+pub(super) fn makeup_row(table: &mut Table<'_>, track: &mut Track, device: Uid, index: usize, knob: &str, session: &mut Session, color: Color32) {
     table.heading_with("Makeup Mode", |ui| {
         if choice(ui, track, device, index, &makeup::MODES, color) {
             session.action_label = Some("Makeup Mode".into());
@@ -468,18 +468,10 @@ fn room(painter: &egui::Painter, rect: Rect, size: f32, decay: f32, damping: f32
     painter.circle_filled(project(listener), 5.0, theme::text());
 }
 
-/// Gives the reverb an impulse response to convolve with, switching it to Convolution.
+/// Gives a reverb or an amp an impulse response to play through.
 pub fn load_impulse(track: &mut Track, device: Uid, path: std::path::PathBuf) {
     if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
-        if d.samples.is_empty() {
-            d.samples.push(None);
-        }
-        let mut media = crate::model::MediaRef::default();
-        media.set_path(path);
-        d.samples[0] = Some(media);
-        if let Some(p) = d.params.get_mut(r::MODE) {
-            p.value = p.normalize(r::CONVOLUTION as f32);
-        }
+        d.load_impulse(path);
     }
 }
 
@@ -884,7 +876,7 @@ pub(super) fn before_after(table: &mut Table<'_>, device: Uid, session: &Session
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 18] = ["EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Freeze", "Pitch Shifter"];
+pub const EFFECTS: [&str; 19] = ["EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Freeze", "Pitch Shifter"];
 
 #[allow(clippy::too_many_arguments)]
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[Outlet]) {
@@ -903,6 +895,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Pitch Shifter" => super::pitch_shifter_editor::body(table, track, device, session, tempo),
         "Distortion" => distortion(table, track, device, session),
         "Saturator" => saturator(table, track, device, session),
+        "Amp" => super::amp_editor::body(table, track, device, session, media),
         "Auto Filter" => super::auto_filter_editor::body(table, track, device, session, keys),
         "Chorus" => chorus(table, track, device, session),
         "Rotary" => super::rotary_editor::body(table, track, device, session),

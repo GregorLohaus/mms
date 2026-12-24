@@ -143,7 +143,7 @@ synth-editor <track> [close]
 synth-sample <track> <osc> <path>
 fm-algorithm <device> [<1-32>]   (joins an FM Synth's operators as that algorithm of a DX7 has them; without a number, says which it is)
 fm-voice <device> <voice from 1>|list <path.syx>   (sets an FM Synth as a voice of a DX7's .syx file, or lists the file's)
-reverb-impulse <device> <path>
+impulse <device> <path>   (the response a Reverb or an Amp's cabinet plays)
 hints [on|off] | keys | bind <action> <combo> | unbind-reset [action] | capture <action>
 browse [dir]
 preview-file <path> | preview-info | preview-stop [close]
@@ -1350,10 +1350,10 @@ impl App {
                 crate::ui::fm_editor::load_voice(&mut self.project.tracks[t], id, voice, &mut self.session);
                 ok(voice.name.clone())
             }
-            "reverb-impulse" => {
+            "impulse" => {
                 let (t, d) = self.device(args, 1)?;
-                if d.name != "Reverb" || d.plugin.is_some() {
-                    return Err(format!("device {} is no Reverb", d.id.0));
+                if !d.plays_impulse() {
+                    return Err(format!("device {} is no Reverb and no Amp", d.id.0));
                 }
                 let id = d.id;
                 let path = PathBuf::from(args.get(2..).filter(|a| !a.is_empty()).ok_or("missing path")?.join(" "));

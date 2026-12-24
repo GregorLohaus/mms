@@ -516,6 +516,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Instrument Layer" => Processor::Instrument(Box::<super::layer::InstrumentLayer>::default()),
         "Audio Layer" => Processor::Effect(Box::<super::layer::AudioLayer>::default()),
         "Distortion" => Processor::Effect(Box::new(super::distortion::Distortion::new())),
+        "Amp" => Processor::Effect(Box::new(super::amp::Amp::new(sample_rate as f64))),
         "Saturator" => Processor::Effect(Box::new(super::saturator::Saturator::new(sample_rate as f64))),
         "Transpose" => Processor::NoteEffect(Box::<super::note_fx::Transpose>::default()),
         "Arpeggiator" => Processor::NoteEffect(Box::<super::arp::Arpeggiator>::default()),
@@ -863,6 +864,12 @@ impl Biquad {
         let den = rustfft::num_complex::Complex64::new(1.0 + self.a1 * w.cos() + self.a2 * (2.0 * w).cos(), -(self.a1 * w.sin() + self.a2 * (2.0 * w).sin()));
         let h = num / den;
         (h.norm(), -h.arg() / w)
+    }
+
+    /// How much of the power of a tone it passes, `cos` the cosine of how far the tone turns in a sample.
+    pub(super) fn power(&self, cos: f64) -> f64 {
+        let square = |c0: f64, c1: f64, c2: f64| (c0 - c2) * (c0 - c2) + c1 * c1 + 2.0 * cos * (c1 * (c0 + c2) + 2.0 * cos * c0 * c2);
+        square(self.b0, self.b1, self.b2) / square(1.0, self.a1, self.a2)
     }
 
     pub(super) fn run(&mut self, x: f64, ch: usize) -> f64 {

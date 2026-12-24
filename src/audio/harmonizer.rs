@@ -308,6 +308,7 @@ impl Effect for Harmonizer {
 #[cfg(test)]
 mod tests {
     use super::super::dsp::{Biquad, SLICE, white};
+    use super::super::measure::context;
     use super::super::pitch_correct::tests::{cents, detect, sung, vowel};
     use super::*;
     use crate::model::{Device, Scale, ScaleKind, Uid};
@@ -324,7 +325,7 @@ mod tests {
     }
 
     fn values(edits: &[(usize, f32)]) -> Vec<f32> {
-        device(edits).params.iter().map(|p| p.denormalize(p.value)).collect()
+        super::super::measure::values("Harmonizer", edits)
     }
 
     /// Voice `k` alone, in the middle and as exact as it can sing, with `own` of its parameters set;
@@ -358,14 +359,14 @@ mod tests {
     fn play(song: &Song, x: &[[f64; 2]], at: impl Fn(f64) -> Vec<f32>) -> (Vec<[f64; 2]>, Vec<super::super::Probe>) {
         let mut fx = Harmonizer::new(song.rate);
         let (mut out, mut probes) = (Vec::with_capacity(x.len()), Vec::new());
-        let bps = 2.0 / song.rate;
         for chunk in x.chunks(song.block) {
             let mut b = Block::default();
             for (i, v) in chunk.iter().enumerate() {
                 (b.l[i], b.r[i]) = (v[0] as f32, v[1] as f32);
             }
-            let beat = song.beat + out.len() as f64 * bps;
-            let ctx = Context { sample_rate: song.rate as f32, beat, position: beat, beats_per_sample: bps, len: chunk.len(), tempo: 120.0, playing: true, frame: out.len() as u64, scale: song.scale, swing: Default::default(), oversample: 4, behind: 0.0 };
+            let ctx = context(song.rate as f32, out.len(), chunk.len());
+            let beat = song.beat + ctx.beat;
+            let ctx = Context { beat, position: beat, scale: song.scale, ..ctx };
             fx.process(&ctx, &at(out.len() as f64 / song.rate), &mut b);
             out.extend((0..chunk.len()).map(|i| [b.l[i] as f64, b.r[i] as f64]));
             probes.extend(fx.probe());
@@ -412,33 +413,6 @@ mod tests {
             let mean = off.iter().sum::<f64>() / off.len() as f64;
             (f64::max(most, mean.abs()), off.iter().fold(worst, |m, v| f64::max(m, v.abs())))
         })
-    }
-
-    #[test]
-    #[ignore]
-    fn probe_cost() {
-        let x: Vec<[f64; 2]> = vowel(&sung(4.0, |_| 220.0, 1.0).0).iter().map(|v| [*v; 2]).collect();
-        let all: Vec<(usize, f32)> = (0..4).map(|k| (h::voice(k, h::BY), 1.0)).collect();
-        let with = |more: Vec<(usize, f32)>| values(&all.iter().copied().chain(more).collect::<Vec<_>>());
-        let blocks = x.len() as f64 / 64.0;
-        for (name, p) in [("no voices", values(&none())), ("two", values(&[])), ("four", with(vec![])), ("four, exact", with((0..4).map(|k| (h::voice(k, h::TIMING), 0.0)).collect())), ("four, formants", with((0..4).map(|k| (h::voice(k, h::FORMANT), 2.0)).collect())), ("chords, two", values(&[(h::MODE, 1.0)])), ("chords, four", with(vec![(h::MODE, 1.0)]))] {
-            let took = (0..7).map(|_| { let t = std::time::Instant::now(); play(&SONG, &x, |_| p.clone()); t.elapsed().as_secs_f64() }).fold(9.0, f64::min);
-            println!("{name}: {:.1} us a block", took * 1e6 / blocks);
-        }
-        let p: Vec<f32> = Device::create("Pitch Correct", Uid(0)).unwrap().params.iter().map(|p| p.denormalize(p.value)).collect();
-        let took = (0..7).map(|_| {
-            let mut fx = super::super::pitch_correct::PitchCorrect::new(RATE);
-            let t = std::time::Instant::now();
-            for chunk in x.chunks(64) {
-                let mut b = Block::default();
-                for (i, v) in chunk.iter().enumerate() {
-                    (b.l[i], b.r[i]) = (v[0] as f32, v[1] as f32);
-                }
-                fx.process(&Context { sample_rate: RATE as f32, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: chunk.len(), tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }, &p, &mut b);
-            }
-            t.elapsed().as_secs_f64()
-        }).fold(9.0, f64::min);
-        println!("Pitch Correct: {:.1} us", took * 1e6 / blocks);
     }
 
     /// Up a scale, a voice by steps is on the scale's note that many over or under each, and one by
@@ -668,6 +642,14 @@ mod tests {
         }
     }
 
+    /// The loudest of what is over 6 kHz in `y`'s left, in dB, but for its start.
+    fn clicks(y: &[[f64; 2]]) -> f64 {
+        let mut high = [Biquad::default(); 3];
+        high.iter_mut().for_each(|b| b.highpass(6000.0, RATE));
+        let worst = y.iter().map(|v| high.iter_mut().fold(v[0], |v, b| b.run(v, 0))).skip(9000).fold(0.0f64, |m, v| m.max(v.abs()));
+        20.0 * worst.max(1e-9).log10()
+    }
+
     /// Voices coming and going, other intervals, places, delays and modes click no louder than the
     /// line itself is up there.
     #[test]
@@ -675,17 +657,36 @@ mod tests {
         let x: Vec<[f64; 2]> = (0..96000).map(|i| [(TAU * 220.0 * i as f64 / RATE).sin() * 0.5; 2]).collect();
         let turned = |edits: Vec<(usize, f32)>| values(&only(0, &[(h::STEPS, 2.0)]).into_iter().chain([(h::DRY, 0.0)]).chain(edits).collect::<Vec<_>>());
         let one = |field| h::voice(0, field);
-        let mut loud = false;
         for (what, edits) in [("a voice", vec![(h::voice(1, h::BY), 1.0)]), ("its interval", vec![(one(h::STEPS), 4.0)]), ("its place", vec![(one(h::PAN), -100.0)]), ("its delay", vec![(one(h::DELAY), 30.0)]), ("its formants", vec![(one(h::FORMANT), 3.0)]), ("its level", vec![(one(h::LEVEL), -30.0)]), ("the mode", vec![(h::MODE, 1.0)]), ("all of them", vec![(h::VOICES, -60.0)])] {
             // Turned every quarter of a second and back.
             let y = play(&Song { scale: c_major(), ..SONG }, &x, |t| turned(if (t * 4.0) as usize % 2 == 1 { edits.clone() } else { Vec::new() })).0;
-            let mut high = [Biquad::default(); 3];
-            high.iter_mut().for_each(|b| b.highpass(6000.0, RATE));
-            let (at, worst) = y.iter().map(|v| high.iter_mut().fold(v[0], |v, b| b.run(v, 0))).enumerate().skip(9000).fold((0, 0.0f64), |m, (i, v)| if v.abs() > m.1 { (i, v.abs()) } else { m });
-            println!("{what}: {:.1} dB over 6 kHz at {:.4} s", 20.0 * worst.log10(), at as f64 / RATE);
-            loud |= worst > 0.003;
+            let worst = clicks(&y);
+            assert!(worst < -50.0, "{what}: {worst:.1} dB over 6 kHz");
         }
-        assert!(!loud);
+    }
+
+    /// A voice that was off for two seconds, or whose line was, comes in as softly as any, and is as
+    /// loud and at its note soon after.
+    #[test]
+    fn a_voice_comes_back_from_a_pause() {
+        let c = values(&only(0, &[(h::STEPS, 2.0)]));
+        let off = values(&none().into_iter().chain([(h::DRY, -60.0), (h::VOICES, 0.0)]).collect::<Vec<_>>());
+        let sine = |i: usize| (TAU * hz(60.0) * i as f64 / RATE).sin() * 0.5;
+        let on = |t: f64| !(1.0..3.0).contains(&t);
+        // The line fades over 20 ms at each end of its pause, as a note does.
+        let fade = |t: f64| if on(t) { ((1.0 - t).max(t - 3.0) / 0.02).min(1.0) } else { 0.0 };
+        let whole: Vec<[f64; 2]> = (0..192000).map(|i| [sine(i); 2]).collect();
+        let paused: Vec<[f64; 2]> = (0..192000).map(|i| [sine(i) * fade(i as f64 / RATE); 2]).collect();
+        let song = Song { scale: c_major(), ..SONG };
+        for (what, y) in [("the voice", play(&song, &whole, |t| if on(t) { c.clone() } else { off.clone() }).0), ("the line", play(&song, &paused, |_| c.clone()).0)] {
+            let worst = clicks(&y);
+            assert!(worst < -50.0, "{what} was off: {worst:.1} dB over 6 kHz");
+            let y: Vec<f64> = y.iter().map(|v| v[0]).collect();
+            let (before, silent, after) = (level(y[24000..43200].iter().copied()), level(y[72000..139200].iter().copied()), level(y[153600..187200].iter().copied()));
+            assert!(silent < -100.0 && (after - before).abs() < 0.2, "{what} was off: {before:.1} dB, {silent:.1}, {after:.1}");
+            let worst = detect(&y[153600..187200]).iter().fold(0.0f64, |m, (_, p)| m.max(p.map_or(1200.0, |p| cents(p, hz(64.0)).abs())));
+            assert!(worst < 3.0, "{what} was off: {worst:.1} ct off its note");
+        }
     }
 
     /// Every preset's voices are heard with the line, and none of them clips one as loud as people
@@ -704,7 +705,6 @@ mod tests {
             let y = sides(&Song { scale: c_major(), ..SONG }, &x, &p);
             let most = y.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
             let over = level(y.iter().flatten().copied()) - level(x.iter().copied());
-            println!("{}: {over:.1} dB over the line, {:.1} dB at most", preset.name, 20.0 * most.log10());
             assert!(most < 1.0 && (0.5..5.5).contains(&over), "{}: {over:.1} dB over the line, {:.1} dB at most", preset.name, 20.0 * most.log10());
         }
     }

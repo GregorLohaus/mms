@@ -20,7 +20,7 @@ const WHAT: Param = Param::new("what", Kind::Choice(|| vec!["device", "modulator
 const WHICH_OUTPUT: Param = Param { needed: true, about: "Which output, from 1", ..OUTPUT };
 const DEVICES_: Param = Param::new("devices", Kind::List(&Kind::Id), "The ids of devices of one track").needed();
 const AFTER: Param = Param::new("after", Kind::Id, "The device they go after, by its id; without it, the last places they fit");
-const SOURCE: Param = Param::new("source", Kind::Text, "What it listens to, on another track, by its key (get_library audio_sources)");
+const KEY_SOURCE: Param = Param::new("source", Kind::Text, "What it listens to, on another track, by its key (get_library audio_sources)");
 const PICTURE_OF: Param = Param::new("from_track", Kind::Id, "The track whose picture it is, by its id");
 const INPUT: Param = Param::new("input", Kind::Text, "What the input is called (get_device inputs)").needed();
 
@@ -36,7 +36,7 @@ pub static DEVICES: Tool<Run> = Tool {
         changes("enable", "turns a device on or off", &[DEVICE, ON.needed()], Run::Says("device-enable {device} {on}", Gives::Nothing)),
         changes("remove", "takes a device away", &[DEVICE], Run::Says("remove-device {device}", Gives::Nothing)),
         changes("move", "moves a device to another place in its track's chain, or into the parallel chain on an output", &[DEVICE, OUTPUT_OF, OUTPUT, POSITION], Run::Does(move_device)),
-        changes("key_input", "has a device that listens to another sound (a sidechain) listen to that one; without it, to none", &[DEVICE, SOURCE], Run::Does(key_input)),
+        changes("key_input", "has a device that listens to another sound (a sidechain) listen to that one; without it, to none", &[DEVICE, KEY_SOURCE], Run::Does(key_input)),
         changes("picture_input", "gives an OFX effect the picture of another track as an input; without it, none", &[DEVICE, INPUT, PICTURE_OF], Run::Says("set-input {device} {input} {#from_track}", Gives::Nothing)),
         changes("select", "picks devices in the device panel and no others", &[DEVICES_], Run::Says("select-devices {devices}", Gives::Nothing)),
         changes("copy", "copies devices with all that is in them; gives their names", &[DEVICES_], Run::Does(|app, ctx, args| on_picked(app, ctx, args, "copy-devices"))),

@@ -1238,6 +1238,37 @@ mod tests {
     }
 
     #[test]
+    fn an_impulse_response_travels_with_whichever_device_plays_through_it() {
+        let dir = std::env::temp_dir().join(format!("mms-impulse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["Reverb", "Amp"] {
+            let source = dir.join(format!("{name}.wav"));
+            let bytes = format!("RIFF fake {name} impulse").into_bytes();
+            std::fs::write(&source, &bytes).unwrap();
+            let mut project = Project::empty();
+            let t = project.add_track("Guitar");
+            let id = project.new_id();
+            let mut device = crate::model::Device::create(name, id).unwrap();
+            device.load_impulse(source.clone());
+            let params: Vec<f32> = device.params.iter().map(|p| p.value).collect();
+            project.track_mut(t).unwrap().devices.push(device);
+            let path = dir.join(format!("{name}.mmsp"));
+            save(&project, &Selection::default(), None, &path).unwrap();
+
+            let media = crate::media_store::id_for(&source);
+            std::fs::remove_file(&source).unwrap();
+            crate::media_store::adopt(&media, &dir.join("elsewhere").join(&media));
+            let loaded = load(&path).unwrap();
+            let device = &loaded.project.tracks.iter().find(|x| x.id == t).unwrap().devices[0];
+            let local = device.samples[0].as_ref().unwrap().path.clone().unwrap();
+            assert_ne!(local, source);
+            assert_eq!(std::fs::read(&local).unwrap(), bytes, "{name}");
+            assert!(device.params.iter().zip(&params).all(|(p, was)| (p.value - was).abs() < 1e-4), "{name} still plays through it");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn demo_round_trips() {
         let mut project = Project::demo();
         project.tracks[1].clips[0].name = "Quotes \" & <brackets>".into();

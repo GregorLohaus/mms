@@ -32,6 +32,7 @@ mod modulator;
 pub mod pattern;
 pub mod note_echo;
 pub mod phaser;
+pub mod frequency_shifter;
 pub mod note_ops;
 mod ranges;
 pub mod rotary;

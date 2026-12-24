@@ -341,6 +341,9 @@ pub trait Effect: Send {
     /// How many samples late what reaches it is, by the devices before it, for an effect that keeps to
     /// the song; given before each block.
     fn comes_late(&mut self, _samples: u32) {}
+    /// The notes its track plays in the block, for an effect tuned by them; given before each block,
+    /// once it knows how late what they sound as reaches it.
+    fn hear(&mut self, _ctx: &Context, _notes: &[NoteOn]) {}
     /// Where the song's bars are, for an effect that counts from them; given before each block.
     fn follow_bars(&mut self, _bars: &crate::model::Bars) {}
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, _key: Option<&Block>) {
@@ -542,6 +545,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Freeze" => Processor::Effect(Box::new(super::freeze::Freeze::new(sample_rate as f64))),
         "Phaser" => Processor::Effect(Box::new(super::phaser::Phaser::new(sample_rate as f64))),
         "Delay" => Processor::Effect(Box::new(super::delay::Delay::new(sample_rate as f64))),
+        "Frequency Shifter" => Processor::Effect(Box::new(super::frequency_shifter::FrequencyShifter::new(sample_rate as f64))),
         "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
         "Rotary" => Processor::Effect(Box::new(super::rotary::Rotary::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),

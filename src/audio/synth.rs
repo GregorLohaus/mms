@@ -328,6 +328,11 @@ pub(super) fn band_limited_square(phase: f64, level: Level) -> f64 {
     square.level(0, level, phase) / plateau
 }
 
+/// A band-limited triangle at `phase`, from the table `level` picks, peaking at 1.
+pub(super) fn band_limited_triangle(phase: f64, level: Level) -> f64 {
+    tables().classic[1].level(0, level, phase)
+}
+
 pub(super) fn level_for(freq: f64, sample_rate: f64) -> Level {
     let harmonics = (0.5 * sample_rate / freq.max(1.0)).max(1.0);
     let x = ((SIZE / 2) as f64 / harmonics).log2().clamp(0.0, (MIPS - 1) as f64);

@@ -305,7 +305,8 @@ fn bands(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
         painter.line_segment([pos2(*x, rect.top()), pos2(*x, rect.bottom())], Stroke::new(1.5_f32, theme::text()));
         // Beside its line, on the side it fits.
         let (at, align) = if x + 60.0 < rect.right() { (4.0, Align2::LEFT_TOP) } else { (-4.0, Align2::RIGHT_TOP) };
-        painter.text(pos2(x + at, rect.top() + 4.0), align, format!("{hz:.0} Hz"), FontId::monospace(9.5), theme::text());
+        // Under the dot it is dragged by, clear of what is drawn from the top down.
+        painter.text(pos2(x + at, rect.center().y + 4.0), align, format!("{hz:.0} Hz"), FontId::monospace(9.5), theme::text());
     }
     let edge = |k: usize| Handle::new(look.edges[k].0, look.edges[k].1, pos2(edges[k + 1], rect.center().y - 6.0), theme::text());
     let mut all = vec![edge(0), edge(1)];
@@ -876,7 +877,7 @@ pub(super) fn before_after(table: &mut Table<'_>, device: Uid, session: &Session
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 19] = ["EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Freeze", "Pitch Shifter"];
+pub const EFFECTS: [&str; 20] = ["EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Pitch Shifter"];
 
 #[allow(clippy::too_many_arguments)]
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[Outlet]) {
@@ -900,6 +901,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         "Chorus" => chorus(table, track, device, session),
         "Rotary" => super::rotary_editor::body(table, track, device, session),
         "Phaser" => super::phaser_editor::body(table, track, device, session),
+        "Frequency Shifter" => super::shifter_editor::body(table, track, device, session, tempo, keys),
         "Freeze" => super::freeze_editor::body(table, track, device, session, keys),
         _ => {}
     }

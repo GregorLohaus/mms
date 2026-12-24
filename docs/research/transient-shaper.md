@@ -64,7 +64,7 @@ Two things the paper doesn't cover had to be added for a shaper that must leave 
 - *A low tone in a short frame.* A 20–200 Hz tone's level in a 21 ms frame rises and falls with its
   phase (its image below 0 Hz falls in the same bins), which read as attacks: 60 Hz came out 0.85 dB
   up and 1 kHz near one 1.9 dB. The shaper listens to the input made complex instead, through two
-  chains of three first-order allpasses 90° apart (within 2° from 18 Hz to 1.2 kHz), so a tone has no
+  chains of three first-order allpasses 90° apart (within 1.5° from 18 Hz to 1.4 kHz), so a tone has no
   image and its level holds still.
 - *Noise.* A bin's level flickers by several dB from frame to frame; with Attack and Sustain at +12
   white noise came out 5 dB up. Each bin's neighbourhood level is held at its highest over 25 ms (as

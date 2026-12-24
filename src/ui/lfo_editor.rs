@@ -1,6 +1,6 @@
 //! An LFO as the editors of the effects that have one draw it.
 
-use eframe::egui::{Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, pos2, vec2};
+use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 
 use super::theme;
 use super::widgets::Table;
@@ -8,8 +8,8 @@ use super::widgets::Table;
 /// What an LFO does over two turns of it, from the start of the one it is in: `at` says how far it
 /// has moved each side so many `turns` from the song's start, in octaves (or whatever a line is drawn
 /// for each of), up to `most` either way. `now` is where it is, a dot on each side's line. Where both sides move as one,
-/// `sides` are one colour.
-pub(super) fn waves(table: &mut Table<'_>, height: f32, most: f64, at: impl Fn(f64) -> [f64; 2], now: f64, sides: [Color32; 2]) {
+/// `sides` are one colour. Gives what it is painted with and where, for a caller to write on it.
+pub(super) fn waves(table: &mut Table<'_>, height: f32, most: f64, at: impl Fn(f64) -> [f64; 2], now: f64, sides: [Color32; 2]) -> (Painter, Rect) {
     let (painter, graph) = table.graph("Wave", height, Sense::hover());
     let rect = graph.rect;
     let plot = rect.shrink2(vec2(0.0, 10.0));
@@ -35,4 +35,5 @@ pub(super) fn waves(table: &mut Table<'_>, height: f32, most: f64, at: impl Fn(f
             painter.text(rect.left_bottom() + vec2(6.0 + 26.0 * k as f32, -3.0), Align2::LEFT_BOTTOM, name, FontId::proportional(9.5), sides[k]);
         }
     }
+    (painter, rect)
 }

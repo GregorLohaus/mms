@@ -68,6 +68,7 @@ pub mod scope;
 pub mod sections;
 pub mod sends;
 pub mod settings;
+pub mod shifter_editor;
 pub mod slices;
 mod sources;
 pub mod spectrogram;

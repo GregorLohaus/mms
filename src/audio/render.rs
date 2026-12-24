@@ -575,6 +575,7 @@ impl Effects<'_> {
                 }
                 let heard = dsp::peak(block, len);
                 fx.comes_late(slot.late);
+                fx.hear(ctx, self.notes.as_slice());
                 fx.follow_bars(self.bars);
                 if let Some(cycle) = &slot.cycle {
                     fx.follow(cycle);

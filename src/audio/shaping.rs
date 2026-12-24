@@ -16,6 +16,7 @@
 use std::f64::consts::{FRAC_PI_2, LN_2, TAU};
 
 use super::dsp::{DcBlock, SLICE};
+use super::hilbert::{Pair, Quarter};
 use super::hysteresis::{Magnet, Magnetised};
 use super::oversample::{self, Decimator, Interpolator};
 
@@ -295,36 +296,36 @@ impl Lift {
     }
 }
 
-/// How far a sound swings at each moment, without riding its waves: two chains of allpasses that turn
-/// it to a quarter of a cycle apart (within 1° from 40 Hz up; O. Niemitalo's design), so a tone becomes
-/// its sine and its cosine, and the length of the two is as far as it goes at any point of the wave.
-#[derive(Clone, Copy, Default)]
+/// The sections of the chains that turn a sound a quarter of a cycle (see `hilbert`) and the band they
+/// do it over, in Hz: within 1° there at any rate.
+const TURNS: usize = 5;
+const TURNED: [f64; 2] = [30.0, 18000.0];
+
+/// How far a sound swings at each moment, without riding its waves: with itself a quarter of a cycle
+/// behind a tone is its sine and its cosine, and the length of the two is as far as it goes at any
+/// point of the wave.
+#[derive(Clone, Copy)]
 pub struct Swing {
-    chains: [[Allpass; 4]; 2],
-    /// The first chain's last: it goes a sample later.
-    held: f64,
+    /// The rate the chains are made for: the one it runs at, once it does.
+    rate: f64,
+    quarter: Quarter<TURNS>,
+    pair: Pair<TURNS>,
     level: f64,
 }
 
-/// (a - z^-2) / (1 - a z^-2).
-#[derive(Clone, Copy, Default)]
-struct Allpass {
-    x: [f64; 2],
-    y: [f64; 2],
+impl Default for Swing {
+    fn default() -> Self {
+        Self { rate: 48000.0, quarter: Quarter::new(TURNED[0], TURNED[1], 48000.0), pair: Pair::default(), level: 0.0 }
+    }
 }
 
 impl Swing {
-    const TURNS: [[f64; 4]; 2] = [[0.479401, 0.876218, 0.976598, 0.997499], [0.161758, 0.733029, 0.945350, 0.990599]];
-
     pub fn run(&mut self, x: f64, rate: f64) -> f64 {
-        let [a, b] = std::array::from_fn(|c| {
-            self.chains[c].iter_mut().zip(Self::TURNS[c]).fold(x, |x, (s, a)| {
-                let y = a * (x + s.y[1]) - s.x[1];
-                (s.x, s.y) = ([x, s.x[0]], [y, s.y[0]]);
-                y
-            })
-        });
-        let level = std::mem::replace(&mut self.held, a).hypot(b);
+        if rate != self.rate {
+            (self.rate, self.quarter) = (rate, Quarter::new(TURNED[0], TURNED[1], rate));
+        }
+        let [this, behind] = self.pair.run(&self.quarter, x);
+        let level = this.hypot(behind);
         // Smoothed below 200 Hz, so it moves the curve's middle and isn't heard itself.
         self.level += (TAU * 200.0 / rate).min(1.0) * (level - self.level);
         self.level

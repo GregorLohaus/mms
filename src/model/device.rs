@@ -1943,7 +1943,7 @@ impl Device {
     pub fn takes_key(&self) -> bool {
         match self.plugin {
             Some(_) => matches!(self.kind, DeviceKind::AudioFx | DeviceKind::Instrument),
-            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter" | "Freeze"),
+            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Frequency Shifter" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter" | "Freeze"),
         }
     }
 
@@ -1999,6 +1999,7 @@ impl Device {
             match self.name.as_str() {
                 "Polysynth" | "FM Synth" | "Sampler" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
+                "Frequency Shifter" => return crate::audio::frequency_shifter::LATENCY as u32,
                 "Saturator" => return crate::audio::saturator::LATENCY as u32,
                 "Amp" => return crate::audio::amp::LATENCY as u32,
                 "Auto Filter" => return crate::audio::auto_filter::LATENCY as u32,
@@ -2105,7 +2106,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Strum", "Transpose", "Velocity"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask", "Displace"],
         }
     }
@@ -2165,6 +2166,7 @@ impl Device {
             ),
             "Rotary" => (DeviceKind::AudioFx, super::rotary::params()),
             "Phaser" => (DeviceKind::AudioFx, super::phaser::params()),
+            "Frequency Shifter" => (DeviceKind::AudioFx, super::frequency_shifter::params()),
             "Harmonizer" => (DeviceKind::AudioFx, super::harmonizer::params()),
             "Freeze" => (DeviceKind::AudioFx, super::freeze::params()),
             "Arpeggiator" => (DeviceKind::NoteFx, arp::params()),
@@ -2982,6 +2984,37 @@ mod tests {
         assert_eq!(d.cycle.as_ref().map(|c| c.points.len()), Some(poly::PARTIALS));
         assert_eq!(d.params[poly::osc(2, poly::OCTAVE)].format(d.params[poly::osc(2, poly::OCTAVE)].value), "-1");
         assert_eq!(d.samples.len(), poly::OSC_COUNT);
+    }
+
+    #[test]
+    fn a_fine_knob_is_finest_at_zero_and_reaches_all_of_its_range() {
+        for p in [Param::with_curve("Shift", -5000.0, 5000.0, 0.3, "Hz", Curve::Fine), Param::with_curve("Spread", 0.0, 1000.0, 0.0, "Hz", Curve::Fine)] {
+            assert_eq!((p.denormalize(0.0), p.denormalize(1.0)), (p.min, p.max));
+            for hz in [-4999.0, -120.0, -0.02, 0.0, 0.01, 0.3, 7.0, 440.0, 990.0f32] {
+                let hz = hz.max(p.min);
+                let back = p.denormalize(p.normalize(hz));
+                assert!((back - hz).abs() <= 1e-3 * hz.abs() + 1e-3, "{hz} Hz comes back as {back}");
+            }
+            // A thousandth of the way: hundredths of a Hz at zero, and more the further out.
+            let at = p.normalize(0.0);
+            let step = |from: f32| p.denormalize(from + 0.001) - p.denormalize(from);
+            assert!(step(at) < 0.03, "{} Hz at zero", step(at));
+            let steps: Vec<f32> = (0..9).map(|i| step(at + (1.0 - at) * i as f32 / 9.0)).collect();
+            assert!(steps.windows(2).all(|w| w[1] > w[0] * 1.5), "{steps:?}");
+        }
+        let p = Param::with_curve("Shift", -5000.0, 5000.0, 0.3, "Hz", Curve::Fine);
+        let shown = |hz: f32| p.format(p.normalize(hz));
+        assert_eq!([0.3, -12.5, 440.0, 0.0].map(shown), ["+0.30 Hz", "-12.5 Hz", "+440 Hz", "0.00 Hz"]);
+        assert_eq!(p.denormalize(0.5), 0.0, "no shift in the middle");
+    }
+
+    #[test]
+    fn a_note_value_is_as_long_as_it_is_called() {
+        for (i, value) in note_values().iter().enumerate() {
+            for (f, feel) in super::super::division::Feel::ALL.iter().enumerate() {
+                assert_eq!(note_value(i as f32, f as f32), value.beats * feel.factor(), "{}", value.name);
+            }
+        }
     }
 
     #[test]

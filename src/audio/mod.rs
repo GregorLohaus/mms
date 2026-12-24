@@ -33,6 +33,8 @@ pub mod hysteresis;
 pub mod lfo;
 pub mod phaser;
 mod denormal;
+pub mod frequency_shifter;
+mod hilbert;
 pub mod fm;
 pub mod gate;
 pub mod input;
@@ -223,7 +225,7 @@ pub struct Probe {
     pub phase: f32,
     /// Which of its turns that is, for a wave with something random in each.
     pub turn: i64,
-    /// Where an effect's sweep is on each side, in Hz: a phaser's, a filter's cutoff.
+    /// Where an effect's sweep is on each side, in Hz: a phaser's, a filter's cutoff; how far a frequency shifter moves it.
     pub swept: [f32; 2],
     /// Where a rotary speaker's horn and its drum are round their turns, from 0 (facing the front) to 1.
     pub turns: [f32; 2],

@@ -30,6 +30,7 @@ pub mod note_ops;
 mod ranges;
 pub mod rotary;
 mod returns;
+pub mod sampler;
 pub mod scale;
 mod settings;
 mod slices;

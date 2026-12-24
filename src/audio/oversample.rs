@@ -29,6 +29,11 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
+/// Kaiser's window with `beta`, from 1 in its middle (`x` at 0) to its edges at 1.
+pub(super) fn kaiser(x: f64, beta: f64) -> f64 {
+    bessel_i0(beta * (1.0 - x * x).max(0.0).sqrt()) / bessel_i0(beta)
+}
+
 /// A linear-phase lowpass `taps` long cutting at `cutoff` (cycles a sample), Kaiser-windowed with `beta`.
 fn lowpass(taps: usize, cutoff: f64, beta: f64) -> Vec<f64> {
     let middle = (taps - 1) as f64 / 2.0;
@@ -36,8 +41,7 @@ fn lowpass(taps: usize, cutoff: f64, beta: f64) -> Vec<f64> {
         .map(|n| {
             let x = n as f64 - middle;
             let sinc = if x == 0.0 { 2.0 * cutoff } else { (std::f64::consts::TAU * cutoff * x).sin() / (std::f64::consts::PI * x) };
-            let r = x / middle;
-            sinc * bessel_i0(beta * (1.0 - r * r).max(0.0).sqrt()) / bessel_i0(beta)
+            sinc * kaiser(x / middle, beta)
         })
         .collect();
     let sum: f64 = h.iter().sum();

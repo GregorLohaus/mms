@@ -2,6 +2,7 @@
 mod app;
 mod audio;
 mod audio_data;
+mod audio_file;
 mod audio_recorder;
 mod bounce;
 mod changes;
@@ -29,6 +30,7 @@ mod plugin;
 mod recorder;
 mod render;
 mod report;
+mod sampling;
 mod sandbox;
 mod session;
 mod ui;

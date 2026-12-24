@@ -96,6 +96,7 @@ Tells of one device of a track, by its id.
 | `outputs device` | what a device with several outputs has on each |
 | `pattern device` | the Acid Synth's step pattern |
 | `kit device` | the Drum Machine's pads and patterns |
+| `zones device` | the Sampler's zones and the slices of its loop |
 | `cycle device` | the Time device's cycle |
 | `inputs device` | the pictures an OFX effect takes, and its settings that aren't numbers |
 
@@ -629,6 +630,40 @@ Sets up the pads of a Drum Machine and writes its patterns. get_device kit tells
 - `step`: A step, from 1
 - `level`: Off, soft, normal or an accent
 - `length`: How many steps it has
+
+### `sampler`
+
+Lays samples out over the keys and velocities of a Sampler, or cuts one loop into slices, a key each. get_device zones tells them.
+
+| Action | What it does |
+| --- | --- |
+| `add device paths [key]` | adds samples as zones: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are |
+| `import device path` | takes an SFZ instrument in the place of the zones |
+| `plays device plays` | sets which of the two it plays; the other is kept |
+| `set_zone device zone settings` | sets what is given of a zone |
+| `duplicate_zones device zones` | copies zones; gives the copies' numbers |
+| `remove_zones device zones` | takes zones out |
+| `clear_zones device` | takes all of them out |
+| `slice device path` | has it play this loop in slices |
+| `cut device cuts [at]` | sets where the loop is cut |
+| `sensitivity device sensitivity` | sets how faint a hit still cuts it |
+| `parts device parts` | sets how many equal parts there are |
+| `first_key device key` | sets the key of the first slice, the others going up from it |
+| `whole_slices device on` | has a slice play to its end however short its note is, or not |
+
+- `device`: A device's id
+- `paths`: The whole paths of sound files, or of folders of them
+- `key`: For add: The key for the first of those with no note in their names (C1 or 36), the others going up from there. For first_key: The key of the first slice: C1 or 36
+- `path`: A file's whole path
+- `plays`: Its zones, or the slices of its loop
+- `zone`: A zone's number
+- `settings`: Each as name=value, or name= for what a new zone has: root=C3, keys=C2,E3, keyFade=0,2, velocities=1,80, velocityFade=0,20, tune (cents), track (percent), gain (dB), pan (-100 to 100), start, end, loop=off|forward|ping-pong|until-release, loopStart, loopEnd, loopFade (seconds of the file), robin and choke (groups, from 1), play=held|whole|release, or alone sample=<whole path>
+- `zones`: The numbers of zones
+- `cuts`: At its hits, into equal parts, or by hand
+- `at`: With cuts hand: where, in the file (in seconds)
+- `sensitivity`: The more, the fainter a hit it is cut at
+- `parts`: How many equal parts
+- `on`: On (true) or off (false)
 
 ### `device_content`
 
@@ -1287,6 +1322,7 @@ Each numbered parameter below is the index accepted by `set-param`. Ranges are p
 | `String Synth` | 0: Exciter (Pluck, Strike, Bow); 1: Position, 2–50%; 2: Hardness; 3: Pressure; 4: Bow Attack, 5–1000 ms (**square**); 5: Decay, 0.1–30 s (**square**); 6: Damping; 7: Release, 10–3000 ms (**square**); 8: Body (None, Guitar, Violin, Cello, Piano, Harp, Banjo, Koto, Bass, Pickup, Sample); 9: Body Amount; 10: Mic Position, 2–50%; 11: Mic Width; 12: Mic Mix; 13: Tune, −24–24 st; 14: Velocity; 15: Volume, −24–6 dB; 16: Stiffness; 17: Strings, 1–3; 18: Detune; 19: Sympathy; 20: Vibrato; 21: Vibrato Rate, 1–10 Hz (**log**); 22: Voices (Poly, Mono, Legato); 23: Glide, 0–500 ms (**square**); 24: Tension; 25: Noise; 26: Touch (Open, Half, Third, Quarter); 27: Finger; 28: Strum, 0–100 ms (**square**). Levels and amounts are 0–100%. |
 | `Wind Synth` | 0: Instrument (Clarinet, Saxophone, Double Reed, Flute, Whistle, Trumpet, Horn); 1: Breath; 2: Embouchure (the reed's stiffness, the jet's length, the lips' tension); 3: Tone; 4: Noise; 5: Attack, 1–1000 ms (**square**); 6: Release, 10–2000 ms (**square**); 7: Vibrato; 8: Vibrato Rate, 1–10 Hz (**log**); 9: Tune, −24–24 st; 10: Velocity; 11: Volume, −24–6 dB; 12: Register (Auto, Low, High); 13: Tongue; 14: Flutter; 15: Growl; 16: Mute (Open, Straight, Cup, Harmon; brass); 17: Voices (Poly, Mono, Legato); 18: Glide, 0–500 ms (**square**). Levels and amounts are 0–100%. |
 | `Organ` | 0–8: the drawbars 16', 5 1/3', 8', 4', 2 2/3', 2', 1 3/5', 1 1/3' and 1', each 0 (in) to 8 (all the way out), 3 dB a step; 9: Key Click; 10: Leakage; 11: Percussion (Off, Second, Third); 12: Percussion Level (Normal, Soft); 13: Percussion Decay (Fast, Slow); 14: Vibrato (Off, V1, C1, V2, C2, V3, C3); 15: Swell; 16: Drive, 0–36 dB; 17: Tone, 500–20000 Hz (**log**); 18: Tune, −100–100 ct; 19: Velocity; 20: Speaker (Direct, Rotary); 21: Volume, −24–6 dB; 22–30: its rotary speaker, the `Rotary`'s 0–8, starting at Slow. Amounts are 0–100%. |
+| `Sampler` | 0: Volume, −36–12 dB; 1: Transpose, −24–24 st; 2: Fine, −100–100 cents; 3: Attack, 0–4000 ms (**square**); 4: Hold, 0–2000 ms (**square**); 5: Decay, 1–8000 ms (**square**); 6: Sustain; 7: Release, 0–8000 ms (**square**); 8: Curve, −100–100%; 9: Velocity (how much softer the softest note is); 10: Velocity Curve, −100–100%; 11: Voices (Poly, Mono, Legato); 12: Glide, 0–2000 ms (**square**); 13: Filter On (Off, On: off, samples come out as they are); 14: Filter (the Polysynth's); 15: Cutoff, 20–20000 Hz (**log**); 16: Resonance; 17: Drive; 18: Key Track; 19: Filter Env, −100–100%; 20: Filter Velocity; 21–26: Filter Attack, Hold, Decay, Sustain, Release, Curve, as 3–8; 27: LFO Shape; 28: LFO Rate, 0.05–40 Hz (**log**); 29: LFO Sync (Off, then the note values); 30: LFO Delay, 0–4000 ms (**square**); 31: LFO Pitch, 0–100 cents; 32: LFO Cutoff, −100–100%; 33: LFO Level; 34: LFO Pan; 35: Start (how far into its sample a note starts). Amounts are 0–100%. Its zones and its loop are no parameters (see `sampler`). |
 | `Drum Machine` | 0: Volume, −24–6 dB; 1: Rate (its patterns' step, 1/16 to start); 2: Feel (Straight, Dotted, Triplet); then each pad's Level, 0–100%, and Pan, −100–100%: 3 + 2 × (pad − 1) and 4 + 2 × (pad − 1) for pads 1–16. Each pad's sound is kept with the pad, not as parameters (see `kit`). |
 | `Acid Synth` | 0: Wave (Saw, Square); 1: Tune, −12–12 st; 2: Cutoff, 40–6000 Hz (**log**); 3: Resonance; 4: Env Mod; 5: Decay, 150–2500 ms (**square**); 6: Accent; 7: Slide, 10–300 ms (**square**); 8: Drive; 9: Volume, −24–6 dB; 10: Sequencer (Off, Song, Keys); 11: Rate (note values, 1/16 to start); 12: Feel (Straight, Dotted, Triplet); 13: Gate, 10–100%; 14: Snap (Off, On: to the project's scale). Amounts are 0–100%. |
 | `Distortion` | 0: Mode (Soft, Hard, Tube, Fold, Rectify, Crush); 1: Drive, 0–48 dB; 2: Bias, −100–100%; 3: Tone, 500–20000 Hz (**log**); 4: Low Cut, 20–1000 Hz (**log**); 5: Mix, 0–100%; 6: Output, −24–6 dB; 7: Clean Lows, 20–500 Hz (**log**, 20 is off): under it the signal goes round the shaper untouched (a Linkwitz-Riley pair, adding back flat), held back as long as the shaper's path takes |
@@ -1404,6 +1440,31 @@ The Organ's rotary speaker for any sound: a tube amplifier (**Drive**), then a h
 Changing the **Speed**, the horn is there in about a second and the drum, which is heavy, in five; **Run-up** makes both quicker or slower. Running steadily, the rotors are where their speed would have brought them since the song's start, so a part sounds the same each time and as it renders; after a change they are back in step with the song once they are up to speed, and braked they stop facing the microphones. It takes the sound in mono, as the cabinet does, and is 40 samples late, which the mix makes up for (the dry for its **Mix** waits as long).
 
 Both editors show the cabinet from above, the rotors turning as they are heard, and the microphones to drag round it. The presets are Fast Tremolo, Slow Chorale, Guitar Cabinet, Close Mics, Across the Room, Horn Only, Gentle Width, Standing Still, Heavy Belt and Seasick.
+
+### Sampler
+
+Plays samples laid out over the keys and how hard they are played, or one loop cut into slices, a key each. Each **zone** is a sample with the key that plays it as it is (its root), a tuning and how far its pitch follows the keys, the keys and velocities it plays for with a crossfade at each edge (equal power, so two zones that overlap by what they fade are as loud all the way across), a gain and pan, where it starts and ends, and what it does at its end: nothing, go round a loop forward or to and fro for as long as the note sounds, or until it is let go and then on to the sample's end. A loop's end can go over into what comes before its start, as loud all along however alike the two are. Zones of one round robin group a note falls on take turns, and start over every four beats from one the song's place there picks, so a song renders as it played and plays the same from anywhere; those of a choke group cut each other off. A zone can also play to its end however short its note is, or start when the note is let go. A note plays up to 8 zones at once, and 48 notes sound, with 32 more that play to their ends.
+
+A sample is read between its samples through a windowed sinc 24 samples long, from copies at half its rate and half of that wherever it plays an octave or more up, and at twice the output's rate (four times under a drive or the ladder), so nothing folds back however high a key plays it; at its root it comes out as it is, level to 18 kHz. Its file is read in the background at the file's own rate, so a loop said by one goes round exactly there; what is still coming in is silent, and a render waits for it.
+
+**Drop samples on the map**, one or many or a folder of them, from the browser or from outside mms. Those with a note in their names (`Piano C3`, `f#2`, `Bb1`; C3 is middle C, as everywhere in mms, so a library that calls it C4 comes out an octave off, which Transpose sets right) go to it and reach halfway to those either side; those of one note become velocity layers by what else their names say (`v2`, `layer3`, `pp` to `fff`) and take turns by `rr1`, `take2`; those without one get a key each from where they are dropped, and a first one on its own all the keys. A WAV's own root and loop (its `smpl` chunk) are taken over.
+
+**An SFZ instrument** (`.sfz`, dropped or added like samples, or the folder it is in) takes the place of the zones there are: `<control>`, `<global>`, `<master>`, `<group>` and `<region>`, `#include` and `#define`, `default_path`, the keys, velocities, crossfades, tuning, loops, round robins, chokes, triggers, levels and pans of its regions, and what most of them say of the envelopes and the filter, which are the whole Sampler's here. The status line says what was left out: opcodes there is nothing for here, regions on controllers and key switches but the one it starts with, samples that aren't there.
+
+**Slices** cut a loop at the hits heard in it (as the audio editor finds them, how faint a hit still cuts set by the Sensitivity), into equal parts, or by hand, each on a key from the first one up at its own pitch. A hit is whole in its slice and not heard at the end of the one before, and slices played one after another in the loop's time are the loop again. Make Zones of Them turns them into zones to tune and loop one by one.
+
+**In the editor** the map has the keys across and the velocities up: drag a zone, or an edge of it, click again where several lie on each other for the next one down, Shift-click or drag round some to change them together, and press the keyboard to hear a key, harder the nearer to its front. Under it is the picked zone's sample with dots for where it starts, ends and goes round (scroll and pinch to go along it and closer), what sounds running through it, or the loop with its cuts: drag one, double-click to make or take away one, press a slice to hear it. Below is the voice: envelopes, filter, LFO, velocity, glide, and what each note's pressure, timbre and bend move, all made of the Polysynth's parts.
+
+| Command | Behavior / payload |
+| --- | --- |
+| `sampler <device> [list]` | What it plays, each zone (its number, sample and settings other than a new one's) and the loop with its slices; `loading` and how many while files are on their way. |
+| `sampler <device> zones \| slices` | Plays its zones, or the loop's slices; the other is kept. |
+| `sampler <device> add <path>... [on <key>]` | Adds samples or folders of them as dropping them does, those without a note from `key` up. Files are gone through in the background; `list` says when they are in. |
+| `sampler <device> import <path>` | Takes an SFZ instrument in the place of its zones. |
+| `sampler <device> zone <id> [<setting>=<value>...]` | A zone's settings, or sets some: `root`, `keys=C2,E3`, `keyFade`, `velocities=1,80`, `velocityFade`, `tune`, `track`, `gain`, `pan`, `start`, `end`, `loop=off\|forward\|ping-pong\|until-release`, `loopStart`, `loopEnd`, `loopFade` (times in seconds of the file), `robin`, `choke`, `play=held\|whole\|release`, `sample=<path>`; without a value, back to a new zone's. |
+| `sampler <device> duplicate <id>... \| remove <id>... \| clear` | Copies zones (replies with their numbers), takes them out, or all of them. |
+| `sampler <device> slice <path>` | Slices this loop. |
+| `sampler <device> cut hits\|equal\|hand [<seconds>...] \| sensitivity <0..1> \| parts <1-128> \| first <key> \| whole on\|off` | Where the loop is cut, the key of its first slice, and whether a slice plays to its end however short its note is. |
 
 ### Drum Machine
 
@@ -1551,7 +1612,7 @@ Your presets are `.mmsd` files in `presets/devices/audio/<device>/` (instruments
 </mmsd>
 ```
 
-Its `description` shows when it is pointed at in a Presets menu. What else a device keeps is in there with the parameters: its samples by slot (`<sample>`: a Polysynth's by oscillator, a Kick Synth's click, a Drum Machine's by pad), the shape it draws over a cycle (`<cycle>`: the Time device's map, the Polysynth's partials), its line (`<pattern>`: the Acid Synth's), its pads, each with its whole sound, and their patterns (`<kit>`: the Drum Machine's) and the scale it is tuned to (`<tuning>`: the Polysynth's). A preset without one of these sets the device back to what it starts with. `<expressions>` is what each note's MPE expressions move of the device's own parameters, each by how far at full, a share of the parameter's range (`<target source="pressure" param="Breath" amount="0.25"/>`): loading the preset maps them so, keeping what the device's expression modulators map on other devices; one without `<expressions>` leaves them as they are. The String Synth's and Wind Synth's presets map them as each instrument is played (a bowed string's pressure presses the bow and its timbre moves it along the string, a plucked or struck one's brightens it and moves where it is played or hardens the hammer, a wind's blows harder and swells its vibrato, its timbre brightening it), and a new one maps them as its first instrument is.
+Its `description` shows when it is pointed at in a Presets menu. What else a device keeps is in there with the parameters: its samples by slot (`<sample>`: a Polysynth's by oscillator, a Kick Synth's click, a Drum Machine's by pad, a Sampler's by zone and then the loop), the shape it draws over a cycle (`<cycle>`: the Time device's map, the Polysynth's partials), its line (`<pattern>`: the Acid Synth's), its pads, each with its whole sound, and their patterns (`<kit>`: the Drum Machine's), its zones and the loop it slices (`<sampler>`: the Sampler's) and the scale it is tuned to (`<tuning>`: the Polysynth's). A preset without one of these sets the device back to what it starts with. `<expressions>` is what each note's MPE expressions move of the device's own parameters, each by how far at full, a share of the parameter's range (`<target source="pressure" param="Breath" amount="0.25"/>`): loading the preset maps them so, keeping what the device's expression modulators map on other devices; one without `<expressions>` leaves them as they are. The String Synth's and Wind Synth's presets map them as each instrument is played (a bowed string's pressure presses the bow and its timbre moves it along the string, a plucked or struck one's brightens it and moves where it is played or hardens the hammer, a wind's blows harder and swells its vibrato, its timbre brightening it), and a new one maps them as its first instrument is.
 
 Loading a preset writes the samples in it out to the media store, as opening a project does. A sample that wasn't there when the preset was saved is looked for where it was, and loading the preset says which are missing. A Kick Synth preset taken as a Drum Machine pad's sound brings its click as the pad's sample. The built-in presets are the `.mmsd` files under the source's `presets/`, built into the program; to make or change one, save it in the app and copy its file there.
 

@@ -83,6 +83,11 @@ impl AudioBuffer {
         Self { rate, left, right, levels, bands }
     }
 
+    /// Sound that is only heard, never drawn: without the outlines and energies for that.
+    pub fn bare(rate: u32, left: Vec<f32>, right: Vec<f32>) -> Self {
+        Self { rate, left, right, levels: Vec::new(), bands: Vec::new() }
+    }
+
     /// Mean energy of the bass, mids and highs between two sample positions, at block resolution.
     pub fn bands(&self, from: f64, to: f64) -> Option<[f32; 3]> {
         let last = self.bands.len().checked_sub(1)?;
@@ -317,6 +322,18 @@ pub fn pick_onsets(curves: &OnsetCurves, buffer: &AudioBuffer, band: Band, sensi
         .collect()
 }
 
+/// Where to cut before the hit at `at` seconds so all of it comes after: the last moment in the three
+/// milliseconds before it about as quiet as any there.
+pub fn before_onset(buffer: &AudioBuffer, at: f64) -> f64 {
+    const STEP: usize = 16;
+    let hit = (at * buffer.rate as f64).round() as usize;
+    let steps = (buffer.rate as usize * 3 / 1000 / STEP).min(hit / STEP);
+    let level = |k: usize| (hit - k * STEP..hit - (k - 1) * STEP).filter(|s| *s < buffer.len()).map(|s| buffer.sample(s).powi(2)).sum::<f32>();
+    let quietest = (1..=steps).map(level).fold(f32::MAX, f32::min);
+    let back = (1..=steps).find(|k| level(*k) <= quietest * 2.0 + 1e-9).map_or(0, |k| k - 1);
+    (hit - back * STEP) as f64 / buffer.rate as f64
+}
+
 pub fn transients(buffer: &AudioBuffer) -> Vec<f64> {
     pick_onsets(&onset_curves(buffer), buffer, Band::Full, 0.5, 0.05)
 }
@@ -387,6 +404,20 @@ mod tests {
         for (a, b) in times.iter().zip(&found) {
             assert!((a - b).abs() < 0.002, "{a} vs {b}");
         }
+    }
+
+    #[test]
+    fn a_cut_before_a_hit_has_all_of_it_after() {
+        let times = [0.25, 0.75, 1.1, 1.6, 2.4];
+        let sound = clicks(48000, &times, 3.0);
+        for (time, hit) in times.iter().zip(transients(&sound)) {
+            let cut = before_onset(&sound, hit);
+            assert!(cut <= *time + 1e-4 && cut > time - 0.004, "the hit at {time}, found at {hit}, is cut at {cut}");
+        }
+        // Nothing before it, and nothing quieter before it.
+        assert_eq!(before_onset(&sound, 0.0), 0.0);
+        let steady = AudioBuffer::bare(48000, vec![0.5; 48000], vec![0.5; 48000]);
+        assert_eq!(before_onset(&steady, 0.5), 0.5);
     }
 
     #[test]

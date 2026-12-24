@@ -322,6 +322,8 @@ pub struct Device {
     pub pattern: Option<super::Pattern>,
     /// The Drum Machine's pads and patterns.
     pub kit: Option<super::drum_machine::Kit>,
+    /// The Sampler's zones, and the loop it slices.
+    pub sampler: Option<super::sampler::Sampler>,
     /// Set for an effect in a parallel chain: the device output it takes, ahead of the chain the
     /// track's other effects make on the outputs mixed.
     pub branch: Option<Branch>,
@@ -519,6 +521,22 @@ pub struct VideoInput {
 }
 
 impl Device {
+    /// Every file it plays, each in its slot: its samples', or a Sampler's zones' in their order and
+    /// then its loop's.
+    pub fn media(&self) -> Vec<Option<&super::MediaRef>> {
+        match &self.sampler {
+            Some(s) => s.zones.iter().map(|z| z.media.as_ref()).chain([s.slicing.media.as_ref()]).collect(),
+            None => self.samples.iter().map(Option::as_ref).collect(),
+        }
+    }
+
+    pub fn media_mut(&mut self) -> Vec<&mut Option<super::MediaRef>> {
+        match &mut self.sampler {
+            Some(s) => s.zones.iter_mut().map(|z| &mut z.media).chain([&mut s.slicing.media]).collect(),
+            None => self.samples.iter_mut().collect(),
+        }
+    }
+
     /// Whether it plays: it is on, and it isn't standing in for a plugin that plays itself.
     pub fn on(&self) -> bool {
         self.enabled && !self.spare.0
@@ -542,7 +560,7 @@ impl Device {
 
     /// Whether it plays each note's MPE expressions into its own parameters, note by note.
     pub fn takes_expression(&self) -> bool {
-        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "FM Synth" | "String Synth" | "Wind Synth" | "Organ")
+        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "FM Synth" | "String Synth" | "Wind Synth" | "Organ" | "Sampler")
     }
 
     /// Whether it plays in a tuning, and so in a scale file's (`tuning`).
@@ -559,6 +577,7 @@ impl Device {
             "Polysynth" => &[poly::CHORUS, poly::CHORUS_RATE, poly::DELAY_FEEDBACK, poly::DELAY_MIX, poly::REVERB_SIZE, poly::REVERB_DECAY, poly::REVERB_DAMPING, poly::REVERB_MIX, poly::ARP_GATE, poly::ARP_OCTAVES, poly::MACRO_BASE, poly::MACRO_BASE + 1, poly::MACRO_BASE + 2, poly::MACRO_BASE + 3],
             "FM Synth" => &[fm::UNISON, fm::TUNING_ROOT],
             "String Synth" => &[strings::BODY_AMOUNT, strings::MIC_POSITION, strings::MIC_WIDTH, strings::MIC_MIX, strings::VOLUME, strings::SYMPATHY, strings::GLIDE, strings::STRUM],
+            "Sampler" => &[super::sampler::START],
             _ => &[winds::VOLUME, winds::GLIDE],
         };
         self.takes_expression() && self.params.get(param).is_some_and(|p| p.labels.is_empty()) && !together.contains(&param)
@@ -1948,7 +1967,7 @@ impl Device {
     pub fn builtin_latency(&self, sample_rate: f32) -> u32 {
         if self.plugin.is_none() {
             match self.name.as_str() {
-                "Polysynth" | "FM Synth" => return crate::audio::oversample::DELAY as u32,
+                "Polysynth" | "FM Synth" | "Sampler" => return crate::audio::oversample::DELAY as u32,
                 "Distortion" => return crate::audio::distortion::LATENCY as u32,
                 "Saturator" => return crate::audio::saturator::LATENCY as u32,
                 "Auto Filter" => return crate::audio::auto_filter::LATENCY as u32,
@@ -2046,7 +2065,7 @@ impl Device {
 
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Drum Machine", "Acid Synth", "Instrument Layer"],
+            DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Quantize", "Strum", "Transpose", "Velocity"],
             DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Delay", "Reverb", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask"],
@@ -2071,6 +2090,7 @@ impl Device {
             "Wind Synth" => (DeviceKind::Instrument, wind_params()),
             "Organ" => (DeviceKind::Instrument, super::organ::params()),
             "Drum Machine" => (DeviceKind::Instrument, super::drum_machine::params()),
+            "Sampler" => (DeviceKind::Instrument, super::sampler::params()),
             "Distortion" => (
                 DeviceKind::AudioFx,
                 vec![
@@ -2353,6 +2373,8 @@ impl Device {
                     "String Synth" => vec![expression(Pressure, &[(strings::DAMPING, -0.3)]), expression(Timbre, &[(strings::POSITION, 0.3)])],
                     // A clarinet: pressing blows harder with vibrato, sliding brightens it.
                     "Wind Synth" => vec![expression(Pressure, &[(winds::BREATH, 0.25), (winds::VIBRATO, 0.3)]), expression(Timbre, &[(winds::TONE, 0.3)])],
+                    // Pressing swells it; sliding opens its filter, once that is on.
+                    "Sampler" => vec![expression(Pressure, &[(super::sampler::VOLUME, 0.12)]), expression(Timbre, &[(super::sampler::CUTOFF, 0.2)])],
                     _ => Vec::new(),
                 }
             },
@@ -2365,6 +2387,7 @@ impl Device {
             tuning: None,
             pattern: (name == "Acid Synth").then(super::Pattern::starter),
             kit: (name == "Drum Machine").then(super::drum_machine::Kit::starter),
+            sampler: (name == "Sampler").then(super::sampler::Sampler::default),
             branch: None,
             stands_in_for: None,
             spare: Spare::default(),

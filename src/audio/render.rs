@@ -505,6 +505,11 @@ impl Effects<'_> {
             Some(Processor::Instrument(inst)) => {
                 self.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.cycle.as_ref(), slot.tuning.as_ref());
                 self.play(inst.as_mut(), &slot.values, &slot.samples, ctx, std::slice::from_mut(block), false);
+                if let (Some(p), Some(tx)) = (inst.probe(), self.probes.as_mut())
+                    && (self.playing || p.output > SILENT)
+                {
+                    let _ = tx.push((slot.id, p));
+                }
                 // A watched instrument's grains, every fourth block: plenty for a picture.
                 if (ctx.frame / dsp::SLICE as u64).is_multiple_of(4)
                     && self.shared.tapped(slot.id)

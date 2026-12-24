@@ -2749,7 +2749,7 @@ fn a_loops_every_pass_is_as_the_first_whatever_is_given_ahead() {
 #[test]
 fn a_note_cut_short_ends_there_on_every_instrument() {
     use super::dsp::{Block, Context, NoteOn, Processor};
-    for name in ["Polysynth", "FM Synth", "String Synth", "Wind Synth"] {
+    for name in ["Polysynth", "FM Synth", "String Synth", "Wind Synth", "Organ"] {
         let device = Device::create(name, Uid(1)).unwrap();
         let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
         let last = |cut: bool| {

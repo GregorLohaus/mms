@@ -130,6 +130,16 @@ impl Kind {
         }
     }
 
+    /// What each of its values has, by name.
+    #[cfg(test)]
+    fn fields(&self) -> &'static [Param] {
+        match self {
+            Self::Fields(fields) => fields,
+            Self::List(of) => of.fields(),
+            _ => &[],
+        }
+    }
+
     /// What is wrong with `value`, as the rest of a sentence that starts with its name.
     fn check(&self, value: &Value) -> Result<(), String> {
         let range = |low: bool, high: bool, least: &dyn std::fmt::Display, most: &dyn std::fmt::Display, unit: &str| {
@@ -279,12 +289,10 @@ impl From<Value> for Answer {
     }
 }
 
-impl<R> Action<R> {
-    /// How it is called: its name and what it takes, what may be left out in brackets.
-    fn usage(&self) -> String {
-        let takes = self.takes.iter().map(|p| if p.needed { p.name.to_string() } else { format!("[{}]", p.name) });
-        std::iter::once(self.name.to_string()).filter(|n| !n.is_empty()).chain(takes).collect::<Vec<_>>().join(" ")
-    }
+/// `name` with what it takes, what may be left out in brackets.
+fn usage(name: &str, takes: &[Param]) -> String {
+    let takes = takes.iter().map(|p| if p.needed { p.name.to_string() } else { format!("[{}]", p.name) });
+    std::iter::once(name.to_string()).filter(|n| !n.is_empty()).chain(takes).collect::<Vec<_>>().join(" ")
 }
 
 impl<R> Tool<R> {
@@ -308,7 +316,7 @@ impl<R> Tool<R> {
             None => {
                 text += "\nActions, with what each takes ([] may be left out):";
                 for action in self.actions {
-                    let _ = write!(text, "\n- {}: {}", action.usage(), action.about);
+                    let _ = write!(text, "\n- {}: {}", usage(action.name, action.takes), action.about);
                 }
             }
         }
@@ -414,14 +422,16 @@ pub fn readme<R>(tools: &[&Tool<R>]) -> String {
         } else {
             let _ = writeln!(out, "| Action | What it does |\n| --- | --- |");
             for action in tool.actions {
-                let _ = writeln!(out, "| `{}` | {} |", action.usage(), cell(action.about));
+                let _ = writeln!(out, "| `{}` | {} |", usage(action.name, action.takes), cell(action.about));
             }
             out.push('\n');
         }
         let params = tool.params();
         if !params.is_empty() {
             for (name, _, told) in params {
-                let _ = writeln!(out, "- `{name}`: {told}");
+                let fields = tool.actions.iter().flat_map(|a| a.takes).find(|p| p.name == name).map_or(&[][..], |p| p.kind.fields());
+                let each = if fields.is_empty() { String::new() } else { format!(": `{}` each", usage("", fields)) };
+                let _ = writeln!(out, "- `{name}`: {told}{each}");
             }
             out.push('\n');
         }

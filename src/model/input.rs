@@ -20,7 +20,7 @@ pub enum TrackInput {
 }
 
 impl TrackInput {
-    /// As saved and on the socket: `none`, `3`, `3+4`, `system`, or a source's own key.
+    /// As saved and as agents say it: `none`, `3`, `3+4`, `system`, or a source's own key.
     pub fn key(self) -> String {
         match self {
             TrackInput::None => "none".into(),

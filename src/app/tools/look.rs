@@ -6,19 +6,18 @@ use std::path::Path;
 use eframe::egui::{self, Color32, ColorImage};
 use serde_json::{Value, json};
 
-use super::{App, BEAT, CLIP, Gives, LANE_TRACK, PARAM, Reply, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, reads, round, told};
+use super::{ANALYSING, App, BEAT, CLIP, Did, LANE_TRACK, PARAM, Reply, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, reads, round, told};
 use crate::mcp::tool::{Answer, Args, Kind, Param, Tool};
 use crate::model::pattern::note_name;
 use crate::model::{AutomationPoint, AutomationShape, Clip, ClipContent, Device, DeviceKind, ExpressionKind, ModSource, Note, Outlet, PluginFormat, Track, Uid, WarpMarker};
-
-type Told = Result<Reply, String>;
+use crate::model::sampler::Zone;
 
 pub static STATE: Tool<Run> = Tool {
     name: "get_state",
     title: "State of the project",
     about: "Tells how mms is now: the project and its tracks with their devices, the transport, what is selected and open, the audio engine, exports that run and what mms last said.",
     open: false,
-    actions: &[reads("", "", &[], Run::Does(state))],
+    actions: &[reads("", "", &[], state)],
 };
 
 const IN_TRACK: Param = Param { needed: false, about: "Only the clips of the track with this id", ..super::TRACK };
@@ -29,17 +28,17 @@ pub static CLIPS: Tool<Run> = Tool {
     about: "Tells of the clips in the arrangement: all of them, or all there is in one.",
     open: false,
     actions: &[
-        reads("list", "every clip, with where it is and what it holds", &[IN_TRACK], Run::Does(clips)),
-        reads("notes", "a MIDI clip's notes as they are drawn", &[CLIP], Run::Does(notes)),
-        reads("played", "what a MIDI clip plays, in song beats: its notes as its takes, slices, layers and loop have them", &[CLIP], Run::Does(played)),
-        reads("layers", "a MIDI clip's layers of note effects", &[CLIP], Run::Does(layers)),
-        reads("slices", "the slices a clip is made of", &[CLIP], Run::Does(slices)),
-        reads("takes", "the takes recorded in a clip, and which plays when", &[CLIP], Run::Does(takes)),
-        reads("markers", "how a clip is stretched, and its stretch markers", &[CLIP], Run::Does(markers)),
-        reads("transients", "where the hits in its file are, in seconds", &[CLIP], Run::Does(transients)),
-        reads("beat_grid", "the tempo and beats found in its file, in seconds", &[CLIP], Run::Does(beat_grid)),
-        reads("flow", "how far a video clip's frames made for slow motion are", &[CLIP], Run::Says("flow {clip}", Gives::Text("flow"))),
-        reads("frames", "the drawn frames of an animation clip", &[CLIP], Run::Does(frames)),
+        reads("list", "every clip, with where it is and what it holds", &[IN_TRACK], clips),
+        reads("notes", "a MIDI clip's notes as they are drawn", &[CLIP], notes),
+        reads("played", "what a MIDI clip plays, in song beats: its notes as its takes, slices, layers and loop have them", &[CLIP], played),
+        reads("layers", "a MIDI clip's layers of note effects", &[CLIP], layers),
+        reads("slices", "the slices a clip is made of", &[CLIP], slices),
+        reads("takes", "the takes recorded in a clip, and which plays when", &[CLIP], takes),
+        reads("markers", "how a clip is stretched, and its stretch markers", &[CLIP], markers),
+        reads("transients", "where the hits in its file are, in seconds", &[CLIP], transients),
+        reads("beat_grid", "the tempo and beats found in its file, in seconds", &[CLIP], beat_grid),
+        reads("flow", "how far a video clip's frames made for slow motion are", &[CLIP], flow),
+        reads("frames", "the drawn frames of an animation clip", &[CLIP], frames),
     ],
 };
 
@@ -49,15 +48,16 @@ pub static DEVICE: Tool<Run> = Tool {
     about: "Tells of one device of a track, by its id.",
     open: false,
     actions: &[
-        reads("params", "its parameters: each one's index, value from 0 to 1, and what that means", &[super::DEVICE, FIND], Run::Does(params)),
-        reads("modulators", "its modulators, their curves and what they move", &[super::DEVICE], Run::Does(modulators)),
-        reads("presets", "the presets there are for it, and the one it is on", &[super::DEVICE], Run::Does(presets)),
-        reads("outputs", "what a device with several outputs has on each", &[super::DEVICE], Run::Does(outputs)),
-        reads("pattern", "the steps of an Acid Synth or an Arpeggiator", &[super::DEVICE], Run::Does(pattern)),
-        reads("kit", "the Drum Machine's pads and patterns", &[super::DEVICE], Run::Does(kit)),
-        reads("zones", "the Sampler's zones and the slices of its loop", &[super::DEVICE], Run::Says("sampler {device} list", Gives::Text("sampler"))),
-        reads("cycle", "the Time device's cycle", &[super::DEVICE], Run::Does(cycle)),
-        reads("inputs", "the pictures an OFX effect takes, and its settings that aren't numbers", &[super::DEVICE], Run::Does(inputs)),
+        reads("params", "its parameters: each one's index, value from 0 to 1, and what that means", &[super::DEVICE, FIND], params),
+        reads("modulators", "its modulators, their curves and what they move", &[super::DEVICE], modulators),
+        reads("presets", "the presets there are for it, and the one it is on", &[super::DEVICE], presets),
+        reads("outputs", "what a device with several outputs has on each", &[super::DEVICE], outputs),
+        reads("pattern", "the steps of an Acid Synth or an Arpeggiator", &[super::DEVICE], pattern),
+        reads("kit", "the Drum Machine's pads and patterns", &[super::DEVICE], kit),
+        reads("zones", "the Sampler's zones and the slices of its loop", &[super::DEVICE], zones),
+        reads("cycle", "the Time device's cycle", &[super::DEVICE], cycle),
+        reads("mask", "the points of a Mask's path at the playhead, as move_mask_point takes them", &[super::DEVICE], mask),
+        reads("inputs", "the pictures an effect takes, and the settings of an OFX one that aren't numbers", &[super::DEVICE], inputs),
     ],
 };
 
@@ -71,19 +71,19 @@ pub static SONG: Tool<Run> = Tool {
     about: "Tells of what goes through the whole song, and of what is heard of it.",
     open: false,
     actions: &[
-        reads("sections", "the song's sections: each one's time signature, swing and scale", &[], Run::Does(sections)),
-        reads("automation", "a track's automation lanes with their points", &[LANE_TRACK], Run::Does(automation)),
-        reads("value", "what a parameter is at a beat, with its automation and modulators", &[LANE_TRACK, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM, AT], Run::Does(value)),
-        reads("history", "the undo history: the steps there are, and the one the project is at", &[ENTRY], Run::Does(history)),
-        reads("bank", "the clip bank: every clip there was, to place again", &[], Run::Does(bank)),
-        reads("launcher", "the Clip Launcher's columns and slots, and what plays in it", &[], Run::Does(launcher)),
-        reads("meters", "what the Meters panel reads, while it is shown: levels in dBFS, loudness in LUFS", &[], Run::Says("meters", Gives::Text("readings"))),
-        reads("scope", "how the Scope panel is set, and how far each sound's trace in it swings", &[], Run::Says("scope", Gives::Text("readings"))),
+        reads("sections", "the song's sections: each one's time signature, swing and scale", &[], sections),
+        reads("automation", "a track's automation lanes with their points", &[LANE_TRACK], automation),
+        reads("value", "what a parameter is at a beat, with its automation and modulators", &[LANE_TRACK, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM, AT], value),
+        reads("history", "the undo history: the steps there are, and the one the project is at", &[ENTRY], history),
+        reads("bank", "the clip bank: every clip there was, to place again", &[], bank),
+        reads("launcher", "the Clip Launcher's columns and slots, and what plays in it", &[], launcher),
+        reads("meters", "what the Meters panel reads, while it is shown: levels in dBFS, loudness in LUFS", &[], meters),
+        reads("scope", "how the Scope panel is set, and how far each sound's trace in it swings", &[], scope),
     ],
 };
 
 const INPUT_OF: Param = Param { needed: false, about: "Only what the track with this id can have for its input", ..super::TRACK };
-const IN_FOLDER: Param = Param::new("path", Kind::Text, "A folder's whole path; without it, the browser's folders");
+const IN_FOLDER: Param = Param { needed: false, about: "A folder's whole path; without it, the browser's folders", ..super::PATH };
 
 pub static LIBRARY: Tool<Run> = Tool {
     name: "get_library",
@@ -91,18 +91,21 @@ pub static LIBRARY: Tool<Run> = Tool {
     about: "Tells what there is on this computer to make music with, and how mms is set up.",
     open: false,
     actions: &[
-        reads("devices", "mms's own devices by kind", &[], Run::Does(devices)),
-        reads("plugins", "the plugins found here", &[FIND], Run::Does(plugins)),
-        reads("missing_plugins", "the plugins the project has that aren't here, and what plays in their place", &[], Run::Does(missing_plugins)),
-        reads("files", "the folders and media files in a folder", &[IN_FOLDER], Run::Does(files)),
-        reads("projects", "the projects that are open, a tab each", &[], Run::Does(projects)),
-        reads("audio_inputs", "the device mms records from and what a track's input can be", &[], Run::Does(audio_inputs)),
-        reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those", &[INPUT_OF], Run::Does(audio_sources)),
-        reads("midi_inputs", "the MIDI devices, and whether mms listens to them", &[], Run::Does(midi_inputs)),
-        reads("settings", "mms's settings, and those of the project", &[], Run::Does(settings)),
-        reads("themes", "the colour themes", &[], Run::Does(themes)),
-        reads("shortcuts", "every action with a keyboard shortcut", &[], Run::Does(shortcuts)),
-        reads("layouts", "the layouts of the window and the panels in each", &[], Run::Does(layouts)),
+        reads("devices", "mms's own devices by kind", &[], devices),
+        reads("plugins", "the plugins found here", &[FIND], plugins),
+        reads("missing_plugins", "the plugins the project has that aren't here, and what plays in their place", &[], missing_plugins),
+        reads("files", "the folders and media files in a folder", &[IN_FOLDER], files),
+        reads("dx7_voices", "the voices in a DX7's file (.syx), for device_content fm_voice", &[super::PATH], |_, _, args| {
+            Ok(json!({ "voices": voices(args)?.iter().map(|v| v.name.trim()).collect::<Vec<_>>() }).into())
+        }),
+        reads("projects", "the projects that are open, a tab each", &[], projects),
+        reads("audio_inputs", "the device mms records from and what a track's input can be", &[], audio_inputs),
+        reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those", &[INPUT_OF], audio_sources),
+        reads("midi_inputs", "the MIDI devices, and whether mms listens to them", &[], midi_inputs),
+        reads("settings", "mms's settings, and those of the project", &[], settings),
+        reads("themes", "the colour themes", &[], themes),
+        reads("shortcuts", "every action with a keyboard shortcut", &[], shortcuts),
+        reads("layouts", "the layouts of the window and the panels in each", &[], layouts),
     ],
 };
 
@@ -115,7 +118,7 @@ pub static SCREENSHOT: Tool<Run> = Tool {
     title: "Screenshot",
     about: "Gives a picture of mms's window as it is now.",
     open: false,
-    actions: &[reads("", "", &[REGION, ALL_PIXELS, SAVE_TO], Run::Does(screenshot))],
+    actions: &[reads("", "", &[REGION, ALL_PIXELS, SAVE_TO], screenshot)],
 };
 
 fn param(p: &crate::model::Param) -> Value {
@@ -174,7 +177,7 @@ impl App {
     }
 }
 
-fn state(app: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn state(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     let (s, p) = (&app.session, &app.project);
     let t = &s.transport;
     let selection = &s.selection;
@@ -236,7 +239,7 @@ fn clip_kind(clip: &Clip) -> String {
     clip.kind().label().to_lowercase()
 }
 
-fn clips(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn clips(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let only: Option<u64> = args.get("track");
     if let Some(id) = only.filter(|id| !app.project.tracks.iter().any(|t| t.id.0 == *id)) {
         return Err(format!("no track {id} (get_state lists them)"));
@@ -262,7 +265,7 @@ fn clips(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "clips": clips.map(told).collect::<Vec<_>>() }).into())
 }
 
-fn midi(clip: &Clip) -> Result<&crate::model::MidiData, String> {
+pub(super) fn midi(clip: &Clip) -> Result<&crate::model::MidiData, String> {
     match &clip.content {
         ClipContent::Midi(m) => Ok(m),
         _ => Err(format!("clip {} is no MIDI clip but {}", clip.id.0, clip_kind(clip))),
@@ -282,7 +285,7 @@ fn shape(p: &AutomationPoint) -> Option<&'static str> {
     Some(p.shape).filter(|s| *s != AutomationShape::Curve).map(|s| s.key())
 }
 
-fn notes(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn notes(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let picked = &app.session.selection.notes;
     let told_of = |n: &Note| {
         let mut out = note(n);
@@ -294,13 +297,13 @@ fn notes(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "notes": notes }).into())
 }
 
-fn played(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn played(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let clip = app.clip_at(args)?;
     midi(clip)?;
     Ok(json!({ "notes": clip.laid_notes(&|_| true).iter().map(|n| told(note(n))).collect::<Vec<_>>() }).into())
 }
 
-fn layers(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn layers(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     use crate::model::note_ops::LayerKind;
     let layers = midi(app.clip_at(args)?)?.layers.iter().map(|l| {
         let s = &l.settings;
@@ -317,7 +320,7 @@ fn layers(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "layers": layers.collect::<Vec<_>>() }).into())
 }
 
-fn slices(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn slices(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let slices = app.clip_at(args)?.content.slices();
     let list = slices.iter().map(|s| {
         json!({
@@ -335,7 +338,7 @@ fn slices(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "slices": list, "original": extent }).into())
 }
 
-fn takes(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn takes(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let clip = app.clip_at(args)?;
     let (takes, comp): (Vec<Value>, _) = match &clip.content {
         ClipContent::Midi(m) => {
@@ -353,7 +356,7 @@ fn takes(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "takes": takes, "plays": plays }).into())
 }
 
-fn markers(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn markers(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let list = |markers: &[WarpMarker]| markers.iter().map(|m| json!({ "id": m.id, "beat": round(m.beat), "source": round(m.source) })).collect::<Vec<_>>();
     Ok(match &app.clip_at(args)?.content {
         ClipContent::Audio(m) | ClipContent::Video(m) => {
@@ -364,32 +367,38 @@ fn markers(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     })
 }
 
-/// The file of an audio or video clip.
-fn media(app: &App, args: &Args) -> Result<std::path::PathBuf, String> {
-    match &app.clip_at(args)?.content {
-        ClipContent::Audio(m) | ClipContent::Video(m) => m.path.clone().ok_or_else(|| "the clip has no file".into()),
-        _ => Err("not an audio or video clip".into()),
-    }
-}
-
-fn transients(app: &mut App, _: &egui::Context, args: &Args) -> Told {
-    let path = media(app, args)?;
-    let found = app.video.transients(&path).ok_or("still analysing the file: ask again in a moment")?;
+fn transients(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let path = app.media_at(args)?;
+    let found = app.video.transients(&path).ok_or(ANALYSING)?;
     Ok(json!({ "seconds": found.iter().map(|t| round(*t)).collect::<Vec<_>>() }).into())
 }
 
-fn beat_grid(app: &mut App, _: &egui::Context, args: &Args) -> Told {
-    let path = media(app, args)?;
-    let grid = app.video.beat_grid(&path).ok_or("still analysing the file: ask again in a moment")?.ok_or("no steady tempo found")?;
+fn beat_grid(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let path = app.media_at(args)?;
+    let grid = app.video.beat_grid(&path).ok_or(ANALYSING)?.ok_or("no steady tempo found")?;
     Ok(json!({ "bpm": round(grid.bpm), "steady": grid.steady, "first_downbeat": grid.downbeat(app.project.beats_per_bar as usize), "beats": grid.beats.iter().map(|b| round(*b)).collect::<Vec<_>>() }).into())
 }
 
-fn frames(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn flow(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    use crate::media_cache::Flow;
+    if !matches!(app.clip_at(args)?.content, ClipContent::Video(_)) {
+        return Err("not a video clip".into());
+    }
+    let path = app.media_at(args)?;
+    Ok(match app.video.flow(&path) {
+        Flow::Ready(file) => json!({ "ready": file }),
+        Flow::Rendering(done) => json!({ "percent": (done * 100.0).round() }),
+        Flow::Failed(why) => json!({ "failed": why }),
+    }
+    .into())
+}
+
+fn frames(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let ClipContent::Animation(d) = &app.clip_at(args)?.content else { return Err("not an animation clip".into()) };
     Ok(json!({ "frames": d.frames.iter().map(|f| json!({ "beat": round(f.beat), "strokes": f.strokes.len() })).collect::<Vec<_>>() }).into())
 }
 
-fn params(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn params(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let find = args.get::<String>("find").unwrap_or_default().to_lowercase();
     let (track, d) = app.device_at(args)?;
     let params = d.params.iter().enumerate().filter(|(_, p)| p.name.to_lowercase().contains(&find)).map(|(i, p)| {
@@ -408,7 +417,7 @@ fn points(points: &[AutomationPoint]) -> Vec<Value> {
     points.iter().map(|p| told(point(p))).collect()
 }
 
-fn modulators(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn modulators(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let (track, d) = app.device_at(args)?;
     let list = d.modulators.iter().enumerate().map(|(i, m)| {
         let moves = m.targets.iter().map(|t| json!({ "what": track.param_label(t.target), "amount": round(t.amount) }));
@@ -421,7 +430,7 @@ fn modulators(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "modulators": list.collect::<Vec<_>>() }).into())
 }
 
-fn presets(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn presets(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let (_, d) = app.device_at(args)?;
     if !crate::presets::supported(d) {
         return Err(if d.plugin.is_some() { "a plugin keeps its own presets" } else { "it has nothing to set" }.into());
@@ -430,7 +439,7 @@ fn presets(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(told(json!({ "on": d.preset, "changed_since": d.preset.is_some() && crate::presets::edited(d), "presets": list })).into())
 }
 
-fn outputs(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn outputs(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let (track, d) = app.device_at(args)?;
     let index = track.devices.iter().position(|x| x.id == d.id).unwrap_or_default();
     let list = track.listed_outputs(index).into_iter().map(|(output, name, on)| {
@@ -441,7 +450,7 @@ fn outputs(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "outputs": list.collect::<Vec<_>>() }).into())
 }
 
-fn pattern(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn pattern(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let (_, d) = app.device_at(args)?;
     let pattern = d.pattern.ok_or("this device plays no pattern")?;
     let steps = pattern.playing().iter().map(|s| match d.name.as_str() {
@@ -451,7 +460,7 @@ fn pattern(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "length": pattern.length, "steps": steps.collect::<Vec<_>>() }).into())
 }
 
-fn kit(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn kit(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let kit = app.device_at(args)?.1.kit.as_ref().ok_or("this device has no kit")?;
     let pads = kit.pads.iter().enumerate().map(|(i, p)| told(json!({ "pad": i + 1, "name": p.name, "note": note_name(p.note), "source": p.source.key(), "choke": Some(p.choke).filter(|c| *c > 0), "preset": p.preset })));
     let patterns = kit.patterns.iter().enumerate().map(|(i, p)| {
@@ -461,12 +470,83 @@ fn kit(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "pads": pads.collect::<Vec<_>>(), "patterns": patterns.collect::<Vec<_>>() }).into())
 }
 
-fn cycle(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn zones(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let device = args.need(super::DEVICE.name)?;
+    let sampler = app.device_at(args)?.1.sampler.clone().ok_or("this device has no zones")?;
+    let asked = app.session.sampler_asked.iter().chain(&app.session.sampler_loading).filter(|a| a.device == device).count();
+    let loading = asked + crate::audio::sampler::waiting(&sampler, &mut app.video);
+    let zones = sampler.zones.iter().map(|z| {
+        let file = z.media.as_ref().and_then(|m| m.path.as_deref());
+        zone(z, file.and_then(|path| app.video.sample_error(path)))
+    });
+    let zones: Vec<Value> = zones.collect();
+    let s = &sampler.slicing;
+    let sliced = s.media.as_ref().and_then(|m| m.path.as_deref()).map(|file| {
+        let slices = crate::audio::sampler::cuts(s, &mut app.video).into_iter().enumerate();
+        let slices = slices.map(|(n, [start, end])| json!({ "key": note_name(s.first.saturating_add(n as u8)), "start": round(start), "end": round(end) }));
+        json!({ "file": file, "cuts": s.cuts.key(), "sensitivity": round(s.sensitivity), "parts": s.parts, "whole_slices": s.whole, "slices": slices.collect::<Vec<_>>() })
+    });
+    Ok(told(json!({ "plays": if sampler.slices { "slices" } else { "zones" }, "loading": Some(loading).filter(|n| *n > 0), "zones": zones, "loop": sliced })).into())
+}
+
+/// What a zone has otherwise than a new one, by what the sampler tool sets it with.
+fn zone(z: &Zone, error: Option<String>) -> Value {
+    let new = Zone::default();
+    fn other<T: PartialEq + serde::Serialize>(is: T, new: T) -> Option<T> {
+        (is != new).then_some(is)
+    }
+    told(json!({
+        "zone": z.id,
+        "name": z.name(),
+        "error": error,
+        "root": z.root,
+        "root_is": note_name(z.root),
+        "keys": z.keys,
+        "key_fade": other(z.key_fade, new.key_fade),
+        "velocities": other(z.velocities, new.velocities),
+        "velocity_fade": other(z.velocity_fade, new.velocity_fade),
+        "tune": other(round(z.tune), 0.0),
+        "tracking": other(round(z.track), round(new.track)),
+        "gain": other(round(z.gain), 0.0),
+        "pan": other(round(z.pan), 0.0),
+        "start": other(round(z.start), 0.0),
+        "end": z.end.map(round),
+        "loop": other(z.looping.key(), new.looping.key()),
+        "loop_start": other(round(z.loop_start), 0.0),
+        "loop_end": z.loop_end.map(round),
+        "loop_fade": other(round(z.loop_fade), 0.0),
+        "robin": other(z.robin, 0),
+        "choke": other(z.choke, 0),
+        "play": other(z.play.key(), new.play.key()),
+    }))
+}
+
+fn mask(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    use crate::model::mask::{POINT_CURVE, POINT_X, POINT_Y, point};
+    let (track, d) = app.device_at(args)?;
+    if !d.is_mask() {
+        return Err(format!("device {} is no Mask but {}", d.id.0, d.name));
+    }
+    let points = (0..track.mask_points(d.id)).map(|k| {
+        let at = |field: usize| round(track.device_value(d.id, point(k, field), app.session.transport.playhead));
+        json!({ "number": k + 1, "x": at(POINT_X), "y": at(POINT_Y), "curve": at(POINT_CURVE) })
+    });
+    Ok(json!({ "points": points.collect::<Vec<_>>() }).into())
+}
+
+/// The voices in the DX7's file that is given.
+pub(super) fn voices(args: &Args) -> Result<Vec<crate::model::dx7::Voice>, String> {
+    let path: std::path::PathBuf = args.need("path")?;
+    let file = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::model::dx7::read(&file)
+}
+
+fn cycle(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let cycle = app.device_at(args)?.1.cycle.as_ref().ok_or("the device has no cycle (only Time does)")?;
     Ok(json!({ "length": cycle.length, "length_is": crate::model::mod_length_label(cycle.length, app.project.beats_per_bar), "points": points(&cycle.points) }).into())
 }
 
-fn inputs(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn inputs(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let (_, d) = app.device_at(args)?;
     let inputs = d.inputs.iter().map(|i| told(json!({ "name": i.clip, "label": i.label, "main": i.main, "mask": i.mask, "optional": i.optional, "from_track": i.source.map(|s| s.0) })));
     let others = d.extras.iter().map(|x| json!({ "name": x.name, "label": x.label }));
@@ -483,37 +563,26 @@ fn section(m: &crate::model::Section) -> Value {
     })
 }
 
-fn sections(app: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn sections(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     Ok(json!({ "sections": app.project.meters().iter().map(section).collect::<Vec<_>>() }).into())
 }
 
-/// The track with that id, the master too.
-fn any_track<'a>(app: &'a App, args: &Args) -> Result<&'a Track, String> {
-    let id = args.need("track")?;
-    app.project.track(crate::model::Uid(id)).ok_or_else(|| format!("no track {id} (get_state lists them)"))
-}
-
-fn automation(app: &mut App, _: &egui::Context, args: &Args) -> Told {
-    let track = any_track(app, args)?;
+fn automation(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let track = app.any_track(args)?;
     let lanes = track.automation.iter().enumerate().map(|(i, l)| json!({ "lane": i, "of": track.param_label(l.target), "points": points(&l.points) }));
     Ok(json!({ "lanes": lanes.collect::<Vec<_>>() }).into())
 }
 
-fn value(app: &mut App, _: &egui::Context, args: &Args) -> Told {
-    let track = any_track(app, args)?;
-    let target = match args.need::<String>("target")?.as_str() {
-        "volume" => crate::model::ParamTarget::Volume,
-        "pan" => crate::model::ParamTarget::Pan,
-        "send" => crate::model::ParamTarget::Send(crate::model::Uid(args.need("target_return")?)),
-        _ => crate::model::ParamTarget::Device { device: crate::model::Uid(args.need("target_device")?), param: args.need("param")? },
-    };
+fn value(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let track = app.any_track(args)?;
+    let target = app.target(args)?;
     let beat = args.get("beat").unwrap_or(app.session.transport.playhead);
     let of = track.param(target).ok_or("the track has no such parameter")?;
     let value = track.live_value(target, beat).unwrap_or(of.value);
     Ok(json!({ "beat": round(beat), "value": round(value), "is": of.format(value) }).into())
 }
 
-fn history(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn history(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let (mine, theirs) = (app.history.entries(), app.history.theirs());
     if let Some(n) = args.get::<usize>("entry") {
         let entry = mine.get(n - 1).ok_or_else(|| format!("no step {n}: there are {}", mine.len()))?;
@@ -527,7 +596,7 @@ fn history(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "at": app.history.cursor(), "steps": steps.collect::<Vec<_>>() }).into())
 }
 
-fn bank(app: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn bank(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     let entries = app.project.bank.iter().map(|e| {
         let track = app.project.track(e.track);
         told(json!({ "id": e.id().0, "kind": clip_kind(&e.clip), "name": e.clip.name, "length": round(e.clip.length), "track": track.map(|t| t.id.0), "deleted_track": e.track_name.as_ref().filter(|_| track.is_none()), "holds": content(&e.clip) }))
@@ -535,7 +604,7 @@ fn bank(app: &mut App, _: &egui::Context, _: &Args) -> Told {
     Ok(json!({ "clips": entries.collect::<Vec<_>>() }).into())
 }
 
-fn launcher(app: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn launcher(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     let (launch, project) = (&app.session.launch, &app.project);
     let playhead = app.session.transport.playhead;
     let columns = crate::ui::launcher::columns(project, &app.session.launcher_folded).into_iter().map(|i| {
@@ -564,12 +633,38 @@ fn launcher(app: &mut App, _: &egui::Context, _: &Args) -> Told {
     .into())
 }
 
-fn devices(_: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn meters(app: &mut App, _: &egui::Context, _: &Args) -> Did {
+    let panel = &app.session.meters_panel;
+    if !panel.measuring_now {
+        return Err("the Meters panel isn't shown, so nothing is measured (panels place)".into());
+    }
+    let mut out = told(panel.told(&app.project));
+    out["sections"] = crate::ui::meters::Section::shown().into_iter().map(|s| s.key()).collect();
+    Ok(out.into())
+}
+
+fn scope(app: &mut App, _: &egui::Context, _: &Args) -> Did {
+    use crate::ui::scope::{LENGTHS, ZOOMS, devices};
+    let panel = &app.session.scope_panel;
+    let swings = |id: Uid| round(panel.traces.lines.get(&id).map_or(0.0, |line| line.iter().fold(0f32, |most, v| most.max(v[1] - v[0]))));
+    let sounds = devices(&app.project).into_iter().map(|(id, track, _)| json!({ "device": id.0, "track": track, "hidden": panel.hidden.contains(&id), "swings": swings(id) }));
+    Ok(json!({
+        "length": LENGTHS[panel.length].0,
+        "show": panel.show.label().to_lowercase(),
+        "zoom": ZOOMS[panel.zoom],
+        "shown": panel.shown,
+        "sounds": sounds.collect::<Vec<_>>(),
+        "sum_swings": swings(crate::audio::scope::SUM),
+    })
+    .into())
+}
+
+fn devices(_: &mut App, _: &egui::Context, _: &Args) -> Did {
     let kinds = DeviceKind::ALL.into_iter().map(|kind| (kind.key().to_string(), json!(Device::catalog(kind))));
     Ok(Value::Object(kinds.collect()).into())
 }
 
-fn plugins(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn plugins(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let find = args.get::<String>("find").unwrap_or_default().to_lowercase();
     let found = app.session.plugin_list.iter().filter(|p| p.name.to_lowercase().contains(&find) || p.vendor.to_lowercase().contains(&find));
     let list = found.map(|p| {
@@ -579,12 +674,12 @@ fn plugins(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "plugins": list.map(told).collect::<Vec<_>>(), "scanning": app.session.scanning_plugins }).into())
 }
 
-fn missing_plugins(app: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn missing_plugins(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     let list = app.session.multiplayer.missing.iter().map(|m| told(json!({ "name": m.name, "devices": m.devices.iter().map(|d| d.0).collect::<Vec<_>>(), "tracks": m.tracks, "played_by": m.stand_in })));
     Ok(json!({ "plugins": list.collect::<Vec<_>>() }).into())
 }
 
-fn files(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn files(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let Some(dir) = args.get::<String>("path") else {
         return Ok(json!({ "folders": crate::config::settings().browser_folders }).into());
     };
@@ -598,12 +693,12 @@ fn files(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "folders": paths(folders), "files": paths(files) }).into())
 }
 
-fn projects(app: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn projects(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     let tabs = app.project_tabs().into_iter().enumerate().map(|(i, t)| told(json!({ "tab": i + 1, "name": t.name, "path": t.path, "unsaved_changes": t.dirty, "in_front": i == app.front })));
     Ok(json!({ "projects": tabs.collect::<Vec<_>>() }).into())
 }
 
-fn audio_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn audio_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     let inputs = app.audio.inputs();
     let channels = if inputs.device.is_some() { inputs.channels } else { 0 };
     let choices: Vec<String> = crate::model::TrackInput::choices(channels, inputs.system.is_ok()).iter().map(|i| i.key()).collect();
@@ -620,7 +715,7 @@ fn audio_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Told {
     .into())
 }
 
-fn audio_sources(app: &mut App, _: &egui::Context, args: &Args) -> Told {
+fn audio_sources(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let outlets = match args.get::<u64>(INPUT_OF.name) {
         Some(id) => app.project.input_sources(app.project.track_index(Uid(id)).ok_or_else(|| format!("no track {id} (get_state lists them)"))?),
         None => app.project.outlets(),
@@ -631,12 +726,12 @@ fn audio_sources(app: &mut App, _: &egui::Context, args: &Args) -> Told {
     Ok(json!({ "sources": told(listed(&outlets)) }).into())
 }
 
-fn midi_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn midi_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     let ports = app.midi.ports.iter().map(|p| json!({ "name": p.name, "on": p.enabled, "connected": p.connected }));
     Ok(told(json!({ "ports": ports.collect::<Vec<_>>(), "error": app.midi.error, "mpe": app.midi.mpe(), "events_so_far": app.midi.activity() })).into())
 }
 
-fn settings(app: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn settings(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     use crate::ui::transport::BarItem;
     let (c, s) = (crate::config::settings(), &app.project.settings);
     Ok(json!({
@@ -672,20 +767,22 @@ fn settings(app: &mut App, _: &egui::Context, _: &Args) -> Told {
     .into())
 }
 
-fn themes(_: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn themes(_: &mut App, _: &egui::Context, _: &Args) -> Did {
     let list = crate::ui::theme::themes().into_iter().map(|(name, theme)| told(json!({ "name": name, "dark": theme.as_ref().is_ok_and(|t| t.dark), "error": theme.err() })));
     Ok(json!({ "on": crate::ui::theme::name(), "themes": list.collect::<Vec<_>>() }).into())
 }
 
-fn shortcuts(_: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn shortcuts(_: &mut App, _: &egui::Context, _: &Args) -> Did {
     let list = crate::keymap::specs().iter().map(|s| json!({ "shortcut": s.id, "does": s.label, "keys": crate::keymap::text(s.action) }));
     Ok(json!({ "shortcuts": list.map(told).collect::<Vec<_>>() }).into())
 }
 
-fn layouts(app: &mut App, _: &egui::Context, _: &Args) -> Told {
+fn layouts(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     let layouts = &app.session.layouts;
     let list = layouts.list.iter().enumerate().map(|(i, l)| {
         let panels = |slots: &[crate::ui::layout::Slot]| slots.iter().map(|s| s.panel.key()).collect::<Vec<_>>();
+        let docked = [&l.left, &l.right, &l.top, &l.bottom, &l.center].into_iter().flatten();
+        let shares: serde_json::Map<_, _> = docked.filter(|s| s.share != 1.0).map(|s| (s.panel.key(), json!(round(s.share)))).collect();
         told(json!({
             "name": l.name,
             "on": i == layouts.current,
@@ -694,6 +791,8 @@ fn layouts(app: &mut App, _: &egui::Context, _: &Args) -> Told {
             "top": panels(&l.top),
             "bottom": panels(&l.bottom),
             "center": panels(&l.center),
+            "sizes": { "left": round(l.left_width), "right": round(l.right_width), "top": round(l.top_height), "bottom": round(l.bottom_height) },
+            "shares": shares,
             "windows": l.windows.iter().map(|w| w.panel.key()).collect::<Vec<_>>(),
         }))
     });
@@ -701,7 +800,7 @@ fn layouts(app: &mut App, _: &egui::Context, _: &Args) -> Told {
     Ok(json!({ "layouts": list.collect::<Vec<_>>(), "tabbed_panels": tabbed.collect::<Vec<_>>() }).into())
 }
 
-fn screenshot(_: &mut App, ctx: &egui::Context, args: &Args) -> Told {
+fn screenshot(_: &mut App, ctx: &egui::Context, args: &Args) -> Did {
     let points = ctx.pixels_per_point();
     let region: Option<[f32; 4]> = args.get("region");
     let shrink = if args.on("all_pixels") { 1.0 } else { points };
@@ -715,11 +814,11 @@ fn screenshot(_: &mut App, ctx: &egui::Context, args: &Args) -> Told {
         }
         let picture = shrunk(window, part, shrink);
         if let Some(path) = &path {
-            crate::control::write_png(path, &picture)?;
+            crate::picture::write_png(path, &picture)?;
         }
         let at = [part.left() / points, part.top() / points, part.width() / points, part.height() / points].map(round);
         let value = told(json!({ "shows": at, "pixels_per_point": round(points / shrink), "path": path }));
-        Ok(Answer { value, picture: Some(crate::control::png(&picture)?) })
+        Ok(Answer { value, picture: Some(crate::picture::png(&picture)?) })
     })))
 }
 

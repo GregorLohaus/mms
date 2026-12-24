@@ -49,7 +49,7 @@ impl super::App {
 
     pub(super) fn sync_preview(&mut self) {
         self.previewer.old.retain(|b| Arc::strong_count(b) > 1);
-        // Turned in the panel, the settings or over the socket, it is heard at once.
+        // Turned in the panel, the settings or by an agent, it is heard at once.
         self.audio.set_preview_volume(crate::config::settings().preview_volume);
         match self.session.preview_command.take() {
             Some(PreviewCommand::Play(path, from)) => self.previewer.wanted = Some((path, from)),

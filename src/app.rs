@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Frame, Key, Margin, ViewportCommand};
 
-mod commands;
 mod multiplayer;
 mod preview;
 mod projects;
@@ -10,8 +9,6 @@ mod report;
 mod tools;
 
 use crate::audio::AudioEngine;
-use crate::control::{Request, Server};
-use commands::Reply;
 use crate::file;
 use crate::history::History;
 use crate::keymap::{Action, Scope, Taken};
@@ -51,9 +48,10 @@ pub struct App {
     clip_renders: Vec<crate::render::ClipRender>,
     samplings: Vec<crate::sampling::Loading>,
     waker: crate::plugin::Waker,
-    control: Option<Server>,
     /// What agents reach mms at, while that is on in the settings.
     server: Option<crate::mcp::server::Server>,
+    /// What agents asked for and wasn't done yet.
+    asked: std::collections::VecDeque<crate::mcp::server::Call>,
     /// What to do with the picture of the window that was asked for, once it is there.
     looks: Vec<Box<dyn FnOnce(std::sync::Arc<egui::ColorImage>)>>,
     input_queue: std::collections::VecDeque<(egui::Modifiers, Vec<egui::Event>)>,
@@ -153,8 +151,8 @@ impl App {
             clip_renders: Vec::new(),
             samplings: Vec::new(),
             waker: waker.clone(),
-            control: if cfg!(test) { None } else { Server::start(waker).inspect_err(|e| eprintln!("control socket disabled: {e}")).ok() },
             server: None,
+            asked: Default::default(),
             looks: Vec::new(),
             input_queue: Default::default(),
             withheld: Vec::new(),
@@ -419,55 +417,6 @@ impl App {
             .map(|n| n.to_string_lossy().into_owned())
             .or_else(|| self.name.clone())
             .unwrap_or("Untitled".into())
-    }
-
-    fn serve_control(&mut self, ctx: &egui::Context) {
-        if self.input_queue.is_empty() {
-            for done in self.input_done.drain(..) {
-                done();
-            }
-        } else {
-            ctx.request_repaint();
-        }
-        let shots: Vec<(egui::UserData, std::sync::Arc<egui::ColorImage>)> = ctx.input(|i| {
-            i.raw
-                .events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::Screenshot { user_data, image, .. } => Some((user_data.clone(), image.clone())),
-                    _ => None,
-                })
-                .collect()
-        });
-        if let Some((_, image)) = shots.last() {
-            for look in self.looks.drain(..) {
-                look(image.clone());
-            }
-        } else if !self.looks.is_empty() {
-            // The picture comes back from the graphics card only while there are more to draw.
-            ctx.request_repaint();
-        }
-        let requests: Vec<Request> = self.control.as_ref().map(|c| c.requests()).unwrap_or_default();
-        for request in requests {
-            match self.handle_command(ctx, &request.line) {
-                Reply::Now(text) => {
-                    let _ = request.reply.send(text);
-                }
-                Reply::Screenshot(path) => self.looks.push(Box::new(move |image| {
-                    let _ = request.reply.send(match crate::control::write_png(&path, &image) {
-                        Ok(()) => format!("ok\n{}", path.display()),
-                        Err(e) => format!("error {e}"),
-                    });
-                })),
-                Reply::Input(batches) => {
-                    self.input_queue.extend(batches);
-                    self.input_done.push(Box::new(move || {
-                        let _ = request.reply.send("ok".into());
-                    }));
-                    ctx.request_repaint();
-                }
-            }
-        }
     }
 
     pub(crate) fn render_spec(&self, path: PathBuf) -> Result<crate::render::Spec, String> {
@@ -1315,7 +1264,6 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.serve_control(ctx);
         self.serve_agents(ctx);
         let withheld = std::mem::take(&mut self.withheld);
         if !withheld.is_empty() {

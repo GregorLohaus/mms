@@ -8,10 +8,12 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use serde_json::{Value, json};
+
 use eframe::egui::{self, ColorImage, Key, Modifiers, TextureHandle, ViewportCommand};
 
 use super::App;
-use super::commands::Reply;
+use super::tools::Reply;
 use crate::keymap::{self, Action};
 use crate::multiplayer::Said;
 use crate::report::look::Look;
@@ -179,6 +181,16 @@ fn add_notice(notices: &Mutex<Vec<Notice>>, notice: Notice) {
 #[cfg(feature = "report")]
 fn halted(short: &str, name: String, halt: Halt) -> Notice {
     Notice { key: short.into(), title: halt.title().into(), text: name, attach: Some(format!("claude attach {short}")) }
+}
+
+/// What a tool tells, a line for each thing it has and for each of a list.
+fn lines(told: &Value) -> String {
+    let Value::Object(told) = told else { return told.to_string() };
+    let line = |(name, value): (&String, &Value)| match value {
+        Value::Array(list) if list.iter().any(Value::is_object) => format!("{name}:\n{}", list.iter().map(|v| format!("  {v}\n")).collect::<String>()),
+        value => format!("{name}: {value}\n"),
+    };
+    told.iter().map(line).collect()
 }
 
 impl App {
@@ -402,8 +414,8 @@ impl App {
         lines.join("\n")
     }
 
-    /// The app's state, as the control socket's queries tell it, with more of what is selected.
-    fn report_state(&mut self, ctx: &egui::Context) -> Vec<(String, String)> {
+    /// The app's state, as agents are told it, with more of what is selected.
+    pub(super) fn report_state(&mut self, ctx: &egui::Context) -> Vec<(String, String)> {
         let session = &self.session;
         let mut history = String::new();
         let (entries, theirs) = (self.history.entries(), self.history.theirs());
@@ -429,28 +441,31 @@ impl App {
                 let _ = writeln!(history, "    … {} more", ops.len() - OPS);
             }
         }
-        let mut queries: Vec<String> = ["state", "clips", "sections", "layout", "settings", "projects", "exports", "render-status", "missing-plugins"].map(String::from).to_vec();
+        let mut asks = vec![("get_state", json!({})), ("get_clips", json!({ "action": "list" })), ("get_song", json!({ "action": "sections" }))];
+        asks.extend(["layouts", "settings", "projects", "missing_plugins"].map(|what| ("get_library", json!({ "action": what }))));
         let clips = session.selection.clips.iter().chain(&session.selection.editor_clip).collect::<std::collections::BTreeSet<_>>();
         for clip in clips.into_iter().take(4) {
-            queries.extend(["notes", "note-layer", "clip-slice", "markers"].map(|query| format!("{query} {}", clip.0)));
+            asks.extend(["notes", "layers", "slices", "markers"].map(|what| ("get_clips", json!({ "action": what, "clip": clip }))));
         }
         if let Some(track) = session.selection.track.and_then(|id| self.project.track(id)) {
             for device in &track.devices {
-                queries.extend(["params", "modulators"].map(|query| format!("{query} {}", device.id.0)));
+                asks.extend(["params", "modulators"].map(|what| ("get_device", json!({ "action": what, "device": device.id }))));
             }
         }
         let mut state = vec![
             ("What has the keyboard, what is open and what is selected".to_string(), self.focus_state()),
             (format!("The last {ENTRIES} entries of the undo history"), history),
-            ("`session`".into(), self.session_text(false)),
+            ("The session".into(), lines(&self.session_told(false))),
         ];
-        for query in queries {
-            // A query that doesn't go with what is selected (the notes of an audio clip) is left out.
-            let args = crate::control::split(&query);
-            if let Ok(Reply::Now(text)) = self.run(ctx, &args[0], &args)
-                && let Some(text) = text.strip_prefix("ok").map(str::trim).filter(|t| !t.is_empty())
-            {
-                state.push((format!("`{query}`"), text.to_string()));
+        for (tool, ask) in asks {
+            // One that doesn't go with what is selected (the notes of an audio clip) is left out.
+            let given = ask.as_object().cloned().unwrap_or_default();
+            if let Ok((_, Reply::Now(mut answer))) = self.call_tool(ctx, tool, given, "mms") {
+                // What the user is called, and where they meet others, is nothing to go wrong with.
+                if let Some(settings) = answer.value.get_mut("mms").and_then(Value::as_object_mut) {
+                    settings.retain(|name, _| !["name", "relay"].contains(&name.as_str()));
+                }
+                state.push((format!("`{tool} {ask}`"), lines(&answer.value)));
             }
         }
         state
@@ -562,9 +577,9 @@ impl App {
                 #[cfg(feature = "report")]
                 To::Here(to) => {
                     let (tx, result) = channel();
-                    let (to, notices) = (to.clone(), reporter.notices.clone());
+                    let (to, notices, url) = (to.clone(), reporter.notices.clone(), self.session.agents.get().url());
                     std::thread::spawn(move || {
-                        let sent = claude::send(&claude::Report::Here { message, moment: moment.into() }, to.as_deref());
+                        let sent = claude::send(&claude::Report::Here { message, moment: moment.into() }, to.as_deref(), url.as_deref());
                         let session = sent.as_ref().ok().cloned();
                         let _ = tx.send(sent.map(|session| format!("Sent to Claude: session {session}")));
                         waker();
@@ -611,11 +626,11 @@ impl App {
             others.retain(|name| *name != from.name);
             self.session.status = Some((format!("{} sent a report to Claude here", from.name), Instant::now()));
             let here = Arc::new(self.moment(ctx));
-            let (busy, notices, waker) = (self.reporter.guests.clone(), self.reporter.notices.clone(), self.waker.clone());
+            let (busy, notices, waker, url) = (self.reporter.guests.clone(), self.reporter.notices.clone(), self.waker.clone(), self.session.agents.get().url());
             std::thread::spawn(move || {
                 let _busy = busy;
                 let about = report.message.split_whitespace().take(12).collect::<Vec<_>>().join(" ");
-                let sent = claude::send(&claude::Report::Guest { from, project, others, report, here }, None);
+                let sent = claude::send(&claude::Report::Guest { from, project, others, report, here }, None, url.as_deref());
                 tell(Said::Reported { seat, result: sent.as_ref().map(|_| ()).map_err(|_| "Claude couldn't be started on the host's computer".into()) });
                 let short = match sent {
                     Ok(short) => short,
@@ -664,7 +679,7 @@ impl App {
         });
     }
 
-    /// Opens the box over the control socket, `message` written in it.
+    /// Opens the box for an agent, `message` written in it.
     pub(super) fn report_with(&mut self, ctx: &egui::Context, message: String) {
         if !message.is_empty() {
             self.reporter.message = message;

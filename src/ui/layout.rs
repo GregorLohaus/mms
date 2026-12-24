@@ -439,26 +439,6 @@ impl Layout {
         }
     }
 
-    pub fn describe(&self) -> String {
-        let list = |slots: &[Slot]| slots.iter().map(|s| format!("{}:{:.2}", s.panel.key(), s.share)).collect::<Vec<_>>().join(",");
-        let mut out = format!(
-            "{} left={} ({:.0}) right={} ({:.0}) top={} ({:.0}) bottom={} ({:.0}) center={}",
-            self.name,
-            list(&self.left),
-            self.left_width,
-            list(&self.right),
-            self.right_width,
-            list(&self.top),
-            self.top_height,
-            list(&self.bottom),
-            self.bottom_height,
-            list(&self.center)
-        );
-        for w in &self.windows {
-            out.push_str(&format!(" window={}@{:.0},{:.0},{:.0}x{:.0}", w.panel.key(), w.rect[0], w.rect[1], w.rect[2], w.rect[3]));
-        }
-        out
-    }
 }
 
 pub struct Layouts {
@@ -944,7 +924,7 @@ mod tests {
         }
         layout.place(mixer.clone(), Dock::Top, pos2(0.0, 0.0));
         assert_eq!(Dock::from_key("top"), Some(Dock::Top));
-        assert!(layout.describe().contains("top=mixer:"), "{}", layout.describe());
+        assert_eq!(layout.place_of(&mixer), Some(Dock::Top));
         let mut config = toml::Table::new();
         let list = vec![layout.clone()];
         write_files(&dir, &list, 0, &mut config);

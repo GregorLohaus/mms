@@ -38,7 +38,7 @@ impl Quantize {
         }
     }
 
-    /// As the socket names it.
+    /// As agents say it.
     pub fn key(self) -> &'static str {
         match self {
             Quantize::Off => "off",

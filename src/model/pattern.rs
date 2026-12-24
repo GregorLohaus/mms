@@ -245,7 +245,7 @@ pub fn fresh_seed() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)
 }
 
-/// A note's name, as the editor and socket write it: C3 is MIDI 60.
+/// A note's name, as the editor and agents write it: C3 is MIDI 60.
 pub fn note_name(note: u8) -> String {
     const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
     format!("{}{}", NAMES[note as usize % 12], note as i32 / 12 - 2)

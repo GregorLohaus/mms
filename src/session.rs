@@ -737,7 +737,7 @@ pub struct Session {
     /// The grid to come back to when snapping is switched on again: never off.
     pub last_grid: Grid,
     /// How far apart beats are in the arranger, in points: what snaps outside a view of its own
-    /// (recording, the paint view's frame keys, the socket) snaps to the grid as it shows there.
+    /// (recording, the paint view's frame keys, agents) snaps to the grid as it shows there.
     pub arranger_zoom: f32,
     /// Slices copied or cut, to paste into a sliced clip.
     /// Slices copied with what each plays, to paste as slices of their own.

@@ -23,7 +23,7 @@ pub enum AudioSource {
 }
 
 impl AudioSource {
-    /// In the file and on the socket: `track:<id>`, `fader:<id>`, `device:<id>`, or
+    /// In the file and as agents say it: `track:<id>`, `fader:<id>`, `device:<id>`, or
     /// `output:<id>:<output from 1>`.
     pub fn key(self) -> String {
         match self {
@@ -139,11 +139,6 @@ fn tell_apart(outlets: &mut [Outlet]) {
     }
 }
 
-/// The one called `name` among `outlets`, in capitals or not.
-fn called<'a>(outlets: &'a [Outlet], name: &str) -> Option<&'a Outlet> {
-    outlets.iter().find(|o| o.name == name).or_else(|| outlets.iter().find(|o| o.name.eq_ignore_ascii_case(name)))
-}
-
 impl Device {
     /// Whether sound comes out of it.
     pub fn sounds(&self) -> bool {
@@ -191,25 +186,6 @@ impl Project {
         let track = &self.tracks[index];
         let name = if self.tracks[..index].iter().any(|t| t.name == track.name) { self.outlets().swap_remove(index).name } else { track.name.clone() };
         Outlet::of(track, name).names_to(source)
-    }
-
-    /// The source given by its key, or by the names leading to it from its track on, which can be
-    /// given by its place in the list from 0 as well.
-    pub fn find_source(&self, steps: &[&str]) -> Result<AudioSource, String> {
-        let gone = |what: &str| format!("there is no {what} to take sound from");
-        let (first, rest) = steps.split_first().ok_or("say where from: a track, then a device on it, an output of that, a device on that…")?;
-        if let Some(source) = AudioSource::from_key(first).filter(|_| rest.is_empty()) {
-            return self.source_track(source).map(|_| source).ok_or_else(|| gone(first));
-        }
-        let all = self.outlets();
-        let mut at = called(&all, first).or_else(|| all.get(first.parse::<usize>().ok()?)).ok_or_else(|| gone(&format!("track {first}")))?;
-        for step in rest {
-            at = called(&at.within, step).ok_or_else(|| {
-                let names: Vec<&str> = at.within.iter().map(|o| o.name.as_str()).collect();
-                format!("there is no {step} in {}: {}", at.name, if names.is_empty() { "nothing is".into() } else { format!("there are {}", names.join(", ")) })
-            })?;
-        }
-        Ok(at.source)
     }
 
     /// Has the track at `index` take its sound from `input`, or says why it can't.
@@ -399,15 +375,11 @@ mod tests {
         ];
         for (names, source) in all {
             assert_eq!(s.p.source_names(source), names);
-            assert_eq!(s.p.find_source(&names), Ok(source));
-            assert_eq!(s.p.find_source(&[source.key().as_str()]), Ok(source));
+            assert_eq!(AudioSource::from_key(&source.key()), Some(source));
         }
-        assert_eq!(s.p.find_source(&["0", "audio layer", "layer 1"]), Ok(AudioSource::Output(Branch { source: s.layer, output: 0 })), "a track by its place, names in small letters");
         // What makes no sound of its own is none: a note effect.
         let synth = &s.p.outlets()[1];
         assert_eq!(synth.within.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["After Fader", "Polysynth"]);
-        assert!(s.p.find_source(&["Drums", "Drum Machine", "Kick", "Delay"]).unwrap_err().contains("Reverb, EQ"), "it says what there is");
-        assert!(s.p.find_source(&["Master"]).is_err() && s.p.find_source(&["device:9999"]).is_err() && s.p.find_source(&[]).is_err());
     }
 
     #[test]
@@ -422,8 +394,6 @@ mod tests {
         }
         let last = s.p.track(s.voice).unwrap().devices[2].id;
         assert_eq!(s.p.source_names(AudioSource::Device(last)), ["Drums 3", "Compressor 3"]);
-        assert_eq!(s.p.find_source(&["Drums 3", "Compressor 3"]), Ok(AudioSource::Device(last)));
-        assert_eq!(s.p.find_source(&["Drums"]), Ok(AudioSource::Track(s.drums)));
     }
 
     #[test]

@@ -1,14 +1,26 @@
 //! The notes of MIDI clips and the layers of effects over them.
 
-use eframe::egui;
-use serde_json::Value;
+use std::collections::BTreeSet;
 
-use super::{App, CLIP, Gives, ON, Reply, Run, changes};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::{App, CLIP, Did, ON, Run, changes, done, something};
 use crate::mcp::tool::{Args, Kind, Param, Tool};
-use crate::model::note_ops::{Direction, LayerKind, Pattern};
-use crate::model::{AutomationShape, ExpressionKind};
+use crate::model::note_ops::{self, Direction, LayerKind, NoteLayer, Pattern};
+use crate::model::{AutomationPoint, AutomationShape, ExpressionKind, MidiData, Note, Uid};
+use crate::session::NoteLane;
 
 const NOTE: Param = Param::new("note", Kind::Id, "A note's id in its clip (get_clips notes)").needed();
+const PITCH: Param = Param::new("pitch", Kind::count(0, 127), "A MIDI note: 60 is C3");
+const AT_START: Param = Param::new("start", Kind::any("beats of the content"), "Where it starts");
+const LASTS: Param = Param::new("length", Kind::Number { least: 0.001, most: f64::INFINITY, unit: "beats" }, "How long it lasts");
+const VELOCITY: Param = Param::new("velocity", Kind::within(0.0, 1.0), "How hard it is struck; a new one 0.8 without it");
+const PAN: Param = Param::new("pan", Kind::within(-1.0, 1.0), "From left (-1) to right (1)");
+const NEW_NOTES: Param = Param::new("notes", Kind::List(&Kind::Fields(&[PITCH.needed(), AT_START.needed(), LASTS.needed(), VELOCITY, PAN])), "The notes to write").needed();
+const NOTE_CHANGES: Param = Param::new("changes", Kind::List(&Kind::Fields(&[NOTE, PITCH, AT_START, LASTS, VELOCITY, PAN])), "Each note with what is to be different of it").needed();
+const NOTE_IDS: Param = Param::new("note_ids", Kind::List(&Kind::Id), "Which notes, by their ids; without it the selected ones, or else all").needed();
+const SOME: Param = Param { needed: false, ..NOTE_IDS };
 const AT: Param = Param::new("at", Kind::any("beats of the content"), "Where in the clip").needed();
 const WHAT: Param = Param::new("expression", Kind::Choice(|| ExpressionKind::ALL.into_iter().map(|k| k.key()).collect()), "Slide is the pitch, in semitones from the note's own; pressure and timbre go from 0 to 1").needed();
 const CURVE: Param = Param::new(
@@ -20,46 +32,161 @@ const CURVE: Param = Param::new(
     ])),
     "The points it goes through; without it, none",
 );
-const PAN: Param = Param::new("pan", Kind::within(-1.0, 1.0), "From left (-1) to right (1)").needed();
 const GRID: Param = Param::new("grid", Kind::Number { least: 0.015625, most: 64.0, unit: "beats" }, "How far apart its steps are: 0.25 is a sixteenth");
-const LANE: Param = Param::new("lane", Kind::Choice(|| crate::session::NoteLane::ALL.into_iter().map(|l| l.key()).collect()), "What the bars under the notes are").needed();
+const LANE: Param = Param::new("lane", Kind::Choice(|| NoteLane::ALL.into_iter().map(|l| l.key()).collect()), "What the bars under the notes are").needed();
 
 pub static NOTES: Tool<Run> = Tool {
     name: "notes",
     title: "Notes",
-    about: "Changes the notes of a MIDI clip, and how the piano roll shows them. get_clips notes tells them.",
+    about: "Writes, changes and deletes the notes of a MIDI clip, and says how the piano roll shows them. get_clips notes tells them.",
     open: false,
     actions: &[
-        changes("quantize", "moves the selected notes, or else all, to the grid", &[CLIP, GRID], Run::Says("notes-edit {clip} quantize {grid}", Gives::Number("notes"))),
-        changes("arpeggiate", "plays the notes of chords one after another", &[CLIP, GRID], Run::Says("notes-edit {clip} arpeggiate {grid}", Gives::Number("notes"))),
-        changes("legato", "makes each note reach the next", &[CLIP], Run::Says("notes-edit {clip} legato", Gives::Number("notes"))),
-        changes("cut", "cuts a note in two; gives the second one's id", &[CLIP, NOTE, AT], Run::Says("note-cut {clip} {note} {at}", Gives::Number("note"))),
-        changes("express", "draws how a note's pitch, pressure or timbre changes while it sounds", &[CLIP, NOTE, WHAT, CURVE], Run::Does(express)),
-        changes("pan", "puts a note left or right", &[CLIP, NOTE, PAN], Run::Says("note-pan {clip} {note} {pan}", Gives::Nothing)),
-        changes("show_lane", "picks what the bars under the notes are", &[LANE], Run::Says("note-lane {lane}", Gives::Nothing)),
-        changes("show_expression", "shows the expression curves over the notes, or hides them", &[ON.needed()], Run::Says("show-expression {on}", Gives::Nothing)),
-        changes("edit_expression", "has the mouse draw one of the expression curves", &[ON.needed(), Param { needed: false, ..WHAT }], Run::Does(edit_expression)),
-        changes("fold", "shows only the rows of the piano roll that are of use: named notes, the scale's, and those there are notes on", &[ON.needed()], Run::Says("fold {on}", Gives::Nothing)),
+        changes("add", "writes notes; gives their ids", &[CLIP, NEW_NOTES], |app, _, args| {
+            let new: Vec<Given> = args.need("notes")?;
+            let midi = app.midi_mut(args)?;
+            let ids: Vec<u32> = new
+                .into_iter()
+                .map(|given| {
+                    let mut note = Note::new(0, 0.0, 0.0, 0.8);
+                    given.put(&mut note);
+                    midi.add(note)
+                })
+                .collect();
+            Ok(json!({ "note_ids": ids }).into())
+        }),
+        changes("set", "changes what is given of notes", &[CLIP, NOTE_CHANGES], |app, _, args| {
+            let changes: Vec<Given> = args.need("changes")?;
+            let midi = app.midi_mut(args)?;
+            all_there(midi, changes.iter().filter_map(|c| c.note))?;
+            for given in changes {
+                if let Some(note) = midi.notes.iter_mut().find(|n| Some(n.id) == given.note) {
+                    given.put(note);
+                }
+            }
+            done()
+        }),
+        changes("remove", "deletes notes", &[CLIP, Param { about: "Which notes, by their ids", ..NOTE_IDS }], |app, _, args| {
+            let ids: BTreeSet<u32> = args.need("note_ids")?;
+            let midi = app.midi_mut(args)?;
+            all_there(midi, ids.iter().copied())?;
+            midi.notes.retain(|n| !ids.contains(&n.id));
+            app.session.selection.prune(&app.project);
+            done()
+        }),
+        changes("quantize", "moves notes to the grid", &[CLIP, GRID, SOME], |app, _, args| {
+            let grid = args.get("grid").unwrap_or(app.grid());
+            on_notes(app, args, "Quantize Notes", |midi, ids| note_ops::quantize(&mut midi.notes, ids, grid))
+        }),
+        changes("arpeggiate", "plays the notes of chords one after another", &[CLIP, GRID, SOME], |app, _, args| {
+            let grid = args.get("grid").unwrap_or(app.grid());
+            on_notes(app, args, "Arpeggiate", |midi, ids| note_ops::arpeggiate(&mut midi.notes, ids, grid))
+        }),
+        changes("legato", "makes each note reach the next", &[CLIP, SOME], |app, _, args| on_notes(app, args, "Legato", |midi, ids| note_ops::legato(&mut midi.notes, ids))),
+        changes("cut", "cuts a note in two; gives the second one's id", &[CLIP, NOTE, AT], |app, _, args| {
+            let note: u32 = args.need("note")?;
+            let midi = app.midi_mut(args)?;
+            let index = midi.notes.iter().position(|n| n.id == note).ok_or_else(|| no_note(note))?;
+            let made = crate::model::cut_note(&mut midi.notes, index, args.need("at")?).ok_or("that isn't inside the note")?;
+            app.step("Cut Note");
+            Ok(json!({ "note": made }).into())
+        }),
+        changes("express", "draws how a note's pitch, pressure or timbre changes while it sounds", &[CLIP, NOTE, WHAT, CURVE], |app, _, args| {
+            let (id, kind): (u32, _) = (args.need("note")?, expression(args)?);
+            let points: Vec<Bend> = args.get("curve").unwrap_or_default();
+            let mut curve = points.iter().map(|p| p.point(kind)).collect::<Result<Vec<_>, _>>()?;
+            crate::model::sort_points(&mut curve);
+            let note = app.midi_mut(args)?.notes.iter_mut().find(|n| n.id == id).ok_or_else(|| no_note(id))?;
+            *note.curve_mut(kind) = curve;
+            app.did(format!("Edit {}", kind.label()))
+        }),
+        changes("show_lane", "picks what the bars under the notes are", &[LANE], |app, _, args| {
+            app.session.note_lane = NoteLane::from_key(&args.need::<String>("lane")?).ok_or("no such lane")?;
+            done()
+        }),
+        changes("show_expression", "shows the expression curves over the notes, or hides them", &[ON.needed()], |app, _, args| {
+            app.session.show_expression = args.on("on");
+            app.session.expression_edit &= app.session.show_expression;
+            done()
+        }),
+        changes("edit_expression", "has the mouse draw one of the expression curves", &[ON.needed(), Param { needed: false, ..WHAT }], |app, _, args| {
+            if args.raw("expression").is_some() {
+                app.session.expression = expression(args)?;
+                app.session.show_expression = true;
+            }
+            app.session.expression_edit = args.on("on");
+            app.session.show_expression |= app.session.expression_edit;
+            done()
+        }),
+        changes("fold", "shows only the rows of the piano roll that are of use: named notes, the scale's, and those there are notes on", &[ON.needed()], |app, _, args| {
+            app.session.fold = args.on("on");
+            done()
+        }),
     ],
 };
 
-fn express(app: &mut App, ctx: &egui::Context, args: &Args) -> Result<Reply, String> {
-    let mut words = app.words("note-expression {clip} {note} {expression}", args)?;
-    match args.get::<Vec<Value>>("curve") {
-        None => words.push("off".into()),
-        Some(points) => words.extend(points.iter().map(|p| {
-            let shape = p["shape"].as_str().map_or(String::new(), |s| format!(":{s}"));
-            format!("{}:{}{shape}", p["at"], p["value"])
-        })),
-    }
-    app.say(ctx, &words, Gives::Nothing)
+/// What is given of a note, the one it is about if there is one yet.
+#[derive(Deserialize)]
+struct Given {
+    note: Option<u32>,
+    pitch: Option<u8>,
+    start: Option<f64>,
+    length: Option<f64>,
+    velocity: Option<f32>,
+    pan: Option<f32>,
 }
 
-fn edit_expression(app: &mut App, ctx: &egui::Context, args: &Args) -> Result<Reply, String> {
-    if args.raw("expression").is_some() {
-        app.say(ctx, &app.words("note-curve {expression}", args)?, Gives::Nothing)?;
+impl Given {
+    fn put(self, note: &mut Note) {
+        note.pitch = self.pitch.unwrap_or(note.pitch);
+        note.start = self.start.unwrap_or(note.start);
+        note.length = self.length.unwrap_or(note.length);
+        note.velocity = self.velocity.unwrap_or(note.velocity);
+        note.pan = self.pan.unwrap_or(note.pan);
     }
-    app.say(ctx, &app.words("expression-edit {on}", args)?, Gives::Nothing)
+}
+
+/// A point of an expression curve, in the expression's own units.
+#[derive(Deserialize)]
+struct Bend {
+    at: f64,
+    value: f32,
+    shape: Option<String>,
+}
+
+impl Bend {
+    fn point(&self, kind: ExpressionKind) -> Result<AutomationPoint, String> {
+        let shape = self.shape.as_deref().map_or(Some(AutomationShape::Curve), AutomationShape::from_key).ok_or("no such shape")?;
+        Ok(AutomationPoint { shape, ..AutomationPoint::new(self.at, kind.normalize(self.value)) })
+    }
+}
+
+fn expression(args: &Args) -> Result<ExpressionKind, String> {
+    ExpressionKind::from_key(&args.need::<String>("expression")?).ok_or_else(|| "no such expression".into())
+}
+
+fn no_note(id: u32) -> String {
+    format!("no note {id} (get_clips notes lists them)")
+}
+
+fn all_there(midi: &MidiData, ids: impl IntoIterator<Item = u32>) -> Result<(), String> {
+    ids.into_iter().find(|id| !midi.notes.iter().any(|n| n.id == *id)).map_or(Ok(()), |gone| Err(no_note(gone)))
+}
+
+/// Does something to the notes given, else to the selected ones, else to all; `act` says which are
+/// there instead. Gives how many the clip has then.
+fn on_notes(app: &mut App, args: &Args, step: &str, act: impl FnOnce(&mut MidiData, &BTreeSet<u32>) -> BTreeSet<u32>) -> Did {
+    let selected = &app.session.selection.notes;
+    let (given, picked) = (args.get::<BTreeSet<u32>>("note_ids"), !selected.is_empty());
+    let ids = given.clone().unwrap_or_else(|| selected.clone());
+    let midi = app.midi_mut(args)?;
+    all_there(midi, given.iter().flatten().copied())?;
+    let now = act(midi, &ids);
+    let count = midi.notes.len();
+    if given.is_none() && picked {
+        app.session.selection.notes = now;
+    }
+    app.step(step);
+    Ok(json!({ "notes": count }).into())
 }
 
 const LAYER: Param = Param::new("layer", Kind::INDEX, "A layer's index in the clip (get_clips layers)").needed();
@@ -70,7 +197,6 @@ const FROM: Param = Param { needed: false, ..START };
 const TO: Param = Param { needed: false, ..END };
 const PLACE: Param = Param::new("place", Kind::INDEX, "The index it goes to").needed();
 
-/// What a layer has to set, by what the socket calls it.
 const SETTINGS: &[Param] = &[
     CLIP,
     LAYER,
@@ -99,25 +225,102 @@ pub static LAYERS: Tool<Run> = Tool {
     about: "Puts effects over a stretch of a MIDI clip's notes that change what plays and leave the notes as they are drawn. get_clips layers tells them.",
     open: false,
     actions: &[
-        changes("add", "adds a layer on top of the others", &[CLIP, KIND, START, END, GRID], Run::Says("note-layer {clip} add {kind} {start} {end} {grid}", Gives::Nothing)),
-        changes("move", "has a layer cover another stretch", &[CLIP, LAYER, START, END], Run::Says("note-layer {clip} move {layer} {start} {end}", Gives::Nothing)),
-        changes("set", "changes what is given of a layer's settings; each says which kinds have it", SETTINGS, Run::Does(set_layer)),
-        changes("toggle", "turns a layer off, or on again", &[CLIP, LAYER], Run::Says("note-layer {clip} toggle {layer}", Gives::Nothing)),
-        changes("order", "moves a layer up or down among the others", &[CLIP, LAYER, PLACE], Run::Says("note-layer {clip} order {layer} {place}", Gives::Nothing)),
-        changes("remove", "takes a layer away", &[CLIP, LAYER], Run::Says("note-layer {clip} remove {layer}", Gives::Nothing)),
-        changes("apply", "writes what a layer does into the notes, all of it or a stretch", &[CLIP, LAYER, FROM, TO], Run::Says("note-layer {clip} apply {layer} {start} {end}", Gives::Nothing)),
-        changes("show", "shows the layers in the piano roll, or hides them", &[ON.needed()], Run::Says("show-layers {on}", Gives::Nothing)),
+        changes("add", "adds a layer on top of the others; gives its index", &[CLIP, KIND, START, END, GRID], |app, _, args| {
+            let kind = LayerKind::from_key(&args.need::<String>("kind")?).ok_or("no such kind")?;
+            let (start, end) = stretch(args)?;
+            let id = app.project.new_id();
+            let layers = &mut app.midi_mut(args)?.layers;
+            layers.push(NoteLayer::new(id, kind, start, end, args.get("grid").unwrap_or(0.25)));
+            let index = layers.len() - 1;
+            app.step(format!("{} Layer", kind.label()));
+            Ok(json!({ "layer": index }).into())
+        }),
+        changes("move", "has a layer cover another stretch", &[CLIP, LAYER, START, END], |app, _, args| {
+            let (start, end) = stretch(args)?;
+            let layer = layer_mut(app, args)?;
+            (layer.start, layer.end) = (start, end);
+            app.did("Move Layer")
+        }),
+        changes("set", "changes what is given of a layer's settings; each says which kinds have it", SETTINGS, set_layer),
+        changes("toggle", "turns a layer off, or on again", &[CLIP, LAYER], |app, _, args| {
+            let layer = layer_mut(app, args)?;
+            layer.enabled = !layer.enabled;
+            app.did("Toggle Layer")
+        }),
+        changes("order", "moves a layer up or down among the others", &[CLIP, LAYER, PLACE], |app, _, args| {
+            layer_mut(app, args)?;
+            let to: usize = args.need("place")?;
+            let layers = &mut app.midi_mut(args)?.layers;
+            if to >= layers.len() {
+                return Err(format!("there are only {} layers", layers.len()));
+            }
+            let layer = layers.remove(args.need("layer")?);
+            layers.insert(to, layer);
+            app.did("Reorder Layers")
+        }),
+        changes("remove", "takes a layer away", &[CLIP, LAYER], |app, _, args| {
+            layer_mut(app, args)?;
+            app.midi_mut(args)?.layers.remove(args.need("layer")?);
+            app.did("Delete Layer")
+        }),
+        changes("apply", "writes what a layer does into the notes, all of it or a stretch", &[CLIP, LAYER, FROM, TO], |app, _, args| {
+            let (layer, index) = (layer_mut(app, args)?.clone(), args.need::<usize>("layer")?);
+            let clip = app.clip_at(args)?;
+            let (id, origin) = (clip.id, clip.start - clip.offset);
+            let track = app.project.clip_track(id).map(|t| t.id).ok_or("the clip is on no track")?;
+            let within = match (args.get("start"), args.get("end")) {
+                (Some(start), Some(end)) => Some((start, end)),
+                _ => crate::ui::note_layers::apply_range(&app.session, track, origin, &layer),
+            };
+            let spares: Vec<Uid> = (0..=index).map(|_| app.project.new_id()).collect();
+            if !note_ops::bake_layer(app.midi_mut(args)?, index, within, &spares) {
+                return Err("the layer is outside that time range".into());
+            }
+            app.did("Apply Layer")
+        }),
+        changes("show", "shows the layers in the piano roll, or hides them", &[ON.needed()], |app, _, args| {
+            app.session.show_layers = args.on("on");
+            done()
+        }),
     ],
 };
 
-fn set_layer(app: &mut App, ctx: &egui::Context, args: &Args) -> Result<Reply, String> {
-    let given: Vec<&str> = SETTINGS.iter().skip(2).map(|p| p.name).filter(|name| args.raw(name).is_some()).collect();
-    if given.is_empty() {
-        return Err("nothing to set was given".into());
+/// From where to where a layer is to go.
+fn stretch(args: &Args) -> Result<(f64, f64), String> {
+    let (start, end): (f64, f64) = (args.need("start")?, args.need("end")?);
+    if end > start { Ok((start, end)) } else { Err("a layer ends after its start".into()) }
+}
+
+fn layer_mut<'a>(app: &'a mut App, args: &Args) -> Result<&'a mut NoteLayer, String> {
+    let layer: usize = args.need("layer")?;
+    app.midi_mut(args)?.layers.get_mut(layer).ok_or_else(|| format!("no layer {layer} (get_clips layers lists them)"))
+}
+
+fn set_layer(app: &mut App, _: &eframe::egui::Context, args: &Args) -> Did {
+    something(args, &SETTINGS[2..])?;
+    let layer = layer_mut(app, args)?;
+    layer.grid = args.get("grid").unwrap_or(layer.grid);
+    let s = &mut layer.settings;
+    s.ends = args.get("ends").unwrap_or(s.ends);
+    s.octaves = args.get("octaves").unwrap_or(s.octaves);
+    s.seed = args.get("seed").unwrap_or(s.seed);
+    s.pattern = args.get::<String>("pattern").and_then(|key| Pattern::from_key(&key)).unwrap_or(s.pattern);
+    s.direction = args.get::<String>("direction").and_then(|key| Direction::from_key(&key)).unwrap_or(s.direction);
+    let numbers = [
+        (&mut s.strength, "strength"),
+        (&mut s.accent, "accent"),
+        (&mut s.gate, "gate"),
+        (&mut s.gap, "gap"),
+        (&mut s.glide, "glide"),
+        (&mut s.spread, "spread"),
+        (&mut s.ramp, "ramp"),
+        (&mut s.velocity, "velocity"),
+        (&mut s.pan, "pan"),
+        (&mut s.pressure, "pressure"),
+        (&mut s.timbre, "timbre"),
+    ];
+    for (setting, name) in numbers {
+        *setting = args.get(name).unwrap_or(*setting);
     }
-    for name in given {
-        let words = app.words(&format!("note-layer {{clip}} set {{layer}} {name} {{{name}}}"), args)?;
-        app.say(ctx, &words, Gives::Nothing)?;
-    }
-    Ok(serde_json::json!({ "done": true }).into())
+    app.did("Layer Settings")
 }

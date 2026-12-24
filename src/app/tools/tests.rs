@@ -27,7 +27,7 @@ impl Quiet {
     /// What a call gives, or why it doesn't.
     fn call(&mut self, tool: &str, given: Value) -> Result<Value, String> {
         let Value::Object(given) = given else { unreachable!() };
-        match self.app.call_tool(&self.ctx, tool, given, "tester")? {
+        match self.app.call_tool(&self.ctx, tool, given, "tester")?.1 {
             Reply::Now(answer) => Ok(answer.value),
             Reply::Look(_) => Ok(json!("a picture")),
             Reply::Input(batches) => Ok(json!(batches.len())),
@@ -37,19 +37,29 @@ impl Quiet {
     fn get(&mut self, tool: &str, given: Value) -> Value {
         self.call(tool, given.clone()).unwrap_or_else(|e| panic!("{tool} {given}: {e}"))
     }
-}
 
-/// The parameters named in a command's words.
-fn named(words: &str) -> Vec<(&str, bool)> {
-    words
-        .split_whitespace()
-        .filter_map(|w| {
-            let (before, rest) = w.split_once('{')?;
-            let name = rest.strip_suffix('}').expect("a parameter ends its word");
-            let bare = before.is_empty() && !name.contains('=');
-            Some((name.split('=').next().unwrap_or_default().trim_start_matches(['#', '~']), bare))
-        })
-        .collect()
+    /// Ends a frame as the app does: what was changed in it becomes a step of the history.
+    fn end_frame(&mut self) {
+        let label = self.app.session.action_label.take();
+        self.app.history.commit(&mut self.app.project, &self.app.session.selection, false, label);
+    }
+
+    /// Does something that changes the project in a frame of its own. That is to be one step to
+    /// undo, called `step`, which leads back to the project as it was and forth again.
+    fn step(&mut self, tool: &str, given: Value, step: &str) -> Value {
+        self.end_frame();
+        let (before, steps) = (self.app.project.clone(), self.app.history.entries().len());
+        let gives = self.get(tool, given);
+        self.end_frame();
+        let after = self.app.project.clone();
+        let labels: Vec<&str> = self.app.history.entries()[steps..].iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, [step]);
+        self.get("edit", json!({ "action": "undo" }));
+        assert!(self.app.project == before, "{step} is undone");
+        self.get("edit", json!({ "action": "redo" }));
+        assert!(self.app.project == after, "{step} is redone");
+        gives
+    }
 }
 
 #[test]
@@ -74,22 +84,6 @@ fn every_tool_is_as_agents_and_their_makers_want_it() {
                 let mut kind = param.kind.schema();
                 kind.as_object_mut().unwrap().retain(|k, _| !["minimum", "maximum"].contains(&k.as_str()));
                 assert_eq!(kinds.entry(param.name).or_insert_with(|| kind.clone()), &kind, "{called}: {} is something else in the same tool", param.name);
-            }
-            if let Run::Says(words, _) = action.run {
-                let named = named(words);
-                let mut left_out = None;
-                for (name, bare) in &named {
-                    let param = action.takes.iter().find(|p| p.name == *name).unwrap_or_else(|| panic!("{called} doesn't take {name}"));
-                    // What comes after a word that isn't there would be taken for it.
-                    if *bare {
-                        assert!(left_out.is_none() || !param.needed, "{called}: {name} comes after {left_out:?}, which may be left out");
-                        left_out = left_out.or((!param.needed).then_some(*name));
-                    }
-                }
-                let about_target = |name: &str| words.contains("{target}") && [TARGET_RETURN.name, TARGET_DEVICE.name, PARAM.name].contains(&name);
-                for param in action.takes {
-                    assert!(named.iter().any(|(name, _)| *name == param.name) || about_target(param.name), "{called} takes {} for nothing", param.name);
-                }
             }
         }
     }
@@ -120,23 +114,6 @@ fn readme_lists_the_tools() {
             panic!("The README's list of tools is another: run this test with MMS_WRITE_README=1");
         }
     }
-}
-
-/// What is left to move over from the socket: `cargo test commands_without_a_tool -- --ignored --nocapture`.
-#[test]
-#[ignore = "it only lists"]
-fn commands_without_a_tool() {
-    let source = include_str!("../commands.rs");
-    let commands = source.lines().filter_map(|l| l.strip_prefix("            \"")?.split_once(" => ").map(|(names, _)| format!("\"{names}")));
-    let sources = [include_str!("arrange.rs"), include_str!("files.rs"), include_str!("look.rs"), include_str!("notes.rs"), include_str!("play.rs"), include_str!("sound.rs"), include_str!("window.rs")].concat();
-    for names in commands {
-        for name in names.split('|').map(|n| n.trim().split(' ').next().unwrap_or_default().trim_matches('"')) {
-            if ![format!("\"{name} "), format!("\"{name}\"")].iter().any(|n| sources.contains(n)) {
-                println!("{name}");
-            }
-        }
-    }
-    println!("{} actions still go through the socket's words", TOOLS.iter().flat_map(|t| t.actions).filter(|a| matches!(a.run, Run::Says(..))).count());
 }
 
 #[test]
@@ -227,8 +204,8 @@ fn a_track_takes_the_sound_of_a_device_deep_in_another() {
     let kick = within(&within(&sources[0]["within"], "Drum Machine")["within"], "Kick");
     let key = within(&kick["within"], "Reverb")["key"].clone();
     assert_eq!((&key, &kick["key"]), (&json!(format!("device:{reverb}")), &json!(format!("output:{machine}:1"))));
-    let input = |track: u64, input: &Value| json!({ "action": "input", "track": track, "input": input });
-    assert!(mms.get("tracks", input(voice, &key))["input"].as_str().unwrap().contains("\"Drum Machine\" Kick Reverb"));
+    let input = |track: u64, input: &Value| json!({ "action": "set", "track": track, "input": input });
+    mms.step("tracks", input(voice, &key), "Track Input");
     assert_eq!(mms.get("get_state", json!({}))["tracks"][1]["input"], key);
     assert!(mms.call("tracks", input(drums, &json!(format!("track:{voice}")))).unwrap_err().contains("round in a loop"));
     assert!(mms.call("tracks", input(voice, &json!("device:4000"))).is_err());
@@ -247,10 +224,8 @@ fn notes_are_expressed_and_layers_set() {
     let mut mms = Quiet::new();
     let track = mms.app.project.tracks[0].id.0;
     let clip = mms.get("clips", json!({ "action": "add", "track": track, "kind": "midi", "start": 0, "length": 4 }))["clip"].as_u64().unwrap();
-    if let Ok(midi) = mms.app.midi_mut(Uid(clip)) {
-        midi.notes.push(crate::model::Note { id: 1, pitch: 60, start: 0.0, length: 1.0, velocity: 0.8, pan: 0.0, slide: Vec::new(), pressure: Vec::new(), timbre: Vec::new() });
-    }
-    mms.get("notes", json!({ "action": "express", "clip": clip, "note": 1, "expression": "slide", "curve": [{ "at": 0, "value": 0 }, { "at": 1, "value": 2, "shape": "sine" }] }));
+    let note = mms.get("notes", json!({ "action": "add", "clip": clip, "notes": [{ "pitch": 60, "start": 0, "length": 1 }] }))["note_ids"][0].clone();
+    mms.step("notes", json!({ "action": "express", "clip": clip, "note": note, "expression": "slide", "curve": [{ "at": 0, "value": 0 }, { "at": 1, "value": 2, "shape": "sine" }] }), "Edit Pitch");
     let note = mms.get("get_clips", json!({ "action": "notes", "clip": clip }))["notes"][0].clone();
     assert_eq!((&note["pitch"], &note["name"]), (&json!(60), &json!("C3")));
     assert_eq!(note["expression"]["slide"], json!([{ "at": 0.0, "value": 0.0 }, { "at": 1.0, "value": 2.0, "shape": "sine" }]));
@@ -293,7 +268,7 @@ fn all_that_is_told_can_be_asked_for() {
         mms.get("get_clips", json!({ "action": action, "clip": clip }));
     }
     mms.get("get_clips", json!({ "action": "markers", "clip": animation }));
-    for (name, action) in [("Drum Machine", "kit"), ("Acid Synth", "pattern"), ("Arpeggiator", "pattern"), ("Sampler", "zones"), ("Time", "cycle"), ("Drum Machine", "outputs"), ("Polysynth", "presets"), ("Reverb", "modulators"), ("Color", "inputs")] {
+    for (name, action) in [("Drum Machine", "kit"), ("Acid Synth", "pattern"), ("Arpeggiator", "pattern"), ("Sampler", "zones"), ("Time", "cycle"), ("Drum Machine", "outputs"), ("Polysynth", "presets"), ("Reverb", "modulators"), ("Color", "inputs"), ("Mask", "mask")] {
         let device = mms.get("devices", json!({ "action": "add", "track": track, "name": name }))["device"].clone();
         let told = mms.get("get_device", json!({ "action": action, "device": device }));
         assert!(told.as_object().is_some_and(|o| !o.is_empty()), "{name} {action}: {told}");
@@ -314,18 +289,23 @@ fn an_agent_sets_up_a_sampler() {
     let track = mms.get("tracks", json!({ "action": "add", "name": "Keys" }))["track"].clone();
     let device = mms.get("devices", json!({ "action": "add", "track": track, "name": "Sampler" }))["device"].clone();
     let missing = mms.call("sampler", json!({ "action": "add", "device": device, "paths": ["/not/there.wav"], "key": "C1" }));
-    assert_eq!(missing, Err("/not/there.wav not found".into()));
+    assert_eq!(missing, Err("there is no /not/there.wav".into()));
     let id = Uid(device.as_u64().unwrap());
     let sampler = |mms: &mut Quiet, act: &mut dyn FnMut(&mut crate::model::sampler::Sampler)| act(mms.app.project.tracks.iter_mut().flat_map(|t| &mut t.devices).find(|d| d.id == id).and_then(|d| d.sampler.as_mut()).unwrap());
     let mut zone = 0;
     sampler(&mut mms, &mut |s| zone = s.add([crate::model::sampler::Zone::default()])[0]);
     let copy = mms.get("sampler", json!({ "action": "duplicate_zones", "device": device, "zones": [zone] }))["zones"][0].clone();
-    mms.get("sampler", json!({ "action": "set_zone", "device": device, "zone": copy, "settings": ["keys=C2,E3", "loop=forward"] }));
+    mms.get("sampler", json!({ "action": "set_zone", "device": device, "zone": copy, "keys": [48, 64], "loop": "forward", "end": 1.5, "tracking": 50 }));
     mms.get("sampler", json!({ "action": "remove_zones", "device": device, "zones": [zone] }));
     mms.get("sampler", json!({ "action": "cut", "device": device, "cuts": "hand", "at": [0.5, 1.25] }));
     mms.get("sampler", json!({ "action": "plays", "device": device, "plays": "slices" }));
-    let told = mms.get("get_device", json!({ "action": "zones", "device": device }))["sampler"].to_string();
-    assert!(told.contains("plays slices") && told.contains(&format!("zone {copy} ")) && !told.contains(&format!("zone {zone} ")) && told.contains("keys=48,64 loop=forward"), "{told}");
+    let told = mms.get("get_device", json!({ "action": "zones", "device": device }));
+    assert_eq!(told["plays"], "slices");
+    assert_eq!(told["zones"], json!([{ "zone": copy, "name": "No sample", "root": 60, "root_is": "C3", "keys": [48, 64], "loop": "forward", "end": 1.5, "tracking": 50.0 }]));
+    // What has an end is given back the file's own.
+    mms.step("sampler", json!({ "action": "set_zone", "device": device, "zone": copy, "end": 0 }), "Edit Zone");
+    assert_eq!(mms.get("get_device", json!({ "action": "zones", "device": device }))["zones"][0]["end"], Value::Null);
+    assert!(mms.call("sampler", json!({ "action": "remove_zones", "device": device, "zones": [zone] })).unwrap_err().contains("no zone"));
     sampler(&mut mms, &mut |s| assert_eq!(s.slicing.hand, [0.5, 1.25]));
 }
 
@@ -349,9 +329,7 @@ fn an_agent_reaches_the_app_over_http() {
     while !agent.is_finished() {
         mms.app.serve_agents(&mms.ctx);
         // As the frames do that take what was clicked and typed.
-        if mms.app.input_queue.pop_front().is_none() {
-            mms.app.input_done.drain(..).for_each(|done| done());
-        }
+        mms.app.input_queue.pop_front();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     let (listed, tempo, wrong, clicked) = agent.join().unwrap();
@@ -361,4 +339,131 @@ fn an_agent_reaches_the_app_over_http() {
     assert_eq!((&wrong["isError"], &wrong["content"][0]["text"]), (&json!(true), &json!("song tempo: `bpm` is from 20 to 400 beats per minute, not 9")));
     assert_eq!(clicked["structuredContent"], json!({ "done": true }));
     assert!(crate::config::settings().agents.port.is_some(), "it is kept for the next start");
+}
+
+#[test]
+fn notes_are_written_changed_and_deleted() {
+    let mut mms = Quiet::new();
+    let track = mms.app.project.tracks[0].id.0;
+    let clip = mms.get("clips", json!({ "action": "add", "track": track, "kind": "midi", "start": 4, "length": 4 }))["clip"].clone();
+    let notes = json!([{ "pitch": 60, "start": 0, "length": 1, "velocity": 0.5 }, { "pitch": 64, "start": 1.1, "length": 0.5, "pan": -1 }, { "pitch": 67, "start": 2, "length": 0.5 }]);
+    let ids = mms.step("notes", json!({ "action": "add", "clip": clip, "notes": notes }), "Add 3 Notes")["note_ids"].clone();
+    let told = |mms: &mut Quiet| mms.get("get_clips", json!({ "action": "notes", "clip": clip }))["notes"].clone();
+    assert_eq!(told(&mut mms)[1], json!({ "id": ids[1], "pitch": 64, "name": "E3", "start": 1.1, "length": 0.5, "velocity": 0.8, "pan": -1.0 }));
+
+    mms.step("notes", json!({ "action": "set", "clip": clip, "changes": [{ "note": ids[0], "pitch": 62, "velocity": 1 }] }), "Move Note");
+    let first = told(&mut mms)[0].clone();
+    assert_eq!((&first["pitch"], &first["velocity"], &first["start"], &first["length"]), (&json!(62), &json!(1.0), &json!(0.0), &json!(1.0)), "the rest stays");
+    // Only those it is to, and with none given all.
+    mms.get("notes", json!({ "action": "quantize", "clip": clip, "grid": 0.5, "note_ids": [ids[0], ids[2]] }));
+    assert_eq!(told(&mut mms)[1]["start"], 1.1);
+    mms.step("notes", json!({ "action": "quantize", "clip": clip, "grid": 0.5 }), "Quantize Notes");
+    assert_eq!(told(&mut mms)[1]["start"], 1.0);
+
+    mms.step("notes", json!({ "action": "remove", "clip": clip, "note_ids": [ids[0], ids[2]] }), "Delete 2 Notes");
+    assert_eq!(told(&mut mms).as_array().unwrap().len(), 1);
+    // One that is gone is no reason to do the rest.
+    let gone = mms.call("notes", json!({ "action": "set", "clip": clip, "changes": [{ "note": ids[1], "pitch": 1 }, { "note": ids[0], "pitch": 1 }] }));
+    assert!(gone.unwrap_err().contains("no note") && told(&mut mms)[0]["pitch"] == 64);
+}
+
+#[test]
+fn a_track_and_its_clips_are_named_and_set() {
+    let mut mms = Quiet::new();
+    let state = mms.get("get_state", json!({}));
+    let [track, other, master] = [&state["tracks"][0]["id"], &state["tracks"][1]["id"], &state["master"]["id"]].map(Value::clone);
+    let set = |what: &str, value: Value| {
+        let mut given = json!({ "action": "set", "track": track });
+        given[what] = value;
+        given
+    };
+    for (what, value, step) in [("name", json!("Choir"), "Rename Track"), ("volume", json!(-6), "Volume"), ("pan", json!(-50), "Pan"), ("mute", json!(true), "Mute"), ("solo", json!(true), "Solo"), ("armed", json!(true), "Arm")] {
+        mms.step("tracks", set(what, value), step);
+    }
+    let told = mms.get("get_state", json!({}))["tracks"][0].clone();
+    assert_eq!((&told["name"], &told["volume"], &told["mute"], &told["solo"], &told["armed"]), (&json!("Choir"), &json!("-6.0 dB"), &json!(true), &json!(true), &json!(true)));
+    mms.step("tracks", json!({ "action": "set", "track": master, "volume": -3 }), "Volume");
+    assert!(mms.call("tracks", json!({ "action": "set", "track": master, "mute": true })).unwrap_err().contains("only a volume and a pan"));
+    assert_eq!(mms.call("tracks", json!({ "action": "set", "track": track })).unwrap_err(), "nothing to set was given");
+
+    let clip = mms.step("clips", json!({ "action": "add", "track": track, "kind": "midi", "start": 0, "length": 4 }), "Add Clip")["clip"].clone();
+    for (given, step) in [(json!({ "name": "Verse" }), "Rename Clip"), (json!({ "start": 8 }), "Move Clip"), (json!({ "length": 2 }), "Resize Clip"), (json!({ "muted": true }), "Mute Clip"), (json!({ "track": other }), "Move Clip")] {
+        let mut given = given;
+        (given["action"], given["clip"]) = (json!("set"), clip.clone());
+        mms.step("clips", given, step);
+    }
+    let told = mms.get("get_clips", json!({ "action": "list", "track": other }))["clips"][0].clone();
+    assert_eq!((&told["name"], &told["start"], &told["length"], &told["muted"]), (&json!("Verse"), &json!(8.0), &json!(2.0), &json!(true)));
+    mms.step("clips", json!({ "action": "remove", "clips": [clip] }), "Delete Clip");
+    assert!(mms.call("clips", json!({ "action": "remove", "clips": [clip] })).unwrap_err().contains("no clip"));
+}
+
+#[test]
+fn a_masks_path_and_a_picture_input_are_set() {
+    let mut mms = Quiet::new();
+    let [track, other] = [0, 1].map(|i| mms.app.project.tracks[i].id.0);
+    let mask = mms.get("devices", json!({ "action": "add", "track": track, "name": "Mask" }))["device"].clone();
+    let path = |mms: &mut Quiet| mms.get("get_device", json!({ "action": "mask", "device": mask }))["points"].clone();
+    let before = path(&mut mms).as_array().unwrap().len();
+    let added = mms.step("device_content", json!({ "action": "add_mask_point", "device": mask, "number": 1, "x": 10, "y": -20 }), "Add Mask Point")["number"].clone();
+    assert_eq!((added.as_u64(), path(&mut mms)[1].clone()), (Some(2), json!({ "number": 2, "x": 10.0, "y": -20.0, "curve": 0.0 })));
+    mms.step("device_content", json!({ "action": "move_mask_point", "device": mask, "number": 2, "x": 15, "y": 5, "curve": 40 }), "Move Mask Point");
+    assert_eq!(path(&mut mms)[1], json!({ "number": 2, "x": 15.0, "y": 5.0, "curve": 40.0 }));
+    mms.step("device_content", json!({ "action": "remove_mask_point", "device": mask, "number": 2 }), "Remove Mask Point");
+    assert_eq!(path(&mut mms).as_array().unwrap().len(), before);
+    assert!(mms.call("device_content", json!({ "action": "remove_mask_point", "device": mask, "number": 16 })).unwrap_err().contains("points"));
+    mms.get("device_content", json!({ "action": "show_handles", "device": mask, "on": true }));
+    assert_eq!(mms.app.session.placing.map(|id| id.0), mask.as_u64());
+
+    let displace = mms.get("devices", json!({ "action": "add", "track": track, "name": "Displace" }))["device"].clone();
+    let input = mms.get("get_device", json!({ "action": "inputs", "device": displace }))["inputs"][0]["name"].clone();
+    mms.get("devices", json!({ "action": "picture_input", "device": displace, "input": input, "from_track": other }));
+    assert_eq!(mms.get("get_device", json!({ "action": "inputs", "device": displace }))["inputs"][0]["from_track"], other);
+
+    let synth = mms.get("devices", json!({ "action": "add", "track": other, "name": "FM Synth" }))["device"].clone();
+    mms.step("device_content", json!({ "action": "fm_algorithm", "device": synth, "algorithm": 8 }), "Algorithm 8");
+}
+
+#[test]
+fn each_thing_an_agent_does_is_a_step_of_its_own() {
+    let mut mms = Quiet::new();
+    mms.app.serve_agents(&mms.ctx);
+    let (address, _) = found(&mms.app.session.agents.clone(), |_| true);
+    let agents: Vec<_> = ["One", "Two"]
+        .map(|name| {
+            let address: Address = address.clone();
+            std::thread::spawn(move || call(&address, "tracks", json!({ "action": "add_return", "name": name })))
+        })
+        .into();
+    // Both are there before anything is done.
+    while mms.app.asked.len() < 2 {
+        let calls = mms.app.server.as_ref().unwrap().calls();
+        mms.app.asked.extend(calls);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    mms.end_frame();
+    let steps = mms.app.history.entries().len();
+    for done in 1..=2 {
+        mms.app.serve_agents(&mms.ctx);
+        mms.end_frame();
+        assert_eq!(mms.app.history.entries().len(), steps + done);
+    }
+    agents.into_iter().for_each(|agent| assert!(agent.join().unwrap()["structuredContent"]["track"].is_u64()));
+}
+
+#[test]
+fn a_report_tells_what_is_selected_and_not_who_sends_it() {
+    let mut mms = Quiet::new();
+    let track = mms.app.project.tracks[0].id.0;
+    let clip = mms.get("clips", json!({ "action": "add", "track": track, "kind": "midi", "start": 0, "length": 4 }))["clip"].clone();
+    mms.get("notes", json!({ "action": "add", "clip": clip, "notes": [{ "pitch": 61, "start": 0, "length": 1 }] }));
+    mms.get("devices", json!({ "action": "add", "track": track, "name": "Polysynth" }));
+    mms.get("tracks", json!({ "action": "select", "track": track }));
+    mms.get("clips", json!({ "action": "open", "clip": clip }));
+    let ctx = mms.ctx.clone();
+    let state = mms.app.report_state(&ctx);
+    let of = |asked: &str| state.iter().find(|(title, _)| title.contains(asked)).map(|(_, text)| text.as_str()).unwrap_or_else(|| panic!("{asked} is told"));
+    assert!(of("get_state").contains("\"Polysynth\"") && of("\"notes\"").contains("C#3") && of("\"params\"").contains("Cutoff"));
+    let settings = of("\"settings\"");
+    assert!(settings.contains("\"audio_input\"") && !settings.contains("\"name\"") && !settings.contains("\"relay\""), "{settings}");
 }

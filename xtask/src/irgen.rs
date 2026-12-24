@@ -12,8 +12,8 @@
 //! sound of a plate, which noise dying away hasn't. The notes of one are few enough for some to stand
 //! out, so it is three of them at once.
 //!
-//! To put new ones into a preset, load each into a Reverb (`mms --send impulse <device>
-//! <file>`), save the preset (`preset <device> save <name>`), keep in its preset.xml only Mode, Mix,
+//! To put new ones into a preset, load each into a Reverb (`device_content` `impulse` of the MCP
+//! server), save the preset (`presets` `save`), keep in its preset.xml only Mode, Mix,
 //! Pre-delay, Low Cut, High Cut, Width, Length and the sample, with a description, and put the .mmsd
 //! under presets/devices/audio/reverb/.
 

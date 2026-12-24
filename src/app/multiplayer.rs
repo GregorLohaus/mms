@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use serde_json::{Value, json};
 
 use super::App;
 use crate::changes::Op;
@@ -427,8 +428,8 @@ impl App {
         }
     }
 
-    /// How the session of the project in front goes, for the control socket.
-    pub(super) fn session_text(&self, with_code: bool) -> String {
+    /// How the session of the project in front goes, for agents and reports.
+    pub(super) fn session_told(&self, with_code: bool) -> Value {
         let phase = |phase: Phase| match phase {
             Phase::Starting => "connecting".to_string(),
             Phase::Coming(done) => format!("getting the project {:.0}%", done * 100.0),
@@ -437,21 +438,14 @@ impl App {
         };
         let Some(m) = &self.multiplayer else {
             return match &self.joining {
-                Some(line) => format!("joining: {}", phase(line.phase())),
-                None => self.session.multiplayer.error.as_ref().map_or("not shared".into(), |e| format!("not shared: {e}")),
+                Some(line) => json!({ "session": "joining", "it_is": phase(line.phase()) }),
+                None => json!({ "session": "not shared", "error": self.session.multiplayer.error }),
             };
         };
         let now = m.now(&self.project);
-        let mut out = format!("{}{}", phase(now.phase), now.code.filter(|_| with_code).map_or(String::new(), |c| format!(" code={c}")));
-        for p in &now.people {
-            let who = if p.seat == now.seat { " (you)" } else { "" };
-            let at = now.places.get(&p.seat).filter(|at| !at.is_empty()).map_or(String::new(), |at| format!(" · at {at}"));
-            out += &format!("\nperson {} {}{who} · {}{}{at}", p.seat, p.name, p.system, p.way.map_or(String::new(), |w| format!(" · {w}")));
-        }
-        for t in &now.transfers {
-            out += &format!("\nfile {} {} {}/{}", if t.up { "to others" } else { "to here" }, t.name, t.done, t.size);
-        }
-        out
+        let people = now.people.iter().map(|p| json!({ "number": p.seat, "name": p.name, "you": p.seat == now.seat, "system": p.system, "connected": p.way.map(|w| w.to_string()), "at": now.places.get(&p.seat) }));
+        let files = now.transfers.iter().map(|t| json!({ "file": t.name, "to": if t.up { "others" } else { "here" }, "done": t.done, "size": t.size }));
+        json!({ "session": phase(now.phase), "code": now.code.filter(|_| with_code), "people": people.collect::<Vec<_>>(), "files": files.collect::<Vec<_>>() })
     }
 
     pub(super) fn remove_person(&mut self, seat: u8) -> Result<(), String> {

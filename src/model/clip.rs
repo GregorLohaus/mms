@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::Color32;
 
 use super::{Uid, ids};
-use super::automation::{AutomationPoint, AutomationShape, segment as automation_segment, sort as automation_sort, value_at as automation_value};
+use super::automation::{AutomationPoint, AutomationShape, segment as automation_segment, value_at as automation_value};
 use super::device::Param;
 use super::slices::Slices;
 
@@ -93,7 +93,7 @@ impl ExpressionKind {
     /// The ones a note carries as curves.
     pub const ALL: [ExpressionKind; 3] = [ExpressionKind::Pitch, ExpressionKind::Pressure, ExpressionKind::Timbre];
 
-    /// Its name in files and on the control socket.
+    /// Its name in files and as agents say it.
     pub fn key(self) -> &'static str {
         match self {
             ExpressionKind::Pitch => "slide",
@@ -104,10 +104,7 @@ impl ExpressionKind {
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
-        match key {
-            "pitch" => Some(ExpressionKind::Pitch),
-            _ => Self::ALL.into_iter().find(|k| k.key() == key),
-        }
+        Self::ALL.into_iter().find(|k| k.key() == key)
     }
 
     pub fn label(self) -> &'static str {
@@ -375,40 +372,6 @@ pub fn simplify_curve(curve: &mut Curve, kind: ExpressionKind) {
     if curve.iter().all(|p| (p.value - rest).abs() <= tolerance) {
         curve.clear();
     }
-}
-
-/// Writes a curve as "fraction:value" pairs separated by spaces, in the expression's own units, a
-/// point shaped otherwise than straight with its shape after (":sine").
-pub fn curve_text(curve: &[AutomationPoint], kind: ExpressionKind) -> String {
-    let pairs = kind.pairs(curve);
-    curve
-        .iter()
-        .zip(pairs)
-        .map(|(p, (a, v))| match p.shape {
-            AutomationShape::Curve => format!("{a}:{v}"),
-            shape => format!("{a}:{v}:{}", shape.key()),
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-pub fn parse_curve(text: &str, kind: ExpressionKind) -> Option<Curve> {
-    let (lo, hi) = kind.range();
-    let mut curve: Curve = text
-        .split_whitespace()
-        .map(|word| {
-            let mut parts = word.split(':');
-            let at = parts.next()?.parse::<f64>().ok()?.clamp(0.0, 1.0);
-            let value = parts.next()?.parse::<f32>().ok()?.clamp(lo, hi);
-            let shape = match parts.next() {
-                Some(key) => AutomationShape::from_key(key)?,
-                None => AutomationShape::Curve,
-            };
-            Some(AutomationPoint { shape, ..AutomationPoint::new(at, kind.normalize(value)) })
-        })
-        .collect::<Option<_>>()?;
-    automation_sort(&mut curve);
-    Some(curve)
 }
 
 #[derive(Clone, PartialEq, Debug)]

@@ -15,13 +15,15 @@ mod window;
 #[cfg(test)]
 mod tests;
 
+use std::path::PathBuf;
+
 use eframe::egui::{self, ColorImage};
 use serde_json::{Map, Value, json};
 
-use super::{App, commands};
+use super::App;
 use crate::mcp::server;
 use crate::mcp::tool::{Action, Answer, Args, Effect, Kind, Param, Tool, noted};
-use crate::model::Uid;
+use crate::model::{AudioSource, AutomationPoint, AutomationShape, Clip, ClipContent, Device, MidiData, ParamTarget, Track, Uid};
 
 /// In the order agents get them in: what tells them about the project first.
 pub static TOOLS: &[&Tool<Run>] = &[
@@ -74,30 +76,9 @@ mms is a digital audio workstation with video. These tools work the app that is 
 - An edit is one step of the undo history (edit with undo). Files are given by their whole path.
 - screenshot shows the window, for what no tool tells.";
 
-/// What an action does.
-#[derive(Clone, Copy)]
-pub enum Run {
-    Does(fn(&mut App, &egui::Context, &Args) -> Result<Reply, String>),
-    /// What the socket's command of these words does, for as long as there is the socket. `{clip}` in
-    /// it is what the action was given as `clip`: a list as so many words, and nothing if it wasn't
-    /// given. `{#track}` is the index of the track with that id, and `{~track}` that or `master`.
-    /// `{on=word}` is that word if `on` is true, and `{target}` what `TARGET` and what goes with it are of.
-    Says(&'static str, Gives),
-}
-
-/// What a socket command's reply is, and is called in the answer.
-#[derive(Clone, Copy)]
-pub enum Gives {
-    Nothing,
-    Text(&'static str),
-    Number(&'static str),
-    Numbers(&'static str),
-    /// `on` or `off`.
-    Flag(&'static str),
-    /// The index of a track, or of several, given as their ids.
-    Track(&'static str),
-    Tracks(&'static str),
-}
+/// Does what an action says, and answers.
+pub type Run = fn(&mut App, &egui::Context, &Args) -> Did;
+type Did = Result<Reply, String>;
 
 /// Makes an answer of the window's picture, off the thread that draws.
 type Look = Box<dyn FnOnce(&ColorImage) -> Result<Answer, String> + Send>;
@@ -147,6 +128,16 @@ const TARGET: Param = Param::new("target", Kind::Choice(|| vec!["volume", "pan",
 const TARGET_RETURN: Param = Param::new("target_return", Kind::Id, "With target send: the return's id");
 const TARGET_DEVICE: Param = Param::new("target_device", Kind::Id, "With target param: the id of the device it is of");
 const PARAM: Param = Param::new("param", Kind::INDEX, "A parameter's index in its device, as get_device tells it");
+
+/// The answer of what has nothing to tell.
+fn done() -> Did {
+    Ok(json!({ "done": true }).into())
+}
+
+/// For what changes only what is given: that any of `params` is.
+fn something(args: &Args, params: &[Param]) -> Result<(), String> {
+    params.iter().any(|p| args.raw(p.name).is_some()).then_some(()).ok_or_else(|| "nothing to set was given".into())
+}
 
 /// Leaves out what says nothing: null, false, and empty text and lists.
 fn told(value: Value) -> Value {
@@ -206,134 +197,253 @@ impl App {
         }
     }
 
-    /// Answers what agents asked for since the last frame, and has the server run as the settings say.
+    /// Has the server run as the settings say, and does what agents asked for since the last frame.
     pub(super) fn serve_agents(&mut self, ctx: &egui::Context) {
         self.keep_server();
-        let calls = self.server.as_ref().map(|s| s.calls()).unwrap_or_default();
-        for call in calls.into_iter().filter(|c| c.wanted()) {
-            match self.call_tool(ctx, &call.tool, call.given.clone(), &call.by) {
+        self.answer_waiting(ctx);
+        self.asked.extend(self.server.as_ref().map(|s| s.calls()).unwrap_or_default());
+        while let Some(call) = self.asked.pop_front() {
+            if !call.wanted() {
+                continue;
+            }
+            let done = self.call_tool(ctx, &call.tool, call.given.clone(), &call.by);
+            let changes = !matches!(done, Ok((Effect::Reads, _)));
+            match done.map(|(_, reply)| reply) {
                 Ok(Reply::Now(answer)) => call.answer(Ok(answer)),
                 Ok(Reply::Look(look)) => {
                     // Turning it into a PNG takes too long for the thread that draws.
                     self.looks.push(Box::new(move |image| drop(std::thread::spawn(move || call.answer(look(&image))))));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-                    ctx.request_repaint();
                 }
                 Ok(Reply::Input(batches)) => {
                     self.input_queue.extend(batches);
                     self.input_done.push(Box::new(move || call.answer(Ok(json!({ "done": true }).into()))));
-                    ctx.request_repaint();
                 }
                 Err(e) => call.answer(Err(e)),
             }
+            // At the end of the frame what was changed becomes a step to undo, one for each call.
+            if changes {
+                break;
+            }
+        }
+        if !self.asked.is_empty() || !self.looks.is_empty() || !self.input_queue.is_empty() {
+            ctx.request_repaint();
         }
     }
 
-    pub(super) fn call_tool(&mut self, ctx: &egui::Context, name: &str, given: Map<String, Value>, by: &str) -> Result<Reply, String> {
+    /// Answers those that waited for a picture of the window or for what they clicked and typed.
+    fn answer_waiting(&mut self, ctx: &egui::Context) {
+        if self.input_queue.is_empty() {
+            self.input_done.drain(..).for_each(|done| done());
+        }
+        let picture = ctx.input(|i| i.raw.events.iter().rev().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
+        if let Some(image) = picture {
+            self.looks.drain(..).for_each(|look| look(image.clone()));
+        }
+    }
+
+    /// Does what a tool is called for, and says whether that may have changed something.
+    pub(super) fn call_tool(&mut self, ctx: &egui::Context, name: &str, given: Map<String, Value>, by: &str) -> Result<(Effect, Reply), String> {
         let tool = TOOLS.iter().find(|t| t.name == name).ok_or_else(|| format!("no tool {name}"))?;
         let (action, args) = tool.check(given)?;
         if action.effect != Effect::Reads {
             crate::report::note(format!("{by}, an agent: {}", noted(tool, action, &args)));
         }
-        match action.run {
-            Run::Does(run) => run(self, ctx, &args),
-            Run::Says(words, gives) => self.say(ctx, &self.words(words, &args)?, gives),
-        }
+        Ok((action.effect, (action.run)(self, ctx, &args)?))
     }
 
-    /// Has the socket's command `words` done.
-    fn say(&mut self, ctx: &egui::Context, words: &[String], gives: Gives) -> Result<Reply, String> {
-        match self.run(ctx, &words[0], words)? {
-            commands::Reply::Now(text) => {
-                let text = text.strip_prefix("ok").unwrap_or(&text).trim_start_matches('\n');
-                Ok(self.given(text, gives)?.into())
-            }
-            commands::Reply::Input(batches) => Ok(Reply::Input(batches)),
-            commands::Reply::Screenshot(_) => Err("no picture here".into()),
-        }
+    /// Calls the step of the undo history that what was done becomes `name`, rather than by what it
+    /// changed.
+    fn step(&mut self, name: impl Into<String>) {
+        self.session.action_label = Some(name.into());
     }
 
-    fn words(&self, template: &str, args: &Args) -> Result<Vec<String>, String> {
-        let mut words = Vec::new();
-        for word in template.split_whitespace() {
-            let Some((before, name)) = word.split_once('{').and_then(|(before, rest)| Some((before, rest.strip_suffix('}')?))) else {
-                words.push(word.to_string());
-                continue;
-            };
-            if let Some((name, said)) = name.split_once('=') {
-                words.extend(args.on(name).then(|| said.to_string()));
-                continue;
-            }
-            if name == TARGET.name {
-                match args.need::<String>(name)?.as_str() {
-                    "send" => words.extend(["send".into(), self.track_word(args.raw(TARGET_RETURN.name).unwrap_or(&Value::Null), false)?]),
-                    "param" => words.extend([args.need::<u64>(TARGET_DEVICE.name)?.to_string(), args.need::<u64>(PARAM.name)?.to_string()]),
-                    other => words.push(other.to_string()),
-                }
-                continue;
-            }
-            let (track, name) = match name.strip_prefix(['#', '~']) {
-                Some(rest) => (Some(name.starts_with('~')), rest),
-                None => (None, name),
-            };
-            let Some(value) = args.raw(name) else { continue };
-            let word = |value: &Value| match (track, value) {
-                (Some(master), id) => self.track_word(id, master),
-                (None, Value::Bool(on)) => Ok(if *on { "on" } else { "off" }.to_string()),
-                (None, Value::String(text)) => Ok(text.clone()),
-                (None, value) => Ok(value.to_string()),
-            };
-            let said = match value {
-                Value::Array(items) => items.iter().map(word).collect::<Result<Vec<_>, _>>()?,
-                value => vec![word(value)?],
-            };
-            if before.is_empty() {
-                words.extend(said);
-            } else {
-                words.push(format!("{before}{}", said.join(",")));
-            }
-        }
-        Ok(words)
+    /// The same, for what has nothing to tell.
+    fn did(&mut self, name: impl Into<String>) -> Did {
+        self.step(name);
+        done()
     }
 
-    /// The track `id` as the socket's commands call it.
-    fn track_word(&self, id: &Value, master: bool) -> Result<String, String> {
-        let id = Uid(id.as_u64().unwrap_or(u64::MAX));
-        if master && id == self.project.master.id {
-            return Ok("master".into());
-        }
-        self.project.track_index(id).map(|i| i.to_string()).ok_or_else(|| {
+    /// Where among the tracks the one with that id is.
+    fn track_index(&self, id: Uid) -> Result<usize, String> {
+        self.project.track_index(id).ok_or_else(|| {
             let why = if id == self.project.master.id { ": that is the master track, which this can't be done to" } else { " (get_state lists them)" };
             format!("no track {}{why}", id.0)
         })
     }
 
-    fn given(&self, text: &str, gives: Gives) -> Result<Value, String> {
-        let number = |word: &str| -> Result<Value, String> {
-            word.parse::<u64>().map(Value::from).or_else(|_| word.parse::<f64>().map(Value::from)).map_err(|_| format!("done, but it says {word} where a number was expected"))
-        };
-        Ok(match gives {
-            Gives::Nothing => json!({ "done": true }),
-            Gives::Text(name) => json!({ name: text }),
-            Gives::Number(name) => json!({ name: number(text)? }),
-            Gives::Numbers(name) => json!({ name: text.split_whitespace().map(number).collect::<Result<Vec<_>, _>>()? }),
-            Gives::Flag(name) => json!({ name: text == "on" }),
-            Gives::Track(name) | Gives::Tracks(name) => {
-                let ids: Vec<u64> = text.split_whitespace().filter_map(|i| Some(self.project.tracks.get(i.parse::<usize>().ok()?)?.id.0)).collect();
-                if matches!(gives, Gives::Track(_)) { json!({ name: ids.first() }) } else { json!({ name: ids }) }
-            }
-        })
+    /// Where among the tracks the one is that `param` says.
+    fn track_at(&self, args: &Args, param: &str) -> Result<usize, String> {
+        self.track_index(args.need(param)?)
+    }
+
+    fn group_at(&self, args: &Args) -> Result<Uid, String> {
+        let track = &self.project.tracks[self.track_at(args, TRACK.name)?];
+        if track.group { Ok(track.id) } else { Err(format!("\"{}\" is no group", track.name)) }
+    }
+
+    /// The tracks given, which there are.
+    fn tracks_at(&self, args: &Args) -> Result<Vec<Uid>, String> {
+        let ids: Vec<Uid> = args.need(TRACKS.name)?;
+        ids.iter().try_for_each(|id| self.track_index(*id).map(drop))?;
+        Ok(ids)
+    }
+
+    /// The track given, which can be the master.
+    fn any_track(&self, args: &Args) -> Result<&Track, String> {
+        let id: Uid = args.need(TRACK.name)?;
+        self.project.track(id).ok_or_else(|| format!("no track {} (get_state lists them)", id.0))
+    }
+
+    fn any_track_mut(&mut self, args: &Args) -> Result<&mut Track, String> {
+        let id = self.any_track(args)?.id;
+        self.project.track_mut(id).ok_or_else(|| "no such track".into())
     }
 
     /// The device with that id, and its track: the master's too.
-    fn device_at(&self, args: &Args) -> Result<(&crate::model::Track, &crate::model::Device), String> {
-        let id = Uid(args.need("device")?);
+    fn device_at(&self, args: &Args) -> Result<(&Track, &Device), String> {
+        self.find_device(args.need(DEVICE.name)?)
+    }
+
+    fn find_device(&self, id: Uid) -> Result<(&Track, &Device), String> {
         let tracks = self.project.tracks.iter().chain(std::iter::once(&self.project.master));
         tracks.into_iter().find_map(|t| Some((t, t.devices.iter().find(|d| d.id == id)?))).ok_or_else(|| format!("no device {} (get_state lists them)", id.0))
     }
 
-    fn clip_at(&self, args: &Args) -> Result<&crate::model::Clip, String> {
-        let id = Uid(args.need("clip")?);
+    fn device_mut(&mut self, args: &Args) -> Result<&mut Device, String> {
+        let (track, device) = self.device_at(args)?;
+        let (track, id) = (track.id, device.id);
+        self.project.track_mut(track).and_then(|t| t.devices.iter_mut().find(|d| d.id == id)).ok_or_else(|| "no such device".into())
+    }
+
+    /// The device given as where its track is among the tracks and its id, for what is done to it
+    /// there.
+    fn device_place(&self, args: &Args) -> Result<(usize, Uid), String> {
+        let (track, device) = self.device_at(args)?;
+        Ok((self.track_index(track.id)?, device.id))
+    }
+
+    /// The same for a device that has to be mms's own `name`.
+    fn own_device(&self, args: &Args, name: &str) -> Result<(usize, Uid), String> {
+        let (_, device) = self.device_at(args)?;
+        if device.name != name || device.plugin.is_some() {
+            return Err(format!("device {} is no {name} but {}", device.id.0, device.name));
+        }
+        self.device_place(args)
+    }
+
+    fn clip_at(&self, args: &Args) -> Result<&Clip, String> {
+        let id: Uid = args.need(CLIP.name)?;
         self.project.clip(id).ok_or_else(|| format!("no clip {} (get_clips lists them)", id.0))
     }
+
+    fn clip_mut(&mut self, args: &Args) -> Result<&mut Clip, String> {
+        let id = self.clip_at(args)?.id;
+        self.project.clip_mut(id).ok_or_else(|| "no such clip".into())
+    }
+
+    /// The file of the audio or video clip given.
+    fn media_at(&self, args: &Args) -> Result<PathBuf, String> {
+        match &self.clip_at(args)?.content {
+            ClipContent::Audio(m) | ClipContent::Video(m) => m.path.clone().ok_or_else(|| "the clip has no file".into()),
+            _ => Err("not an audio or video clip".into()),
+        }
+    }
+
+    /// The clips given, which there are.
+    fn clips_at(&self, args: &Args) -> Result<Vec<Uid>, String> {
+        let ids: Vec<Uid> = args.need(CLIPS.name)?;
+        ids.iter().try_for_each(|id| self.project.locate_clip(*id).map(drop).ok_or_else(|| format!("no clip {} (get_clips lists them)", id.0)))?;
+        Ok(ids)
+    }
+
+    /// The notes, takes, slices and layers of the MIDI clip given.
+    fn midi_mut(&mut self, args: &Args) -> Result<&mut MidiData, String> {
+        look::midi(self.clip_at(args)?)?;
+        match &mut self.clip_mut(args)?.content {
+            ClipContent::Midi(m) => Ok(m),
+            _ => Err("not a MIDI clip".into()),
+        }
+    }
+
+    /// The parameter that `TARGET` and what goes with it say.
+    fn target(&self, args: &Args) -> Result<ParamTarget, String> {
+        Ok(match args.need::<String>(TARGET.name)?.as_str() {
+            "volume" => ParamTarget::Volume,
+            "pan" => ParamTarget::Pan,
+            "send" => ParamTarget::Send(self.return_at(args, TARGET_RETURN.name)?),
+            _ => {
+                let (_, device) = self.find_device(args.need(TARGET_DEVICE.name)?)?;
+                let param = args.need(PARAM.name)?;
+                device.params.get(param).ok_or_else(|| no_param(device, param))?;
+                ParamTarget::Device { device: device.id, param }
+            }
+        })
+    }
+
+    /// The same for what is to move by itself, which not every parameter can. It is one of `track`.
+    fn moving_target(&self, args: &Args, track: &Track) -> Result<ParamTarget, String> {
+        let target = self.target(args)?;
+        match target {
+            ParamTarget::Send(_) if !track.automatable(target) => Err(NO_SEND.into()),
+            _ if !track.automatable(target) => Err("the lookahead sets how late the device is, so it can't be automated or modulated".into()),
+            _ if track.param(target).is_none() => Err("that device is on another track".into()),
+            _ => Ok(target),
+        }
+    }
+
+    /// The return that `param` says.
+    fn return_at(&self, args: &Args, param: &str) -> Result<Uid, String> {
+        let track = &self.project.tracks[self.track_at(args, param)?];
+        if track.is_return { Ok(track.id) } else { Err(format!("\"{}\" is no return", track.name)) }
+    }
+
+    /// What sound is taken from, by its key.
+    fn source(&self, key: &str) -> Result<AudioSource, String> {
+        let source = AudioSource::from_key(key).filter(|s| self.project.source_track(*s).is_some());
+        source.ok_or_else(|| format!("there is no {key} to take sound from (get_library audio_sources lists what there is)"))
+    }
+}
+
+/// Why a track has no send for a return.
+const NO_SEND: &str = "what that track sends there would come back to it";
+
+/// Why there is nothing to tell of a file yet.
+const ANALYSING: &str = "still analysing the file: ask again in a moment";
+
+fn no_param(device: &Device, param: usize) -> String {
+    format!("{} has no parameter {param} (get_device params lists them)", device.name)
+}
+
+/// What is changed of a point of a curve: what isn't given stays.
+fn edit_point(point: &mut AutomationPoint, args: &Args) -> Result<(), String> {
+    use arrange::{HANDLES, POINT_BEAT, POINT_VALUE, SHAPE, TENSION};
+    something(args, &[POINT_BEAT, POINT_VALUE, SHAPE, TENSION, HANDLES])?;
+    point.beat = args.get(POINT_BEAT.name).unwrap_or(point.beat);
+    point.value = args.get(POINT_VALUE.name).unwrap_or(point.value);
+    point.tension = args.get(TENSION.name).unwrap_or(point.tension);
+    if let Some(shape) = args.get::<String>(SHAPE.name) {
+        point.shape = AutomationShape::from_key(&shape).ok_or_else(|| format!("no shape {shape}"))?;
+    }
+    if let Some([x1, y1, x2, y2]) = args.get::<[f32; 4]>(HANDLES.name) {
+        point.handles = [[x1.clamp(0.0, 1.0), y1], [x2.clamp(0.0, 1.0), y2]];
+    }
+    Ok(())
+}
+
+/// The point that is added to a curve.
+fn new_point(args: &Args) -> Result<AutomationPoint, String> {
+    Ok(AutomationPoint::new(args.need(BEAT.name)?, args.need("value")?))
+}
+
+/// The point of a curve that is given.
+fn point_mut<'a>(points: &'a mut [AutomationPoint], args: &Args) -> Result<&'a mut AutomationPoint, String> {
+    let at: usize = args.need("point")?;
+    points.get_mut(at).ok_or_else(|| format!("no point {at}"))
+}
+
+fn remove_point(points: &mut Vec<AutomationPoint>, args: &Args) -> Result<(), String> {
+    point_mut(points, args)?;
+    points.remove(args.need("point")?);
+    Ok(())
 }

@@ -121,6 +121,17 @@ pub struct Status {
     pub seen: Vec<(String, Instant)>,
 }
 
+#[cfg(feature = "report")]
+impl Status {
+    /// Where agents reach this mms, if they do.
+    pub fn url(&self) -> Option<String> {
+        match &self.state {
+            State::On(at, _) => Some(at.url()),
+            _ => None,
+        }
+    }
+}
+
 /// The server's `Status`, shared with it.
 #[derive(Clone, Default)]
 pub struct Shown(Arc<Mutex<Status>>);

@@ -1,5 +1,5 @@
 //! What of the project something is, in words: by its name, and by the id that its file, its history
-//! and the control socket know it by.
+//! and agents know it by.
 
 use eframe::egui::Rect;
 

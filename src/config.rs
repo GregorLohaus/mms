@@ -262,7 +262,7 @@ fn save(path: &Path, table: &toml::Table) {
 }
 
 /// Writes a file only this user can read: with the key in it anyone could work mms.
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]

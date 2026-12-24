@@ -136,7 +136,7 @@ pub struct MetersPanel {
     pub peak: [f32; 2],
     /// Whether the panel showed in the last frame: only then does the engine send it anything.
     pub shown: bool,
-    /// Whether it measured in the last frame, for the socket to say.
+    /// Whether it measured in the last frame, for agents to be told.
     pub measuring_now: bool,
     incoming: Vec<[f32; 2]>,
 }
@@ -183,28 +183,24 @@ impl MetersPanel {
         }
     }
 
-    /// Its readings as the socket gives them, of what it measured last frame (a new source is
+    /// Its readings as agents get them, of what it measured last frame (a new source is
     /// measured from the next): levels in dBFS, loudness in LUFS and LU.
-    pub fn describe(&self, project: &Project) -> String {
+    pub fn told(&self, project: &Project) -> serde_json::Value {
         let r = self.reading();
-        let measured = self.measuring.filter(|id| *id != project.master.id).and_then(|id| project.track(id)).map_or_else(|| "Master".into(), |t| t.name.clone());
         let db = |level: f32| widgets::db_text(level);
-        let lufs = |v: Option<f64>| v.filter(|v| *v > -70.0).map_or("none".into(), |v| format!("{v:.1}"));
-        format!(
-            "source={} peak={},{} rms={},{} momentary={} short-term={} integrated={} range={} true-peak={} sample-peak={} correlation={}",
-            measured,
-            db(self.peak[0]),
-            db(self.peak[1]),
-            db(r.rms[0]),
-            db(r.rms[1]),
-            lufs(r.momentary),
-            lufs(r.short_term),
-            lufs(r.integrated),
-            r.range.map_or("none".into(), |v| format!("{v:.1}")),
-            db(r.true_peak),
-            db(r.sample_peak),
-            r.correlation.map_or("none".into(), |k| format!("{k:+.2}")),
-        )
+        let lufs = |v: Option<f64>| v.filter(|v| *v > -70.0).map(|v| (v * 10.0).round() / 10.0);
+        serde_json::json!({
+            "track": self.measuring.unwrap_or(project.master.id).0,
+            "peak": self.peak.map(db),
+            "rms": r.rms.map(db),
+            "momentary": lufs(r.momentary),
+            "short_term": lufs(r.short_term),
+            "integrated": lufs(r.integrated),
+            "range": lufs(r.range),
+            "true_peak": db(r.true_peak),
+            "sample_peak": db(r.sample_peak),
+            "correlation": r.correlation.map(|k| (f64::from(k) * 100.0).round() / 100.0),
+        })
     }
 }
 

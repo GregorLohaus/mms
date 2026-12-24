@@ -84,18 +84,6 @@ pub fn note(text: impl Into<String>) {
     log().add(text.into());
 }
 
-/// Notes a command that came over the socket, of `words`. Not the code and the password that let
-/// others into a session, and of what is typed only that it is.
-pub fn command(line: &str, words: &[String]) {
-    let kept = match words.first().map(String::as_str) {
-        Some("session") => 2,
-        Some("type") => 1,
-        _ => usize::MAX,
-    };
-    let said = if kept < words.len() { words[..kept].join(" ") } else { line.to_string() };
-    note(format!("socket: {said}"));
-}
-
 /// Notes the keys in a frame's raw input, before anything takes them. Text typed into a field is
 /// noted only as typing.
 pub fn keys(events: &[Event], typing: bool) {
@@ -217,7 +205,7 @@ impl Moment {
 
     /// As it goes to another computer, with `message`. Takes a moment: call it off the UI's thread.
     pub fn packed(&self, message: &str) -> crate::multiplayer::Report {
-        let png = |picture: &ColorImage| crate::control::png(picture).ok().map(Into::into);
+        let png = |picture: &ColorImage| crate::picture::png(picture).ok().map(Into::into);
         crate::multiplayer::Report {
             message: message.into(),
             text: self.text(),
@@ -260,16 +248,9 @@ mod tests {
     }
 
     #[test]
-    fn typed_text_and_what_lets_others_in_are_not_kept() {
+    fn typed_text_is_not_kept() {
         keys(&[Event::Text("secret words".into())], true);
-        for line in ["session host hunter2", "session join 7K2QF-M4XDP hunter2", "session", "type hunter2", "track-name 1 Choir"] {
-            command(line, &crate::control::split(line));
-        }
         let text = log().text(Instant::now());
         assert!(text.contains("typing in a text field") && !text.contains("secret"), "{text}");
-        for noted in ["session host\n", "session join\n", "session\n", "type\n", "track-name 1 Choir\n"] {
-            assert!(text.contains(&format!("socket: {noted}")), "{noted} in {text}");
-        }
-        assert!(!text.contains("hunter2") && !text.contains("7K2QF"), "{text}");
     }
 }

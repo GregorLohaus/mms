@@ -9,7 +9,6 @@ mod changes;
 mod config;
 mod presets;
 mod compositor;
-mod control;
 mod demo;
 mod export;
 mod ffmpeg;
@@ -26,6 +25,7 @@ mod multiplayer;
 mod platform;
 mod ofx;
 mod ops;
+mod picture;
 mod plugin;
 mod recorder;
 mod render;
@@ -39,11 +39,8 @@ mod media_store;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).is_some_and(|a| a == control::SUBCOMMAND || a == plugin::scan::SUBCOMMAND || a == ofx::probe::SUBCOMMAND) {
+    if args.get(1).is_some_and(|a| a == plugin::scan::SUBCOMMAND || a == ofx::probe::SUBCOMMAND) {
         platform::attach_console();
-    }
-    if args.get(1).map(String::as_str) == Some(control::SUBCOMMAND) {
-        std::process::exit(control::run_client(&args[2..]));
     }
     if args.get(1).is_some_and(|a| a == plugin::scan::SUBCOMMAND || a == ofx::probe::SUBCOMMAND || a == ofx::remote::SUBCOMMAND) {
         ofx::remote::set_in_process();

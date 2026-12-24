@@ -31,35 +31,6 @@ fn with_media(el: Element, file: &Option<MediaRef>, media: impl Fn(Element, &Med
     }
 }
 
-/// What a zone's settings are called, in a file and as a command sets them.
-const SETTINGS: [&str; 18] = ["root", "keys", "keyFade", "velocities", "velocityFade", "tune", "track", "gain", "pan", "start", "end", "loop", "loopStart", "loopEnd", "loopFade", "robin", "choke", "play"];
-
-/// `zone`'s settings but its file, those that are otherwise than a new one's.
-pub fn settings(zone: &Zone) -> Vec<(String, String)> {
-    zone_element(zone, |el, _| el).attrs
-}
-
-/// Sets what is called `name` of `zone` to `value` as a file has it, or back to a new one's.
-pub fn set(zone: &mut Zone, name: &str, value: Option<&str>) -> Result<(), String> {
-    if !SETTINGS.contains(&name) {
-        return Err(format!("a zone has no {name}: {}", SETTINGS.join("|")));
-    }
-    let mut el = zone_element(zone, |el, _| el);
-    el.attrs.retain(|(key, _)| key != name);
-    el = el.attr_opt(name, value);
-    let known = match (name, value) {
-        ("loop", Some(value)) => LoopMode::from_key(value).is_some(),
-        ("play", Some(value)) => Play::from_key(value).is_some(),
-        _ => true,
-    };
-    if !known {
-        let all = if name == "loop" { LoopMode::ALL.map(LoopMode::key).to_vec() } else { Play::ALL.map(Play::key).to_vec() };
-        return Err(format!("expected {}", all.join("|")));
-    }
-    *zone = Zone { media: zone.media.clone(), ..read_zone(&el, |_| None)? };
-    Ok(())
-}
-
 fn zone_element(z: &Zone, media: impl Fn(Element, &MediaRef) -> Element) -> Element {
     let new = Zone::default();
     with_media(Element::new("zone").attr("id", z.id), &z.media, media)
@@ -224,22 +195,6 @@ mod tests {
         after.slicing.media = before.slicing.media.clone();
         assert_eq!((after.slicing.clone(), after.slices), (before.slicing, true));
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_setting_is_set_as_a_file_has_it_and_back_to_a_new_zones() {
-        let mut zone = Zone { id: 4, ..Zone::default() };
-        for (name, value) in [("keys", "50 60"), ("gain", "-6"), ("loop", "until-release"), ("end", "2.5"), ("play", "whole")] {
-            set(&mut zone, name, Some(value)).unwrap();
-        }
-        assert_eq!((zone.id, zone.keys, zone.gain, zone.looping, zone.end, zone.play), (4, [50, 60], -6.0, LoopMode::UntilRelease, Some(2.5), Play::Whole));
-        for name in ["keys", "gain", "loop", "end", "play"] {
-            set(&mut zone, name, None).unwrap();
-        }
-        assert_eq!(zone, Zone { id: 4, ..Zone::default() });
-        for (name, value) in [("wobble", "1"), ("loop", "sideways"), ("gain", "loud"), ("id", "9")] {
-            assert!(set(&mut zone, name, Some(value)).is_err(), "{name}={value}");
-        }
     }
 
     #[test]

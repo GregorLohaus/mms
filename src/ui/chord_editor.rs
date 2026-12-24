@@ -7,9 +7,9 @@ use super::devices::param_row;
 use super::fx_editor::set;
 use super::piano::{Mark, Piano, Shown};
 use super::piano_roll::note_name;
-use super::synth_editor::{choice, combo, knob, value};
+use super::synth_editor::{choice, combo, knob, scale_row, value};
 use super::theme;
-use super::widgets::{self, Table};
+use super::widgets::Table;
 use crate::model::chord::{self, BASS_PART, MOST, Settings};
 use crate::model::{NOTE_NAMES, ParamTarget, Track, Uid};
 use crate::session::Session;
@@ -80,15 +80,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         row.block(|table| {
             table.heading("Chord");
             table.row("Kind", |ui| combo(ui, track, device, chord::CHORD));
-            table.row("Scale", |ui| {
-                if value(track, device, chord::SCALE, playhead).round() >= 2.0 {
-                    widgets::columns(ui, 2, |ui, k| {
-                        combo(ui, track, device, if k == 0 { chord::SCALE } else { chord::ROOT });
-                    });
-                } else {
-                    combo(ui, track, device, chord::SCALE);
-                }
-            });
+            scale_row(table, track, device, [chord::SCALE, chord::ROOT], playhead);
             if own {
                 table.note("Note 1 to 6 are how far each is from the key; in a scale each goes to the scale's note of that degree (3 and 4 to its third)");
             } else {

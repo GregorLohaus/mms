@@ -343,7 +343,7 @@ pub(super) mod tests {
     }
 
     /// The same at the pitch `hz` has at each moment, the lowest partial `first` times as loud.
-    fn sung(seconds: f64, hz: impl Fn(f64) -> f64, first: f64) -> (Vec<f64>, Vec<f64>) {
+    pub fn sung(seconds: f64, hz: impl Fn(f64) -> f64, first: f64) -> (Vec<f64>, Vec<f64>) {
         super::super::measure::sung(RATE, seconds, hz, first, 60)
     }
 
@@ -352,7 +352,7 @@ pub(super) mod tests {
         super::super::measure::vowel(x, RATE)
     }
 
-    fn detect(x: &[f64]) -> Vec<(f64, Option<f64>)> {
+    pub fn detect(x: &[f64]) -> Vec<(f64, Option<f64>)> {
         let mut yin = Yin::new(RATE);
         let frame = yin.frame();
         let hop = 192;
@@ -367,7 +367,7 @@ pub(super) mod tests {
             .collect()
     }
 
-    fn cents(a: f64, b: f64) -> f64 {
+    pub fn cents(a: f64, b: f64) -> f64 {
         1200.0 * (a / b).log2()
     }
 

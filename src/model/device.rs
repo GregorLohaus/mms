@@ -1957,6 +1957,7 @@ impl Device {
             "De-esser" => Some(de_esser::LOOKAHEAD),
             "Gate" => Some(gate::LOOKAHEAD),
             "Reverb" => Some(reverb::MODE),
+            "Harmonizer" => Some(super::harmonizer::MODE),
             "Pitch Shifter" => Some(pitch_shifter::MODE),
             "String Synth" => Some(strings::BODY),
             _ => None,
@@ -1975,6 +1976,8 @@ impl Device {
                 "Auto Filter" => return crate::audio::auto_filter::LATENCY as u32,
                 // It hears two of the lowest periods it finds before it knows the pitch.
                 "Pitch Correct" => return crate::audio::pitch_correct::latency(sample_rate as f64) as u32,
+                // As late as what moves its voices, which is another thing for a chord.
+                "Harmonizer" => return crate::audio::harmonizer::latency(self.params.get(super::harmonizer::MODE).map_or(0, |p| p.denormalize(p.value).round() as usize), sample_rate as f64) as u32,
                 // Each mode has to hear a different stretch of the sound to move it.
                 "Pitch Shifter" => return crate::audio::pitch_shifter::latency(self.params.get(pitch_shifter::MODE).map_or(0, |p| p.denormalize(p.value).round() as usize), sample_rate as f64) as u32,
                 "Acid Synth" => return crate::audio::oversample::DELAY as u32,
@@ -2074,7 +2077,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Strum", "Transpose", "Velocity"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Pitch Shifter", "Vocoder"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask", "Displace"],
         }
     }
@@ -2134,6 +2137,7 @@ impl Device {
             "Rotary" => (DeviceKind::AudioFx, super::rotary::params()),
             "Phaser" => (DeviceKind::AudioFx, super::phaser::params()),
             "Frequency Shifter" => (DeviceKind::AudioFx, super::frequency_shifter::params()),
+            "Harmonizer" => (DeviceKind::AudioFx, super::harmonizer::params()),
             "Freeze" => (DeviceKind::AudioFx, super::freeze::params()),
             "Arpeggiator" => (
                 DeviceKind::NoteFx,

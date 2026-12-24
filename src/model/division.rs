@@ -120,6 +120,30 @@ pub fn parse(text: &str, values: &[Value]) -> Option<f64> {
     }
 }
 
+/// Where a device has how late its echoes are, by the indices of its parameters: a time in
+/// milliseconds, or with Sync on a note value at the song's tempo, played as its Feel says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Timing {
+    pub time: usize,
+    pub sync: usize,
+    pub division: usize,
+    pub feel: usize,
+}
+
+impl Timing {
+    /// The note value an echo takes with Sync on, in beats, from the parameters' real values; none
+    /// with it off.
+    pub fn beats(&self, params: &[f32]) -> Option<f64> {
+        let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);
+        (p(self.sync, 1.0) >= 0.5).then(|| super::note_value(p(self.division, 3.0), p(self.feel, 0.0)))
+    }
+
+    /// The parameters that set it, synced or not, with their names.
+    pub fn knobs(&self, synced: bool) -> Vec<(usize, &'static str)> {
+        if synced { vec![(self.division, "Division"), (self.feel, "Feel")] } else { vec![(self.time, "Time")] }
+    }
+}
+
 /// `beats` as value `index` of `values`, played as it was (straight when it was none of them).
 pub fn with_value(beats: f64, values: &[Value], index: usize) -> f64 {
     let feel = split(beats, values).map_or(Feel::Straight, |s| s.1);

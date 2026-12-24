@@ -4,7 +4,7 @@ use super::theme;
 use super::widgets::{self, Handle, List, Pick, Table};
 use crate::audio::heard::Heard;
 use crate::keymap;
-use crate::model::{Branch, Device, DeviceBoard, DeviceKind, Param, ParamTarget, Project, Sidechain, Track, Uid};
+use crate::model::{Branch, Device, DeviceBoard, DeviceKind, Outlet, Param, ParamTarget, Project, Track, Uid};
 use crate::multiplayer::On;
 use crate::plugin::{PluginHost, PluginInfo};
 use crate::session::{Focus, Selection, Session};
@@ -65,35 +65,15 @@ pub fn param_control(ui: &mut Ui, track: &mut Track, target: ParamTarget, sessio
     param_menu(response, track, target, session);
 }
 
-/// What a device on track `track` can take its sidechain from: the other tracks, and the parallel
-/// chains on their multi-output devices' outputs.
-pub fn key_sources(project: &Project, track: Uid) -> Vec<(Sidechain, String)> {
-    let mut out = Vec::new();
-    for t in project.tracks.iter().filter(|t| t.id != track) {
-        out.push((Sidechain::Track(t.id), t.name.clone()));
-        for (i, d) in t.devices.iter().enumerate() {
-            for (output, name, _) in t.listed_outputs(i) {
-                out.push((Sidechain::Chain(Branch { source: d.id, output }), format!("{} › {} › {name}", t.name, d.name)));
-            }
-        }
-    }
-    out
-}
-
-pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[(Sidechain, String)]) {
-    sound_picker(ui, ("sidechain", device.id), &mut device.sidechain, "No sidechain", sources)
-        .on_hover_text("Sidechain source: a track's audio before its fader, or what comes out of a parallel chain on a device's output, sent to the device's key input");
-}
-
-/// Picks a sound from `sources` (see `key_sources`), or none, which is called `none`.
-pub(super) fn sound_picker(ui: &mut Ui, id_salt: impl std::hash::Hash, from: &mut Option<Sidechain>, none: &str, sources: &[(Sidechain, String)]) -> Response {
-    let choices = std::iter::once((None, none.to_string())).chain(sources.iter().map(|(k, n)| (Some(*k), n.clone())));
-    crate::ui::widgets::Dropdown::new(id_salt).show_value(ui, from, choices)
+/// Picks a device's sidechain from `sources` (see `Project::key_sources`).
+pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[Outlet]) {
+    let hint = "Sidechain source, sent to the device's key input: what another track plays, or what comes out of one of its devices";
+    super::sources::picker(ui, ("sidechain", device.id), &mut device.sidechain, "No sidechain", hint, sources);
 }
 
 /// A keyed device's row for its sidechain in its editor; `end` adds what goes at the row's end (see
 /// `at_end`).
-pub(super) fn sidechain_row(table: &mut Table<'_>, track: &mut Track, device: Uid, sources: &[(Sidechain, String)], end: impl FnOnce(&mut Ui)) {
+pub(super) fn sidechain_row(table: &mut Table<'_>, track: &mut Track, device: Uid, sources: &[Outlet], end: impl FnOnce(&mut Ui)) {
     table.heading_with("Sidechain", |ui| {
         end(ui);
         if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
@@ -230,6 +210,11 @@ pub fn card_params(device: &Device) -> Vec<usize> {
     if device.plugin.is_none() && device.name == "Chord" {
         use crate::model::chord;
         return vec![chord::CHORD, chord::SCALE, chord::INVERSION, chord::VOICING, chord::LEADING, chord::BASS];
+    }
+    if device.plugin.is_none() && device.name == "Note Echo" {
+        use crate::model::note_echo as echo;
+        let time = echo::TIMING.knobs(device.params[echo::SYNC].value >= 0.5).into_iter().map(|(param, _)| param);
+        return time.chain([echo::REPEATS, echo::VELOCITY, echo::LENGTH, echo::TRANSPOSE]).collect();
     }
     if device.plugin.is_none() && device.name == "Vocoder" {
         use crate::model::vocoder;
@@ -739,7 +724,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
     };
     let mut action = None;
     let sources = video_sources(project, track_id);
-    let keys = key_sources(project, track_id);
+    let (keys, sounds) = (project.key_sources(track_id), project.ear_sources(track_id));
     let (time, beats_per_bar) = (super::axis::SongTime::of(project), project.beats_per_bar);
     // Escape leaves mapping modulators first, and only then lets the devices go.
     let leaves_mapping = session.mapping.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -935,7 +920,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 } else {
                                     // On the card's own lines, as its rows are.
                                     let column = Rect::from_min_max(pos2(rect.right() - super::modulators::COLUMN_W, rect.top()), rect.max);
-                                    super::modulators::column(ui, column, track, index, session, &super::modulators::Around { time: &time, beats_per_bar, sounds: &keys, heard });
+                                    super::modulators::column(ui, column, track, index, session, &super::modulators::Around { time: &time, beats_per_bar, sounds: &sounds, heard });
                                     // A point over the column, so the card's edge and the column's are one line.
                                     Rect::from_min_max(rect.min, pos2(column.left() + 1.0, rect.bottom()))
                                 };
@@ -1044,7 +1029,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                             sidechain_picker(ui, &mut track.devices[index], &keys);
                                         }
                                         if name == "Visualizer" {
-                                            super::visualizer_editor::source(ui, &mut track.devices[index], &keys);
+                                            super::visualizer_editor::source(ui, &mut track.devices[index], &sounds);
                                         }
                                         super::presets::menu(ui, track, id, session);
                                     });

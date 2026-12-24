@@ -97,10 +97,11 @@ paste-devices <track> [after <device>]   (copies of the devices last copied, wit
 device-enable <device> on|off
 device-fold <device> [device|modulators on|off]   (folds a device in the device panel to its name, its outputs and their chains with it, or its modulators to a strip, as steps of the undo history; without more, says which are folded)
 ofx-hosts | ofx-restart <device>
-sidechain <device> [none | track <track> | <device> <output from 1>]   (a device's key input: another track before its fader, or a parallel chain on another track's multi-output device; without more, says which)
+sidechain <device> [none | from <source>]   (a device's key input, of another track; without more, says which)
 track-invert <track> [on|off]   (the track's output inverted, after its fader; toggles without on|off)
 track-arm <track> [on|off]   (armed to record; toggles without on|off)
-track-input <track> [none|<channel>|<channel>+<next>|system]   (what the track records and monitors: a channel of the input device from 1, a pair, or what the computer plays; without more, says which)
+track-input <track> [none|<channel>|<channel>+<next>|system|from <source>]   (what the track records and monitors: a channel of the input device from 1, a pair, what the computer plays, or another track's sound; without more, says which)
+audio-sources [<track>]   (every <source> there is, or those that track can have for its input: its key, then the names leading to it, either of which says it. A track by name or index, \"After Fader\" or a device on it, an output of that, a device in the chain on that…, as from Drums \"Drum Machine\" Kick Reverb; a track alone is what comes out of its devices)
 track-monitor <track> [auto|in|off]   (when the input is heard through the track: auto while armed unless the song plays without recording)
 audio-inputs   (the input device, its channels, and what a track's input can be here)
 track-process <track> own|shared | plugin-process <device> own|shared (every instance of that plugin) | plugin-reload <device>
@@ -118,7 +119,7 @@ set-input <device> <input> [none|<track>] | inputs <device>   (the tracks whose 
 handles <device> [off]   (a Mask's or a Transform's handles over the picture in the Preview)
 path <mask> [list] | add <point it comes after> <x> <y> [curve 0-100] | move <point> <x> <y> [curve] | remove <point>   (a Mask's path of 3 to 16 points; points count from 1, x and y are % of half the picture from the mask's middle, across and up)
 key-pick <device> [off]   (the next click on its track's picture in the Preview picks a Chroma Key's colour)
-modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> source cycle|audio|pressure|timbre|pitch | <i> sound none|track <track>|<device> <output from 1> | <i> band all|low|mid|high | <i> set <low cut|high cut|follow|gain|threshold|range|attack|hold|release|smooth> <value> | <i> map|unmap volume|pan|send <return>|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
+modulator <device> add [length] | <i> remove | <i> length <1/16|1/4T|2 bars|beats> | <i> source cycle|audio|pressure|timbre|pitch | <i> sound none|from <source> | <i> band all|low|mid|high | <i> set <low cut|high cut|follow|gain|threshold|range|attack|hold|release|smooth> <value> | <i> map|unmap volume|pan|send <return>|<device> <param index> [amount -1..1] | <i> mapping on|off | <i> point add <beat> <value> | <i> point set <j> [beat=] [value=] [shape=] [tension=] | <i> point remove <j>
 undo | redo
 projects | project <n> | close-project [discard]   (new and open make tabs)
 session [host <password> | join <code> <password> | leave | kick <person> | find <person>]   (editing a project together: alone it tells how it goes, who is in it and where they are; find goes there; host gives the code others join with; leaving one's own ends it)
@@ -219,6 +220,12 @@ fn describe_send(send: &crate::model::TrackSend) -> String {
     format!("{} {}", send.amount.format(send.amount.value), if send.pre { "pre" } else { "post" })
 }
 
+/// Where sound is taken from: its key, and the `names` leading to it as they are said.
+fn source_text(source: crate::model::AudioSource, names: &[String]) -> String {
+    let said = names.iter().map(|n| if n.contains(char::is_whitespace) { format!("\"{n}\"") } else { n.clone() });
+    std::iter::once(source.key()).chain(said).collect::<Vec<_>>().join(" ")
+}
+
 fn ok(text: impl Into<String>) -> Reply {
     let text = text.into();
     Reply::Now(if text.is_empty() { "ok".into() } else { format!("ok\n{text}") })
@@ -309,25 +316,23 @@ impl App {
             .ok_or_else(|| format!("no device {}", id.0))
     }
 
-    /// The sound named from `args[i]` on for a device on track `t` to take in: none, a track's, or that
-    /// of a parallel chain on another's device.
-    fn sound(&self, t: usize, args: &[String], i: usize) -> Result<Option<crate::model::Sidechain>, String> {
-        use crate::model::{Branch, Sidechain};
-        Ok(match args.get(i).map(String::as_str) {
-            Some("none") => None,
-            Some("track") => Some(Sidechain::Track(self.project.tracks[self.track_index(args, i + 1)?].id)),
-            _ => {
-                let (source_track, source) = self.device(args, i)?;
-                if source_track == t {
-                    return Err("a chain on the same track can't key it".into());
-                }
-                let output: usize = arg(args, i + 1, "output from 1")?;
-                if output == 0 || output > source.output_capacity() {
-                    return Err(format!("{} has outputs 1 to {}", source.name, source.output_capacity()));
-                }
-                Some(Sidechain::Chain(Branch { source: source.id, output: output - 1 }))
-            }
-        })
+    /// What sound is taken from, said from `args[i]` on: by its key, or the names leading to it.
+    fn source(&self, args: &[String], i: usize) -> Result<crate::model::AudioSource, String> {
+        let steps: Vec<&str> = args.iter().skip(i).map(String::as_str).collect();
+        self.project.find_source(&steps)
+    }
+
+    /// `none` or `from` a source, said from `args[i]` on.
+    fn source_or_none(&self, args: &[String], i: usize) -> Result<Option<crate::model::AudioSource>, String> {
+        match args.get(i).map(String::as_str) {
+            Some("none") => Ok(None),
+            Some("from") => self.source(args, i + 1).map(Some),
+            _ => Err("expected none or from <source>".into()),
+        }
+    }
+
+    fn source_text(&self, source: crate::model::AudioSource) -> String {
+        source_text(source, &self.project.source_names(source))
     }
 
     /// Gives a Sampler what `sampler` plays, as a step called `label`.
@@ -2300,7 +2305,7 @@ impl App {
                 send.pre = pre.unwrap_or(send.pre);
                 let reply = describe_send(send);
                 // What this one closes the way for goes at once, not with the next frame.
-                self.project.fit_sends();
+                self.project.fit_routing();
                 ok(reply)
             }
             "plugins" => {
@@ -2521,20 +2526,18 @@ impl App {
                 ok(out.trim_end().to_string())
             }
             "sidechain" => {
-                let (t, d) = self.device(args, 1)?;
-                let id = d.id;
+                let (_, d) = self.device(args, 1)?;
+                let (id, current) = (d.id, d.sidechain);
                 if !d.takes_key() && !d.draws_sound() {
                     return Err(format!("{} takes no sidechain", d.name));
                 }
                 if args.len() == 2 {
-                    let shown = d.sidechain.map_or("none".to_string(), |s| s.key());
-                    return Ok(ok(shown));
+                    return Ok(ok(current.map_or("none".into(), |key| self.source_text(key))));
                 }
-                let key = self.sound(t, args, 2)?;
-                let device = self.project.tracks[t].devices.iter_mut().find(|x| x.id == id).ok_or("no such device")?;
-                device.sidechain = key;
+                let key = self.source_or_none(args, 2)?;
+                self.project.set_key(id, key)?;
                 self.session.action_label = Some("Sidechain".into());
-                ok(key.map_or("none".to_string(), |s| s.key()))
+                ok(key.map_or("none".into(), |key| self.source_text(key)))
             }
             "track-invert" => {
                 let t = self.track_index(args, 1)?;
@@ -2564,15 +2567,34 @@ impl App {
                 ok(if track.arm { "armed" } else { "disarmed" })
             }
             "track-input" => {
+                use crate::model::TrackInput;
                 let t = self.track_index(args, 1)?;
-                let track = &mut self.project.tracks[t];
-                let Some(key) = args.get(2) else { return Ok(ok(track.input.key())) };
-                if !track.takes_clips() {
-                    return Err(track.no_clips().into());
+                match args.get(2).map(String::as_str) {
+                    None => {}
+                    Some(key) => {
+                        let input = if key == "from" { Some(TrackInput::Source(self.source(args, 3)?)) } else { TrackInput::from_key(key) };
+                        self.project.set_input(t, input.ok_or("expected none, a channel from 1, two channels side by side (1+2), system or from <source>")?)?;
+                        self.session.action_label = Some("Track Input".into());
+                    }
                 }
-                track.input = crate::model::TrackInput::from_key(key).ok_or("expected none, a channel from 1, two channels side by side (1+2) or system")?;
-                self.session.action_label = Some("Track Input".into());
-                ok(track.input.key())
+                ok(match self.project.tracks[t].input {
+                    TrackInput::Source(source) => self.source_text(source),
+                    input => input.key(),
+                })
+            }
+            "audio-sources" => {
+                let outlets = match args.get(1) {
+                    Some(_) => self.project.input_sources(self.track_index(args, 1)?),
+                    None => self.project.outlets(),
+                };
+                let mut all = Vec::new();
+                let mut next: Vec<(Vec<String>, crate::model::Outlet)> = outlets.into_iter().rev().map(|o| (Vec::new(), o)).collect();
+                while let Some((mut names, outlet)) = next.pop() {
+                    names.push(outlet.name);
+                    all.push(source_text(outlet.source, &names));
+                    next.extend(outlet.within.into_iter().rev().map(|o| (names.clone(), o)));
+                }
+                ok(all.join("\n"))
             }
             "track-monitor" => {
                 let t = self.track_index(args, 1)?;
@@ -3121,7 +3143,7 @@ impl App {
                     let _ = writeln!(out, "mod {i} source={} length={} ({}){mapping}", m.source.key(), m.length, crate::model::mod_length_label(m.length, self.project.beats_per_bar));
                     if m.source == crate::model::ModSource::Audio {
                         let settings: Vec<String> = m.follow.params.iter().map(|p| format!("{}={}", p.name, p.format(p.value))).collect();
-                        let _ = writeln!(out, "  hears {}, {}, at {:.3}", d.followed(m).map_or("its own track".to_string(), |s| s.key()), settings.join(", "), m.follow.now.get());
+                        let _ = writeln!(out, "  hears {}, {}, at {:.3}", d.followed(m).map_or("its own track".into(), |s| self.source_text(s)), settings.join(", "), m.follow.now.get());
                     }
                     for (j, p) in m.points.iter().enumerate() {
                         let _ = writeln!(out, "{}", point_line(j, p));
@@ -3196,7 +3218,7 @@ impl App {
                     return Ok(ok(""));
                 }
                 if args.get(3).map(String::as_str) == Some("sound") {
-                    let from = self.sound(t, args, 4)?;
+                    let from = self.source_or_none(args, 4)?;
                     self.project.tracks[t].devices[at].modulators[i].follow.from = from;
                     self.session.action_label = Some("Followed Sound".into());
                     return Ok(ok(""));

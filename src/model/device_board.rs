@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::{fits, Branch, Device, ParamTarget, Project, Sidechain, Track, Uid};
+use super::{fits, AudioSource, Branch, Device, ParamTarget, Project, Track, Uid};
 
 /// Devices copied, in their track's order: those picked, and with each what goes along with it,
 /// what stands in for it and the devices in the parallel chains on its outputs. Those are still
@@ -107,12 +107,11 @@ impl Project {
                 d.id = fresh[&original.id];
                 d.branch = if picked { None } else { d.branch.and_then(|b| Some(Branch { source: follow(b.source)?, ..b })) };
                 d.stands_in_for = if picked { None } else { d.stands_in_for.and_then(follow) };
-                for from in d.listens_to_mut() {
-                    *from = from.filter(|s| match s {
-                        Sidechain::Track(t) => !here(*t),
-                        Sidechain::Chain(b) => !here(b.source),
-                    });
-                }
+                // What it hears of a device copied with it, it hears of that one's copy. A key comes
+                // from another track, but what is only followed or drawn can be on its own.
+                let there = |s: AudioSource| s.following(|id| follow(id).unwrap_or(id));
+                d.sidechain = if d.draws_sound() { d.sidechain.map(there) } else { d.sidechain.filter(|s| !here(s.of())) };
+                d.modulators.iter_mut().for_each(|m| m.follow.from = m.follow.from.map(there));
                 for input in &mut d.inputs {
                     input.source = input.source.filter(|t| *t != track);
                 }
@@ -176,6 +175,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::AudioSource;
 
     /// A track of a Key Filter, a Polysynth, a Drum Machine with a Reverb on its first pad's output,
     /// and an EQ, with a modulator on the EQ moving the Polysynth and the track's volume.
@@ -195,7 +195,7 @@ mod tests {
         m.targets.push(crate::model::Modulation { target: ParamTarget::Device { device: ids[1], param: 0 }, amount: 0.5 });
         m.targets.push(crate::model::Modulation { target: ParamTarget::Volume, amount: 0.25 });
         t.devices[3].modulators.push(m);
-        t.devices[3].sidechain = Some(Sidechain::Track(target));
+        t.devices[3].sidechain = Some(AudioSource::Track(target));
         t.devices[1].params[0].value = 0.123;
         (p, source, target)
     }
@@ -294,8 +294,28 @@ mod tests {
         let t = p.track(source).unwrap();
         let eq_copy = t.devices.iter().find(|d| d.id == made[1]).unwrap();
         assert_eq!(eq_copy.modulators[0].targets[0].target, ParamTarget::Device { device: made[0], param: 0 });
-        assert_eq!(eq_copy.sidechain, Some(Sidechain::Track(target)), "from another track, kept");
+        assert_eq!(eq_copy.sidechain, Some(AudioSource::Track(target)), "from another track, kept");
         assert_eq!(t.devices.iter().find(|d| d.id == made[0]).unwrap().params[0].value, 0.123, "with its parameters");
+    }
+
+    #[test]
+    fn what_a_copy_follows_is_the_copy_of_what_was_copied_with_it_or_the_same_as_before() {
+        let (mut p, source, target) = project();
+        let (eq, synth, machine) = (id_of(&p, source, "EQ"), id_of(&p, source, "Polysynth"), id_of(&p, source, "Drum Machine"));
+        let kick = |machine: Uid| AudioSource::Output(Branch { source: machine, output: 0 });
+        let t = p.track_mut(source).unwrap();
+        let follows = t.devices.iter_mut().find(|d| d.id == eq).unwrap();
+        for from in [AudioSource::Device(synth), kick(machine)] {
+            follows.add_modulator(crate::model::Modulator::audio(Some(from), Vec::new()));
+        }
+        let board = p.track(source).unwrap().copy_devices(&[eq, machine].into()).unwrap();
+        for onto in [source, target] {
+            let made = p.paste_devices(onto, &board, None);
+            let t = p.track(onto).unwrap();
+            let of = |name: &str| t.devices.iter().find(|d| made.contains(&d.id) && d.name == name).unwrap();
+            let from: Vec<Option<AudioSource>> = of("EQ").modulators[1..].iter().map(|m| m.follow.from).collect();
+            assert_eq!(from, [Some(AudioSource::Device(synth)), Some(kick(of("Drum Machine").id))]);
+        }
     }
 
     #[test]

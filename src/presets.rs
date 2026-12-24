@@ -859,10 +859,10 @@ mod tests {
 
     #[test]
     fn a_presets_audio_modulators_go_on_hearing_what_the_devices_did() {
-        use crate::model::{Sidechain, follow};
+        use crate::model::{AudioSource, follow};
         let mut d = Device::create("Transform", Uid(1)).unwrap();
         let (own, other) = (ParamTarget::Device { device: Uid(1), param: 0 }, ParamTarget::Device { device: Uid(2), param: 5 });
-        let mut m = Modulator::audio(Some(Sidechain::Track(Uid(40))), vec![Modulation { target: own, amount: 0.2 }, Modulation { target: other, amount: 0.7 }]);
+        let mut m = Modulator::audio(Some(AudioSource::Track(Uid(40))), vec![Modulation { target: own, amount: 0.2 }, Modulation { target: other, amount: 0.7 }]);
         m.follow.set(follow::RELEASE, 90.0);
         d.add_modulator(m);
         d.add_modulator(Modulator::new(4.0));
@@ -876,7 +876,7 @@ mod tests {
         saved.apply(&mut d);
         assert!(!saved.differs(&d));
         let heard: Vec<_> = d.modulators.iter().filter(|m| m.source == ModSource::Audio).collect();
-        assert!(heard.iter().all(|m| m.follow.from == Some(Sidechain::Track(Uid(40)))), "{heard:?}");
+        assert!(heard.iter().all(|m| m.follow.from == Some(AudioSource::Track(Uid(40)))), "{heard:?}");
         assert!(heard.iter().any(|m| m.amount(other) == Some(0.7)) && heard.iter().any(|m| m.amount(own) == Some(0.2)));
         assert_eq!(d.modulators.iter().filter(|m| m.source == ModSource::Cycle).count(), 1);
         // One without any takes away those moving the device, not those moving others.

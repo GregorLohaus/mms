@@ -544,7 +544,7 @@ fn driven(x: f64, kind: usize, amount: f64) -> f64 {
 impl Instrument for DrumSynth {
     fn note_on(&mut self, note: NoteOn, params: &[f32]) {
         if note.is_off() {
-            for v in self.voices.iter_mut().filter(|v| v.active && v.pitch == note.pitch && v.end.is_infinite()) {
+            for v in self.voices.iter_mut().filter(|v| v.active && v.pitch == note.pitch && note.ends(v.end)) {
                 v.closing = true;
             }
             return;

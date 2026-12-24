@@ -3,13 +3,13 @@
 
 use eframe::egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 
-use super::devices::sound_picker;
+use super::sources;
 use super::synth_editor::{choice, knobs};
 use super::theme;
 use super::widgets::{self, Table};
 use crate::audio::heard::Heard;
 use crate::compositor;
-use crate::model::{FRAME_ASPECT, ParamTarget, Sidechain, Track, Uid, visualizer as v};
+use crate::model::{FRAME_ASPECT, Outlet, ParamTarget, Track, Uid, visualizer as v};
 use crate::session::Session;
 
 /// Wide enough for a spectrum's knobs in one row.
@@ -39,17 +39,17 @@ enum Sets {
     Size,
 }
 
-/// Picks the sound a Visualizer draws.
-pub(super) fn source(ui: &mut eframe::egui::Ui, device: &mut crate::model::Device, sources: &[(Sidechain, String)]) {
-    sound_picker(ui, ("sidechain", device.id), &mut device.sidechain, "Own track", sources)
-        .on_hover_text("The sound it draws: what its track's devices play, another track's before its fader, muted or not, or what comes out of a parallel chain on a device's output");
+/// Picks the sound a Visualizer draws from `sounds` (see `Project::ear_sources`).
+pub(super) fn source(ui: &mut eframe::egui::Ui, device: &mut crate::model::Device, sounds: &[Outlet]) {
+    let hint = "The sound it draws: what its track plays, or another, muted or not, or what comes out of any one device";
+    sources::picker(ui, ("sidechain", device.id), &mut device.sidechain, "Own track", hint, sounds);
 }
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &[(Sidechain, String)], heard: &Heard) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sounds: &[Outlet], heard: &Heard) {
     table.set_width(WIDTH);
     let color = theme::violet();
     let Some(at) = track.devices.iter().position(|d| d.id == device) else { return };
-    table.heading_with("Sound", |ui| source(ui, &mut track.devices[at], sources));
+    table.heading_with("Sound", |ui| source(ui, &mut track.devices[at], sounds));
     let (painter, graph) = table.graph("Picture", PICTURE_H, Sense::click_and_drag());
     let shown = compositor::visual(track, &track.devices[at], session.transport.playhead, heard);
     // The frame, as big as fits.

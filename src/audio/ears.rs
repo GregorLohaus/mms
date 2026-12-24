@@ -9,7 +9,8 @@ use super::dsp::{Block, Context, db_to_gain, peak};
 use super::dynamics::{HitPace, Hits, KeyCuts};
 use super::follower::Follower;
 use super::heard::{Level, Sound};
-use super::snapshot::{DelayLine, KeySource};
+use super::snapshot::DelayLine;
+use super::tap::{self, Tap};
 use crate::model::{Follow, Uid, follow};
 
 /// How many samples go by between one step of a follower and the next: a third of a millisecond.
@@ -32,16 +33,16 @@ pub enum Listens {
     Before(usize),
     /// To its own track, once its devices are through with it, before its fader.
     After,
-    /// To another track or a parallel chain on one.
-    To(KeySource),
-    /// To a sound that is no more.
+    /// In on a track, another or its own, at one of its taps.
+    To(tap::From),
+    /// To what isn't there: a device that can't be played here.
     Nothing,
 }
 
 pub struct Ear {
     pub device: Uid,
     pub listens: Listens,
-    /// Holds another track's sound back to when what reaches its device is heard.
+    /// Holds what comes from a tap back to when what reaches its device is heard.
     pub delay: DelayLine,
     /// How much later than it is played here what it hears comes out of the mix, in samples.
     pub ahead: u32,
@@ -109,6 +110,13 @@ impl Ear {
             std::mem::swap(&mut new.state, &mut old.state);
         }
         self.telling = old.telling;
+    }
+
+    /// Hears what `tap` gave last.
+    pub fn hear_tap(&mut self, tap: &Tap, ctx: &Context, reports: &mut Reports) {
+        let mut block = tap.block.clone();
+        self.delay.process(&mut block, ctx.len);
+        self.hear(&block, ctx, reports);
     }
 
     /// Hears a block, in time with what reaches its device, and tells of it.

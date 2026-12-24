@@ -13,7 +13,7 @@ use super::theme;
 use super::widgets::{self, Handle, Table, handles, name_area};
 use crate::audio::dynamic_eq::Moving;
 use crate::audio::eq::{EqBand, eq_curves};
-use crate::model::{ParamTarget, Sidechain, Track, Uid, dynamic_eq as d, eq};
+use crate::model::{Outlet, ParamTarget, Track, Uid, dynamic_eq as d, eq};
 use crate::session::Session;
 
 /// How far from its middle a band's dot takes the pointer.
@@ -458,7 +458,7 @@ fn levels(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
 
 const THRESHOLDS: [&str; d::BANDS] = ["Threshold of Band 1", "Threshold of Band 2", "Threshold of Band 3", "Threshold of Band 4", "Threshold of Band 5", "Threshold of Band 6"];
 
-pub(super) fn dynamic_eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[(Sidechain, String)]) {
+pub(super) fn dynamic_eq(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[Outlet]) {
     let playhead = session.transport.playhead;
     let params: Vec<f32> = (0..=d::LISTEN).map(|i| value(track, device, i, playhead)).collect();
     let sets = Moving::read(&params);

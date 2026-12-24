@@ -1568,7 +1568,7 @@ impl eframe::App for App {
             session.plugin_disabled = video.ofx.disabled.clone();
         }
         *links = project.sync_links(links);
-        project.fit_sends();
+        project.fit_routing();
         let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() || recorder.is_some() || audio_recorder.is_some();
         let label = if interacting { None } else { session.action_label.take() };
         history.commit(project, &session.selection, interacting, label);

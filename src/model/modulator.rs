@@ -115,7 +115,7 @@ impl Modulator {
     }
 
     /// One following the level of `from`, its own track's if None.
-    pub fn audio(from: Option<super::Sidechain>, targets: Vec<Modulation>) -> Self {
+    pub fn audio(from: Option<super::AudioSource>, targets: Vec<Modulation>) -> Self {
         Self { source: Source::Audio, follow: Follow { from, ..Default::default() }, targets, ..Self::new(4.0) }
     }
 

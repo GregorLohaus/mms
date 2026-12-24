@@ -7,12 +7,13 @@ use rtrb::{Consumer, Producer};
 
 use super::dsp::{self, Block, Context, NoteBuffer, NoteOn, Processor, SLICE};
 use super::ears::{Ear, Listens, Reports};
-use super::snapshot::{DeviceSlot, KeySource, SendSlot, Snapshot, TrackSnapshot};
+use super::snapshot::{DelayLine, DeviceSlot, SendSlot, Snapshot, TrackSnapshot};
 use super::{Command, LiveEvent, Meter, Played, Shared, Tapped};
 use super::input::{MOST_CHANNELS, Reader};
-use super::recording::Piece;
+use super::recording::{Input, Piece};
+use super::tap::{self, At, Tap};
 use crate::audio_data::AudioBuffer;
-use crate::model::{Param, Uid};
+use crate::model::{Param, TrackInput, Uid};
 
 /// A file being previewed, looping, at the output's rate.
 struct PreviewLoop {
@@ -126,6 +127,9 @@ struct Inputs {
     now: Instant,
     record: Option<(Producer<f32>, Producer<Piece>)>,
     recording: bool,
+    /// How long before it is played what is recorded sounds, for what tracks take of each other: the
+    /// output's delay as recording began, kept to so nothing is left out or comes twice.
+    ahead: u64,
     /// Recording has ended where this output frame sounded, and when that was: what comes in
     /// until the inputs have caught up with it (what was played before then, still on its way) is
     /// recorded yet.
@@ -140,7 +144,7 @@ impl Inputs {
     }
 
     /// The left and right channels of the bus `input` takes.
-    fn pick(&self, input: crate::model::TrackInput) -> Option<(usize, usize)> {
+    fn pick(&self, input: TrackInput) -> Option<(usize, usize)> {
         let device = self.device_channels();
         let (l, r) = input.channels(device)?;
         let source = if l >= device { 1 } else { 0 };
@@ -208,8 +212,15 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
             if previous.key_delay.len() == slot.key_delay.len() {
                 std::mem::swap(&mut slot.key_delay, &mut previous.key_delay);
             }
-            if previous.output_delays.iter().map(|d| d.len()).eq(slot.output_delays.iter().map(|d| d.len())) {
+            let same = |a: &[DelayLine], b: &[DelayLine]| a.iter().map(DelayLine::len).eq(b.iter().map(DelayLine::len));
+            if same(&previous.output_delays, &slot.output_delays) {
                 std::mem::swap(&mut slot.output_delays, &mut previous.output_delays);
+            }
+            if same(&previous.own, &slot.own) {
+                std::mem::swap(&mut slot.own, &mut previous.own);
+            }
+            if previous.beside.len() == slot.beside.len() {
+                std::mem::swap(&mut slot.beside, &mut previous.beside);
             }
         }
     }
@@ -227,6 +238,19 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
     if let Some(old) = old.tracks.iter_mut().find(|t| t.id == new.id) {
         if old.delay.len() == new.delay.len() {
             std::mem::swap(&mut new.delay, &mut old.delay);
+        }
+        if old.clips.len() == new.clips.len() {
+            std::mem::swap(&mut new.clips, &mut old.clips);
+        }
+        for tap in &mut new.taps {
+            if let Some(old) = old.taps.iter_mut().find(|t| t.source == tap.source) {
+                tap.follow(old);
+            }
+        }
+        if let (Some(new), Some(old)) = (&mut new.kept, &mut old.kept)
+            && new.len() == old.len()
+        {
+            std::mem::swap(new, old);
         }
         for send in &mut new.sends {
             let Some(old) = old.sends.iter_mut().find(|s| s.to == send.to) else { continue };
@@ -322,26 +346,26 @@ fn update_values(track: &mut TrackSnapshot, beat: f64) {
     }
 }
 
-/// What a key or an ear hears of another track: its sound before its fader, or what comes out of a
-/// parallel chain on it.
-fn key_block(tracks: &[TrackSnapshot], from: KeySource) -> Block {
-    match from {
-        KeySource::Track(t) => tracks.get(t).map(|t| t.state.out.clone()),
-        KeySource::Chain { track, device, output } => tracks.get(track).and_then(|t| t.devices.get(device)).and_then(|d| d.outputs.get(output)).cloned(),
+/// Has the ears of the track at `to` hear what they listen to on others.
+fn hear_others(ears: &mut [Ear], to: usize, tracks: &[TrackSnapshot], ctx: &Context, reports: &mut Reports) {
+    for ear in ears {
+        match ear.listens {
+            Listens::To(from) if from.track != to => ear.hear_tap(&tracks[from.track].taps[from.tap], ctx, reports),
+            Listens::Nothing => ear.hear(&Block::default(), ctx, reports),
+            _ => {}
+        }
     }
-    .unwrap_or_default()
 }
 
-/// Has the ears of a track that listen to others hear them.
-fn hear_others(ears: &mut [Ear], tracks: &[TrackSnapshot], ctx: &Context, reports: &mut Reports) {
+/// Has the ears of the track at `to` hear what they listen to on it, once it has played: what they
+/// move goes by that from the next slice on.
+fn hear_within(ears: &mut [Ear], to: usize, taps: &[Tap], ctx: &Context, reports: &mut Reports) {
     for ear in ears {
-        let mut block = match ear.listens {
-            Listens::To(from) => key_block(tracks, from),
-            Listens::Nothing => Block::default(),
-            Listens::Before(_) | Listens::After => continue,
-        };
-        ear.delay.process(&mut block, ctx.len);
-        ear.hear(&block, ctx, reports);
+        if let Listens::To(from) = ear.listens
+            && from.track == to
+        {
+            ear.hear_tap(&taps[from.tap], ctx, reports);
+        }
     }
 }
 
@@ -369,7 +393,7 @@ fn level(db: f32) -> f32 {
 }
 
 /// The gain at each sample of a slice, going evenly from one to another so a change makes no noise.
-fn ramp(from: f32, to: f32, len: usize) -> impl Fn(usize) -> f32 {
+pub(super) fn ramp(from: f32, to: f32, len: usize) -> impl Fn(usize) -> f32 {
     let step = (to - from) / len.max(1) as f32;
     move |i| from + step * (i + 1) as f32
 }
@@ -495,6 +519,23 @@ struct Effects<'a> {
 }
 
 impl Effects<'_> {
+    /// Runs what is in the slot `j` over `block`, and gives what comes out of it to the taps there.
+    fn run(&mut self, j: usize, slot: &mut DeviceSlot, ctx: &Context, block: &mut Block, taps: &mut [Tap]) {
+        if !slot.apart {
+            self.process(slot, ctx, block);
+            tap::give(taps, At::Device(j), block);
+            return;
+        }
+        let mut own = Block::default();
+        self.process(slot, ctx, &mut own);
+        if let Some(line) = slot.own.first_mut() {
+            line.process(&mut own, ctx.len);
+        }
+        slot.beside.process(block, ctx.len);
+        mix(block, &own, ctx.len);
+        tap::give(taps, At::Device(j), &own);
+    }
+
     /// Runs the effect or plugin in `slot` over `block`; an instrument (in an instrument layer's
     /// chain) or a plugin instrument adds its sound to it.
     fn process(&mut self, slot: &mut DeviceSlot, ctx: &Context, block: &mut Block) {
@@ -669,10 +710,14 @@ impl Effects<'_> {
     }
 }
 
-/// Adds a track's input to its sound when it is heard: `playing` while the song plays or counts in.
-fn monitor(inputs: &Inputs, track: &mut TrackSnapshot, len: usize, playing: bool) {
+/// Adds a track's input to its sound when it is heard: `playing` while the song plays or counts in,
+/// `taken` being what it takes of another track.
+fn monitor(inputs: &Inputs, taken: Option<&Block>, track: &mut TrackSnapshot, len: usize, playing: bool) {
     if !track.monitor.hears(track.armed, playing, inputs.recording) {
         return;
+    }
+    if let Some(taken) = taken {
+        mix(&mut track.state.block, taken, len);
     }
     let Some((l, r)) = inputs.pick(track.input) else { return };
     for i in 0..len {
@@ -741,6 +786,7 @@ impl Renderer {
                 now: Instant::now(),
                 record: None,
                 recording: false,
+                ahead: 0,
                 until: None,
                 garbage: None,
             },
@@ -753,8 +799,7 @@ impl Renderer {
         self.inputs.garbage = Some(garbage);
     }
 
-    /// Reads this slice of the inputs into the bus, and while recording hands it over with where
-    /// in the song each frame of it was heard.
+    /// Reads this slice of the inputs into the bus, and finds out whether they are recorded.
     fn read_inputs(&mut self, len: usize) {
         let now = self.inputs.now;
         let device = self.inputs.device_channels();
@@ -767,57 +812,49 @@ impl Renderer {
             rest[1][..len].fill(0.0);
         }
         let recording = self.shared.recording.load(Ordering::Relaxed);
-        if !recording && !self.inputs.recording {
-            return;
-        }
         if recording {
+            if !self.inputs.recording {
+                self.inputs.ahead = self.output_delay;
+            }
             self.inputs.recording = true;
             self.inputs.until = None;
-        } else if self.inputs.until.is_none() {
+        } else if self.inputs.recording && self.inputs.until.is_none() {
             self.inputs.until = Some((self.sounding(), self.frame));
         }
-        let until = self.inputs.until;
+    }
+
+    /// While recording, hands this slice of the inputs over with where in the song each frame of it
+    /// was heard, once the tracks have played it: `frame` is its first.
+    fn record_inputs(&mut self, frame: u64, len: usize) {
+        for i in 0..self.snapshot.tracks.len() {
+            let Some((from, late)) = self.snapshot.tracks[i].takes else { continue };
+            let Some(mut kept) = self.snapshot.tracks[i].kept.take() else { continue };
+            // It sounds with the mix, which is as late as its slowest path.
+            let sounds = frame + self.snapshot.latency.saturating_sub(late) as u64;
+            kept.put(sounds, &self.snapshot.tracks[from.track].taps[from.tap].block, len);
+            self.snapshot.tracks[i].kept = Some(kept);
+        }
+        if !self.inputs.recording {
+            return;
+        }
         let mut behind = false;
+        let device = self.inputs.device_channels();
         let sounding = self.sounding() as f64;
-        for source in 0..2 {
-            let Some(age) = self.inputs.ages[source] else { continue };
-            let (from, width) = if source == 0 { (0, device) } else { (device, 2) };
-            // Heard when the frame `age` before now was sounding; what was heard before anything
-            // sounded isn't.
-            let at = (sounding - age).round();
-            let skip = (-at).max(0.0) as usize;
-            if skip >= len {
-                continue;
-            }
-            let first = at.max(0.0) as u64;
-            let mut take = len - skip;
-            if let Some((end, _)) = until {
-                take = take.min(end.saturating_sub(first) as usize);
-                behind |= first + ((len - skip) as u64) < end;
-                if take == 0 {
-                    continue;
-                }
-            }
-            let mut spans = [(0usize, 0usize, 0f64, 0f64, 0u32); 4];
-            let count = self.spans(first, take, &mut spans);
-            let Some((samples, pieces)) = &mut self.inputs.record else { return };
-            for &(offset, n, beat, beats_per_sample, lap) in &spans[..count] {
-                let offset = offset + skip;
-                if samples.slots() < n * width || pieces.slots() < 2 {
-                    continue;
-                }
-                if let Ok(mut chunk) = samples.write_chunk_uninit(n * width) {
-                    let (a, b) = chunk.as_mut_slices();
-                    for (k, slot) in a.iter_mut().chain(b.iter_mut()).enumerate() {
-                        slot.write(self.inputs.bus[from + k % width][offset + k / width]);
-                    }
-                    unsafe { chunk.commit_all() };
-                }
-                let _ = pieces.push(Piece { frames: n as u32, width: width as u16, source: source as u8, beat, beats_per_sample, lap, end: false });
+        for (k, source, from, width) in [(0, Input::Device, 0, device), (1, Input::System, device, 2)] {
+            // Heard when the frame `age` before now was sounding.
+            let Some(age) = self.inputs.ages[k] else { continue };
+            behind |= self.hand_over(source, (sounding - age).round() as i64, len, width, |r, i, ch| r.inputs.bus[from + ch][i]);
+        }
+        let at = frame as i64 - self.inputs.ahead as i64;
+        for t in 0..self.snapshot.tracks.len() {
+            let track = &self.snapshot.tracks[t];
+            if track.kept.is_some() {
+                let read = |r: &Self, i: usize, ch: usize| r.snapshot.tracks[t].kept.as_ref().map_or(0.0, |k| k.get((at + i as i64) as u64)[ch]);
+                behind |= self.hand_over(Input::Inside(track.id), at, len, 2, read);
             }
         }
         // Caught up with where recording ended (or given up after a second): the files can close.
-        if let Some((_, asked)) = until
+        if let Some((_, asked)) = self.inputs.until
             && (!behind || self.frame.saturating_sub(asked) > self.sample_rate as u64)
         {
             self.inputs.recording = false;
@@ -826,6 +863,43 @@ impl Renderer {
                 let _ = pieces.push(Piece { end: true, ..Default::default() });
             }
         }
+    }
+
+    /// Hands over what `read` gives of an input's `width` channels at each of `len` frames, the first
+    /// of which was heard at the output frame `at`, up to where recording ended. Says whether that is
+    /// yet to come.
+    fn hand_over(&mut self, source: Input, at: i64, len: usize, width: usize, read: impl Fn(&Self, usize, usize) -> f32) -> bool {
+        // What was heard before anything sounded isn't recorded.
+        let skip = (-at).max(0) as usize;
+        if skip >= len {
+            return false;
+        }
+        let first = at.max(0) as u64;
+        let mut take = len - skip;
+        let mut behind = false;
+        if let Some((end, _)) = self.inputs.until {
+            take = take.min(end.saturating_sub(first) as usize);
+            behind = first + ((len - skip) as u64) < end;
+        }
+        let mut spans = [(0usize, 0usize, 0f64, 0f64, 0u32); 4];
+        let count = if take > 0 { self.spans(first, take, &mut spans) } else { 0 };
+        let Some((mut samples, mut pieces)) = self.inputs.record.take() else { return behind };
+        for &(offset, n, beat, beats_per_sample, lap) in &spans[..count] {
+            let offset = offset + skip;
+            if samples.slots() < n * width || pieces.slots() < 2 {
+                continue;
+            }
+            if let Ok(mut chunk) = samples.write_chunk_uninit(n * width) {
+                let (a, b) = chunk.as_mut_slices();
+                for (k, slot) in a.iter_mut().chain(b.iter_mut()).enumerate() {
+                    slot.write(read(self, offset + k / width, k % width));
+                }
+                unsafe { chunk.commit_all() };
+            }
+            let _ = pieces.push(Piece { frames: n as u32, width: width as u16, source, beat, beats_per_sample, lap, end: false });
+        }
+        self.inputs.record = Some((samples, pieces));
+        behind
     }
 
     /// The stretches of output frames from `from` on for `len`, each with the beat and lap heard
@@ -1259,7 +1333,7 @@ impl Renderer {
         for &ti in &order {
             for j in 0..self.snapshot.tracks.get(ti).map_or(0, |t| t.devices.len()) {
                 if let Some(src) = self.snapshot.tracks[ti].devices[j].sidechain {
-                    let key = key_block(&self.snapshot.tracks, src);
+                    let key = self.snapshot.tracks[src.track].taps[src.tap].block.clone();
                     let slot = &mut self.snapshot.tracks[ti].devices[j];
                     slot.key = key;
                     slot.key_delay.process(&mut slot.key, len);
@@ -1267,10 +1341,12 @@ impl Renderer {
             }
             if self.snapshot.tracks.get(ti).is_some_and(|t| !t.ears.is_empty()) {
                 let mut ears = std::mem::take(&mut self.snapshot.tracks[ti].ears);
-                hear_others(&mut ears, &self.snapshot.tracks, &ctx, &mut self.reports);
+                hear_others(&mut ears, ti, &self.snapshot.tracks, &ctx, &mut self.reports);
                 self.snapshot.tracks[ti].ears = ears;
             }
+            let taken = self.snapshot.tracks.get(ti).and_then(|t| t.takes).map(|(from, _)| self.snapshot.tracks[from.track].taps[from.tap].block.clone());
             let Some(track) = self.snapshot.tracks.get_mut(ti) else { continue };
+            tap::begin(&mut track.taps);
             update_values(track, written);
             if track.fed {
                 track.state.block = track.state.bus.clone();
@@ -1319,7 +1395,8 @@ impl Renderer {
                     }
                 }
             }
-            monitor(&self.inputs, track, len, self.playing || self.count_in.is_some());
+            track.clips.process(&mut track.state.block, len);
+            monitor(&self.inputs, taken.as_ref(), track, len, self.playing || self.count_in.is_some());
             self.notes_a.clear();
             if chase {
                 let first = track.notes.partition_point(|(b, _)| *b < from);
@@ -1385,7 +1462,7 @@ impl Renderer {
                     _ => {}
                 }
             }
-            let TrackSnapshot { devices, state, ears, .. } = track;
+            let TrackSnapshot { devices, state, taps, ears, .. } = track;
             for n in state.let_go.as_slice() {
                 self.notes_a.push(*n);
             }
@@ -1405,6 +1482,7 @@ impl Renderer {
                     let wanted = lookahead(after, ctx.tempo);
                     let score = dsp::Score { bars: &self.snapshot.bars, scales: &self.snapshot.meters, round: wrap.filter(|_| playing), lap: self.rounds, known, wanted };
                     fx.process_in(&ctx, &score, &slot.values, &self.notes_a, &mut self.notes_b);
+                    fx.express(&ctx, &mut self.expressions);
                     known = if fx.played().is_some() { (known - fx.lookahead(&slot.values, ctx.tempo)).clamp(0.0, wanted) } else { 0.0 };
                     if let Some(tx) = self.flows.as_mut().filter(|_| self.shared.tapped(slot.id)) {
                         use super::note_fx::Seen;
@@ -1445,10 +1523,14 @@ impl Renderer {
                     continue;
                 }
                 hear_own(ears, Listens::Before(j), &state.block, devices, at, &ctx, &mut self.reports);
-                if !devices[j].enabled {
+                let slot = &mut devices[j];
+                if !slot.enabled {
+                    // An effect that is off lets through what comes to it; an instrument plays nothing.
+                    if !slot.instrument {
+                        tap::give(taps, At::Device(j), &state.block);
+                    }
                     continue;
                 }
-                let slot = &mut devices[j];
                 let mut outputs = None;
                 match &mut slot.processor {
                     Some(Processor::Instrument(inst)) if !slot.outputs.is_empty() => {
@@ -1465,39 +1547,55 @@ impl Renderer {
                         state.block.clear();
                         outputs = Some(blocks);
                     }
-                    _ => effects.process(slot, &ctx, &mut state.block),
+                    _ => effects.run(j, slot, &ctx, &mut state.block, taps),
                 }
                 // Each output through the parallel chain on it, then lined up and mixed in.
                 let Some(mut blocks) = outputs else { continue };
+                for (block, line) in blocks.iter_mut().zip(&mut slot.own) {
+                    line.process(block, len);
+                }
                 for k in 0..devices.len() {
                     if let Some((source, output)) = devices[k].branch
                         && source == j
                         && let Some(block) = blocks.get_mut(output)
                     {
                         hear_own(ears, Listens::Before(k), block, devices, at, &ctx, &mut self.reports);
-                        if devices[k].enabled {
-                            effects.process(&mut devices[k], &ctx, block);
+                        let fx = &mut devices[k];
+                        if fx.enabled {
+                            effects.run(k, fx, &ctx, block, taps);
+                        } else if !fx.instrument {
+                            tap::give(taps, At::Device(k), block);
                         }
                     }
                 }
                 let slot = &mut devices[j];
+                let mut own = Block::default();
+                let into = if slot.apart { &mut own } else { &mut state.block };
                 for (k, (block, delay)) in blocks.iter_mut().zip(&mut slot.output_delays).enumerate() {
                     match &mut slot.processor {
                         Some(Processor::Instrument(inst)) => inst.mix_output(&ctx, &slot.values, k, block),
                         Some(Processor::Effect(fx)) => fx.mix_output(&ctx, &slot.values, k, block),
                         _ => {}
                     }
+                    tap::give(taps, At::Output(j, k), block);
                     delay.process(block, len);
-                    for i in 0..len {
-                        state.block.l[i] += block.l[i];
-                        state.block.r[i] += block.r[i];
-                    }
+                    mix(into, block, len);
                 }
                 slot.outputs = blocks;
+                if slot.apart {
+                    slot.beside.process(&mut state.block, len);
+                    mix(&mut state.block, &own, len);
+                    tap::give(taps, At::Device(j), &own);
+                } else {
+                    tap::give(taps, At::Device(j), &state.block);
+                }
             }
             state.out = state.block.clone();
+            tap::give(taps, At::Track, &state.out);
             hear_own(ears, Listens::After, &state.block, devices, at, &ctx, &mut self.reports);
             let gains = fader(track, &ctx, written);
+            tap::give_faded(&mut track.taps, &track.state.out, gains, len);
+            hear_within(&mut track.ears, ti, &track.taps, &ctx, &mut self.reports);
             track.delay.process(&mut track.state.block, len);
             if self.shared.metered(track.id) {
                 send_metered(&mut self.metered, &track.state.block, len);
@@ -1518,8 +1616,9 @@ impl Renderer {
             }
         }
         self.snapshot.order = order;
+        self.record_inputs(ctx.frame, len);
         let master = &mut self.snapshot.master;
-        hear_others(&mut master.ears, &self.snapshot.tracks, &ctx, &mut self.reports);
+        hear_others(&mut master.ears, self.snapshot.tracks.len(), &self.snapshot.tracks, &ctx, &mut self.reports);
         update_values(master, written);
         master.state.block = self.master.clone();
         effects(master, &ctx, &self.snapshot.bars, written, &mut self.scopes, &mut self.reports);

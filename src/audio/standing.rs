@@ -134,7 +134,7 @@ fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, sile
         } else {
             // One that only listens is there without a sound of its own.
             track.clips.clear();
-            if track.devices.iter().all(|d| d.follows().next().is_none()) {
+            if track.ears().next().is_none() {
                 track.devices.clear();
             }
         }
@@ -158,7 +158,7 @@ fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, sile
 mod tests {
     use super::super::heard::Level;
     use super::*;
-    use crate::model::{ClipContent, ClipKind, Device, Modulation, Modulator, Note, ParamTarget, Sidechain, follow};
+    use crate::model::{AudioSource, ClipContent, ClipKind, Device, Modulation, Modulator, Note, ParamTarget, follow};
 
     /// A kick on every beat, muted unless `heard`, and a tone turned down by it and drawn: the
     /// project, the kick's track, the tone's and the Visualizer. `late` puts a Limiter, which looks
@@ -187,8 +187,8 @@ mod tests {
         }
         project.track_mut(kick).unwrap().mute = !heard;
         let mut visualizer = Device::create("Visualizer", project.new_id()).unwrap();
-        visualizer.sidechain = Some(Sidechain::Track(kick));
-        let mut follower = Modulator::audio(Some(Sidechain::Track(kick)), vec![Modulation { target: ParamTarget::Volume, amount: -0.6 }]);
+        visualizer.sidechain = Some(AudioSource::Track(kick));
+        let mut follower = Modulator::audio(Some(AudioSource::Track(kick)), vec![Modulation { target: ParamTarget::Volume, amount: -0.6 }]);
         follower.follow.set(follow::ATTACK, 0.0);
         follower.follow.set(follow::RELEASE, 60.0);
         visualizer.add_modulator(follower);
@@ -234,7 +234,7 @@ mod tests {
         let (mut project, kick, tone, id) = pumped(false, [false; 2]);
         let device = &mut project.track_mut(tone).unwrap().devices[1];
         device.modulators[0].follow.from = None;
-        assert_eq!(device.followed(&device.modulators[0]), Some(Sidechain::Track(kick)));
+        assert_eq!(device.followed(&device.modulators[0]), Some(AudioSource::Track(kick)));
         let mut way = Vec::new();
         rendered(&project, 48_000, 480, |_, heard| way.push(heard.followed().at(id, 1)));
         assert!(way[53] > 0.9 && way[49] < 0.1, "the kick's beats, not the tone: {:.2} and {:.2}", way[53], way[49]);
@@ -247,7 +247,7 @@ mod tests {
         let send = &mut project.track_mut(kick).unwrap().send_mut(back).unwrap().amount;
         send.value = send.normalize(0.0);
         let device = &mut project.track_mut(tone).unwrap().devices[1];
-        device.sidechain = Some(Sidechain::Track(back));
+        device.sidechain = Some(AudioSource::Track(back));
         device.modulators[0].follow.from = None;
         assert_eq!(project.heard_tracks(|_| true), HashSet::from([back, kick]));
         let mut way = Vec::new();
@@ -279,6 +279,41 @@ mod tests {
             let heard = 12_000 + out[12_000..].iter().position(|x| x.abs() > 0.1).unwrap();
             for (what, at) in [("moved", moved.unwrap()), ("drawn", drawn.unwrap())] {
                 assert!(at.abs_diff(heard) < 150, "{late:?}: heard at {heard}, {what} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_device_is_followed_and_drawn_from_another_track_and_its_own_as_it_is_heard() {
+        let (mut project, kick, tone, id) = pumped(true, [true, false]);
+        project.track_mut(tone).unwrap().mute = true;
+        let out = rendered(&project, 36_000, 36_000, |_, _| {});
+        let heard = 12_000 + out[12_000..].iter().position(|x| x.abs() > 0.1).unwrap();
+        // Turned off after that, the kick is nowhere but where it is made.
+        let mut utility = Device::create("Utility", project.new_id()).unwrap();
+        utility.params[crate::model::utility::GAIN].value = 0.0;
+        let track = project.track_mut(kick).unwrap();
+        track.devices.push(utility);
+        let synth = track.devices[0].id;
+        for own in [false, true] {
+            if own {
+                let visualizer = project.track_mut(tone).unwrap().devices.pop().unwrap();
+                project.track_mut(kick).unwrap().devices.push(visualizer);
+            }
+            for (from, hears) in [(AudioSource::Device(synth), true), (AudioSource::Track(kick), false)] {
+                let visualizer = project.track_mut(if own { kick } else { tone }).unwrap().devices.last_mut().unwrap();
+                (visualizer.sidechain, visualizer.modulators[0].follow.from) = (Some(from), Some(from));
+                let (mut moved, mut drawn) = (None, None);
+                let out = rendered(&project, 36_000, 24, |i, heard| {
+                    if i > 12_000 {
+                        moved = moved.or((heard.followed().at(id, 1) > 0.5).then_some(i));
+                        drawn = drawn.or(heard.last(id, 24, 0).is_some_and(|s| s.iter().any(|x| x.abs() > 0.1)).then_some(i));
+                    }
+                });
+                assert_eq!(rms(&out), 0.0, "nothing is heard of either track");
+                for (what, at) in [("moved", moved), ("drawn", drawn)] {
+                    assert!(if hears { at.is_some_and(|at| at.abs_diff(heard) < 150) } else { at.is_none() }, "{from:?}, on its own track {own}: heard at {heard}, {what} at {at:?}");
+                }
             }
         }
     }

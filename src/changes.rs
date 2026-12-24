@@ -811,7 +811,7 @@ fn in_order(items: &[(usize, usize)]) -> HashSet<usize> {
 pub mod tests {
     use super::*;
     use crate::file::{document, read_document};
-    use crate::model::{AutomationPoint, ClipContent, ClipKind, Device, ModSource, Modulator, Note, ParamTarget, Project, Uid, ids};
+    use crate::model::{AudioSource, AutomationPoint, ClipContent, ClipKind, Device, ModSource, Modulator, Note, Outlet, ParamTarget, Project, Uid, ids};
     use crate::session::Selection;
 
     pub fn nothing(_: &str, _: Option<&str>) -> bool {
@@ -838,6 +838,15 @@ pub mod tests {
         }
     }
 
+    /// One of `all` or of what is in it, however deep.
+    fn source(all: &[Outlet], dice: &mut Dice) -> Option<AudioSource> {
+        let mut outlet = all.get(dice.roll(all.len()))?;
+        while !outlet.within.is_empty() && dice.roll(3) > 0 {
+            outlet = &outlet.within[dice.roll(outlet.within.len())];
+        }
+        Some(outlet.source)
+    }
+
     /// One of the many things people do to a project, picked by the dice.
     pub fn edit(p: &mut Project, dice: &mut Dice) {
         let tracks = p.tracks.len();
@@ -848,7 +857,7 @@ pub mod tests {
         let t = dice.roll(tracks);
         let clips = p.tracks[t].clips.len();
         let devices = p.tracks[t].devices.len();
-        match dice.roll(26) {
+        match dice.roll(28) {
             0 => {
                 let name = format!("Track {}", dice.roll(1000));
                 p.add_track(name);
@@ -938,6 +947,7 @@ pub mod tests {
                 }
             }
             19 if devices > 0 => {
+                let all = p.outlets();
                 let d = &mut p.tracks[t].devices[dice.roll(devices)];
                 match (dice.roll(3), d.modulators.len()) {
                     (0, n) if n > 0 => {
@@ -946,7 +956,7 @@ pub mod tests {
                     (1, n) if n > 0 => {
                         let m = &mut d.modulators[dice.roll(n)];
                         m.source = ModSource::Audio;
-                        m.follow.from = (dice.roll(3) > 0).then_some(crate::model::Sidechain::Track(crate::model::Uid(dice.roll(9) as u64 + 1)));
+                        m.follow.from = if dice.roll(3) > 0 { source(&all, dice) } else { None };
                         let k = dice.roll(m.follow.params.len());
                         m.follow.params[k].value = dice.roll(100) as f32 / 100.0;
                     }
@@ -994,6 +1004,12 @@ pub mod tests {
                     }
                 }
             }
+            // Inputs from one another too, a loop between two people as much as the sends are.
+            26 => {
+                if let Some(source) = source(&p.input_sources(t), dice) {
+                    let _ = p.set_input(t, crate::model::TrackInput::Source(source));
+                }
+            }
             _ => {
                 p.sections.push(crate::model::Section { start: dice.beat() + 1.0, beats_per_bar: 3, swing: 0.0, swing_unit: crate::model::SWING_UNIT, scale: None });
                 p.sections.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -1001,7 +1017,7 @@ pub mod tests {
             }
         }
         // As its mms does every frame.
-        p.fit_sends();
+        p.fit_routing();
     }
 
     #[test]

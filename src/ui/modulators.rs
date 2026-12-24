@@ -11,7 +11,7 @@ use super::widgets::{self, Table};
 use super::theme;
 use crate::audio::heard::Heard;
 use crate::keymap::{self, Action};
-use crate::model::{Follow, MAP_AMOUNT, ModSource, Modulator, Param, ParamTarget, Sidechain, Track, Uid, follow, mod_length_label, mod_lengths};
+use crate::model::{Follow, MAP_AMOUNT, ModSource, Modulator, Param, Outlet, ParamTarget, Track, Uid, follow, mod_length_label, mod_lengths};
 use crate::session::{Session, Snap};
 
 /// The column's width, beside the card's own.
@@ -24,11 +24,11 @@ const HEARD_SECS: f64 = 3.0;
 const HEARD_FLOOR: f32 = -80.0;
 
 /// What a device's modulators are shown by: the song's time, the sounds one of its track can follow
-/// (see `devices::key_sources`) and what was heard of them.
+/// (see `Project::ear_sources`) and what was heard of them.
 pub struct Around<'a> {
     pub time: &'a SongTime,
     pub beats_per_bar: u32,
-    pub sounds: &'a [(Sidechain, String)],
+    pub sounds: &'a [Outlet],
     pub heard: &'a Heard,
 }
 
@@ -229,15 +229,12 @@ fn modulator(table: &mut Table<'_>, track: &mut Track, index: usize, m: usize, r
                 }
             } else if source == ModSource::Audio {
                 let (none, hint) = if track.devices[index].draws_sound() {
-                    ("What it draws", "The sound it follows: the one this device draws; another track's before its fader, muted or not; or what comes out of a parallel chain")
+                    ("What it draws", "The sound it follows: the one this device draws, or what a track plays, muted or not, or what comes out of any one device")
                 } else {
-                    ("Own track", "The sound it follows: what reaches this device, or on a track's picture or notes what its devices play; another track's before its fader, muted or not; or what comes out of a parallel chain")
+                    ("Own track", "The sound it follows: what reaches this device, or on a track's picture or notes what its devices play; what another track plays, muted or not; or what comes out of any one device")
                 };
                 let from = &mut track.devices[index].modulators[m].follow.from;
-                if super::devices::sound_picker(ui, ("mod_sound", device, m), from, none, around.sounds)
-                    .on_hover_text(hint)
-                    .changed()
-                {
+                if super::sources::picker(ui, ("mod_sound", device, m), from, none, hint, around.sounds).changed() {
                     session.modulator = Some((device, m));
                     session.action_label = Some("Followed Sound".into());
                     changed = true;

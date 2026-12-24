@@ -741,7 +741,7 @@ mod tests {
 
     #[test]
     fn a_video_moves_and_draws_with_the_sound_it_is_exported_with() {
-        use crate::model::{Sidechain, visualizer as v};
+        use crate::model::{AudioSource, visualizer as v};
         if crate::compositor::Gpu::headless().is_err() {
             return;
         }
@@ -754,7 +754,7 @@ mod tests {
         project.track_mut(kick).unwrap().mute = true;
         let picture = project.add_track("Picture");
         let mut visualizer = Device::create("Visualizer", project.new_id()).unwrap();
-        visualizer.sidechain = Some(Sidechain::Track(kick));
+        visualizer.sidechain = Some(AudioSource::Track(kick));
         for (index, value) in [(v::MODE, v::PULSE as f32), (v::WIDTH, 100.0), (v::HEIGHT, 100.0), (v::SMOOTH, 30.0)] {
             visualizer.params[index].value = visualizer.params[index].normalize(value);
         }
@@ -773,12 +773,12 @@ mod tests {
 
     #[test]
     fn a_clip_on_its_own_still_follows_the_track_it_did() {
-        use crate::model::{Modulator, Sidechain};
+        use crate::model::{AudioSource, Modulator};
         let mut project = Project::empty();
         let (kick, bass) = (played(&mut project, "Kick", "Kick Synth", 36, &[1.0]), played(&mut project, "Bass", "Polysynth", 40, &[0.0]));
         let picture = project.add_track("Picture");
         let mut transform = Device::create("Transform", project.new_id()).unwrap();
-        transform.add_modulator(Modulator::audio(Some(Sidechain::Track(kick)), Vec::new()));
+        transform.add_modulator(Modulator::audio(Some(AudioSource::Track(kick)), Vec::new()));
         let clip = project.new_clip(ClipKind::Animation, 0.0, 4.0);
         let id = clip.id;
         let t = project.track_mut(picture).unwrap();

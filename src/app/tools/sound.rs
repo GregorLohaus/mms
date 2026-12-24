@@ -20,9 +20,8 @@ const WHAT: Param = Param::new("what", Kind::Choice(|| vec!["device", "modulator
 const WHICH_OUTPUT: Param = Param { needed: true, about: "Which output, from 1", ..OUTPUT };
 const DEVICES_: Param = Param::new("devices", Kind::List(&Kind::Id), "The ids of devices of one track").needed();
 const AFTER: Param = Param::new("after", Kind::Id, "The device they go after, by its id; without it, the last places they fit");
-const KEY_TRACK: Param = Param::new("from_track", Kind::Id, "The track it listens to, by its id");
-const KEY_DEVICE: Param = Param::new("from_device", Kind::Id, "Or the device on another track of whose outputs it listens to one");
-const KEY_OUTPUT: Param = Param::new("output", Kind::count(1, 64), "With from_device: which output, from 1");
+const KEY_SOURCE: Param = Param::new("source", Kind::Text, "What it listens to, by its key (get_library audio_sources); what keys a device is on another track than that");
+const PICTURE_OF: Param = Param::new("from_track", Kind::Id, "The track whose picture it is, by its id");
 const INPUT: Param = Param::new("input", Kind::Text, "What the input is called (get_device inputs)").needed();
 
 pub static DEVICES: Tool<Run> = Tool {
@@ -37,8 +36,8 @@ pub static DEVICES: Tool<Run> = Tool {
         changes("enable", "turns a device on or off", &[DEVICE, ON.needed()], Run::Says("device-enable {device} {on}", Gives::Nothing)),
         changes("remove", "takes a device away", &[DEVICE], Run::Says("remove-device {device}", Gives::Nothing)),
         changes("move", "moves a device to another place in its track's chain, or into the parallel chain on an output", &[DEVICE, OUTPUT_OF, OUTPUT, POSITION], Run::Does(move_device)),
-        changes("key_input", "has a device that listens to another sound (a sidechain) listen to that one; without either, to none", &[DEVICE, KEY_TRACK, KEY_DEVICE, KEY_OUTPUT], Run::Does(key_input)),
-        changes("picture_input", "gives an OFX effect the picture of another track as an input; without it, none", &[DEVICE, INPUT, KEY_TRACK], Run::Says("set-input {device} {input} {#from_track}", Gives::Nothing)),
+        changes("key_input", "has a device that listens to another sound (a sidechain) listen to that one; without it, to none", &[DEVICE, KEY_SOURCE], Run::Does(key_input)),
+        changes("picture_input", "gives an OFX effect the picture of another track as an input; without it, none", &[DEVICE, INPUT, PICTURE_OF], Run::Says("set-input {device} {input} {#from_track}", Gives::Nothing)),
         changes("select", "picks devices in the device panel and no others", &[DEVICES_], Run::Says("select-devices {devices}", Gives::Nothing)),
         changes("copy", "copies devices with all that is in them; gives their names", &[DEVICES_], Run::Does(|app, ctx, args| on_picked(app, ctx, args, "copy-devices"))),
         changes("cut", "copies devices and takes them away", &[DEVICES_], Run::Does(|app, ctx, args| on_picked(app, ctx, args, "cut-devices"))),
@@ -89,14 +88,12 @@ fn followed_sound(app: &mut App, ctx: &egui::Context, args: &Args) -> Result<Rep
     listen(app, ctx, args, "modulator {device} {modulator} sound")
 }
 
-/// The socket's `command` with the sound an action has something listen to.
+/// The socket's `command` with the source an action has something listen to.
 fn listen(app: &mut App, ctx: &egui::Context, args: &Args, command: &str) -> Result<Reply, String> {
     let mut words = app.words(command, args)?;
-    match (args.raw("from_track"), branch(args, "from_device")?) {
-        (Some(_), Some(_)) => return Err("either from_track or from_device".into()),
-        (Some(track), None) => words.extend(["track".to_string(), app.track_word(track, false)?]),
-        (None, Some(branch)) => words.extend(branch),
-        (None, None) => words.push("none".into()),
+    match args.get::<String>("source") {
+        Some(source) => words.extend(["from".into(), source]),
+        None => words.push("none".into()),
     }
     app.say(ctx, &words, Gives::Nothing)
 }
@@ -160,7 +157,7 @@ pub static MODULATORS: Tool<Run> = Tool {
         changes("remove", "takes one away", &[DEVICE, MODULATOR], Run::Says("modulator {device} {modulator} remove", Gives::Nothing)),
         changes("length", "sets how long its curve is", &[DEVICE, MODULATOR, MOD_LENGTH.needed()], Run::Says("modulator {device} {modulator} length {length}", Gives::Nothing)),
         changes("source", "sets what drives it", &[DEVICE, MODULATOR, SOURCE], Run::Says("modulator {device} {modulator} source {source}", Gives::Nothing)),
-        changes("sound", "has one whose source is audio follow that sound; without either, its own track's, or on a Visualizer what it draws", &[DEVICE, MODULATOR, KEY_TRACK, KEY_DEVICE, KEY_OUTPUT], Run::Does(followed_sound)),
+        changes("sound", "has one whose source is audio follow that sound; without it, its own track's, or on a Visualizer what it draws", &[DEVICE, MODULATOR, KEY_SOURCE], Run::Does(followed_sound)),
         changes("band", "has it follow only a part of the sound", &[DEVICE, MODULATOR, BAND], Run::Says("modulator {device} {modulator} band {band}", Gives::Nothing)),
         changes("set", "sets how it follows the sound", &[DEVICE, MODULATOR, SETTING, SET_TO], Run::Says("modulator {device} {modulator} set {setting} {to}", Gives::Nothing)),
         changes("map", "has it move a parameter", &[DEVICE, MODULATOR, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM, AMOUNT], Run::Says("modulator {device} {modulator} map {target} {amount}", Gives::Nothing)),

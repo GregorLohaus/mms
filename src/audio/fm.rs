@@ -442,7 +442,7 @@ impl Instrument for FmSynth {
     fn note_on(&mut self, note: NoteOn, params: &[f32]) {
         let mode = param(params, fm::VOICES, 0.0).round() as usize;
         if note.is_off() {
-            self.keys.release(&mut self.voices, note.pitch, mode, false);
+            self.keys.release(&mut self.voices, note, mode, false);
             return;
         }
         match self.keys.start(&mut self.voices, VOICES, mode, param(params, fm::GLIDE, 0.0) > 0.5, note.pitch, note.pitch, note, false) {

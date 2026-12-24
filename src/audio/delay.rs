@@ -68,7 +68,7 @@ impl Effect for Delay {
         let offset = (param(params, d::OFFSET, 0.0) / 100.0).clamp(-0.5, 0.5);
         let ms = param(params, d::TIME, 375.0);
         // The right side's is later by the Offset.
-        self.tape.set(d::beats(params), |beats| [1.0, 1.0 + offset].map(|k| (d::lasts(beats, ms, ctx.tempo) * k).min(d::MAX_SECONDS as f64)));
+        self.tape.set(d::TIMING.beats(params), |beats| [1.0, 1.0 + offset].map(|k| (d::lasts(beats, ms, ctx.tempo) * k).min(d::MAX_SECONDS as f64)));
         let ping_pong = if param(params, d::MODE, 0.0).round() as usize == d::PING_PONG { 1.0 } else { 0.0 };
         let depth = param(params, d::MOD_DEPTH, 0.0) / 1000.0 * self.rate;
         if first {

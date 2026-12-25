@@ -2,8 +2,9 @@
 //! target/download/mms-macos-<arch>.dmg, with mms.app to drag into Applications. The name stays the same
 //! from one version to the next, so a link to it does too.
 //!
-//! The app runs in the App Sandbox, but with all the access that can be asked for outside the App Store:
-//! packaging/macos/download.entitlements, of which packaging/macos/entitlements.csv says what each is for.
+//! The app isn't in the App Sandbox, which only the App Store requires. It has the hardened runtime, as
+//! Apple's notary requires, with packaging/macos/download.entitlements for what plugins and recording need
+//! there; packaging/macos/entitlements.csv says what each is for.
 //!
 //! macOS opens a downloaded app only if it is signed by a developer Apple knows and Apple has looked it
 //! through. That takes, once:
@@ -19,7 +20,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::bundle::{ID, Signing, assemble, compile, identity};
+use crate::bundle::{ID, Runs, Signing, assemble, compile, identity};
 use crate::run::{Result, fresh_dir, make_dir, read, run, version};
 
 const NOTARY: &str = "mms";
@@ -43,7 +44,7 @@ pub fn build() -> Result<()> {
     fresh_dir(dir)?;
     make_dir(&image)?;
     assemble(&app, dir, &binary, "mms", ID, &version()?)?;
-    let signing = Signing { identity: identity.as_deref().unwrap_or("-"), id: ID, entitlements: Some("packaging/macos/download.entitlements"), dated: identity.is_some() };
+    let signing = Signing { identity: identity.as_deref().unwrap_or("-"), id: ID, runs: Runs::Hardened("packaging/macos/download.entitlements"), dated: identity.is_some() };
     signing.sign(&app)?;
     read(Command::new("codesign").args(["--verify", "--strict", "--deep"]).arg(&app))?;
     if identity.is_some() {

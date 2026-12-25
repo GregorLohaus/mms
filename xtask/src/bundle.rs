@@ -21,7 +21,7 @@ pub fn build() -> Result<()> {
     let app = dir.join("mms.app");
     assemble(&app, dir, &binary, "mms", ID, &version)?;
     // Apple Silicon runs no unsigned code; an ad-hoc signature is enough to start.
-    Signing { identity: "-", id: ID, entitlements: None, dated: false }.sign(&app)?;
+    Signing { identity: "-", id: ID, runs: Runs::Free, dated: false }.sign(&app)?;
 
     let zip = dir.join(format!("mms-{version}-macos-{}.zip", read(Command::new("uname").arg("-m"))?));
     run(Command::new("ditto").args(["-c", "-k", "--keepParent"]).arg(&app).arg(&zip))?;
@@ -109,12 +109,21 @@ pub fn plist(entries: &str) -> String {
     )
 }
 
+/// What macOS holds an app to, and the file of the entitlements it asks for there.
+#[derive(Clone, Copy)]
+pub enum Runs<'a> {
+    Free,
+    /// With the hardened runtime, as Apple's notary wants.
+    Hardened(&'a str),
+    /// In the App Sandbox, and with the hardened runtime.
+    Sandboxed(&'a str),
+}
+
 pub struct Signing<'a> {
     /// The keychain's identity to sign with, or "-" for none.
     pub identity: &'a str,
     pub id: &'a str,
-    /// What the app asks for in the App Sandbox, with the hardened runtime; none if it isn't in it.
-    pub entitlements: Option<&'a str>,
+    pub runs: Runs<'a>,
     /// Whether Apple's clock says when it was signed, as its notary wants. It takes the network.
     pub dated: bool,
 }
@@ -129,12 +138,17 @@ pub fn identity(kind: &str) -> Result<Option<String>> {
 impl Signing<'_> {
     /// Signs the programs inside each on its own and before the app, whose signature covers theirs.
     pub fn sign(&self, app: &Path) -> Result<()> {
+        // In the sandbox they take over the app's, and may ask for nothing else.
+        let (own, helpers) = match self.runs {
+            Runs::Free => (None, None),
+            Runs::Hardened(own) => (Some(own), None),
+            Runs::Sandboxed(own) => (Some(own), Some("packaging/macos/helper.entitlements")),
+        };
         for helper in HELPERS {
-            // They take over the app's sandbox, and may ask for nothing else.
             let id = format!("{}.{helper}", self.id);
-            self.codesign(&app.join("Contents/MacOS").join(helper), &id, self.entitlements.and(Some("packaging/macos/helper.entitlements")))?;
+            self.codesign(&app.join("Contents/MacOS").join(helper), &id, helpers)?;
         }
-        self.codesign(app, self.id, self.entitlements)
+        self.codesign(app, self.id, own)
     }
 
     fn codesign(&self, what: &Path, id: &str, entitlements: Option<&str>) -> Result<()> {
@@ -143,8 +157,11 @@ impl Signing<'_> {
         if self.dated {
             codesign.arg("--timestamp");
         }
+        if !matches!(self.runs, Runs::Free) {
+            codesign.args(["--options", "runtime"]);
+        }
         if let Some(entitlements) = entitlements {
-            codesign.args(["--options", "runtime", "--entitlements", entitlements]);
+            codesign.args(["--entitlements", entitlements]);
         }
         read(codesign.arg(what)).map(|_| ())
     }

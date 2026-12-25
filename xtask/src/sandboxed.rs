@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use crate::bundle::{Signing, copy_helpers, plist};
+use crate::bundle::{Runs, Signing, copy_helpers, plist};
 use crate::ffmpeg;
 use crate::pkg::ENTITLEMENTS;
 use crate::run::{Result, cargo, copy, make_dir, write};
@@ -42,7 +42,7 @@ pub fn run(tests: &Path, args: &[&str]) -> Result<ExitCode> {
 "
         )),
     )?;
-    Signing { identity: "-", id: ID, entitlements: Some(ENTITLEMENTS), dated: false }.sign(app)?;
+    Signing { identity: "-", id: ID, runs: Runs::Sandboxed(ENTITLEMENTS), dated: false }.sign(app)?;
     code(Command::new(program).args(args))
 }
 

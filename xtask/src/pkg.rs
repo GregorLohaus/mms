@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::bundle::{Signing, assemble, compile, identity};
+use crate::bundle::{Runs, Signing, assemble, compile, identity};
 use crate::run::{Result, fresh_dir, read, run, version};
 
 const ID: &str = "com.gregorlohaus.mms.sandbox";
@@ -30,7 +30,7 @@ pub fn build() -> Result<()> {
     let binary = compile()?;
     fresh_dir(dir)?;
     assemble(&app, dir, &binary, "mms Sandbox", ID, &version)?;
-    Signing { identity: &identity, id: ID, entitlements: Some(ENTITLEMENTS), dated: false }.sign(&app)?;
+    Signing { identity: &identity, id: ID, runs: Runs::Sandboxed(ENTITLEMENTS), dated: false }.sign(&app)?;
     read(Command::new("codesign").args(["--verify", "--strict", "--deep"]).arg(&app))?;
 
     // Not relocatable: the installer would else put it wherever it finds an app with the same identifier.

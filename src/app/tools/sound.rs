@@ -626,7 +626,7 @@ pub static KIT: Tool<Run> = Tool {
             app.step("Load Pad Sound");
             Ok(told(json!({ "done": true, "samples_not_found": preset.missing_samples() })).into())
         }),
-        changes("pad_sample", "has a pad play a sound file", &[DEVICE, PAD, PATH], |app, _, args| {
+        changes("pad_sample", "has a pad play a sound file, or a video, whose picture its track shows then", &[DEVICE, PAD, PATH], |app, _, args| {
             let (pad, sample) = (pad(args)?, media(file(args)?));
             kit_mut(app, args)?.pads[pad].source = Source::Sample;
             app.device_mut(args)?.samples[pad] = Some(sample);
@@ -756,7 +756,7 @@ fn media(path: PathBuf) -> MediaRef {
     media
 }
 
-const FILES: Param = Param::new("paths", Kind::List(&Kind::Text), "The whole paths of sound files, or of folders of them").needed();
+const FILES: Param = Param::new("paths", Kind::List(&Kind::Text), "The whole paths of sound or video files, or of folders of them").needed();
 const FROM_KEY: Param = Param::new("key", Kind::Text, "The key for the first of those with no note in their names (C1 or 36), the others going up from there");
 const PLAYS: Param = Param::new("plays", Kind::Choice(|| vec!["zones", "slices"]), "Its zones, or the slices of its loop").needed();
 const ZONE: Param = Param::new("zone", Kind::count(0, u32::MAX as i64), "A zone's number").needed();
@@ -765,7 +765,7 @@ const ZONES: Param = Param::new("zones", Kind::List(&Kind::INDEX), "The numbers 
 const SET_ZONE: &[Param] = &[
     DEVICE,
     ZONE,
-    Param::new("sample", Kind::Text, "The whole path of its sound file"),
+    Param::new("sample", Kind::Text, "The whole path of its sound or video file"),
     Param::new("root", Kind::count(0, 127), "The key it plays at its own pitch: 60 is C3"),
     Param::new("keys", Kind::Numbers(&["lowest", "highest"]), "The keys it plays for"),
     Param::new("key_fade", Kind::Numbers(&["low", "high"]), "Over how many keys it fades at either end"),
@@ -797,7 +797,7 @@ pub static SAMPLER: Tool<Run> = Tool {
     about: "Lays samples out over the keys and velocities of a Sampler, or cuts one loop into slices, a key each. get_device zones tells them.",
     open: false,
     actions: &[
-        changes("add", "adds samples as zones: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are", &[DEVICE, FILES, FROM_KEY], |app, _, args| {
+        changes("add", "adds samples as zones, videos too, whose picture the track shows as they play: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are", &[DEVICE, FILES, FROM_KEY], |app, _, args| {
             let key = args.get::<String>("key").map(|k| key(&k)).transpose()?;
             load(app, args, args.need("paths")?, key)
         }),
@@ -829,7 +829,7 @@ pub static SAMPLER: Tool<Run> = Tool {
             sampler_mut(app, args)?.zones.clear();
             app.did("Delete Zones")
         }),
-        changes("slice", "has it play this loop in slices", &[DEVICE, PATH], |app, _, args| {
+        changes("slice", "has it play this loop, or video, in slices", &[DEVICE, PATH], |app, _, args| {
             sampler_mut(app, args)?.slice(file(args)?);
             app.did("Load Loop")
         }),

@@ -403,8 +403,7 @@ struct Running {
     taps: rtrb::Consumer<Tapped>,
     grains: rtrb::Consumer<(Uid, usize, grains::GrainView)>,
     /// What the Audio modulators and the Visualizers heard.
-    levels: rtrb::Consumer<heard::Level>,
-    sounds: rtrb::Consumer<heard::Sound>,
+    heard: ears::Reported,
     bands: rtrb::Consumer<(Uid, vocoder::BandView)>,
     flows: rtrb::Consumer<(Uid, note_fx::Seen)>,
     sample_rate: f32,
@@ -661,9 +660,8 @@ impl AudioEngine {
         let (grains_tx, grains_rx) = rtrb::RingBuffer::new(256);
         renderer.connect_grains(grains_tx);
         // Two seconds of a dozen modulators, and of four Visualizers.
-        let (levels_tx, levels_rx) = rtrb::RingBuffer::new(1 << 15);
-        let (sounds_tx, sounds_rx) = rtrb::RingBuffer::new(1 << 13);
-        renderer.connect_heard(levels_tx, sounds_tx);
+        let (reports, heard) = ears::Reports::new(1 << 15, 1 << 13, 1 << 13);
+        renderer.connect_heard(reports);
         self.restarted = true;
         let (bands_tx, bands_rx) = rtrb::RingBuffer::new(128);
         renderer.connect_bands(bands_tx);
@@ -707,8 +705,7 @@ impl AudioEngine {
             probes: probes_rx,
             taps: taps_rx,
             grains: grains_rx,
-            levels: levels_rx,
-            sounds: sounds_rx,
+            heard,
             bands: bands_rx,
             flows: flows_rx,
             sample_rate: config.sample_rate as f32,
@@ -887,8 +884,9 @@ impl AudioEngine {
         self.shared.sounding.load(Ordering::Relaxed)
     }
 
-    /// Takes in what the Audio modulators and Visualizers heard since it last was, and gives how loud
-    /// the loudest of it was, in dB; None if there was nothing.
+    /// Takes in what the Audio modulators and Visualizers heard since it last was and what the films
+    /// played as samples show, and gives how loud the loudest of it was, in dB; None if there was
+    /// nothing. A film just struck is louder than anything, one that plays on as quiet as silence.
     pub fn take_heard(&mut self, out: &mut heard::Heard) -> Option<f32> {
         let running = self.running.as_mut()?;
         if std::mem::take(&mut self.restarted) {
@@ -896,13 +894,16 @@ impl AudioEngine {
         }
         let mut loudest: Option<f32> = None;
         let mut hear = |db: f32| loudest = Some(loudest.map_or(db, |l| l.max(db)));
-        while let Ok(level) = running.levels.pop() {
+        while let Ok(level) = running.heard.levels.pop() {
             hear(level.level);
             out.level(level);
         }
-        while let Ok(sound) = running.sounds.pop() {
+        while let Ok(sound) = running.heard.sounds.pop() {
             hear(20.0 * sound.mono.iter().fold(1e-6f32, |m, s| m.max(s.abs())).log10());
             out.sound(&sound);
+        }
+        while let Ok(shot) = running.heard.shots.pop() {
+            hear(if out.shot(shot) { f32::INFINITY } else { ears::SILENCE as f32 });
         }
         loudest
     }

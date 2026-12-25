@@ -1316,7 +1316,7 @@ impl Rack {
         }
         let ahead = project.seconds_to_beats(LOOKAHEAD);
         let soon = |t: &crate::model::Track| {
-            crate::ui::preview::generates(t) || t.clips.iter().any(|c| !c.muted && c.kind().is_picture() && c.end() > beat && c.start < beat + ahead)
+            crate::ui::preview::generates(t) || t.plays_films() || t.clips.iter().any(|c| !c.muted && c.kind().is_picture() && c.end() > beat && c.start < beat + ahead)
         };
         let devices = || project.tracks.iter().filter(|t| soon(t)).flat_map(|t| &t.devices).filter(|d| self.live.contains(&d.id));
         let wanted: HashSet<Uid> = devices().map(|d| d.id).collect();

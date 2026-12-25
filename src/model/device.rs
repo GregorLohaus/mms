@@ -2034,6 +2034,37 @@ impl Device {
         if self.is_layer() { "Layer" } else { "Output" }
     }
 
+    /// The film it plays as the sample `sample`, as the audio thread tells them apart: a Drum
+    /// Machine's pad, or a Sampler's zone by its id (its slices are all of one file).
+    pub fn film(&self, sample: u32) -> Option<&super::MediaRef> {
+        let media = match (&self.kit, &self.sampler) {
+            (Some(kit), _) => {
+                let pad = sample as usize;
+                kit.pads.get(pad).filter(|p| p.source == super::drum_machine::Source::Sample).and_then(|_| self.samples.get(pad)?.as_ref())
+            }
+            (_, Some(sampler)) if sampler.slices => sampler.slicing.media.as_ref(),
+            (_, Some(sampler)) => sampler.zone(sample)?.media.as_ref(),
+            _ => None,
+        };
+        media.filter(|m| m.is_film())
+    }
+
+    /// All the films it plays.
+    pub fn films(&self) -> impl Iterator<Item = &super::MediaRef> {
+        let samples: Vec<u32> = match (&self.kit, &self.sampler) {
+            (Some(kit), _) => (0..kit.pads.len() as u32).collect(),
+            (_, Some(sampler)) if sampler.slices => vec![0],
+            (_, Some(sampler)) => sampler.zones.iter().map(|z| z.id).collect(),
+            _ => Vec::new(),
+        };
+        samples.into_iter().filter_map(|sample| self.film(sample))
+    }
+
+    /// Whether any of what it plays is a film, so that its track shows a picture as it plays.
+    pub fn plays_films(&self) -> bool {
+        self.films().next().is_some()
+    }
+
     /// Whether it draws a sound, its own track's or the one its sidechain is from.
     pub fn draws_sound(&self) -> bool {
         self.name == "Visualizer" && self.plugin.is_none()

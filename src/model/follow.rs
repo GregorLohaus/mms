@@ -131,6 +131,19 @@ impl Track {
     }
 }
 
+impl Track {
+    /// Whether any of its devices plays films as samples.
+    pub fn plays_films(&self) -> bool {
+        self.devices.iter().any(|d| d.on() && d.plays_films())
+    }
+
+    /// Whether its picture goes by what is heard: by a sound something on it listens to, or as a
+    /// film on it is played.
+    pub fn goes_by_sound(&self) -> bool {
+        self.plays_films() || self.ears().next().is_some()
+    }
+}
+
 impl super::Project {
     /// What an Audio modulator or a Visualizer on the track `track` can listen to: all there is, on
     /// that track too. None where it has neither.
@@ -140,12 +153,12 @@ impl super::Project {
         if any { self.outlets() } else { Vec::new() }
     }
 
-    /// The tracks whose sound is followed or drawn on those `on` picks, with the ones it is made of:
-    /// all that gets to them, by whichever way.
+    /// The tracks whose sound is followed or drawn on those `on` picks, or plays films there, with the
+    /// ones it is made of: all that gets to them, by whichever way.
     pub fn heard_tracks(&self, on: impl Fn(&Track) -> bool) -> HashSet<Uid> {
         let graph = self.graph();
         let picked = self.tracks.iter().chain(std::iter::once(&self.master)).enumerate().filter(|(_, t)| on(t));
-        let mut next: Vec<usize> = picked.flat_map(|(i, t)| t.ears().filter_map(move |(.., from)| from.map_or(Some(i), |from| self.source_track(from)))).collect();
+        let mut next: Vec<usize> = picked.flat_map(|(i, t)| t.ears().filter_map(move |(.., from)| from.map_or(Some(i), |from| self.source_track(from))).chain(t.plays_films().then_some(i))).collect();
         let mut found = vec![false; self.tracks.len() + 1];
         while let Some(n) = next.pop() {
             if !std::mem::replace(&mut found[n], true) {

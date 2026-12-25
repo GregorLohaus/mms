@@ -17,6 +17,9 @@ use crate::model::{Project, Uid};
 /// How much before the playhead is rendered, in seconds: what a card shows of it.
 const LEAD: f64 = 3.0;
 
+/// And at most, where a film may have been struck that long before, to show on until then.
+const FILM_LEAD: f64 = 60.0;
+
 /// How much louder than what dies away after a stop something has to be to be more of it, in dB.
 const RISE: f32 = 12.0;
 
@@ -126,7 +129,10 @@ impl Listening {
 /// there by what listens to them, for a thread to work out. Plugins are left out: an instrument's track is silent, an effect
 /// passes on what goes in.
 fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, silent: &snapshot::Silent, media: &mut MediaCache) -> impl FnOnce() -> Heard + Send + 'static {
-    let from = (beat - project.seconds_to_beats(LEAD)).max(0.0);
+    // A film played an octave down lasts twice as long.
+    let films = project.tracks.iter().filter(|t| needed.contains(&t.id)).flat_map(|t| &t.devices).filter(|d| d.on()).flat_map(|d| d.films());
+    let longest = films.filter_map(|film| Some(media.info(film.path.as_deref()?)?.duration * 2.0)).fold(0.0, f64::max);
+    let from = (beat - project.seconds_to_beats(longest.clamp(LEAD, FILM_LEAD))).max(0.0);
     let mut part = project.clone();
     for track in &mut part.tracks {
         if needed.contains(&track.id) {
@@ -134,7 +140,7 @@ fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, sile
         } else {
             // One that only listens is there without a sound of its own.
             track.clips.clear();
-            if track.ears().next().is_none() {
+            if !track.goes_by_sound() {
                 track.devices.clear();
             }
         }
@@ -142,9 +148,9 @@ fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, sile
     let snapshot = snapshot::build(&part, false, silent.clone(), rate, &mut HashSet::new(), None, Some(media), &mut HashSet::new());
     let frames = (project.beats_to_seconds(beat - from) * rate as f64).round().max(0.0) as usize;
     move || {
-        let (ears, latency) = (snapshot.ears(), snapshot.latency as u64);
+        let (telling, latency) = (snapshot.telling(), snapshot.latency as u64);
         let mut engine = Offline::new(snapshot, rate, from);
-        engine.keep_heard(ears);
+        engine.keep_heard(telling);
         let mut spool = Spool(Vec::new());
         // Written into memory and read from there, neither of which fails.
         let _ = engine.render_heard(&mut vec![0.0; frames * 2], Some(&mut spool));
@@ -156,6 +162,7 @@ fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, sile
 
 #[cfg(test)]
 mod tests {
+    use super::super::ears::Reports;
     use super::super::heard::Level;
     use super::*;
     use crate::model::{AudioSource, ClipContent, ClipKind, Device, Modulation, Modulator, Note, ParamTarget, follow};
@@ -200,9 +207,9 @@ mod tests {
     /// The sound of `project` from its start, and what was heard at each `every` frames of it.
     fn rendered(project: &Project, frames: usize, every: usize, mut at: impl FnMut(usize, &Heard)) -> Vec<f32> {
         let snapshot = snapshot::build(project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
-        let (ears, latency) = (snapshot.ears(), snapshot.latency as u64);
+        let (telling, latency) = (snapshot.telling(), snapshot.latency as u64);
         let mut engine = Offline::new(snapshot, 48000.0, 0.0);
-        engine.keep_heard(ears);
+        engine.keep_heard(telling);
         let (mut spool, mut out) = (Spool(Vec::new()), vec![0.0; frames * 2]);
         engine.render_heard(&mut out, Some(&mut spool)).unwrap();
         let mut replay = Replay::new(&spool.0[..], 48000.0);
@@ -327,19 +334,18 @@ mod tests {
             let snapshot = snapshot::build(&project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
             let latency = snapshot.latency as usize;
             let mut engine = Offline::new(snapshot, 48000.0, 0.0);
-            let (levels_tx, mut levels) = rtrb::RingBuffer::new(1 << 14);
-            let (sounds_tx, mut sounds) = rtrb::RingBuffer::new(1 << 12);
-            engine.connect_heard(levels_tx, sounds_tx);
+            let (reports, mut told) = Reports::new(1 << 14, 1 << 12, 1);
+            engine.connect_heard(reports);
             let mut heard = Heard::new(48000.0);
             let mut out = vec![0.0; buffer * 2];
             let (mut played, mut next) = (0, 0);
             while next < exported.len() - 1 {
                 engine.play(&mut out);
                 played += buffer;
-                while let Ok(level) = levels.pop() {
+                while let Ok(level) = told.levels.pop() {
                     heard.level(level);
                 }
-                while let Ok(sound) = sounds.pop() {
+                while let Ok(sound) = told.sounds.pop() {
                     heard.sound(&sound);
                 }
                 while next < exported.len() - 1 && latency + next * 64 <= played {
@@ -377,6 +383,50 @@ mod tests {
                 assert!((a - b).abs() < 0.02, "picture {picture} draws {drawn:?}, played {spectrum:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_film_struck_long_before_the_playhead_shows_where_the_song_stands() {
+        use crate::films::tests::{drums, film, loaded, playing};
+        let path = std::env::temp_dir().join(format!("mms-standing-film-{}.mp4", std::process::id()));
+        film(&path, 0, 25);
+        let mut project = Project::empty();
+        project.tempo = 120.0;
+        // An octave down it lasts 5 s.
+        let (device, notes) = drums(&mut project, &[(&path, -12.0)]);
+        let (track, id) = playing(&mut project, device, &[(notes[0], 1.0, 0.25)]);
+        let mut media = loaded(&project);
+        let needed = project.heard_tracks(|_| true);
+        assert_eq!(needed, HashSet::from([track]));
+        for (seconds, at) in [(0.4, None), (0.7, Some(0.1)), (5.0, Some(2.25)), (5.6, None)] {
+            let stood = heard_at(&project, &needed, seconds * 2.0, 48000.0, &None, &mut media)();
+            let film = stood.film(id).map(|f| f.at);
+            assert!(film.is_some() == at.is_some() && film.zip(at).is_none_or(|(a, b)| (a - b).abs() < 0.004), "at {seconds} s: {film:?}, not {at:?}");
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_film_played_while_the_song_is_stopped_takes_over_from_where_it_stands() {
+        use super::super::heard::{Film, Shot};
+        let shot = |listening: &mut Listening, frame: u64, struck: u64| {
+            let film = Film { sample: 0, struck, at: (frame - struck) as f64 / 48000.0 };
+            Some(if listening.live.shot(Shot { device: Uid(1), frame, film: Some(film) }) { f32::INFINITY } else { -120.0 })
+        };
+        let mut listening = Listening::default();
+        for frame in (1_000..48_000).step_by(1_000) {
+            let told = shot(&mut listening, frame, 1_000);
+            listening.go_on(told, frame, true);
+        }
+        // Stopped, it rings on, but the picture stays.
+        for frame in (48_000..60_000).step_by(1_000) {
+            let told = shot(&mut listening, frame, 1_000);
+            assert!(!listening.go_on(told, frame, false));
+        }
+        assert_eq!(listening.film(Uid(1)).unwrap().at, 46_000.0 / 48_000.0);
+        let told = shot(&mut listening, 61_000, 60_500);
+        assert!(listening.go_on(told, 61_000, false));
+        assert_eq!(listening.film(Uid(1)).unwrap().struck, 60_500);
     }
 
     fn tell(listening: &mut Listening, frame: u64, level: f32, value: f32) -> Option<f32> {

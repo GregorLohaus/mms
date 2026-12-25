@@ -12,6 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use super::dsp::{Block, Context, Expression, Glides, Instrument, NoteOn, Ramp, Route, Routes, SLICE, note_seed, param};
 use super::filter::{self, Drive, Filter, FilterState};
+use super::heard::Film;
 use super::oversample::{self, Decimator};
 use super::sample::{self, Loop, LoopAt, Round, SampleMips};
 use super::voices::{self, EnvShape, Envelope, Keys, LEAST_RELEASE, Lfo, Note, STEAL_FADE, STRETCH, Took, lfo_rate, ms, pan_gains};
@@ -46,6 +47,7 @@ const TURNS: f64 = 4.0;
 /// A zone as the voices play it: its settings, in frames of its sample, and the sample itself.
 pub struct Playing {
     zone: Zone,
+    film: bool,
     sample: Arc<SampleMips>,
     looped: Option<Arc<Loop>>,
     rate: f64,
@@ -65,6 +67,7 @@ impl Playing {
         let end = zone.end.map_or(len, |e| e * rate).min(len - EDGE * rate).max(0.0);
         Self {
             zone: zone.clone(),
+            film: zone.media.as_ref().is_some_and(|m| m.is_film()),
             looped,
             rate,
             start: (zone.start * rate).min(end),
@@ -296,6 +299,12 @@ struct Layer {
 }
 
 impl Layer {
+    /// Where in its file it is, in seconds.
+    fn shown(&self) -> Option<f64> {
+        let zone = self.zone.as_ref()?;
+        Some(self.round.map_or(self.pos, |round| zone.loop_start + zone.looped.as_ref().map_or(round, |looped| looped.shown(round))) / zone.rate)
+    }
+
     /// From `share` of the way (0 to 1) into its zone.
     fn start(zone: &Arc<Playing>, index: usize, level: f64, share: f64) -> Self {
         let pos = zone.start + (zone.end - zone.start) * share.clamp(0.0, 1.0);
@@ -369,6 +378,8 @@ struct Voice {
     note: Note,
     /// Which of the notes played it is, counted from the first: its samples are one note's.
     struck: u64,
+    /// The output frame it started at, once it has.
+    began: Option<u64>,
     /// Whether it plays its samples to their ends, whatever its note does.
     whole: bool,
     /// Whether there are samples for its key being let go, and they have been started: it waits for
@@ -710,6 +721,9 @@ impl Instrument for Sampler {
         let mut sounding = false;
         for v in self.notes.iter_mut().chain(&mut self.whole).filter(|v| v.note.active) {
             sounding = true;
+            if v.wait < len {
+                v.began.get_or_insert(ctx.frame + v.wait as u64);
+            }
             let mut i = v.wait.min(len);
             v.wait -= i;
             if filters && kind == COMB {
@@ -799,10 +813,7 @@ impl Instrument for Sampler {
             }
         }
         self.set.show(self.notes.iter().chain(&self.whole).filter(|v| v.note.active && !v.note.stolen).flat_map(|v| {
-            v.layers.iter().filter_map(|l| {
-                let zone = l.zone.as_ref()?;
-                Some((l.index, v.note.root, l.round.map_or(l.pos, |round| zone.loop_start + zone.looped.as_ref().map_or(round, |looped| looped.shown(round))) / zone.rate))
-            })
+            v.layers.iter().filter_map(|l| Some((l.index, v.note.root, l.shown()?)))
         }));
         self.quiet = if sounding { 0 } else { self.quiet.saturating_add(len) };
         if self.quiet > 4 * oversample::DELAY + SLICE {
@@ -814,6 +825,17 @@ impl Instrument for Sampler {
         for (out, mix) in [&mut out.l, &mut out.r].into_iter().zip(&mix) {
             out[..len].iter_mut().zip(mix).for_each(|(out, mix)| *out += *mix as f32);
         }
+    }
+
+    /// Of the films in a note, the loudest.
+    fn film(&self, _films: &[bool]) -> Option<Film> {
+        let voices = self.notes.iter().chain(&self.whole).filter(|v| v.note.active && !v.note.stolen);
+        let shown = voices.filter_map(|v| {
+            let films = v.layers.iter().filter_map(|l| Some((l.zone.as_ref().filter(|z| z.film)?.zone.id, l.level, l.shown()?)));
+            let (sample, _, at) = films.max_by(|a, b| a.1.total_cmp(&b.1))?;
+            Some((v.struck, Film { sample, struck: v.began?, at }))
+        });
+        shown.max_by_key(|(struck, _)| *struck).map(|(_, film)| film)
     }
 }
 

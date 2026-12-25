@@ -144,7 +144,7 @@ fn media_paths(project: &Project) -> Vec<PathBuf> {
             ClipContent::Audio(m) | ClipContent::Video(m) => m.path.clone(),
             ClipContent::Midi(_) | ClipContent::Animation(_) => None,
         })
-        .chain(project.with_master().flat_map(|t| &t.devices).filter(|d| d.on()).filter(|d| d.sampler.is_none()).flat_map(|d| d.samples.iter().flatten().filter_map(|m| m.path.clone())))
+        .chain(project.with_master().flat_map(|t| &t.devices).filter(|d| d.on()).filter(|d| d.sampler.is_none()).flat_map(|d| d.samples.iter().flatten().filter(|m| !m.is_film()).filter_map(|m| m.path.clone())))
         .collect();
     paths.sort();
     paths.dedup();
@@ -193,8 +193,13 @@ pub fn clip_has_effects(project: &Project, clip: Uid) -> bool {
 
 pub fn decoding(project: &Project, media: &mut MediaCache) -> usize {
     let samplers = project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.on()).filter_map(|d| d.sampler.as_ref()).map(|s| crate::audio::sampler::waiting(s, media)).sum::<usize>();
-    samplers + media_paths(project).iter().filter(|p| media.audio(p).is_none() && media.audio_error(p).is_none()).count()
+    let films: Vec<&crate::model::MediaRef> = project.with_master().flat_map(|t| &t.devices).filter(|d| d.on() && d.sampler.is_none()).flat_map(|d| d.films()).collect();
+    let films = films.into_iter().filter(|f| media.played(f).is_none() && media.played_error(f).is_none()).count();
+    samplers + films + media_paths(project).iter().filter(|p| media.audio(p).is_none() && media.audio_error(p).is_none()).count()
 }
+
+/// How many exports were started, to tell apart what each writes meanwhile.
+static COUNT: AtomicU32 = AtomicU32::new(0);
 
 pub fn start(spec: Spec, project: &Project, plugins: &mut PluginHost, media: &mut MediaCache, waker: Waker) -> Result<Job, String> {
     if spec.end <= spec.start {
@@ -210,7 +215,7 @@ pub fn start(spec: Spec, project: &Project, plugins: &mut PluginHost, media: &mu
     let handle = std::thread::Builder::new()
         .name("render".into())
         .spawn(move || {
-            let audio = std::env::temp_dir().join(format!("mms-render-{}-{}.f32", std::process::id(), Uid(project.next_id()).0));
+            let audio = std::env::temp_dir().join(format!("mms-render-{}-{}.f32", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
             let result = crate::ffmpeg::Output::new(&worker.spec.path).and_then(|output| {
                 worker.run(&project, snapshot, &audio, output.path())?;
                 output.finish()
@@ -263,7 +268,7 @@ impl Worker {
         let share = if video { 0.15 } else { 0.9 };
         // How late the mix came out of the engine, whose frames what was heard is by.
         let latency = snapshot.latency as u64;
-        let heard = video && snapshot.ears() > 0;
+        let heard = video && snapshot.telling() > 0;
         self.render_audio(project, snapshot, audio, heard, share)?;
         if video {
             self.render_video(project, audio, heard.then_some(latency), output)?;
@@ -291,13 +296,13 @@ impl Worker {
     /// Renders the sound into `path`, and with `heard` what the picture needs of it beside it.
     fn render_audio(&self, project: &Project, snapshot: Box<crate::audio::Snapshot>, path: &Path, heard: bool, share: f64) -> Result<(), String> {
         let frames = (self.seconds(project) * SAMPLE_RATE as f64).ceil() as usize;
-        let ears = snapshot.ears();
+        let telling = snapshot.telling();
         let mut engine = Offline::new(snapshot, SAMPLE_RATE, self.spec.start);
         let mut file = BufWriter::new(std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?);
         let beside = heard_beside(path);
         let mut spool = match heard {
             true => {
-                engine.keep_heard(ears);
+                engine.keep_heard(telling);
                 Some(Spool(BufWriter::new(std::fs::File::create(&beside).map_err(|e| format!("{}: {e}", beside.display()))?)))
             }
             false => None,
@@ -510,8 +515,8 @@ fn layer_order(project: &Project, audible: &[bool]) -> Vec<usize> {
     order
 }
 
-/// The files' decoders: one for each, and a second for the slice a crossfade turns to.
-type Sources = HashMap<(PathBuf, bool), Option<Source>>;
+/// The files' decoders: one for each on a track, and a second for the slice a crossfade turns to.
+type Sources = HashMap<(PathBuf, Uid, bool), Option<Source>>;
 
 #[allow(clippy::too_many_arguments)]
 fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f64, canvas: [usize; 2], heard: &Heard, sources: &mut Sources, layers: &HashMap<Uid, Layer>) -> Result<Option<Layer>, String> {
@@ -529,7 +534,17 @@ fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f
     let mut look = look(track, beat, heard);
     look::give_mattes(&mut look.effects, matte);
     let clip = track.clips.iter().find(|c| !c.muted && c.kind().is_picture() && beat >= c.start && beat < c.end());
+    let mut film = |path: &Path, at: f64, partner: bool| -> Option<([usize; 2], f64, Vec<u8>)> {
+        let source = sources.entry((path.to_path_buf(), track.id, partner)).or_insert_with(|| Source::open(path, canvas[0], canvas[1]).ok()).as_mut()?;
+        let (size, fps) = (source.size(), source.info.fps);
+        Some((size, fps, source.frame(at)?.to_vec()))
+    };
     let Some(clip) = clip else {
+        if let Some((path, at)) = crate::films::showing(track, heard).and_then(|(media, at)| Some((media.path.clone()?, at))) {
+            let Some((size, fps, pixels)) = film(&path, at, false) else { return Ok(None) };
+            let pixels = if stages.is_empty() { pixels } else { crate::ofx::render_frame(Arc::new(pixels), size, (at * fps).floor(), fps, &stages, images, Some(path))? };
+            return Ok(Some(Layer { pixels: Arc::new(pixels), size, look }));
+        }
         if !crate::ui::preview::generates(track) {
             return Ok(None);
         }
@@ -555,33 +570,27 @@ fn track_layer(track: &crate::model::Track, project: &Project, beat: f64, spb: f
     }
     let ClipContent::Video(media) = &clip.content else { return Ok(None) };
     let Some(path) = media.path.clone() else { return Ok(None) };
-    let (w, h) = (canvas[0], canvas[1]);
     // Where two slices crossfade, both their frames, mixed by how far the crossfade has gone.
     let voices = media.slices.voices(clip.content_at(project.written_beat(clip, beat) - clip.start));
     let Some(first) = voices.first() else { return Ok(None) };
     let local = media.source_at(first.source, spb).max(0.0);
-    let source = sources.entry((path.clone(), false)).or_insert_with(|| Source::open(&path, w, h).ok());
-    let Some(source) = source.as_mut() else { return Ok(None) };
-    let (size, src_fps) = (source.size, source.info.fps);
-    let Some(pixels) = source.frame(local) else { return Ok(None) };
-    let mut pixels = pixels.to_vec();
+    let Some((size, src_fps, mut pixels)) = film(&path, local, false) else { return Ok(None) };
     if let Some(next) = voices.get(1)
-        && let Some(partner) = sources.entry((path.clone(), true)).or_insert_with(|| Source::open(&path, w, h).ok()).as_mut()
-        && let Some(other) = partner.frame(media.source_at(next.source, spb).max(0.0))
+        && let Some((_, _, other)) = film(&path, media.source_at(next.source, spb).max(0.0), true)
         && other.len() == pixels.len()
     {
         let k = next.weight;
-        for (a, b) in pixels.iter_mut().zip(other) {
+        for (a, b) in pixels.iter_mut().zip(&other) {
             *a = (*a as f32 * (1.0 - k) + *b as f32 * k).round() as u8;
         }
     }
     let pixels = if stages.is_empty() {
         pixels
     } else {
-        crate::ofx::render_frame(Arc::new(pixels), [size.0, size.1], (local * src_fps).floor(), src_fps, &stages, images, Some(path.clone()))?
+        crate::ofx::render_frame(Arc::new(pixels), size, (local * src_fps).floor(), src_fps, &stages, images, Some(path.clone()))?
     };
     look.opacity *= clip.fade_gain(beat);
-    Ok(Some(Layer { pixels: Arc::new(pixels), size: [size.0, size.1], look }))
+    Ok(Some(Layer { pixels: Arc::new(pixels), size, look }))
 }
 
 pub(crate) struct Source {
@@ -702,6 +711,7 @@ mod tests {
         let mut plugins = PluginHost::new(Arc::new(|| {}));
         let mut media = MediaCache::new(Arc::new(|| {}));
         for _ in 0..200 {
+            media.poll_audio();
             if decoding(project, &mut media) == 0 {
                 break;
             }
@@ -782,6 +792,36 @@ mod tests {
             assert!(lit[hit + 1] > 2 * lit[hit - 1] && lit[hit + 1] > lit[hit + 4], "at {hit}: {lit:?}");
         }
         assert!(std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().ends_with(".heard") || !f.file_name().to_string_lossy().contains(&format!("-{}-", std::process::id()))), "what was heard is cleared away");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_film_on_a_pad_is_exported_as_it_is_played() {
+        use crate::films::tests::{drums, film, playing};
+        if crate::compositor::Gpu::headless().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("mms-render-films-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("film.mp4");
+        film(&path, 50, 20);
+        let mut project = Project::empty();
+        project.tempo = 120.0;
+        let (device, notes) = drums(&mut project, &[(&path, 0.0)]);
+        // At 0.5 s, and again at 1 s.
+        playing(&mut project, device, &[(notes[0], 1.0, 0.25), (notes[0], 2.0, 0.25)]);
+        let song = render(&project, Format::Mp4, &dir);
+        let raw = crate::platform::command("ffmpeg").args(["-v", "error", "-i"]).arg(&song).args(["-an", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]).output().unwrap().stdout;
+        let grey: Vec<i32> = raw.chunks_exact(320 * 180 * 4).map(|p| p[(90 * 320 + 160) * 4] as i32).collect();
+        let expected = |k: usize| match k {
+            0..5 => 0,
+            5..10 => 50 + (k as i32 - 5) * 10,
+            _ => 50 + (k as i32 - 10) * 10,
+        };
+        for (k, grey) in grey.iter().enumerate().take(24) {
+            // A picture may fall on either side of where the film goes on to its next.
+            assert!((grey - expected(k)).abs() <= 14, "picture {k}: {grey}, not {}", expected(k));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

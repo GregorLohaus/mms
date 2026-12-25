@@ -1,14 +1,15 @@
 //! What listens to a track's sound, or another's, for something other than sound: the Audio
 //! modulators, each following how loud it is (`model::follow`), and the Visualizers, each drawing it.
 //! They hear on the audio thread, where the modulators move the parameters of what plays; what the
-//! picture needs of it goes to `heard`, with the moment it comes out of the speakers.
+//! picture needs of it goes to `heard`, with the moment it comes out of the speakers. So does what the
+//! instruments that play films show of them (`Projector`).
 
-use rtrb::Producer;
+use rtrb::{Consumer, Producer, RingBuffer};
 
 use super::dsp::{Block, Context, db_to_gain, peak};
 use super::dynamics::{HitPace, Hits, KeyCuts};
 use super::follower::Follower;
-use super::heard::{Level, Sound};
+use super::heard::{Film, Level, Shot, Sound};
 use super::snapshot::DelayLine;
 use super::tap::{self, Tap};
 use crate::model::{Follow, Uid, follow};
@@ -62,11 +63,49 @@ pub enum Kind {
 pub struct Reports {
     levels: Option<Producer<Level>>,
     sounds: Option<Producer<Sound>>,
+    shots: Option<Producer<Shot>>,
+}
+
+/// What reports are read from, at the other end.
+pub struct Reported {
+    pub levels: Consumer<Level>,
+    pub sounds: Consumer<Sound>,
+    pub shots: Consumer<Shot>,
 }
 
 impl Reports {
-    pub fn connect(&mut self, levels: Producer<Level>, sounds: Producer<Sound>) {
-        (self.levels, self.sounds) = (Some(levels), Some(sounds));
+    /// Reports with room for so many of each kind until they are read, and where they are.
+    pub fn new(levels: usize, sounds: usize, shots: usize) -> (Self, Reported) {
+        let (levels_tx, levels) = RingBuffer::new(levels);
+        let (sounds_tx, sounds) = RingBuffer::new(sounds);
+        let (shots_tx, shots) = RingBuffer::new(shots);
+        (Self { levels: Some(levels_tx), sounds: Some(sounds_tx), shots: Some(shots_tx) }, Reported { levels, sounds, shots })
+    }
+}
+
+/// For an instrument that plays films as samples: what it shows of them, told of as it plays.
+#[derive(Clone, Default)]
+pub struct Projector {
+    /// Which of a Drum Machine's pads are films (a Sampler's zones say so themselves).
+    pub pads: Vec<bool>,
+    /// How much later than it is played what it plays comes out of the mix, in samples.
+    pub ahead: u32,
+    /// Whether it showed anything when it last told.
+    pub showed: bool,
+}
+
+impl Projector {
+    /// Tells that `device` shows `film` after the block it just played. That counts from the block's
+    /// start, so a picture right where a film is struck, on a beat, already has it.
+    pub fn show(&mut self, device: Uid, film: Option<Film>, ctx: &Context, reports: &mut Reports) {
+        let showed = std::mem::replace(&mut self.showed, film.is_some());
+        if !ctx.playing && !showed && film.is_none() {
+            return;
+        }
+        if let Some(shots) = &mut reports.shots {
+            let ahead = self.ahead as u64;
+            let _ = shots.push(Shot { device, frame: ctx.frame + ahead, film: film.map(|f| Film { struck: f.struck + ahead, ..f }) });
+        }
     }
 }
 

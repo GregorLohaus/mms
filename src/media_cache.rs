@@ -168,7 +168,8 @@ struct Stream {
 }
 
 impl Stream {
-    fn spawn(path: &Path, info: &Info, start: f64, waker: Waker) -> Option<Self> {
+    /// Decodes from `start` on, as far as `end` if there is one.
+    fn spawn(path: &Path, info: &Info, start: f64, end: Option<f64>, waker: Waker) -> Option<Self> {
         let (w, h) = info.decode_size();
         let mut command = crate::platform::command("ffmpeg");
         command.args(["-v", "error", "-nostdin", "-ss", &format!("{start:.4}")]);
@@ -178,6 +179,9 @@ impl Stream {
                 "-an",
                 "-vf",
                 &format!("scale={w}:{h},fps={}", info.fps),
+            ])
+            .args(end.into_iter().flat_map(|end| ["-frames:v".to_string(), (((end - start) * info.fps).round() as u64 + 1).to_string()]))
+            .args([
                 "-f",
                 "rawvideo",
                 "-pix_fmt",
@@ -251,6 +255,12 @@ impl Drop for Stream {
 
 const MAX_STREAMS: usize = 6;
 const REVERSE_WINDOW: f64 = 1.0;
+/// How much of a film played as a sample is kept from where it starts, in seconds: what shows until a
+/// decoder started as it is struck gives what comes after.
+const OPENING: f64 = 0.25;
+/// How many bytes of pictures those are at most, and how many are read at a time.
+const OPENINGS: usize = 512 << 20;
+const OPENING_AT_ONCE: usize = 2;
 
 type Decoded = (f64, Arc<Vec<u8>>);
 
@@ -270,6 +280,12 @@ struct Decoder {
 }
 
 impl Decoder {
+    fn spawn(source: &mut Source, path: &Path, info: &Info, start: f64, reverse_end: Option<f64>, now: Instant, waker: Waker) -> Option<Self> {
+        let stream = Stream::spawn(path, info, start, reverse_end, waker)?;
+        source.spawned += 1;
+        Some(Self { id: source.spawned, stream, frames: std::collections::VecDeque::new(), reverse_end, screen: None, used: now })
+    }
+
     fn lowest(&self) -> f64 {
         match self.reverse_end {
             Some(_) => self.stream.start,
@@ -467,6 +483,9 @@ struct Source {
     info: Option<Result<Info, String>>,
     probe: Option<Receiver<Result<Info, String>>>,
     decoders: Vec<Decoder>,
+    /// The first moments from each place a sampler starts it at, and when each was last asked for,
+    /// in cleanings (`MediaCache::collect`).
+    openings: Vec<(Decoder, u64)>,
     spawned: usize,
     last: Option<(Frame, TextureHandle, TextureHandle)>,
     thumbs: Option<Thumbs>,
@@ -581,6 +600,8 @@ pub struct MediaCache {
     /// Samples came that nothing was told of yet, and when it last was.
     news: bool,
     told: Instant,
+    /// How often it was cleaned.
+    cleaned: u64,
     flows: HashMap<PathBuf, Result<Result<PathBuf, String>, FlowJob>>,
     pub ofx: crate::ofx::Rack,
     /// The GPU compositor the preview draws with; None until the app hands over its GPU device.
@@ -647,6 +668,7 @@ impl MediaCache {
             workers: None,
             news: false,
             told: Instant::now(),
+            cleaned: 0,
             flows: HashMap::new(),
             heard: Default::default(),
             live: false,
@@ -671,6 +693,7 @@ impl MediaCache {
                 info: None,
                 probe: Some(rx),
                 decoders: Vec::new(),
+                openings: Vec::new(),
                 spawned: 0,
                 last: None,
                 thumbs: None,
@@ -807,6 +830,66 @@ impl MediaCache {
         }
     }
 
+    /// Keeps the first pictures of the film at `path` from `start` on ready, for as long as this is
+    /// asked for before each cleaning.
+    pub fn stand_by(&mut self, path: &Path, start: f64) {
+        let waker = self.waker.clone();
+        let cleaned = self.cleaned;
+        let Some(info) = self.info(path).filter(|i| i.has_video) else { return };
+        let last = (info.duration - 1.0 / info.fps).max(0.0);
+        let align = |t: f64| ((t.clamp(0.0, last) * info.fps) + 1e-6).floor() / info.fps;
+        let (start, end) = (align(start), align(start + OPENING));
+        let source = self.source(path);
+        if let Some((opening, asked)) = source.openings.iter_mut().find(|(d, _)| (d.stream.start - start).abs() < 1e-6) {
+            opening.fill();
+            *asked = cleaned;
+            return;
+        }
+        let openings = || self.sources.values().flat_map(|s| s.openings.iter().map(move |(d, _)| (s, d)));
+        let bytes = |info: &Info| {
+            let (w, h) = info.decode_size();
+            (w * h * 4) as usize * ((OPENING * info.fps) as usize + 1)
+        };
+        let kept: usize = openings().filter_map(|(s, _)| Some(bytes(s.info.as_ref()?.as_ref().ok()?))).sum();
+        let reading = openings().filter(|(_, d)| d.reverse_end.is_some_and(|end| !d.reached(end))).count();
+        if kept + bytes(&info) > OPENINGS || reading >= OPENING_AT_ONCE {
+            return;
+        }
+        let source = self.source(path);
+        if let Some(opening) = Decoder::spawn(source, path, &info, start, Some(end), Instant::now(), waker) {
+            source.openings.push((opening, cleaned));
+        }
+    }
+
+    /// The picture at `time` of a film played as a sample, which may be struck again any moment.
+    pub fn film_frame(&mut self, ctx: &egui::Context, path: &Path, time: f64) -> Option<Frame> {
+        let live = self.live;
+        let source = self.source(path);
+        if let Some(Ok(info)) = source.info.clone()
+            && let Some((opening, _)) = source.openings.iter_mut().find(|(d, _)| d.covers(time))
+            && let Some(frame) = opening.frame(ctx, path, &info, time, live, Instant::now())
+        {
+            let after = opening.reverse_end.map_or(time, |end| end + 1.0 / info.fps);
+            if live && after < info.duration - 0.5 / info.fps {
+                self.prefetch(path, after, false);
+            }
+            return Some(frame);
+        }
+        self.frame(ctx, path, time)
+    }
+
+    /// What an instrument plays of `media`: a film at its own rate, a long silence if it has no sound.
+    pub fn played(&mut self, media: &crate::model::MediaRef) -> Option<Arc<AudioBuffer>> {
+        let path = media.path.as_deref()?;
+        if media.is_film() { self.sample(path).map(|s| s.buffer().clone()) } else { self.audio(path) }
+    }
+
+    /// Why it can't be played.
+    pub fn played_error(&mut self, media: &crate::model::MediaRef) -> Option<String> {
+        let path = media.path.as_deref()?;
+        if media.is_film() { self.sample_error(path) } else { self.audio_error(path) }
+    }
+
     fn closest(source: &Source, time: f64) -> Option<usize> {
         source
             .decoders
@@ -846,16 +929,7 @@ impl MediaCache {
     }
 
     fn add_decoder(source: &mut Source, path: &Path, info: &Info, start: f64, reverse_end: Option<f64>, now: Instant, waker: Waker) -> Option<usize> {
-        let stream = Stream::spawn(path, info, start, waker)?;
-        source.spawned += 1;
-        let decoder = Decoder {
-            id: source.spawned,
-            stream,
-            frames: std::collections::VecDeque::new(),
-            reverse_end,
-            screen: None,
-            used: now,
-        };
+        let decoder = Decoder::spawn(source, path, info, start, reverse_end, now, waker)?;
         if source.decoders.len() < MAX_STREAMS {
             source.decoders.push(decoder);
             return Some(source.decoders.len() - 1);
@@ -1225,7 +1299,9 @@ impl MediaCache {
 
     pub fn collect(&mut self) {
         let now = Instant::now();
+        self.cleaned += 1;
         for source in self.sources.values_mut() {
+            source.openings.retain(|(_, asked)| asked + 2 >= self.cleaned);
             source.decoders.retain(|d| now.duration_since(d.used) < Duration::from_secs(3));
         }
         if self.samples.is_empty() {

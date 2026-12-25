@@ -36,7 +36,7 @@ fn is_sfz(path: &Path) -> bool {
 
 /// Whether a Sampler takes the file (or the folder) at `path`.
 pub fn takes(path: &Path) -> bool {
-    path.is_dir() || is_sfz(path) || ClipKind::from_path(path) == Some(ClipKind::Audio)
+    path.is_dir() || is_sfz(path) || ClipKind::from_path(path).is_some()
 }
 
 /// The files in `paths`, a folder's in the order of their names.

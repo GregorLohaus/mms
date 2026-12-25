@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::convolve::{Impulse, Prompt, Response};
 use super::dsp::{self, Block, NoteBuffer, NoteOn, Processor};
-use super::ears::{Ear, Listens};
+use super::ears::{Ear, Listens, Projector};
 use super::tap::{self, At, Tap};
 use super::stretch::{self, Stretcher};
 use crate::audio_data::AudioBuffer;
@@ -123,6 +123,8 @@ pub struct DeviceSlot {
     pub tuning: Option<std::sync::Arc<Vec<f64>>>,
     pub pattern: Option<crate::model::Pattern>,
     pub kit: Option<Box<super::drum_machine::Compiled>>,
+    /// For an instrument that plays films as samples.
+    pub projector: Option<Projector>,
     /// What a Sampler plays.
     pub zones: Option<std::sync::Arc<super::sampler::Set>>,
     /// For an effect in a parallel chain: the slot of the device whose output it takes, and which.
@@ -295,9 +297,11 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// How many Audio modulators and Visualizers listen in it.
-    pub fn ears(&self) -> usize {
-        self.tracks.iter().map(|t| t.ears.len()).sum::<usize>() + self.master.ears.len()
+    /// How many there are in it that tell of what is heard: Audio modulators, Visualizers, and
+    /// instruments that play films.
+    pub fn telling(&self) -> usize {
+        let tracks = self.tracks.iter().chain(std::iter::once(&self.master));
+        tracks.map(|t| t.ears.len() + t.devices.iter().filter(|d| d.projector.is_some()).count()).sum()
     }
 
     pub fn empty() -> Box<Self> {
@@ -609,7 +613,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                 beside: DelayLine::default(),
                 apart: false,
                 samples: {
-                    let samples: Vec<_> = d.samples.iter().map(|m| m.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| b.media.as_mut()?.audio(p))).collect();
+                    let samples: Vec<_> = d.samples.iter().map(|m| b.media.as_mut()?.played(m.as_ref()?)).collect();
                     if d.plugin.is_none() {
                         // Its impulse response is built here, before the audio thread needs it.
                         for buffer in samples.iter().flatten() {
@@ -656,6 +660,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                 pattern: d.pattern,
                 kit: d.kit.as_ref().map(super::drum_machine::Compiled::new),
                 zones: d.sampler.as_ref().and_then(|s| Some(super::sampler::Set::new(d.id, s, b.media.as_mut()?))),
+                projector: d.plays_films().then(|| Projector { pads: (0..d.samples.len()).map(|pad| d.film(pad as u32).is_some()).collect(), ..Projector::default() }),
                 branch: None,
                 gather: (d.name == "Scope" && d.plugin.is_none()).then(super::scope::Gather::default),
                 outputs: Vec::new(),
@@ -799,6 +804,8 @@ pub fn build(
     for (i, (track, late)) in tracks.iter_mut().chain(std::iter::once(&mut master)).zip(&late).enumerate() {
         track.latency = late.track;
         line_up(track, late, timing.input[i]);
+        // What an instrument plays is held back to come with all else there is then.
+        track.devices.iter_mut().filter_map(|d| d.projector.as_mut()).for_each(|p| p.ahead = latency);
         for ear in &mut ears[i] {
             let heard = if ear.listens == Listens::After { late.track } else { late.before(ear.device) };
             ear.ahead = latency.saturating_sub(timing.input[i] + heard);

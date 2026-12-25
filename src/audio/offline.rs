@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::heard::{Level, Sound, Spool};
+use super::ears::{Reported, Reports};
+use super::heard::Spool;
 use super::render::Renderer;
 use super::snapshot::{self, Snapshot};
 use super::{Command, Meter, Shared};
@@ -19,7 +20,7 @@ pub struct Offline {
     /// How many frames have been rendered, those thrown away among them.
     frames: u64,
     /// What the Audio modulators and Visualizers hear, when it is wanted (see `keep_heard`).
-    heard: Option<(rtrb::Consumer<Level>, rtrb::Consumer<Sound>)>,
+    heard: Option<Reported>,
 }
 
 /// How much is rendered at a time.
@@ -40,20 +41,19 @@ impl Offline {
         Self { renderer, _commands: commands, garbage, meters, skip, frames: 0, heard: None }
     }
 
-    /// Has what each of the snapshot's `ears` hears kept from here on, for `take_heard`.
-    pub fn keep_heard(&mut self, ears: usize) {
+    /// Has what each of the `telling` in the snapshot tells of kept from here on, for `take_heard`.
+    pub fn keep_heard(&mut self, telling: usize) {
         // As many slices as a chunk has at most: a loop's end may cut one more.
-        let room = ears.max(1) * (CHUNK / super::dsp::SLICE + 2);
-        let (levels_tx, levels) = rtrb::RingBuffer::new(room);
-        let (sounds_tx, sounds) = rtrb::RingBuffer::new(room);
-        self.renderer.connect_heard(levels_tx, sounds_tx);
-        self.heard = Some((levels, sounds));
+        let room = telling.max(1) * (CHUNK / super::dsp::SLICE + 2);
+        let (reports, reported) = Reports::new(room, room, room);
+        self.renderer.connect_heard(reports);
+        self.heard = Some(reported);
     }
 
     /// Sends what the ears hear on, as the running engine does.
     #[cfg(test)]
-    pub fn connect_heard(&mut self, levels: rtrb::Producer<Level>, sounds: rtrb::Producer<Sound>) {
-        self.renderer.connect_heard(levels, sounds);
+    pub fn connect_heard(&mut self, reports: Reports) {
+        self.renderer.connect_heard(reports);
     }
 
     /// Renders what comes next with nothing of the start thrown away, as the running engine does.
@@ -88,12 +88,15 @@ impl Offline {
         self.frames += out.len() as u64 / 2;
         while self.garbage.pop().is_ok() {}
         while self.meters.pop().is_ok() {}
-        let (Some((levels, sounds)), Some(spool)) = (&mut self.heard, spool) else { return Ok(()) };
+        let (Some(Reported { levels, sounds, shots }), Some(spool)) = (&mut self.heard, spool) else { return Ok(()) };
         while let Ok(level) = levels.pop() {
             spool.level(&level)?;
         }
         while let Ok(sound) = sounds.pop() {
             spool.sound(&sound)?;
+        }
+        while let Ok(shot) = shots.pop() {
+            spool.shot(&shot)?;
         }
         spool.mark(self.frames)
     }

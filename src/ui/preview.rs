@@ -8,8 +8,9 @@ use super::theme;
 use crate::compositor::{self, look};
 use crate::audio::heard::Heard;
 use crate::audio_data::AudioBuffer;
-use crate::media_cache::{Flow, MediaCache, Peaks};
-use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, PictureMode, Project, Track, Uid};
+use crate::films;
+use crate::media_cache::{Flow, Frame, MediaCache, Peaks};
+use crate::model::{Clip, ClipContent, ClipKind, MediaRef, ParamTarget, PictureMode, Project, Track, Uid};
 use crate::multiplayer::On;
 use crate::session::{PreviewCommand, Session};
 
@@ -49,7 +50,11 @@ pub fn drawn_pixels(project: &Project, clip: &Clip, beat: f64) -> Option<SourceF
 }
 
 fn source_frame(ui: &Ui, project: &Project, track: &Track, beat: f64, video: &mut MediaCache) -> Option<SourceFrame> {
-    let clip = active_clip(track, beat)?;
+    let Some(clip) = active_clip(track, beat) else {
+        let (film, at) = films::showing(track, &video.heard)?;
+        let frame = video.film_frame(ui.ctx(), film.path.as_deref()?, at)?;
+        return Some((frame.pixels, frame.size, (at * frame.fps).floor(), frame.fps, film.path.clone()));
+    };
     if clip.kind() == crate::model::ClipKind::Animation {
         return drawn_pixels(project, clip, beat);
     }
@@ -83,7 +88,7 @@ fn input_images(ui: &Ui, project: &Project, stages: &[crate::ofx::Step], beat: f
         }
         let Some(index) = project.tracks.iter().position(|t| t.id == *source) else { continue };
         let track = &project.tracks[index];
-        let shown = audible[index] && (active_clip(track, beat).is_some() || generates(track));
+        let shown = audible[index] && (active_clip(track, beat).is_some() || films::showing(track, &video.heard).is_some() || generates(track));
         let processed = !ofx_steps(track, beat, &video.heard).is_empty();
         let image = match (shown, processed) {
             (true, true) => video.ofx.image(track.id).or_else(|| source_frame(ui, project, track, beat, video).map(|(p, s, ..)| (track.id, p, s))),
@@ -282,6 +287,29 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
         let effects = look.transforms().into_iter().map(compositor::Effect::Transform).collect();
         return Some(compositor::Layer { image: image(track.id, PLACEHOLDER, Arc::new(fill.to_vec()), [1, 1]), blend: None, aspect, effects, opacity: look.opacity });
     };
+    let partner = voices.get(1).and_then(|v| {
+        let at = media.source_at(v.source, project.seconds_per_beat()).max(0.0);
+        let f = video.frame_toward(ui.ctx(), media.path.as_deref()?, at, video.live() && v.reversed)?;
+        Some((image(track.id, 3, f.pixels.clone(), f.size), v.weight))
+    });
+    Some(frame_layer(ui, project, track, media, (frame, local), partner, look, at, video, size, overlays))
+}
+
+/// The picture of a film an instrument on `track` plays as a sample, `local` seconds into it.
+#[allow(clippy::too_many_arguments)]
+fn film_layer(ui: &Ui, project: &Project, track: &Track, film: &MediaRef, local: f64, beat: f64, video: &mut MediaCache, size: [u32; 2], overlays: &mut Vec<Overlay>) -> Option<compositor::Layer> {
+    let look = look(track, beat, &video.heard);
+    if look.opacity <= 0.001 {
+        return None;
+    }
+    let frame = video.film_frame(ui.ctx(), film.path.as_deref()?, local)?;
+    Some(frame_layer(ui, project, track, film, (frame, local), None, look, beat, video, size, overlays))
+}
+
+/// The layer of a `frame` of the file `media`, `local` seconds into it, through the track's plugins:
+/// `partner` is the one it crossfades to and how far.
+#[allow(clippy::too_many_arguments)]
+fn frame_layer(ui: &Ui, project: &Project, track: &Track, media: &MediaRef, (frame, local): (Frame, f64), partner: Option<(compositor::Image, f32)>, look: compositor::Look, at: f64, video: &mut MediaCache, size: [u32; 2], overlays: &mut Vec<Overlay>) -> compositor::Layer {
     let stages = matted_steps(ui, project, track, at, video);
     let images = if stages.iter().any(|s| !s.inputs().is_empty()) { input_images(ui, project, &stages, at, video) } else { Vec::new() };
     let processed = (!stages.is_empty()).then(|| {
@@ -298,11 +326,6 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
     let ofx = processed.and_then(|p| p.0).and_then(|_| video.ofx.image(track.id));
-    let partner = voices.get(1).and_then(|v| {
-        let at = media.source_at(v.source, project.seconds_per_beat()).max(0.0);
-        let f = video.frame_toward(ui.ctx(), media.path.as_deref()?, at, video.live() && v.reversed)?;
-        Some((image(track.id, 3, f.pixels.clone(), f.size), v.weight))
-    });
     let (picture, blend) = match (ofx, media.picture) {
         (Some((_, pixels, size)), _) => (image(track.id, 0, pixels, size), None),
         // A crossfade between slices takes the blend: the frame of the slice it turns to.
@@ -313,7 +336,7 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
             (image(track.id, 0, frame.older_pixels.clone(), frame.size), newer)
         }
     };
-    Some(compositor::Layer { image: picture, blend, aspect: frame.aspect, effects: look.effects, opacity: look.opacity })
+    compositor::Layer { image: picture, blend, aspect: frame.aspect, effects: look.effects, opacity: look.opacity }
 }
 
 /// An animation clip's picture: its frame drawn on the GPU at the canvas's size, or, when the
@@ -430,8 +453,13 @@ fn track_layers(ui: &Ui, project: &Project, track: &Track, beat: f64, only: Opti
             drawn = true;
         }
     }
-    if !drawn && only.is_none() && generates(track) {
-        layers.extend(generator_layer(ui, project, track, beat, video, size, overlays));
+    if !drawn && only.is_none() {
+        films::stand_by(track, video);
+        if let Some((film, at)) = films::showing(track, &video.heard) {
+            layers.extend(film_layer(ui, project, track, film, at, beat, video, size, overlays));
+        } else if generates(track) {
+            layers.extend(generator_layer(ui, project, track, beat, video, size, overlays));
+        }
     }
     for layer in &mut layers {
         give_mattes(ui, project, &mut layer.effects, track.id, beat, video, size);

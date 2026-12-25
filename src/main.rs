@@ -13,6 +13,7 @@ mod demo;
 mod export;
 mod ffmpeg;
 mod file;
+mod films;
 mod history;
 mod keyboard_midi;
 mod keymap;

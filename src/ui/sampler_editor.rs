@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, DragValue, FontId, Mesh, P
 
 use super::piano::{self, Piano};
 use super::piano_roll::note_name;
-use super::synth_editor::{NO_SAMPLE, choice, combo, envelope_block, filter_graph, knobs, load_row, mpe, toggle, value};
+use super::synth_editor::{NO_SAMPLE, choice, combo, envelope_block, film_row, filter_graph, knobs, mpe, toggle, value};
 use super::theme;
 use super::widgets::{self, Dropdown, Handle, List, ListRow, Table};
 use crate::audio::sampler::{self as sounding, Head};
@@ -107,13 +107,13 @@ fn source(table: &mut Table<'_>, device: Uid, of: &mut Sampler, session: &mut Se
             }
         };
         if of.slices {
-            if widgets::segment(ui, false, "Load Loop…").on_hover_text("An audio file to cut into slices, or drop one below").clicked()
-                && let Some(path) = super::media::pick(crate::model::ClipKind::Audio, "Load a loop to slice")
+            if widgets::segment(ui, false, "Load Loop…").on_hover_text("An audio or video file to cut into slices, or drop one below").clicked()
+                && let Some(path) = super::media::pick_sample("Load a loop to slice")
             {
                 of.slice(path);
             }
         } else {
-            if widgets::segment(ui, false, "Add Samples…").on_hover_text("Audio files, laid over the keys by the notes in their names, or an SFZ instrument; or drop them on the map").clicked() {
+            if widgets::segment(ui, false, "Add Samples…").on_hover_text("Audio or video files, laid over the keys by the notes in their names, or an SFZ instrument; or drop them on the map").clicked() {
                 ask(super::media::pick_samples());
             }
             if widgets::segment(ui, false, "Add Folder…").on_hover_text("Every sample in a folder, or the SFZ instrument in it").clicked() {
@@ -659,7 +659,7 @@ fn zone_settings(table: &mut Table<'_>, zone: &mut Zone, session: &mut Session) 
         });
         row.block(|table| {
             table.heading("Sample");
-            if let Some(path) = load_row(table, "Load a sample for the zone", "Another audio file for this zone to play", zone.media.as_ref()) {
+            if let Some(path) = film_row(table, "Load a sample for the zone", "Another audio or video file for this zone to play", zone.media.as_ref()) {
                 let mut media = crate::model::MediaRef::default();
                 media.set_path(path);
                 zone.media = Some(media);
@@ -696,7 +696,7 @@ fn slices(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View,
         cuts = sounding::cuts(&of.slicing, media);
         cut_wave(&wave, &mut of.slicing, &cuts, view, heads, pressed);
     });
-    if let Some(path) = widgets::files_drop(&block.response, color).into_iter().find(|p| crate::model::ClipKind::from_path(p) == Some(crate::model::ClipKind::Audio)) {
+    if let Some(path) = widgets::files_drop(&block.response, color).into_iter().find(|p| crate::model::ClipKind::from_path(p).is_some()) {
         crate::sandbox::keep(&path);
         of.slice(path);
         session.action_label = Some("Load Loop".into());

@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use crate::audio_data::AudioBuffer;
+use crate::model::ClipKind;
 
 /// What a file says of itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -108,13 +109,25 @@ fn frames(wav: &Wav, bytes: &[u8]) -> AudioBuffer {
     AudioBuffer::new(wav.says.rate, left, right)
 }
 
-/// A file's sound at its own rate: a plain WAV as it lies there, anything else through ffmpeg.
+/// The rate of the silence a film without sound is played as: it only has to last as long.
+const SILENT_RATE: u32 = 8000;
+
+/// A file's sound at its own rate: a plain WAV as it lies there, anything else through ffmpeg. A film
+/// without any is silence as long as it is, so it can be played for its picture.
 pub fn read(path: &Path) -> Result<AudioBuffer, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if let Some(wav) = wav(&mut Cursor::new(&bytes)) {
+    let unread = |e: std::io::Error| format!("{}: {e}", path.display());
+    let known = wav(&mut BufReader::new(File::open(path).map_err(unread)?));
+    if let Some(wav) = known {
+        let bytes = std::fs::read(path).map_err(unread)?;
         return Ok(frames(&wav, &bytes)).and_then(|b| if b.len() > 0 { Ok(b) } else { Err("no sound in it".into()) });
     }
-    drop(bytes);
+    if ClipKind::from_path(path) == Some(ClipKind::Video) {
+        let info = crate::media_cache::probe(path)?;
+        if info.has_video && !info.has_audio {
+            let silence = vec![0.0; (info.duration * SILENT_RATE as f64) as usize];
+            return Ok(AudioBuffer::new(SILENT_RATE, silence.clone(), silence));
+        }
+    }
     let mut command = crate::platform::command("ffmpeg");
     command.args(["-v", "error", "-nostdin"]);
     crate::ffmpeg::input(&mut command, path)?;

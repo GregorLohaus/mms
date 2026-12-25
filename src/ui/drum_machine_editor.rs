@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 
 use super::axis::{SongTime, Steps};
 use super::step_row::{self, Graph, Lane, Shows, Timing};
-use super::synth_editor::{NO_SAMPLE, knob, load_row, value, waveform};
+use super::synth_editor::{NO_SAMPLE, film_row, knob, value, waveform};
 use super::widgets::{List, Table};
 use super::{theme, widgets};
 use crate::media_cache::MediaCache;
@@ -90,7 +90,7 @@ fn pads(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, selected: &m
         if response.double_clicked() && dm::source_device(pad.source).is_some() {
             session.pad_editors.insert((device, i));
         }
-        let response = response.on_hover_text(format!("{} on {}: click to pick it, double-click to open its synth's editor, drop audio to sample it", pad.name, note_name(pad.note)));
+        let response = response.on_hover_text(format!("{} on {}: click to pick it, double-click to open its synth's editor, drop audio or a video to sample it", pad.name, note_name(pad.note)));
         if let Some(path) = widgets::file_drop(&response, theme::violet()) {
             load_sample(track, device, i, path, kit);
             *selected = i;
@@ -137,10 +137,10 @@ fn sound(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Kit, p
     let color = source_color(source);
     if source == Source::Sample {
         let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.get(pad).cloned().flatten());
-        let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
+        let buffer = sample.as_ref().and_then(|m| media.played(m));
         let (painter, graph) = table.graph("Sample", SAMPLE_H, Sense::hover());
         waveform(&painter, graph.rect, buffer.as_deref(), color.gamma_multiply(0.8), NO_SAMPLE);
-        let loaded = load_row(table, "Load a sample for the pad", "An audio file for the pad to play, or drop one on it", sample.as_ref());
+        let loaded = film_row(table, "Load a sample for the pad", "An audio or video file for the pad to play, or drop one on it; a video shows as its track's picture", sample.as_ref());
         if let Some(path) = widgets::file_drop(&graph, color).or(loaded) {
             load_sample(track, device, pad, path, kit);
             session.action_label = Some("Load Sample".into());

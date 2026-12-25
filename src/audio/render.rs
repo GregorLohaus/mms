@@ -219,6 +219,9 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
             if same(&previous.own, &slot.own) {
                 std::mem::swap(&mut slot.own, &mut previous.own);
             }
+            if let (Some(projector), Some(previous)) = (&mut slot.projector, &previous.projector) {
+                projector.showed = previous.showed;
+            }
             if previous.beside.len() == slot.beside.len() {
                 std::mem::swap(&mut slot.beside, &mut previous.beside);
             }
@@ -423,6 +426,14 @@ fn hear_within(ears: &mut [Ear], to: usize, taps: &[Tap], ctx: &Context, reports
         {
             ear.hear_tap(&taps[from.tap], ctx, reports);
         }
+    }
+}
+
+/// Tells what an instrument that has just played shows of its films.
+fn project(slot: &mut DeviceSlot, ctx: &Context, reports: &mut Reports) {
+    if let (Some(projector), Some(Processor::Instrument(inst))) = (&mut slot.projector, &slot.processor) {
+        let film = inst.film(&projector.pads);
+        projector.show(slot.id, film, ctx, reports);
     }
 }
 
@@ -1066,8 +1077,8 @@ impl Renderer {
         self.grains = Some(grains);
     }
 
-    pub fn connect_heard(&mut self, levels: Producer<super::heard::Level>, sounds: Producer<super::heard::Sound>) {
-        self.reports.connect(levels, sounds);
+    pub fn connect_heard(&mut self, reports: Reports) {
+        self.reports = reports;
     }
 
     pub fn connect_bands(&mut self, bands: Producer<(Uid, super::vocoder::BandView)>) {
@@ -1628,6 +1639,7 @@ impl Renderer {
                     }
                     _ => effects.run(j, slot, &ctx, &mut state.block, taps),
                 }
+                project(slot, &ctx, &mut self.reports);
                 // Each output through the parallel chain on it, then lined up and mixed in.
                 let Some(mut blocks) = outputs else { continue };
                 for (block, line) in blocks.iter_mut().zip(&mut slot.own) {
@@ -1642,6 +1654,7 @@ impl Renderer {
                         let fx = &mut devices[k];
                         if fx.enabled {
                             effects.run(k, fx, &ctx, block, taps);
+                            project(fx, &ctx, &mut self.reports);
                         } else if !fx.instrument {
                             tap::give(taps, At::Device(k), block);
                         }

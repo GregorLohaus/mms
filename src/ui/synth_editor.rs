@@ -185,8 +185,17 @@ fn envelope(painter: &egui::Painter, rect: Rect, a: f32, d: f32, s: f32, r: f32,
 /// A row that loads an audio file into a device: a button that picks one, asking for it as `title`
 /// (`hint` says what for), and the name of the one it has. Gives the one picked.
 pub(super) fn load_row(table: &mut Table<'_>, title: &str, hint: &str, loaded: Option<&MediaRef>) -> Option<PathBuf> {
+    picked_row(table, hint, loaded, || super::media::pick(ClipKind::Audio, title))
+}
+
+/// The same for a sample that may be a film, whose picture its track shows as it is played.
+pub(super) fn film_row(table: &mut Table<'_>, title: &str, hint: &str, loaded: Option<&MediaRef>) -> Option<PathBuf> {
+    picked_row(table, hint, loaded, || super::media::pick_sample(title))
+}
+
+fn picked_row(table: &mut Table<'_>, hint: &str, loaded: Option<&MediaRef>, pick: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
     table.line(|ui| {
-        let picked = widgets::segment(ui, false, "Load…").on_hover_text(hint).clicked().then(|| super::media::pick(ClipKind::Audio, title)).flatten();
+        let picked = widgets::segment(ui, false, "Load…").on_hover_text(hint).clicked().then(pick).flatten();
         let name = loaded.and_then(|m| m.path.as_deref()).and_then(|p| p.file_name()).map_or("Nothing loaded".into(), |n| n.to_string_lossy());
         widgets::note_cell(ui, name);
         picked

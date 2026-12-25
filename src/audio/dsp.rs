@@ -324,6 +324,12 @@ pub trait Instrument: Send {
     /// layer's level and pan; most leave it as it is.
     fn mix_output(&mut self, _ctx: &Context, _params: &[f32], _output: usize, _block: &mut Block) {}
 
+    /// What it shows at the end of the block just played, where it plays films as samples: the one
+    /// struck last of those sounding. `films` says which of the device's samples are.
+    fn film(&self, _films: &[bool]) -> Option<super::heard::Film> {
+        None
+    }
+
     /// What oscillator `osc`'s grains are doing, for its picture, when it plays grains.
     fn grains(&self, _osc: usize) -> Option<super::grains::GrainView> {
         None

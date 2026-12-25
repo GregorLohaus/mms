@@ -629,7 +629,7 @@ Sets up the pads of a Drum Machine and writes its patterns. get_device kit tells
 | `pad_choke device pad choke` | has a pad cut off the others of a group |
 | `pad_param device pad param value` | sets a parameter of a pad's synth |
 | `pad_preset device pad preset` | has a pad's synth sound as a preset; tells what couldn't be found |
-| `pad_sample device pad path` | has a pad play a sound file |
+| `pad_sample device pad path` | has a pad play a sound file, or a video, whose picture its track shows then |
 | `open_pad device pad` | opens the editor of a pad's synth |
 | `close_pad device pad` | closes it |
 | `add_pattern device` | adds an empty pattern; tells its number and note |
@@ -666,14 +666,14 @@ Lays samples out over the keys and velocities of a Sampler, or cuts one loop int
 
 | Action | What it does |
 | --- | --- |
-| `add device paths [key]` | adds samples as zones: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are |
+| `add device paths [key]` | adds samples as zones, videos too, whose picture the track shows as they play: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are |
 | `import device path` | takes an SFZ instrument in the place of the zones |
 | `plays device plays` | sets which of the two it plays; the other is kept |
 | `set_zone device zone [sample] [root] [keys] [key_fade] [velocities] [velocity_fade] [tune] [tracking] [gain] [pan] [start] [end] [loop] [loop_start] [loop_end] [loop_fade] [robin] [choke] [play]` | changes what is given of a zone |
 | `duplicate_zones device zones` | copies zones; gives the copies' numbers |
 | `remove_zones device zones` | takes zones out |
 | `clear_zones device` | takes all of them out |
-| `slice device path` | has it play this loop in slices |
+| `slice device path` | has it play this loop, or video, in slices |
 | `cut device cuts [at]` | sets where the loop is cut |
 | `sensitivity device sensitivity` | sets how faint a hit still cuts it |
 | `parts device parts` | sets how many equal parts there are |
@@ -681,12 +681,12 @@ Lays samples out over the keys and velocities of a Sampler, or cuts one loop int
 | `whole_slices device on` | has a slice play to its end however short its note is, or not |
 
 - `device`: A device's id
-- `paths`: The whole paths of sound files, or of folders of them
+- `paths`: The whole paths of sound or video files, or of folders of them
 - `key`: For add: The key for the first of those with no note in their names (C1 or 36), the others going up from there. For first_key: The key of the first slice: C1 or 36
 - `path`: A file's whole path
 - `plays`: Its zones, or the slices of its loop
 - `zone`: A zone's number
-- `sample`: The whole path of its sound file
+- `sample`: The whole path of its sound or video file
 - `root`: The key it plays at its own pitch: 60 is C3
 - `keys`: The keys it plays for
 - `key_fade`: Over how many keys it fades at either end
@@ -1384,6 +1384,10 @@ A sample is read between its samples through a windowed sinc 24 samples long, fr
 **Slices** cut a loop at the hits heard in it (as the audio editor finds them, how faint a hit still cuts set by the Sensitivity), into equal parts, or by hand, each on a key from the first one up at its own pitch. A hit is whole in its slice and not heard at the end of the one before, and slices played one after another in the loop's time are the loop again. Make Zones of Them turns them into zones to tune and loop one by one.
 
 **In the editor** the map has the keys across and the velocities up: drag a zone, or an edge of it, click again where several lie on each other for the next one down, Shift-click or drag round some to change them together, and press the keyboard to hear a key, harder the nearer to its front. Under it is the picked zone's sample with dots for where it starts, ends and goes round (scroll and pinch to go along it and closer), what sounds running through it, or the loop with its cuts: drag one, double-click to make or take away one, press a slice to hear it. Below is the voice: envelopes, filter, LFO, velocity, glide, and what each note's pressure, timbre and bend move, all made of the Polysynth's parts.
+
+### Videos as samples
+
+A Drum Machine's pads and a Sampler's zones and slices take video files as they do audio, dropped or loaded. What is heard of one is seen too: its track shows its picture, in the Preview and in an export, for as long as it sounds, through the track's own video effects. The picture is where the sound is, so it goes faster on a higher key or a pad tuned up, round a zone's loop, from slice to slice, and starts again with each hit of a pattern; keys played with the song stopped show it as well. A choke or the note's end takes it away. Of several sounding at once the one struck last is seen, and the one before it again once that is over; a video or animation clip on the track is seen instead of them. A video without sound plays for its picture alone.
 
 ### Drum Machine
 

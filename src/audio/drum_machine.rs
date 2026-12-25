@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use super::drum::DrumSynth;
 use super::dsp::{Block, Context, Instrument, NoteOn, db_to_gain, param};
+use super::heard::Film;
 use super::kick::KickSynth;
 use super::stereo;
 use crate::audio_data::AudioBuffer;
@@ -98,6 +99,10 @@ struct Hit {
     /// 1 until choked or struck again, then falling to 0.
     fade: f64,
     fading: bool,
+    /// The output frame it was struck at.
+    struck: u64,
+    /// How far a second of its sample is in it.
+    rate: f64,
 }
 
 impl Hit {
@@ -139,7 +144,7 @@ struct Sampler {
 }
 
 impl Sampler {
-    fn strike(&mut self, values: &[f32], buffer: Option<&AudioBuffer>, velocity: f64) {
+    fn strike(&mut self, values: &[f32], buffer: Option<&AudioBuffer>, velocity: f64, struck: u64) {
         let Some(buffer) = buffer else { return };
         let sensitivity = param(values, dm::sample::VELOCITY, 70.0) / 100.0;
         let start = param(values, dm::sample::START, 0.0) / 100.0;
@@ -153,6 +158,8 @@ impl Sampler {
             rise: if start > 0.0 { 0.0 } else { 1.0 },
             fade: 1.0,
             fading: false,
+            struck,
+            rate: buffer.rate as f64,
         };
     }
 
@@ -202,6 +209,8 @@ pub struct DrumMachine {
     /// Each pad's gain on each side at the last block's end, which the next glides from; NaN
     /// before there was one.
     gains: [[f64; 2]; PADS],
+    /// The output frame it plays from, for the hits struck there.
+    now: u64,
 }
 
 impl DrumMachine {
@@ -215,6 +224,7 @@ impl DrumMachine {
             pending: [None; PADS],
             scratch: Block::default(),
             gains: [[f64::NAN; 2]; PADS],
+            now: 0,
         }
     }
 
@@ -236,7 +246,7 @@ impl DrumMachine {
             // pad's from a place of its own, or kicks struck together would sound the same noise. A
             // drum knows which pad's it is.
             Source::Kick => self.kicks[pad].note_on(NoteOn { beat: note.beat + pad as f64 * 1e-6, ..played }, v),
-            Source::Sample => self.samplers[pad].strike(v, samples, note.velocity as f64),
+            Source::Sample => self.samplers[pad].strike(v, samples, note.velocity as f64, self.now),
         }
     }
 
@@ -332,6 +342,12 @@ impl Instrument for DrumMachine {
     fn render_outputs(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], outs: &mut [Block]) {
         self.play(ctx, params, samples, outs);
     }
+
+    fn film(&self, films: &[bool]) -> Option<Film> {
+        let pads = self.samplers.iter().zip(films).enumerate().filter(|(_, (_, film))| **film);
+        let hits = pads.flat_map(|(pad, (sampler, _))| sampler.hits.iter().filter(|h| h.active && !h.fading).map(move |h| (pad, h)));
+        hits.max_by_key(|(_, h)| h.struck).map(|(pad, h)| Film { sample: pad as u32, struck: h.struck, at: h.pos / h.rate })
+    }
 }
 
 /// Pad `pad`'s gain on each side: its level and the volume, panned as a track is, as loud all told
@@ -398,6 +414,7 @@ impl DrumMachine {
 
     /// Plays a block: each pad into `outs[pad]` when there is one for each, else all into the first.
     fn play(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], outs: &mut [Block]) {
+        self.now = ctx.frame;
         for pad in 0..PADS {
             if let Some(note) = self.pending[pad].take() {
                 self.hit(pad, note, sample(samples, pad));
@@ -411,6 +428,7 @@ impl DrumMachine {
         // Up to each step that falls in the block and on from it, so it sounds on its sample.
         let mut pos = 0;
         while pos < ctx.len {
+            self.now = ctx.frame + pos as u64;
             let next = self.strike_steps(ctx, pos, step_beats, samples);
             let gone = pos as f64 * ctx.beats_per_sample;
             let part = Context { beat: ctx.beat + gone, position: if ctx.playing { ctx.position + gone } else { ctx.position }, frame: ctx.frame + pos as u64, len: next - pos, ..*ctx };

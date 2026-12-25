@@ -1125,6 +1125,11 @@ impl MediaRef {
         self.path = Some(path);
     }
 
+    /// Whether its file is a film, whose picture shows while an instrument plays it.
+    pub fn is_film(&self) -> bool {
+        self.path.as_deref().is_some_and(|p| ClipKind::from_path(p) == Some(ClipKind::Video))
+    }
+
     pub fn warped(&self) -> bool {
         self.stretch != StretchMode::Off && self.markers.len() >= 2
     }

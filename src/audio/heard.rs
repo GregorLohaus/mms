@@ -1,6 +1,6 @@
 //! What the ears heard (`ears`), kept until it comes out of the speakers: how far each Audio
-//! modulator is for the picture, for the plugins' windows and for what the panels show, and the
-//! sound a Visualizer draws.
+//! modulator is for the picture, for the plugins' windows and for what the panels show, the sound a
+//! Visualizer draws, and where in its films a sampler plays.
 //!
 //! Everything in it is by the output frame it is heard at. The app takes it in from the engine as it
 //! plays and looks at the frame sounding now, the one the playhead is at; a video export reads back
@@ -34,6 +34,26 @@ pub struct Sound {
     pub mono: [f32; SLICE],
 }
 
+/// What a sampler shows of its films as its output frame `frame` is heard: the one struck last of
+/// those sounding, or none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shot {
+    pub device: Uid,
+    pub frame: u64,
+    pub film: Option<Film>,
+}
+
+/// A film an instrument plays as a sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Film {
+    /// Which of its samples (see `Device::film`).
+    pub sample: u32,
+    /// The output frame it was struck at.
+    pub struck: u64,
+    /// Where in the file it is, in seconds.
+    pub at: f64,
+}
+
 /// How much of what was heard is kept, in seconds.
 pub const KEPT: f64 = 4.0;
 
@@ -62,6 +82,7 @@ pub struct Heard {
     now: u64,
     levels: HashMap<(Uid, u32), VecDeque<Level>>,
     sounds: HashMap<Uid, Recent>,
+    shots: HashMap<Uid, VecDeque<Shot>>,
     fallen: RefCell<HashMap<Uid, Fallen>>,
     followed: Followed,
 }
@@ -74,7 +95,7 @@ impl Default for Heard {
 
 impl Heard {
     pub fn new(rate: f64) -> Self {
-        Self { rate, now: 0, levels: HashMap::new(), sounds: HashMap::new(), fallen: RefCell::default(), followed: Followed::default() }
+        Self { rate, now: 0, levels: HashMap::new(), sounds: HashMap::new(), shots: HashMap::new(), fallen: RefCell::default(), followed: Followed::default() }
     }
 
     pub fn rate(&self) -> f64 {
@@ -103,14 +124,34 @@ impl Heard {
         recent.mono.drain(..over);
     }
 
+    /// Takes in what a sampler shows, in the order it came. Says whether that was struck anew.
+    pub fn shot(&mut self, shot: Shot) -> bool {
+        let shots = self.shots.entry(shot.device).or_default();
+        let struck = |s: &Shot| s.film.map(|f| f.struck);
+        let anew = shot.film.is_some() && shots.back().and_then(struck) != struck(&shot);
+        shots.push_back(shot);
+        anew
+    }
+
+    /// The film `device` shows now.
+    pub fn film(&self, device: Uid) -> Option<Film> {
+        self.shows(self.shots.get(&device)?)?.film
+    }
+
+    /// The last of `shots` up to now, unless that is long ago.
+    fn shows(&self, shots: &VecDeque<Shot>) -> Option<Shot> {
+        let last = shots.partition_point(|s| s.frame <= self.now).checked_sub(1)?;
+        shots.get(last).copied().filter(|s| s.frame + self.gone() >= self.now)
+    }
+
     /// Whether anything was there to hear at the frame it looks at.
     pub fn hears(&self) -> bool {
-        self.followed != Followed::default() || self.sounds.values().any(|s| s.end + self.gone() > self.now)
+        self.shots.values().any(|s| self.shows(s).is_some()) || self.followed != Followed::default() || self.sounds.values().any(|s| s.end + self.gone() > self.now)
     }
 
     /// Whether the last of what it was told is over by `frame`.
     pub fn over(&self, frame: u64) -> bool {
-        let last = self.levels.values().filter_map(|l| Some(l.back()?.frame)).chain(self.sounds.values().map(|s| s.end)).max();
+        let last = self.levels.values().filter_map(|l| Some(l.back()?.frame)).chain(self.sounds.values().map(|s| s.end)).chain(self.shots.values().filter_map(|s| Some(s.back()?.frame))).max();
         last.is_none_or(|last| last + self.gone() < frame)
     }
 
@@ -133,6 +174,13 @@ impl Heard {
             !levels.is_empty()
         });
         self.sounds.retain(|_, recent| recent.end + kept > now);
+        self.shots.retain(|_, shots| {
+            // The last up to now is what shows.
+            while shots.get(1).is_some_and(|s| s.frame <= now) {
+                shots.pop_front();
+            }
+            shots.back().is_some_and(|s| s.frame + kept > now)
+        });
         self.fallen.get_mut().retain(|device, _| self.sounds.contains_key(device));
     }
 
@@ -219,6 +267,9 @@ pub struct Spool<W: Write>(pub W);
 const LEVEL: u8 = 0;
 const SOUND: u8 = 1;
 const MARK: u8 = 2;
+const SHOT: u8 = 3;
+/// A `Shot` of no film.
+const DARK: u8 = 4;
 
 impl<W: Write> Spool<W> {
     pub fn level(&mut self, l: &Level) -> io::Result<()> {
@@ -232,6 +283,14 @@ impl<W: Write> Spool<W> {
         self.head(SOUND, s.device, s.frame)?;
         self.0.write_all(&[s.len])?;
         s.mono[..s.len as usize].iter().try_for_each(|x| self.0.write_all(&x.to_le_bytes()))
+    }
+
+    pub fn shot(&mut self, s: &Shot) -> io::Result<()> {
+        let Some(film) = s.film else { return self.head(DARK, s.device, s.frame) };
+        self.head(SHOT, s.device, s.frame)?;
+        self.0.write_all(&film.sample.to_le_bytes())?;
+        self.0.write_all(&film.struck.to_le_bytes())?;
+        self.0.write_all(&film.at.to_le_bytes())
     }
 
     /// All there is up to output frame `frame` has been written.
@@ -276,6 +335,13 @@ impl<R: Read> Replay<R> {
                         *x = f32::from_le_bytes(self.take()?);
                     }
                     self.heard.sound(&Sound { device, frame, len, mono });
+                }
+                SHOT => {
+                    let film = Film { sample: u32::from_le_bytes(self.take()?), struck: u64::from_le_bytes(self.take()?), at: f64::from_le_bytes(self.take()?) };
+                    self.heard.shot(Shot { device, frame, film: Some(film) });
+                }
+                DARK => {
+                    self.heard.shot(Shot { device, frame, film: None });
                 }
                 _ => self.read = frame,
             }
@@ -352,6 +418,8 @@ mod tests {
             // The modulator hears 30 frames later than it is played, the Visualizer at once.
             spool.level(&level((k + 1) * 50 + 30, k as f32 / 20.0)).unwrap();
             spool.sound(&Sound { device: DEVICE, frame: (k + 1) * 50, len: 50, mono: std::array::from_fn(|i| (k * 50 + i as u64) as f32) }).unwrap();
+            let film = (k >= 10).then(|| Film { sample: 3, struck: 501, at: (k - 10) as f64 * 0.05 });
+            spool.shot(&Shot { device: DEVICE, frame: (k + 1) * 50, film }).unwrap();
             spool.mark((k + 1) * 50).unwrap();
         }
         let mut replay = Replay::new(&spool.0[..], 1000.0);
@@ -360,6 +428,7 @@ mod tests {
             let expected = if now < 80 { 0.0 } else { (now - 80) as f32 / 1000.0 };
             assert!((replay.heard.followed().at(DEVICE, 1) - expected).abs() < 1e-6, "{} at {now}", replay.heard.followed().at(DEVICE, 1));
             assert_eq!(replay.heard.last(DEVICE, 1, 0), (now > 0).then(|| vec![now as f32 - 1.0]));
+            assert_eq!(replay.heard.film(DEVICE), (now >= 550).then_some(Film { sample: 3, struck: 501, at: 0.45 }), "at {now}");
         }
         assert!(replay.advance(1001).is_err(), "nothing was written past the end");
     }

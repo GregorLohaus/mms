@@ -215,8 +215,13 @@ impl Layer {
     /// Its pictures, and those of the other tracks its effects take in.
     fn images(&self) -> Vec<&Image> {
         let own = std::iter::once(&self.image).chain(self.blend.as_ref().map(|b| &b.0));
-        own.chain(self.effects.iter().filter_map(Effect::other).flat_map(Other::layers).flat_map(Layer::images)).collect()
+        own.chain(taken_in(&self.effects)).collect()
     }
+}
+
+/// The pictures of other tracks that `effects` take in.
+fn taken_in(effects: &[Effect]) -> impl Iterator<Item = &Image> {
+    effects.iter().filter_map(Effect::other).flat_map(Other::layers).flat_map(Layer::images)
 }
 
 /// Layers are drawn back to front in the order given.
@@ -225,6 +230,8 @@ pub struct Scene {
     pub size: [u32; 2],
     pub camera: Camera,
     pub layers: Vec<Layer>,
+    /// What is done to the picture they make together: the master's effects, if it has any.
+    pub finish: Option<Look>,
 }
 
 type Mat4 = [[f32; 4]; 4];
@@ -847,7 +854,8 @@ impl Compositor {
             self.generation += 1;
         }
         let layers: Vec<&Layer> = scene.layers.iter().filter(|l| l.shows()).collect();
-        let images: Vec<&Image> = layers.iter().flat_map(|l| l.images()).collect();
+        let finish = scene.finish.as_ref().filter(|f| !f.effects.is_empty());
+        let images: Vec<&Image> = layers.iter().flat_map(|l| l.images()).chain(finish.into_iter().flat_map(|f| taken_in(&f.effects))).collect();
         images.iter().for_each(|image| self.upload(image));
         let used: Vec<u64> = images.iter().map(|i| i.slot).collect();
         self.textures.retain(|slot, _| used.contains(slot));
@@ -855,7 +863,17 @@ impl Compositor {
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("compose") });
         let target = self.target.as_ref().expect("target was just created");
         let (pipeline, background) = if clear { (&self.raster_pipeline, wgpu::Color::TRANSPARENT) } else { (&self.layer_pipeline, wgpu::Color::BLACK) };
-        self.draw_layers(&mut encoder, pipeline, &layers, size, &scene.camera, &target.view, background);
+        match finish {
+            None => self.draw_layers(&mut encoder, pipeline, &layers, size, &scene.camera, &target.view, background),
+            Some(look) => {
+                // The layers on their own first, see-through where none is, and that through the effects.
+                let whole = self.passes.frame(size, Depth::Picture);
+                self.draw_layers(&mut encoder, &self.raster_pipeline, &layers, size, &scene.camera, &whole.view, wgpu::Color::TRANSPARENT);
+                let picture = Picture { a: whole.clone(), b: whole, mix: 0.0, size, aspect: size[0] as f32 / size[1] as f32, premultiplied: true };
+                let (picture, moves) = self.apply(&mut encoder, picture, &look.effects, size, &scene.camera);
+                self.draw(&mut encoder, pipeline, &[(&picture, &moves, look.opacity)], size, &scene.camera, &target.view, background);
+            }
+        }
         self.passes.submit(encoder);
         &target.texture
     }

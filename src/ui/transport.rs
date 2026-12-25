@@ -493,11 +493,17 @@ fn panels_menu(ui: &mut Ui, session: &mut Session) {
     }
 }
 
-/// Carries out a layout request: places a panel, or takes it out.
+/// Carries out a layout request: places a panel or takes it out, or shows, hides or pins its window.
 pub fn apply_layout_request(session: &mut Session, request: crate::ui::layout::Request, at: egui::Pos2) {
     use crate::ui::layout::Request;
     match request {
         Request::Place(panel, dock) => session.layouts.current_mut().place(panel, dock, at),
-        Request::Hide(panel) => session.layouts.current_mut().remove(&panel),
+        Request::Remove(panel) => session.layouts.current_mut().remove(&panel),
+        Request::Show(panel, shown) => session.layouts.show_window(&panel, shown),
+        Request::Pin(panel, pinned) => {
+            if let Some(window) = session.layouts.current_mut().window_mut(&panel) {
+                window.pinned = pinned;
+            }
+        }
     }
 }

@@ -847,6 +847,20 @@ impl Project {
         self.tracks.iter().find(|t| t.id == id)
     }
 
+    /// Every track there is, the master last: what has devices.
+    pub fn with_master(&self) -> impl Iterator<Item = &Track> {
+        self.tracks.iter().chain(std::iter::once(&self.master))
+    }
+
+    pub fn with_master_mut(&mut self) -> impl Iterator<Item = &mut Track> {
+        self.tracks.iter_mut().chain(std::iter::once(&mut self.master))
+    }
+
+    /// The track, or the master, that has `device`.
+    pub fn track_of_device(&self, device: Uid) -> Option<&Track> {
+        self.with_master().find(|t| t.devices.iter().any(|d| d.id == device))
+    }
+
     pub fn track_mut(&mut self, id: Uid) -> Option<&mut Track> {
         if self.master.id == id {
             return Some(&mut self.master);

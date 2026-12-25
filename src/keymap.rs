@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use crate::ui::layout::View;
 
 use eframe::egui::{self, Event, InputState, Key, Modifiers};
 
@@ -164,7 +165,14 @@ pub enum Action {
     LauncherKeys,
     /// Launches the slot of the keys' window: ten to a row, `LAUNCH_KEYS` in all.
     Launch(u8),
+    /// Shows or hides the window a panel is in.
+    PanelWindow(View),
+    /// The same for a tabbed panel, by its place among them.
+    TabbedWindow(u8),
 }
+
+/// How many tabbed panels have a shortcut for their window.
+pub const TABBED_KEYS: usize = 8;
 
 /// How many slots the computer keyboard launches: four rows of ten.
 pub const LAUNCH_KEYS: usize = 40;
@@ -403,6 +411,10 @@ pub fn specs() -> &'static [Spec] {
             key(Action::LauncherKeys, "launcher.keys", "Clip Launcher Keys", &[Scope::Global, Scope::Launcher], &[(ctrl_shift, Key::L)]),
         ];
         specs.extend(slots);
+        // None has keys until the user gives it some.
+        let window = |action, id: String, name: String| key(action, Box::leak(id.into_boxed_str()), Box::leak(format!("{name} Window").into_boxed_str()), &[Scope::Global], &[]);
+        specs.extend(View::ALL.into_iter().map(|v| window(Action::PanelWindow(v), format!("window.{}", v.key()), v.label().into())));
+        specs.extend((0..TABBED_KEYS).map(|n| window(Action::TabbedWindow(n as u8), format!("window.tabbed-{}", n + 1), format!("Tabs {}", n + 1))));
         specs
     })
 }
@@ -558,6 +570,21 @@ pub fn reset(action: Option<Action>) {
         None => s.bindings.clear(),
     }
     save(&s);
+}
+
+/// Moves the shortcuts of the tabbed panels after the `index`th up to where they are now that it is gone.
+pub fn tabbed_removed(index: usize) {
+    let mut s = state();
+    if s.bindings.keys().any(|a| matches!(a, Action::TabbedWindow(n) if *n as usize >= index)) {
+        for n in index..TABBED_KEYS {
+            let next = s.bindings.remove(&Action::TabbedWindow(n as u8 + 1));
+            match next {
+                Some(keys) => s.bindings.insert(Action::TabbedWindow(n as u8), keys),
+                None => s.bindings.remove(&Action::TabbedWindow(n as u8)),
+            };
+        }
+        save(&s);
+    }
 }
 
 /// Says, before each frame, which keys are no shortcuts in it.
@@ -813,12 +840,12 @@ mod tests {
     }
 
     #[test]
-    fn ids_are_unique_and_every_action_has_a_default() {
+    fn ids_are_unique_and_every_action_but_the_windows_has_a_default() {
         let mut ids: Vec<&str> = specs().iter().map(|s| s.id).collect();
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), specs().len());
-        assert!(specs().iter().all(|s| !s.defaults.is_empty()));
+        assert!(specs().iter().all(|s| s.defaults.is_empty() == matches!(s.action, Action::PanelWindow(_) | Action::TabbedWindow(_))));
     }
 
     #[test]

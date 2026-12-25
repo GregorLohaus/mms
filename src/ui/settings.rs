@@ -302,7 +302,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             });
         });
         for scope in Scope::ALL {
-            let specs: Vec<_> = keymap::specs().iter().filter(|s| s.scopes.first() == Some(&scope)).collect();
+            let specs: Vec<_> = keymap::specs().iter().filter(|s| s.scopes.first() == Some(&scope)).filter(|s| !matches!(s.action, Action::TabbedWindow(n) if n as usize >= session.tabbed_panels.len())).collect();
             if specs.is_empty() {
                 continue;
             }

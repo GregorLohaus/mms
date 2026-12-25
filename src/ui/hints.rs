@@ -77,7 +77,9 @@ fn fill_rows(widths: &[f32], width: f32, most: usize, end: f32) -> Vec<usize> {
 fn listed(scopes: &[Scope]) -> Vec<Action> {
     let mut all: Vec<Action> = Vec::new();
     for scope in scopes {
-        for s in keymap::specs().iter().filter(|s| s.scopes.contains(scope)) {
+        // A panel's window has a shortcut only once it was given one.
+        let given = |action: Action| !matches!(action, Action::PanelWindow(_) | Action::TabbedWindow(_)) || !keymap::bindings(action).is_empty();
+        for s in keymap::specs().iter().filter(|s| s.scopes.contains(scope) && given(s.action)) {
             if !all.contains(&s.action) {
                 all.push(s.action);
             }

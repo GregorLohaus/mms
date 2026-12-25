@@ -500,7 +500,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 | `open_editor device` | opens a device's editor, a plugin's in a window of its own |
 | `close_editor device` | closes it |
 | `show_output device output on` | shows the parallel chain on an output in the device panel, or folds it |
-| `fold device what on` | folds a device in the device panel to its name, or its modulators to a strip |
+| `fold device what on` | folds a device in the device panel to its name, or hides its modulators |
 | `reload_plugin device` | starts a plugin that has crashed again |
 | `restart_ofx device` | starts an OFX effect's own process again |
 | `own_process device on` | runs every instance of that plugin in a process of its own, or not |
@@ -931,7 +931,9 @@ Arranges the panels of the window. What changes is the layout that is on.
 | Action | What it does |
 | --- | --- |
 | `place panel place [x] [y]` | puts a panel somewhere |
-| `hide panel` | takes a panel away |
+| `remove panel` | takes a panel out of the layout |
+| `show_window panel on` | shows a panel that is in a window of its own, or hides it, its window kept |
+| `pin_window panel on` | keeps a panel's window in sight when the user clicks another panel, which hides those not pinned |
 | `side_size side size` | sets how wide or high a side is |
 | `share panel share` | sets how much of its side a panel has |
 | `add_layout [name]` | copies the layout as a new one, and goes to it |
@@ -946,6 +948,7 @@ Arranges the panels of the window. What changes is the layout that is on.
 - `place`: The side of the window, its middle, or a window of its own
 - `x`: With place window: how far from the left (in points)
 - `y`: With place window: how far from the top (in points)
+- `on`: On (true) or off (false)
 - `side`: Which side
 - `size`: How wide or high it is (in points)
 - `share`: How much of its side a panel has, against the 1 of others
@@ -978,7 +981,7 @@ Changes mms's settings, which go for every project, and the few of the project. 
 
 | Action | What it does |
 | --- | --- |
-| `set [preview_autoplay] [preview_volume] [auto_stretch] [audio_export] [video_quality] [device_params] [clip_opacity] [oversampling] [render_oversampling] [name] [relay] [audio_input] [metronome] [comping] [count_in] [input_quantize] [render_format] [render_height] [render_fps] [render_tail]` | sets what is given |
+| `set [preview_autoplay] [preview_volume] [auto_stretch] [audio_export] [video_quality] [device_params] [device_sort] [clip_opacity] [oversampling] [render_oversampling] [name] [relay] [audio_input] [metronome] [comping] [count_in] [input_quantize] [render_format] [render_height] [render_fps] [render_tail]` | sets what is given |
 | `theme theme` | changes the colours |
 | `waveform_colors colors` | sets what waveforms are coloured by |
 | `top_bar item on` | shows something in the top bar or hides it |
@@ -995,6 +998,7 @@ Changes mms's settings, which go for every project, and the few of the project. 
 - `audio_export`: What audio clips are exported as
 - `video_quality`: The CRF of exported video: lower is better and larger
 - `device_params`: How the device panel shows the parameters of mms's own devices
+- `device_sort`: What the list a device is added from is sorted by
 - `clip_opacity`: How solid clips are in the arrangement (in percent)
 - `oversampling`: How much faster than the output distortion and synths run while playing
 - `render_oversampling`: The same for exports

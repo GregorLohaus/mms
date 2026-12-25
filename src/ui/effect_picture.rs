@@ -61,7 +61,7 @@ pub fn shown(ui: &Ui, project: &Project, track: &Track, device: Uid, beat: f64, 
     let place = canvas(Rect::from_min_size(pos2(0.0, 0.0), vec2(GRAPH_W, GRAPH_H)), aspect);
     let size = [place.width(), place.height()].map(|s| ((s * ui.ctx().pixels_per_point()).round() as u32).max(1));
     let layers = drawn(&Taken { picture, aspect, size }, media);
-    let texture = media.screen.as_mut().map(|screen| screen.editor(device, &Scene { size, camera: Camera::default(), layers }));
+    let texture = media.screen.as_mut().map(|screen| screen.editor(device, &Scene { size, camera: Camera::default(), layers, finish: None }));
     Shown { texture, aspect, sources: super::devices::video_sources(project, track.id) }
 }
 

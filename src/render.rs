@@ -144,7 +144,7 @@ fn media_paths(project: &Project) -> Vec<PathBuf> {
             ClipContent::Audio(m) | ClipContent::Video(m) => m.path.clone(),
             ClipContent::Midi(_) | ClipContent::Animation(_) => None,
         })
-        .chain(project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.on()).filter(|d| d.sampler.is_none()).flat_map(|d| d.samples.iter().flatten().filter_map(|m| m.path.clone())))
+        .chain(project.with_master().flat_map(|t| &t.devices).filter(|d| d.on()).filter(|d| d.sampler.is_none()).flat_map(|d| d.samples.iter().flatten().filter_map(|m| m.path.clone())))
         .collect();
     paths.sort();
     paths.dedup();
@@ -411,7 +411,10 @@ impl Worker {
             if failure.is_some() {
                 break;
             }
+            // The master's effects are the whole song's, not a clip's on its own.
+            let finish = spec.clip.is_none().then(|| finish(&project, beat, [w, h], heard, &layers));
             let scene = compositor::Scene {
+                finish,
                 size: [w as u32, h as u32],
                 camera: compositor::Camera::default(),
                 layers: project.tracks.iter().zip(&audible).rev().filter(|(_, audible)| **audible).filter_map(|(track, _)| layers.get(&track.id).map(|l| l.scene_layer(track.id))).collect(),
@@ -462,6 +465,13 @@ impl Layer {
     }
 }
 
+/// What the master's effects do to the song's picture at `beat`, given the tracks' `layers`.
+fn finish(project: &Project, beat: f64, canvas: [usize; 2], heard: &Heard, layers: &HashMap<Uid, Layer>) -> Look {
+    let mut finish = look::finish(&project.master, beat, heard);
+    look::give_mattes(&mut finish.effects, |source| layers.get(&source).map(|l| Matte { layers: vec![l.scene_layer(source)], canvas: canvas.map(|c| c as u32) }));
+    finish
+}
+
 fn sources_of(track: &crate::model::Track) -> impl Iterator<Item = Uid> + '_ {
     track.devices.iter().filter(|d| d.on()).flat_map(|d| crate::ofx::stage_inputs(d).into_iter().map(|i| i.1))
 }
@@ -469,6 +479,10 @@ fn sources_of(track: &crate::model::Track) -> impl Iterator<Item = Uid> + '_ {
 fn layer_order(project: &Project, audible: &[bool]) -> Vec<usize> {
     let index = |id: Uid| project.tracks.iter().position(|t| t.id == id);
     let mut wanted: Vec<bool> = audible.to_vec();
+    // The master's effects take in tracks too.
+    for source in sources_of(&project.master).filter_map(index) {
+        wanted[source] = true;
+    }
     let mut stack: Vec<usize> = (0..project.tracks.len()).filter(|i| wanted[*i]).collect();
     while let Some(i) = stack.pop() {
         for source in sources_of(&project.tracks[i]).filter_map(index) {
@@ -858,7 +872,7 @@ mod reverse_tests {
                 layers.insert(track.id, layer);
             }
         }
-        let scene = |layers: Vec<compositor::Layer>| compositor::Scene { size, camera: compositor::Camera::default(), layers };
+        let scene = |layers: Vec<compositor::Layer>| compositor::Scene { size, camera: compositor::Camera::default(), layers, finish: None };
         let exported = compositor.read(&scene(vec![layers[&picture].scene_layer(picture)])).unwrap();
         let mut media = MediaCache::new(Arc::new(|| {}));
         let mut shown = Vec::new();
@@ -869,6 +883,53 @@ mod reverse_tests {
         let worst = exported.iter().zip(&previewed).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         assert!(worst <= 2, "{worst} of 255 apart");
         exported
+    }
+
+    #[test]
+    fn the_masters_effects_are_on_the_whole_picture_in_the_preview_and_the_export() {
+        use crate::model::Device;
+        let Ok(gpu) = compositor::Gpu::headless() else { return };
+        let mut compositor = Compositor::new(gpu);
+        let mut project = Project::empty();
+        // One on the left, one on the right, and the master's Transform makes both half as large.
+        drawn(&mut project, "Left", [255, 0, 0, 255], 300.0, vec![[0.1, 0.5]]);
+        drawn(&mut project, "Right", [0, 255, 0, 255], 300.0, vec![[0.9, 0.5]]);
+        let size = CANVAS.map(|s| s as u32);
+        let mut picture = |project: &Project| {
+            let mut layers: HashMap<Uid, Layer> = HashMap::new();
+            for track in &project.tracks {
+                let layer = track_layer(track, project, 1.0, project.seconds_per_beat(), CANVAS, &Heard::default(), &mut HashMap::new(), &layers).unwrap().unwrap();
+                layers.insert(track.id, layer);
+            }
+            let scene = |layers, finish| compositor::Scene { size, camera: compositor::Camera::default(), layers, finish: Some(finish) };
+            let exported = compositor.read(&scene(project.tracks.iter().map(|t| layers[&t.id].scene_layer(t.id)).collect(), finish(project, 1.0, CANVAS, &Heard::default(), &layers))).unwrap();
+            let mut media = MediaCache::new(Arc::new(|| {}));
+            let mut shown = None;
+            let _ = eframe::egui::Context::default().run(Default::default(), |ctx| {
+                eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                    shown = Some((crate::ui::preview::backdrop(ui, project, 1.0, Uid(9999), &mut media, size), crate::ui::preview::finish(ui, project, 1.0, &mut media, size)));
+                });
+            });
+            let (layers, finish) = shown.unwrap();
+            let previewed = compositor.read(&scene(layers, finish)).unwrap();
+            let worst = exported.iter().zip(&previewed).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 2, "{worst} of 255 apart");
+            exported
+        };
+        let at = |pixels: &[u8], x: f32| {
+            let i = (CANVAS[1] / 2 * CANVAS[0] + (x * CANVAS[0] as f32) as usize) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        };
+        let plain = picture(&project);
+        assert_eq!([at(&plain, 0.1), at(&plain, 0.5), at(&plain, 0.9)], [[255, 0, 0], [0; 3], [0, 255, 0]]);
+        let mut device = Device::create("Transform", project.new_id()).unwrap();
+        let scale = device.params.iter_mut().find(|p| p.name == "Scale").unwrap();
+        scale.value = scale.normalize(50.0);
+        project.master.devices.push(device);
+        let half = picture(&project);
+        assert_eq!([at(&half, 0.1), at(&half, 0.3), at(&half, 0.7), at(&half, 0.9)], [[0; 3], [255, 0, 0], [0, 255, 0], [0; 3]]);
+        project.master.devices[0].enabled = false;
+        assert_eq!(picture(&project), plain, "off, it does nothing");
     }
 
     #[test]
@@ -926,7 +987,7 @@ mod reverse_tests {
         project.track_mut(picture).unwrap().devices = vec![masked];
 
         let canvas = CANVAS;
-        let scene = |layers: Vec<compositor::Layer>| compositor::Scene { size: canvas.map(|s| s as u32), camera: compositor::Camera::default(), layers };
+        let scene = |layers: Vec<compositor::Layer>| compositor::Scene { size: canvas.map(|s| s as u32), camera: compositor::Camera::default(), layers, finish: None };
         let exported = both(&mut compositor, &project, picture, 1.0);
         let red = |x: usize, y: usize| exported[(y * canvas[0] + x) * 4];
         assert!(red(130, 90) > 250, "kept where the other track's stroke is");

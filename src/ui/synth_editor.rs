@@ -682,14 +682,14 @@ pub fn has_editor(device: &crate::model::Device) -> bool {
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
     let open: Vec<Uid> = session.synth_editors.iter().copied().collect();
     for device in open {
-        let found = project.tracks.iter().enumerate().find_map(|(i, t)| t.devices.iter().find(|d| d.id == device && has_editor(d)).map(|d| (i, d.name.clone())));
-        let Some((index, name)) = found else {
+        let found = project.track_of_device(device).and_then(|t| t.devices.iter().find(|d| d.id == device && has_editor(d)).map(|d| (t.id, t.name.clone(), d.name.clone(), d.kind)));
+        let Some((on, track_name, name, kind)) = found else {
             session.synth_editors.remove(&device);
             continue;
         };
         let mut keep = true;
-        let title = format!("{name} · {}", project.tracks[index].name);
-        let (keys, sounds) = (project.key_sources(project.tracks[index].id), project.ear_sources(project.tracks[index].id));
+        let title = format!("{name} · {track_name}");
+        let (keys, sounds) = (project.key_sources(on), project.ear_sources(on));
         let midi = session.midi_device == Some(device);
         let id = egui::Id::new(("synth_editor", device));
         let folded = egui::Id::new(("synth_editor_folded", device));
@@ -699,10 +699,13 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
             .show(ctx, |ui| widgets::table(ui, |table| {
                 let close = super::window::header(table, &title, Some(&mut collapsed), |ui| {
                     let tip = if midi { "Live MIDI plays this device" } else { "Click to play this device from MIDI, as clicking the window does" };
-                    if widgets::segment_in(ui, midi, "MIDI", theme::accent()).on_hover_text(tip).clicked() {
+                    // The master takes no notes.
+                    if on != project.master.id && widgets::segment_in(ui, midi, "MIDI", theme::accent()).on_hover_text(tip).clicked() {
                         session.editor_focus = Some(device);
                     }
-                    super::presets::cycler(ui, &mut project.tracks[index], device, session);
+                    if let Some(track) = project.track_mut(on) {
+                        super::presets::cycler(ui, track, device, session);
+                    }
                 });
                 if close {
                     keep = false;
@@ -715,15 +718,15 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                 if collapsed {
                     return;
                 }
-                let note_effect = project.tracks[index].devices.iter().any(|d| d.id == device && d.kind == crate::model::DeviceKind::NoteFx);
+                let note_effect = kind == crate::model::DeviceKind::NoteFx;
                 let (time, beats_per_bar, tempo) = (super::axis::SongTime::of(project), project.beats_per_bar, project.tempo);
                 let scale = project.meter_at(session.transport.playhead).scale;
-                let pictured = match name.as_str() {
-                    "Mask" => Some(super::mask_editor::shown(table.ui(), project, &project.tracks[index], device, session, media)),
-                    "Displace" => Some(super::displace_editor::shown(table.ui(), project, &project.tracks[index], device, session, media)),
+                let pictured = project.track(on).and_then(|track| match name.as_str() {
+                    "Mask" => Some(super::mask_editor::shown(table.ui(), project, track, device, session, media)),
+                    "Displace" => Some(super::displace_editor::shown(table.ui(), project, track, device, session, media)),
                     _ => None,
-                };
-                let track = &mut project.tracks[index];
+                });
+                let Some(track) = project.track_mut(on) else { return };
                 super::window::fitted_body(table, id, |table| {
                     let ui = table.ui();
                     let (top_left, shown) = (ui.cursor().min, ui.clip_rect());

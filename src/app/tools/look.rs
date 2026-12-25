@@ -742,6 +742,7 @@ fn settings(app: &mut App, _: &egui::Context, _: &Args) -> Did {
             "video_quality": c.video_quality,
             "auto_stretch": c.auto_stretch,
             "device_params": c.device_params.key(),
+            "device_sort": c.device_sort.key(),
             "clip_opacity": (c.clip_opacity * 100.0).round(),
             "oversampling": c.oversampling.key(),
             "render_oversampling": c.render_oversampling.key(),
@@ -793,7 +794,7 @@ fn layouts(app: &mut App, _: &egui::Context, _: &Args) -> Did {
             "center": panels(&l.center),
             "sizes": { "left": round(l.left_width), "right": round(l.right_width), "top": round(l.top_height), "bottom": round(l.bottom_height) },
             "shares": shares,
-            "windows": l.windows.iter().map(|w| w.panel.key()).collect::<Vec<_>>(),
+            "windows": l.windows.iter().map(|w| told(json!({ "panel": w.panel.key(), "hidden": w.hidden, "pinned": w.pinned }))).collect::<Vec<_>>(),
         }))
     });
     let tabbed = app.session.tabbed_panels.iter().map(|t| json!({ "name": t.name, "views": t.tabs.iter().map(|v| v.key()).collect::<Vec<_>>() }));

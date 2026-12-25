@@ -156,16 +156,12 @@ pub fn column(ui: &mut Ui, rect: Rect, track: &mut Track, index: usize, session:
     let mut remove = None;
     widgets::table_in(ui, ("modulators", device), rect, |table| {
         table.name(&format!("Modulators of {}", track.devices[index].name));
-        let mut folded = false;
-        table.fold_title("Modulators", &track.devices[index].modulators.len().to_string(), &mut folded, |ui| {
+        table.title_with("Modulators", &track.devices[index].modulators.len().to_string(), |ui| {
             if widgets::segment(ui, false, "+").on_hover_text("Add a modulator").clicked() {
                 add(track, index, session, around.beats_per_bar);
                 changed = true;
             }
         });
-        if folded {
-            track.devices[index].modulators_folded = true;
-        }
         widgets::List::new("modulators").show(table, |table| {
             for m in 0..track.devices[index].modulators.len() {
                 table.part(|table| changed |= modulator(table, track, index, m, &mut remove, session, around));
@@ -350,6 +346,7 @@ fn follow_graph(table: &mut Table<'_>, follow: &mut Follow, (device, id): (Uid, 
 pub fn add(track: &mut Track, index: usize, session: &mut Session, beats_per_bar: u32) {
     let device = &mut track.devices[index];
     let m = device.add_modulator(Modulator::new(beats_per_bar as f64));
+    device.modulators_folded = false;
     session.mapping = Some((device.id, m));
     session.modulator = Some((device.id, m));
     session.action_label = Some("Add Modulator".into());

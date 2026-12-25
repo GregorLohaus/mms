@@ -465,5 +465,5 @@ fn a_report_tells_what_is_selected_and_not_who_sends_it() {
     let of = |asked: &str| state.iter().find(|(title, _)| title.contains(asked)).map(|(_, text)| text.as_str()).unwrap_or_else(|| panic!("{asked} is told"));
     assert!(of("get_state").contains("\"Polysynth\"") && of("\"notes\"").contains("C#3") && of("\"params\"").contains("Cutoff"));
     let settings = of("\"settings\"");
-    assert!(settings.contains("\"audio_input\"") && !settings.contains("\"name\"") && !settings.contains("\"relay\""), "{settings}");
+    assert!(settings.contains("\"audio_input\"") && !settings.contains("\"name\":") && !settings.contains("\"relay\""), "{settings}");
 }

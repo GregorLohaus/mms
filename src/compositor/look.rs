@@ -297,6 +297,16 @@ pub fn give_mattes(effects: &mut [Effect], mut of: impl FnMut(Uid) -> Option<Mat
 /// opacity counts, wherever it is, as fading commutes with the rest.
 pub fn look(track: &Track, beat: f64, heard: &Heard) -> Look {
     let (devices, before) = chain(track);
+    looks(track, &devices, before, beat, heard)
+}
+
+/// What the master's built-in effects do to the whole picture. Plugins don't run there.
+pub fn finish(master: &Track, beat: f64, heard: &Heard) -> Look {
+    looks(master, &chain(master).0, 0, beat, heard)
+}
+
+/// What those of `devices` from the `before`th on do, and how opaque all of them make it.
+fn looks(track: &Track, devices: &[&Device], before: usize, beat: f64, heard: &Heard) -> Look {
     let mut opacity = 1.0;
     let mut effects = Vec::new();
     for (i, d) in devices.iter().enumerate() {

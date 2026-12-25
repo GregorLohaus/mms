@@ -300,7 +300,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
         None => current,
     };
     layers.extend(current.map(|s| drawn(slot(3), s, Vec::new())));
-    let scene = Scene { size, camera: compositor::Camera::default(), layers };
+    let scene = Scene { size, camera: compositor::Camera::default(), layers, finish: None };
     let painter = ui.painter_at(area);
     match media.screen.as_mut() {
         Some(screen) => {

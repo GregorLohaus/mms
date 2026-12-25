@@ -159,6 +159,7 @@ pub fn rename_tabbed(session: &mut Session, index: usize, to: &str) -> String {
 /// Removes tabbed panel `index` and takes it out of every layout, and saves the panels.
 pub fn remove_tabbed(session: &mut Session, index: usize) {
     let gone = Panel::Tabs(session.tabbed_panels.remove(index).name);
+    crate::keymap::tabbed_removed(index);
     for layout in &mut session.layouts.list {
         layout.remove(&gone);
     }
@@ -289,6 +290,12 @@ pub struct Slot {
 pub struct Floating {
     pub panel: Panel,
     pub rect: [f32; 4],
+    /// Out of sight, keeping its place, until something in it is asked for.
+    #[serde(default)]
+    pub hidden: bool,
+    /// Stays when another panel is clicked, which hides those that aren't.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -388,6 +395,42 @@ impl Layout {
         self.slots().map(|s| &s.panel).chain(self.windows.iter().map(|w| &w.panel))
     }
 
+    /// Those that aren't in a hidden window.
+    pub fn visible(&self) -> impl Iterator<Item = &Panel> {
+        self.slots().map(|s| &s.panel).chain(self.windows.iter().filter(|w| !w.hidden).map(|w| &w.panel))
+    }
+
+    /// The window `panel` is in, if it is in one.
+    pub fn window(&self, panel: &Panel) -> Option<&Floating> {
+        self.windows.iter().find(|w| w.panel == *panel)
+    }
+
+    pub fn window_mut(&mut self, panel: &Panel) -> Option<&mut Floating> {
+        self.windows.iter_mut().find(|w| w.panel == *panel)
+    }
+
+    /// Hides the windows that aren't pinned, but for those of `stay`.
+    pub fn hide_unpinned(&mut self, stay: &[Panel]) {
+        for window in self.windows.iter_mut().filter(|w| !w.pinned && !stay.contains(&w.panel)) {
+            window.hidden = true;
+        }
+    }
+
+    /// Takes the sizes and places its panels have in `drawn`, this layout as it was drawn.
+    pub fn take_sizes(&mut self, drawn: &Layout) {
+        (self.left_width, self.right_width, self.top_height, self.bottom_height) = (drawn.left_width, drawn.right_width, drawn.top_height, drawn.bottom_height);
+        for slot in self.slots_mut() {
+            if let Some(there) = drawn.slots().find(|s| s.panel == slot.panel) {
+                slot.share = there.share;
+            }
+        }
+        for window in &mut self.windows {
+            if let Some(there) = drawn.window(&window.panel) {
+                window.rect = there.rect;
+            }
+        }
+    }
+
     /// Every docked panel's slot.
     pub fn slots(&self) -> impl Iterator<Item = &Slot> {
         [&self.left, &self.right, &self.top, &self.bottom, &self.center].into_iter().flatten()
@@ -434,7 +477,7 @@ impl Layout {
             }
             None => {
                 let size = if panel.big() { vec2(820.0, 420.0) } else { vec2(360.0, 420.0) };
-                self.windows.push(Floating { panel, rect: [at.x, at.y, size.x, size.y] });
+                self.windows.push(Floating { panel, rect: [at.x, at.y, size.x, size.y], hidden: false, pinned: false });
             }
         }
     }
@@ -446,13 +489,16 @@ pub struct Layouts {
     pub current: usize,
     /// Bumped whenever a dock size is set from outside a drag, so the docks forget their dragged size.
     pub generation: u32,
+    /// The windows something was asked for in since the last frame: they come in front, and the
+    /// click that asked for it doesn't hide them.
+    pub asked: Vec<Panel>,
     /// The layouts and the current one as last written, to write only when they change.
     saved: Option<(Vec<Layout>, usize)>,
 }
 
 impl Default for Layouts {
     fn default() -> Self {
-        Self { list: Layout::defaults(), current: 0, generation: 0, saved: None }
+        Self { list: Layout::defaults(), current: 0, generation: 0, asked: Vec::new(), saved: None }
     }
 }
 
@@ -589,6 +635,16 @@ impl Layouts {
         }
     }
 
+    /// Shows the window `panel` is in, in front, or hides it.
+    pub fn show_window(&mut self, panel: &Panel, shown: bool) {
+        if let Some(window) = self.current_mut().window_mut(panel) {
+            window.hidden = !shown;
+            if shown {
+                self.asked.push(panel.clone());
+            }
+        }
+    }
+
     /// Makes sure the current layout shows `view`: when none of its panels has it, places the first
     /// tabbed panel that does, or else the view on its own, where it usually goes.
     pub fn reveal(&mut self, view: View, tabbed: &[TabbedPanel]) {
@@ -680,7 +736,12 @@ pub fn stack(ui: &mut Ui, id: Id, rect: Rect, slots: &mut [Slot], vertical: bool
 /// What the layout menu or a window header asked for.
 pub enum Request {
     Place(Panel, Dock),
-    Hide(Panel),
+    /// Takes it out of the layout.
+    Remove(Panel),
+    /// Shows its window, or hides it.
+    Show(Panel, bool),
+    /// Has its window stay when another panel is clicked, or not.
+    Pin(Panel, bool),
 }
 
 /// The layout menu: every panel against every place it can go.
@@ -705,7 +766,7 @@ pub fn menu(ui: &mut Ui, layout: &Layout, tabbed: &[TabbedPanel]) -> Option<Requ
                     if cell.on_hover_text(label).clicked() && !here {
                         request = Some(match dock {
                             Some(dock) => Request::Place(panel.clone(), dock),
-                            None => Request::Hide(panel.clone()),
+                            None => Request::Remove(panel.clone()),
                         });
                     }
                 });
@@ -713,7 +774,42 @@ pub fn menu(ui: &mut Ui, layout: &Layout, tabbed: &[TabbedPanel]) -> Option<Requ
         }
         table.note("Drag the lines between panels to resize them.");
     });
+    if !layout.windows.is_empty() {
+        widgets::table(ui, |table| {
+            table.heading("Windows");
+            for window in &layout.windows {
+                let panel = &window.panel;
+                table.row(&panel.label(), |ui| {
+                    if widgets::toggle_segment(ui, !window.hidden, "Shown", "Hidden").on_hover_text("Show its window, or hide it").clicked() {
+                        request = Some(Request::Show(panel.clone(), window.hidden));
+                    }
+                    if pin(ui, window.pinned) {
+                        request = Some(Request::Pin(panel.clone(), !window.pinned));
+                    }
+                    if let Some(action) = shortcut(panel, tabbed) {
+                        super::hints::keycap(ui, action);
+                    }
+                });
+            }
+            table.note("A click in another panel hides a window that isn't pinned. Its shortcut shows and hides it, and it comes back when something in it is asked for, such as a clip for the Editor.");
+        });
+    }
     request
+}
+
+/// The button that keeps a window in sight: whether it was clicked.
+fn pin(ui: &mut Ui, pinned: bool) -> bool {
+    let tip = if pinned { "Stays when another panel is clicked" } else { "Keep it in sight: a click in another panel hides it" };
+    super::widgets::segment(ui, pinned, "📌").on_hover_text(tip).clicked()
+}
+
+/// The shortcut that shows and hides the window of `panel`; only the first few tabbed ones have one.
+pub fn shortcut(panel: &Panel, tabbed: &[TabbedPanel]) -> Option<crate::keymap::Action> {
+    use crate::keymap::{Action, TABBED_KEYS};
+    match panel {
+        Panel::View(view) => Some(Action::PanelWindow(*view)),
+        Panel::Tabs(name) => tabbed.iter().position(|t| t.name == *name).filter(|i| *i < TABBED_KEYS).map(|i| Action::TabbedWindow(i as u8)),
+    }
 }
 
 /// The tabbed panels, under the layout menu: a line for each with its name to edit, its tabs, a +
@@ -806,17 +902,20 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
     }
 }
 
-/// The header of an undocked panel's window: its name, a button to dock it back and the cross.
-/// Returns what was asked for.
-pub fn window_header(ui: &mut Ui, panel: &Panel, home: Dock) -> Option<Request> {
+/// The header of an undocked panel's window: its name, buttons to pin it and to dock it back, and
+/// the cross, which hides it. Returns what was asked for.
+pub fn window_header(ui: &mut Ui, panel: &Panel, pinned: bool, home: Dock) -> Option<Request> {
     let mut request = None;
     let close = super::widgets::table(ui, |table| super::window::header(table, &panel.label(), None, |ui| {
         if super::widgets::segment(ui, false, "Dock").on_hover_text("Put it back in its dock").clicked() {
             request = Some(Request::Place(panel.clone(), home));
         }
+        if pin(ui, pinned) {
+            request = Some(Request::Pin(panel.clone(), !pinned));
+        }
     }));
     if close {
-        request = Some(Request::Hide(panel.clone()));
+        request = Some(Request::Show(panel.clone(), false));
     }
     request
 }
@@ -838,6 +937,30 @@ mod tests {
         assert!(layout.left.iter().all(|s| s.panel != browser));
         layout.remove(&browser);
         assert_eq!(layout.place_of(&browser), None);
+    }
+
+    #[test]
+    fn a_window_hides_when_another_panel_is_clicked_unless_it_is_pinned_and_keeps_its_place() {
+        let (browser, mixer, scope) = (Panel::View(View::Browser), Panel::View(View::Mixer), Panel::View(View::Scope));
+        let mut layouts = Layouts::default();
+        for panel in [&browser, &mixer, &scope] {
+            layouts.current_mut().place(panel.clone(), Dock::Window, pos2(50.0, 60.0));
+        }
+        layouts.current_mut().window_mut(&mixer).unwrap().pinned = true;
+        layouts.current_mut().hide_unpinned(std::slice::from_ref(&scope));
+        let hidden = |l: &Layouts, p: &Panel| l.current().window(p).unwrap().hidden;
+        assert!(hidden(&layouts, &browser) && !hidden(&layouts, &mixer) && !hidden(&layouts, &scope), "but the pinned one and the one clicked");
+        assert_eq!(layouts.current().place_of(&browser), Some(Dock::Window), "still in its window");
+        assert!(!layouts.current().visible().any(|p| *p == browser));
+        let text = toml::to_string(layouts.current()).unwrap();
+        assert_eq!(&toml::from_str::<Layout>(&text).unwrap(), layouts.current(), "and so when mms starts again");
+        // Drawn before it was shown again, its size comes from there and that it shows stays.
+        let mut drawn = layouts.current().clone();
+        drawn.window_mut(&browser).unwrap().rect[2] = 555.0;
+        layouts.show_window(&browser, true);
+        layouts.current_mut().take_sizes(&drawn);
+        assert!(!hidden(&layouts, &browser) && layouts.asked == [browser.clone()]);
+        assert_eq!(layouts.current().window(&browser).unwrap().rect[2], 555.0);
     }
 
     #[test]

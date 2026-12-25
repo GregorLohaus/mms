@@ -793,7 +793,9 @@ impl App {
     /// Live MIDI goes to the track of the device editor last opened or clicked while one is open,
     /// and otherwise to the selected track.
     fn midi_target(&mut self) -> Option<crate::model::Uid> {
-        let mut open: Vec<crate::model::Uid> = self.session.synth_editors.iter().copied().collect();
+        // Not those on the master, which takes no notes.
+        let master = |id: &crate::model::Uid| self.project.master.devices.iter().any(|d| d.id == *id);
+        let mut open: Vec<crate::model::Uid> = self.session.synth_editors.iter().copied().filter(|id| !master(id)).collect();
         for track in &self.project.tracks {
             open.extend(track.devices.iter().filter(|d| d.plugin.is_some() && self.audio.plugins.editor_open(d.id)).map(|d| d.id));
         }
@@ -1113,7 +1115,7 @@ impl App {
             .synth_editors
             .iter()
             .copied()
-            .filter(|id| self.project.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || matches!(d.name.as_str(), "Polysynth" | "Vocoder") || d.kind == crate::model::DeviceKind::NoteFx)))
+            .filter(|id| self.project.with_master().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || matches!(d.name.as_str(), "Polysynth" | "Vocoder") || d.kind == crate::model::DeviceKind::NoteFx)))
             .collect();
         self.audio.watch(&watched);
         self.session.taps.retain(|id, _| watched.contains(id));
@@ -1172,6 +1174,11 @@ impl App {
         let (play, undo, redo, view) = (pressed(Action::Play), pressed(Action::Undo), pressed(Action::Redo), pressed(Action::SwitchView));
         if pressed(Action::PlayOn) {
             self.session.transport.toggle();
+        }
+        let tabbed = &self.session.tabbed_panels;
+        let window = crate::ui::layout::Panel::all(tabbed).into_iter().find(|p| crate::ui::layout::shortcut(p, tabbed).is_some_and(pressed));
+        if let Some(panel) = window {
+            self.session.toggle_window(&panel);
         }
         if pressed(Action::NextTab) {
             self.session.next_tab();
@@ -1358,6 +1365,7 @@ impl eframe::App for App {
             browser_actions: &mut browser_actions,
             homes,
             heard: heard.get(),
+            clicked: None,
         };
         let mut draw = |ui: &mut egui::Ui, rect: egui::Rect, panel: &Panel| panels.draw(ui, rect, panel);
         let dock_id = |name: &str| egui::Id::new(("dock", name, index, generation));
@@ -1420,7 +1428,7 @@ impl eframe::App for App {
         }
 
         let mut requests = Vec::new();
-        for floating in layout.windows.iter_mut().filter(|w| shown(&w.panel)) {
+        for floating in layout.windows.iter_mut().filter(|w| !w.hidden && shown(&w.panel)) {
             let panel = floating.panel.clone();
             let [x, y, w, h] = floating.rect;
             let response = egui::Window::new(panel.label())
@@ -1433,7 +1441,7 @@ impl eframe::App for App {
                 .constrain_to(crate::ui::window::room(ctx))
                 .frame(crate::ui::window::frame(ctx).fill(theme::panel()))
                 .show(ctx, |ui| {
-                    if let Some(request) = layout::window_header(ui, &panel, panel.home(&tabbed)) {
+                    if let Some(request) = layout::window_header(ui, &panel, floating.pinned, panel.home(&tabbed)) {
                         requests.push(request);
                     }
                     // The panel starts on the header's line, which a table's first row shares as
@@ -1452,8 +1460,19 @@ impl eframe::App for App {
                 floating.rect = [r.left(), r.top(), r.width(), r.height()];
             }
         }
+        let clicked = panels.clicked.take();
+        let asked = std::mem::take(&mut session.layouts.asked);
         if session.layouts.current == index && session.layouts.generation == generation && session.layouts.list.get(index).is_some_and(|l| l.name == layout.name) {
-            *session.layouts.current_mut() = layout;
+            let now = session.layouts.current_mut();
+            now.take_sizes(&layout);
+            // A click in a panel hides the windows that aren't pinned, but its own and those it asked for.
+            if let Some(clicked) = clicked {
+                now.hide_unpinned(&[asked.clone(), vec![clicked]].concat());
+            }
+        }
+        for panel in asked {
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::new(("panel_window", &panel, index, generation))));
+            ctx.request_repaint();
         }
         for request in requests {
             crate::ui::transport::apply_layout_request(session, request, egui::pos2(160.0, 140.0));
@@ -1504,7 +1523,7 @@ impl eframe::App for App {
         }
         session.selection.prune(project);
         if let Some((device, color)) = session.picked_key.take()
-            && let Some(d) = project.tracks.iter_mut().flat_map(|t| &mut t.devices).find(|d| d.id == device)
+            && let Some(d) = project.with_master_mut().flat_map(|t| &mut t.devices).find(|d| d.id == device)
         {
             d.set_key_color(color);
             session.action_label = Some("Pick Key Colour".into());
@@ -1564,6 +1583,8 @@ struct Panels<'a> {
     /// The panel (by key) each view shows in this frame: one at a time, since its widgets and
     /// state are one of each. See `Session::view_homes`.
     homes: std::collections::HashMap<crate::ui::layout::View, String>,
+    /// The panel clicked in this frame.
+    clicked: Option<crate::ui::layout::Panel>,
 }
 
 /// How tall the bar of tabs across the top of a panel is.
@@ -1582,6 +1603,9 @@ impl Panels<'_> {
                 (open, def.tabs.clone())
             }
         };
+        if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.primary_clicked()) {
+            self.clicked = Some(panel.clone());
+        }
         // A click anywhere in a panel makes it the one that shows its view, from the next frame on.
         let key = panel.key();
         if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) {

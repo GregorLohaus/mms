@@ -12,6 +12,7 @@ pub mod lfo_editor;
 pub mod axis;
 pub mod cursor;
 pub mod curve_editor;
+pub mod device_list;
 pub mod devices;
 pub mod displace_editor;
 pub mod duck_editor;

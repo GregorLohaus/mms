@@ -990,14 +990,38 @@ impl Session {
     pub fn show_view_beside(&mut self, view: crate::ui::layout::View, from: crate::ui::layout::View) {
         use crate::ui::layout::Panel;
         let layout = self.layouts.current();
-        let others: Vec<String> = self
-            .tabbed_panels
-            .iter()
-            .filter(|t| t.tabs.contains(&view) && layout.place_of(&Panel::Tabs(t.name.clone())).is_some() && self.open_tab(t) != Some(from))
-            .map(|t| t.name.clone())
-            .collect();
-        for name in others {
-            self.tabs.insert(name, view);
+        let shows = |panel: &Panel| match panel {
+            Panel::View(v) => Some(*v),
+            Panel::Tabs(name) => self.tabbed_panels.iter().find(|t| t.name == *name).and_then(|t| self.open_tab(t)),
+        };
+        let hidden = |panel: &Panel| layout.window(panel).is_some_and(|w| w.hidden);
+        let others: Vec<Panel> = layout.panels().filter(|p| p.views(&self.tabbed_panels).contains(&view) && (hidden(p) || shows(p) != Some(from))).cloned().collect();
+        self.bring_up(view, others);
+    }
+
+    /// Opens the tab of `view` in those of `panels` that have tabs, and shows the first in a window
+    /// if none is docked.
+    fn bring_up(&mut self, view: crate::ui::layout::View, panels: Vec<crate::ui::layout::Panel>) {
+        use crate::ui::layout::Panel;
+        let layout = self.layouts.current();
+        // One in sight rather than one hidden.
+        let window = panels.iter().filter(|p| layout.window(p).is_some()).min_by_key(|p| layout.window(p).is_some_and(|w| w.hidden)).cloned();
+        let docked = panels.iter().any(|p| layout.window(p).is_none());
+        for panel in panels {
+            if let Panel::Tabs(name) = panel {
+                self.tabs.insert(name, view);
+            }
+        }
+        if let Some(window) = window.filter(|_| !docked) {
+            self.layouts.show_window(&window, true);
+        }
+    }
+
+    /// Shows the window `panel` is in, or hides it when it is in sight.
+    pub fn toggle_window(&mut self, panel: &crate::ui::layout::Panel) {
+        match self.layouts.current().window(panel).map(|w| w.hidden) {
+            Some(hidden) => self.layouts.show_window(panel, hidden),
+            None => self.status = Some((format!("{} is in no window here: Panels puts it in one", panel.label()), std::time::Instant::now())),
         }
     }
 
@@ -1008,6 +1032,8 @@ impl Session {
             self.tabs.insert(panel.name.clone(), view);
         }
         self.layouts.reveal(view, &self.tabbed_panels);
+        let having = self.layouts.current().panels().filter(|p| p.views(&self.tabbed_panels).contains(&view)).cloned().collect();
+        self.bring_up(view, having);
     }
 
     /// Brings a view up as `show_view` does, but from another layout that has it rather than adding
@@ -1022,7 +1048,7 @@ impl Session {
     pub fn view_homes(&self) -> HashMap<crate::ui::layout::View, String> {
         use crate::ui::layout::Panel;
         let mut open: Vec<(crate::ui::layout::View, String)> = Vec::new();
-        for panel in self.layouts.current().panels().filter(|p| p.shown(&self.tabbed_panels)) {
+        for panel in self.layouts.current().visible().filter(|p| p.shown(&self.tabbed_panels)) {
             let view = match panel {
                 Panel::View(v) => Some(*v),
                 Panel::Tabs(name) => self.tabbed_panels.iter().find(|t| t.name == *name).and_then(|t| self.open_tab(t)),
@@ -1043,7 +1069,7 @@ impl Session {
     /// its view there.
     pub fn next_tab(&mut self) {
         use crate::ui::layout::Panel;
-        let placed = |name: &str| self.layouts.current().place_of(&Panel::Tabs(name.into())).is_some();
+        let placed = |name: &str| self.layouts.current().visible().any(|p| *p == Panel::Tabs(name.into()));
         let Some(panel) = self.recent_tabbed.as_deref().filter(|n| placed(n)).and_then(|n| self.tabbed_panels.iter().find(|t| t.name == n)).or_else(|| self.tabbed_panels.iter().find(|t| placed(&t.name))) else { return };
         let Some(open) = self.open_tab(panel) else { return };
         let next = panel.tabs[(panel.tabs.iter().position(|v| *v == open).unwrap_or(0) + 1) % panel.tabs.len()];
@@ -1093,6 +1119,31 @@ mod snap_tests {
 mod panel_tests {
     use super::*;
     use crate::ui::layout::{Dock, Panel, TabbedPanel, View};
+
+    #[test]
+    fn a_clip_opened_brings_back_the_editors_hidden_window_and_the_docked_editor_leaves_it() {
+        let mut session = Session::default();
+        let (editor, detail) = (Panel::View(View::Editor), Panel::Tabs("Detail".into()));
+        let at = eframe::egui::pos2(0.0, 0.0);
+        session.layouts.current_mut().place(editor.clone(), Dock::Window, at);
+        session.layouts.current_mut().hide_unpinned(&[]);
+        let hidden = |s: &Session, p: &Panel| s.layouts.current().window(p).unwrap().hidden;
+        session.show_view_beside(View::Editor, View::Arranger);
+        assert!(hidden(&session, &editor) && session.tabs["Detail"] == View::Editor, "the docked panel has it");
+        session.layouts.current_mut().remove(&detail);
+        session.show_view_beside(View::Editor, View::Arranger);
+        assert!(!hidden(&session, &editor) && session.layouts.asked == [editor.clone()]);
+        // Hidden, a window's open tab is no view that shows.
+        session.layouts.current_mut().remove(&editor);
+        session.layouts.current_mut().place(detail.clone(), Dock::Window, at);
+        session.tabs.insert("Detail".into(), View::Devices);
+        session.layouts.show_window(&detail, false);
+        assert!(!session.view_homes().contains_key(&View::Devices));
+        session.show_view(View::Automation);
+        assert!(!hidden(&session, &detail) && session.tabs["Detail"] == View::Automation);
+        session.toggle_window(&detail);
+        assert!(hidden(&session, &detail));
+    }
 
     #[test]
     fn the_panel_clicked_last_shows_a_view_and_next_tab_steps_through_its_tabs() {

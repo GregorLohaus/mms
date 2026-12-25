@@ -57,6 +57,8 @@ pub struct Settings {
     pub isolated_plugins: Vec<String>,
     /// How the device panel shows built-in devices' parameters.
     pub device_params: DeviceParams,
+    /// What the list a device is added from is sorted by.
+    pub device_sort: DeviceSort,
     /// How opaque clips' bodies are in the arranger, 0 to 1: below 1 the grid shows through.
     pub clip_opacity: f64,
     /// How much faster than the output built-in devices may run what they shape while playing.
@@ -144,6 +146,42 @@ impl Oversampling {
     }
 }
 
+/// What the list a device is added from is sorted by, within each kind of device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceSort {
+    #[default]
+    Name,
+    /// Who makes them, then the name.
+    Maker,
+    /// The plugins' format, then the name.
+    Format,
+}
+
+impl DeviceSort {
+    pub const ALL: [Self; 3] = [Self::Name, Self::Maker, Self::Format];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Maker => "maker",
+            Self::Format => "format",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Maker => "Maker",
+            Self::Format => "Format",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key() == key)
+    }
+}
+
 /// How the device panel shows built-in devices' parameters. Plugins always get bars.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -195,6 +233,7 @@ impl Default for Settings {
             spectrogram_ceiling: 0.0,
             isolated_plugins: Vec::new(),
             device_params: DeviceParams::Bars,
+            device_sort: DeviceSort::Name,
             clip_opacity: 1.0,
             oversampling: Oversampling::Four,
             render_oversampling: Oversampling::Four,

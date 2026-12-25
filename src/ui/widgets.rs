@@ -393,7 +393,7 @@ pub fn param_cell(ui: &mut Ui, param: &mut Param, name: &str, automated: Option<
         2 => {
             let on = shown >= 0.5;
             let pill = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(24.0, 12.0));
-            painter.rect_filled(pill, 0.0, if on { accent.gamma_multiply(0.85) } else { theme::grid_beat() });
+            painter.rect_filled(pill, pill.height() / 2.0, if on { accent.gamma_multiply(0.85) } else { theme::grid_beat() });
             let knob = if on { pill.right() - 6.0 } else { pill.left() + 6.0 };
             painter.circle_filled(pos2(knob, pill.center().y), 4.5, if on { theme::text() } else { theme::text_dim() });
             pill.left() - 6.0
@@ -1386,7 +1386,7 @@ impl Dropdown {
         let s = ui.spacing();
         let fitted = widest + 2.0 * s.button_padding.x + s.icon_spacing + s.icon_width;
         let width = if fills_row(ui) { ui.available_width() } else { fitted };
-        let cell = egui::ComboBox::from_id_salt(self.id).selected_text(text).width(width).height(DROPDOWN_LIST_H).truncate().show_ui(ui, |ui| keyed_list(ui, self.picks, add)).response;
+        let cell = egui::ComboBox::from_id_salt(self.id).selected_text(text).width(width).height(DROPDOWN_LIST_H).show_ui(ui, |ui| keyed_list(ui, self.picks, add)).response;
         sides(ui, cell.rect);
         cell
     }
@@ -2054,17 +2054,6 @@ impl Table<'_> {
     pub fn title_in(&mut self, heading: &str, detail: &str, accent: Color32, end: impl FnOnce(&mut Ui)) -> Response {
         self.name_by(heading);
         self.line(|ui| heading_cells(ui, heading, detail, accent, end))
-    }
-
-    /// A `title_with` that folds what is under it: the arrow at its start flips `folded`.
-    pub fn fold_title(&mut self, heading: &str, detail: &str, folded: &mut bool, end: impl FnOnce(&mut Ui)) -> Response {
-        self.name_by(heading);
-        self.line(|ui| {
-            if fold_cell(ui, *folded).clicked() {
-                *folded = !*folded;
-            }
-            heading_cells(ui, heading, detail, theme::text_dim(), end)
-        })
     }
 
     /// Text across the table, as the body of a message (a question, what it is about), on as many

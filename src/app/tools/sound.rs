@@ -145,7 +145,7 @@ pub static DEVICES: Tool<Run> = Tool {
             }
             done()
         }),
-        changes("fold", "folds a device in the device panel to its name, or its modulators to a strip", &[DEVICE, WHAT, ON.needed()], |app, _, args| {
+        changes("fold", "folds a device in the device panel to its name, or hides its modulators", &[DEVICE, WHAT, ON.needed()], |app, _, args| {
             let (what, device) = (args.need::<String>("what")?, app.device_mut(args)?);
             *(if what == "device" { &mut device.folded } else { &mut device.modulators_folded }) = args.on("on");
             done()

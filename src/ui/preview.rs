@@ -444,6 +444,13 @@ pub fn track_picture(ui: &Ui, project: &Project, track: &Track, beat: f64, video
     track_layers(ui, project, track, beat, None, video, MATTE_SIZE, &mut Vec::new()).into_iter().rfind(|l| l.image.slot % 4 != PLACEHOLDER)
 }
 
+/// What the master's effects do to the song's picture at `beat`.
+pub fn finish(ui: &Ui, project: &Project, beat: f64, video: &mut MediaCache, size: [u32; 2]) -> compositor::Look {
+    let mut finish = look::finish(&project.master, beat, &video.heard);
+    give_mattes(ui, project, &mut finish.effects, project.master.id, beat, video, size);
+    finish
+}
+
 /// The song's picture behind a painted frame: every audible track's but `except`'s.
 pub fn backdrop(ui: &Ui, project: &Project, beat: f64, except: Uid, video: &mut MediaCache, size: [u32; 2]) -> Vec<compositor::Layer> {
     song_layers(ui, project, beat, None, Some(except), video, size, &mut Vec::new())
@@ -465,7 +472,9 @@ pub fn composite(ui: &mut Ui, rect: Rect, project: &Project, beat: f64, only: Op
             Some(Shown { track: Uid(l.image.slot / 4), image: l.image.clone(), corners: corners.map(at), aspect: l.aspect })
         })
         .collect();
-    let scene = compositor::Scene { size, camera: compositor::Camera::default(), layers };
+    // The master's effects are the whole song's, not a clip's on its own.
+    let finish = only.is_none().then(|| finish(ui, project, beat, video, size));
+    let scene = compositor::Scene { size, camera: compositor::Camera::default(), layers, finish };
     match video.screen.as_mut() {
         Some(screen) => {
             let texture = screen.show(&scene);
@@ -814,7 +823,7 @@ fn hint(painter: &egui::Painter, rect: Rect, text: String) {
 /// Moving a Mask or a Transform by its handles over its track's picture, until Esc.
 fn place(ui: &Ui, response: &egui::Response, rect: Rect, project: &mut Project, session: &mut Session, device: Uid, shown: &[Shown]) {
     let beat = session.transport.playhead;
-    let found = project.tracks.iter_mut().find_map(|t| {
+    let found = project.with_master_mut().find_map(|t| {
         let d = t.devices.iter().find(|d| d.id == device && d.is_placed())?;
         let (name, paths, on) = (d.name.clone(), d.is_mask() && d.choice(crate::model::mask::SHAPE) == crate::model::mask::PATH, d.on());
         Some((t, name, paths, on))
@@ -849,7 +858,7 @@ fn place(ui: &Ui, response: &egui::Response, rect: Rect, project: &mut Project, 
 /// Picking a Chroma Key's screen colour: a click on its track's picture takes the colour there,
 /// as the key sees it.
 fn pick_key(ui: &Ui, response: &egui::Response, rect: Rect, project: &Project, session: &mut Session, device: Uid, shown: &[Shown]) {
-    let Some(track) = project.tracks.iter().find(|t| t.devices.iter().any(|d| d.id == device)) else {
+    let Some(track) = project.track_of_device(device) else {
         session.key_pick = None;
         return;
     };

@@ -458,7 +458,7 @@ struct DeviceDrag(usize);
 
 /// A place in a chain: the parallel chain on a device's output, or the track's own (`None`), and
 /// how many of its devices are before it.
-type Slot = (Option<Branch>, usize);
+pub(super) type Slot = (Option<Branch>, usize);
 
 enum Action {
     Remove(Uid),
@@ -475,10 +475,6 @@ enum Item {
     Track,
     Gap(Slot),
     Device(usize),
-    /// A multi-output device's outputs, each unfolding the parallel chain on it.
-    Outputs(usize),
-    /// The start of an unfolded parallel chain.
-    Branch(Branch),
     /// Where the parallel chains on a device's outputs are mixed, ahead of the track's chain.
     Mix(usize),
 }
@@ -490,67 +486,29 @@ const MIX_W: f32 = 96.0;
 const SEAM: f32 = 4.0;
 const SEAM_DRAGGING: f32 = 14.0;
 
-/// The card listing a device's outputs.
-const OUTPUTS_W: f32 = 128.0;
-/// The card heading an unfolded parallel chain.
-const BRANCH_W: f32 = 104.0;
+/// The most outputs in the list on a device's card; more scroll.
+const OUTPUTS_SHOWN: usize = 6;
 
 use crate::model::{fits, ChainKind};
 
-fn insert_menu(ui: &mut Ui, kinds: &[DeviceKind], chain: ChainKind, slot: Slot, session: &mut Session, action: &mut Option<Action>) {
-    let mut any = false;
-    for kind in DeviceKind::ALL {
-        if !fits(kinds, chain, slot.1, kind, None) {
-            continue;
-        }
-        let builtins = Device::catalog(kind);
-        let plugins: Vec<&PluginInfo> = session.plugin_list.iter().filter(|p| p.kind() == kind).collect();
-        if builtins.is_empty() && plugins.is_empty() {
-            continue;
-        }
-        any = true;
-        widgets::submenu(ui, kind.label(), |ui| {
-            // A parallel chain can't hold a device with chains of its own.
-            let nests = |name: &str| slot.0.is_some() && Device::create(name, Uid(0)).is_some_and(|d| d.output_capacity() > 0);
-            for name in builtins.iter().filter(|n| !nests(n)) {
-                if crate::ui::widgets::menu_item(ui, *name).clicked() {
-                    *action = Some(Action::Add(name, slot));
-                    ui.close();
-                }
-            }
-            if !plugins.is_empty() {
-                for info in plugins {
-                    let text = format!("{}  ·  {}  ·  {}", info.name, info.vendor, info.format.label());
-                    if crate::ui::widgets::menu_item(ui, text).clicked() {
-                        *action = Some(Action::AddPlugin(info.clone(), slot));
-                        ui.close();
-                    }
-                }
-            }
-        });
-    }
-    if !any {
-        widgets::caption(ui, "Nothing fits here");
-    }
-    ui.separator();
-    let rescan = if session.scanning_plugins { "Scanning plugins…" } else { "Rescan Plugins" };
-    if ui.add_enabled_ui(!session.scanning_plugins, |ui| widgets::menu_item(ui, rescan)).inner.clicked() {
-        session.rescan_plugins = true;
-        ui.close();
-    }
-}
-
-/// A card's width: its own, and its modulators' column when it has any; folded, a strip's.
-fn card_width(device: &Device, card_h: f32, bars: bool) -> f32 {
+/// A card's width, of a device that lists so many `outputs`: its own, and its modulators' column when
+/// that is open; folded, a strip's.
+fn card_width(device: &Device, outputs: usize, card_h: f32, bars: bool) -> f32 {
     if device.folded {
         return widgets::FOLDED_W;
     }
-    let column = match () {
-        _ if device.modulators.is_empty() => 0.0,
-        _ if device.modulators_folded => widgets::FOLDED_W,
-        _ => super::modulators::COLUMN_W,
-    };
-    own_width(device, card_h, bars) + column
+    let column = if shows_modulators(device) { super::modulators::COLUMN_W } else { 0.0 };
+    own_width(device, card_h - outputs_height(outputs), bars) + column
+}
+
+/// Whether its modulators' column is beside a device that isn't folded.
+fn shows_modulators(device: &Device) -> bool {
+    !device.modulators.is_empty() && !device.modulators_folded
+}
+
+/// How tall the list of a device's outputs is on its card.
+fn outputs_height(count: usize) -> f32 {
+    widgets::rows_height(count.min(OUTPUTS_SHOWN))
 }
 
 fn own_width(device: &Device, card_h: f32, bars: bool) -> f32 {
@@ -590,30 +548,25 @@ impl Flow {
     }
 }
 
-/// The cards in chain order, each with its width across: a device with its outputs, the chains
-/// unfolded on them (`open`) and where they are mixed, one after another; a folded device alone,
-/// with none of those. A chain's + is at its end.
+/// The cards in chain order, each with its width across: a device, the chains unfolded on its
+/// outputs (`open`) and where they are mixed, one after another; a folded device alone, with none
+/// of those. A chain's + is at its end.
 /// `bars`: built-in devices list their parameters as bars rather than knobs.
 fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, card_h: f32, bars: bool) -> Vec<(Item, f32)> {
     let devices = &track.devices;
     let mut out = vec![(Item::Track, TRACK_W)];
     let main = track.chain(None);
     for &i in &main {
-        out.push((Item::Device(i), card_width(&devices[i], card_h, bars)));
+        let listed: Vec<usize> = track.listed_outputs(i).into_iter().map(|o| o.0).collect();
+        out.push((Item::Device(i), card_width(&devices[i], listed.len(), card_h, bars)));
         if devices[i].folded {
             continue;
         }
-        let listed: Vec<usize> = track.listed_outputs(i).into_iter().map(|o| o.0).collect();
-        if listed.is_empty() {
-            continue;
-        }
-        out.push((Item::Outputs(i), OUTPUTS_W));
         let unfolded: Vec<Branch> = open.iter().copied().filter(|b| b.source == devices[i].id && listed.contains(&b.output)).collect();
         for &branch in &unfolded {
-            out.push((Item::Branch(branch), BRANCH_W));
             let chain = track.chain(Some(branch));
             for &j in &chain {
-                out.push((Item::Device(j), card_width(&devices[j], card_h, bars)));
+                out.push((Item::Device(j), card_width(&devices[j], 0, card_h, bars)));
             }
             out.push((Item::Gap((Some(branch), chain.len())), SLOT_W));
         }
@@ -649,8 +602,6 @@ fn first_height(item: Item) -> f32 {
     match item {
         Item::Track => HEAD_H + KNOB_H + 1.0,
         Item::Mix(_) => theme::ROW_H * 2.0,
-        Item::Branch(_) => theme::ROW_H * 3.0,
-        Item::Outputs(_) => theme::ROW_H * 4.0,
         _ => CARD_MIN_H,
     }
 }
@@ -659,6 +610,38 @@ fn first_height(item: Item) -> f32 {
 fn plus(painter: &egui::Painter, center: egui::Pos2, half: f32, width: f32, color: Color32) {
     painter.line_segment([center - vec2(half, 0.0), center + vec2(half, 0.0)], Stroke::new(width, color));
     painter.line_segment([center - vec2(0.0, half), center + vec2(0.0, half)], Stroke::new(width, color));
+}
+
+/// A device's outputs (a layer device's layers, a splitter's bands, a drum machine's pads) as rows of
+/// its card: a click on one unfolds the parallel chain on it after the card, and folds it again.
+fn output_rows(table: &mut Table<'_>, track: &Track, index: usize, accent: Color32, session: &mut Session) {
+    let listed = track.listed_outputs(index);
+    if listed.is_empty() {
+        return;
+    }
+    let device = &track.devices[index];
+    let word = device.output_word().to_lowercase();
+    let adds = if device.chain_kind() == ChainKind::Instruments { "an instrument" } else { "effects" };
+    List::new(("outputs", device.id)).up_to(outputs_height(OUTPUTS_SHOWN)).rows(table, listed.len(), |table, row| {
+        let (output, name, on) = &listed[row];
+        let branch = Branch { source: device.id, output: *output };
+        let open = session.open_outputs.contains(&branch);
+        let count = track.chain(Some(branch)).len();
+        let label = format!("{} {name}{}", output + 1, if *on { "" } else { " (off)" });
+        let detail = if count > 0 { count.to_string() } else { String::new() };
+        let tip = match (open, count) {
+            (true, _) => format!("Fold this {word}'s chain; it keeps playing"),
+            (false, 0) => format!("Show this {word}'s chain, to add {adds} to it"),
+            (false, n) => format!("Show this {word}'s chain of {n}"),
+        };
+        if widgets::ListRow::new(&label).selected(open).accent(accent).dim(count == 0).detail(detail).show(table).on_hover_text(tip).clicked() {
+            if open {
+                session.open_outputs.remove(&branch);
+            } else {
+                session.show_output(branch);
+            }
+        }
+    });
 }
 
 /// The rows of the `item`'s card called `name`, edge to edge, sharing their lines with each other and
@@ -681,11 +664,11 @@ fn card(ui: &mut Ui, rect: Rect, flow: Flow, item: Item, name: &str, add: impl F
 }
 
 /// A place a device can be added or dropped (`slot`), by `response`: a device dragged onto it that
-/// fits there moves there; otherwise a click opens the menu of what fits, at `menu_at`. Says how to
+/// fits there moves there; otherwise a click opens the list of what fits. Says how to
 /// show it: not at all while a device that can't go there is dragged, else whether the pointer is
 /// on it.
 #[allow(clippy::too_many_arguments)]
-fn insert_point(ui: &Ui, track: &Track, slot: Slot, response: &Response, dragging: Option<usize>, menu_at: egui::Pos2, session: &mut Session, action: &mut Option<Action>) -> Option<bool> {
+fn insert_point(ui: &Ui, track: &Track, slot: Slot, response: &Response, dragging: Option<usize>, master: bool, session: &mut Session, action: &mut Option<Action>) -> Option<bool> {
     let (chain, at) = slot;
     let places = track.chain(chain);
     let kinds: Vec<DeviceKind> = places.iter().map(|i| track.devices[*i].kind).collect();
@@ -716,13 +699,13 @@ fn insert_point(ui: &Ui, track: &Track, slot: Slot, response: &Response, draggin
                 _ => "Insert a device here",
             };
             let response = response.clone().on_hover_text(hint);
-            // Beside the pointer, not under it: a menu opening with its first item (a submenu) under
-            // the pointer opens that submenu at once, and the click that opened them counts as a
-            // click outside it, shutting both again.
-            egui::Popup::menu(&response)
-                .open_memory(response.clicked().then_some(egui::SetOpenCommand::Bool(true)))
-                .at_position(menu_at)
-                .show(|ui| insert_menu(ui, &kinds, track.chain_kind(chain), slot, session, action));
+            let offer = super::device_list::Offer { kinds: &kinds, chain: track.chain_kind(chain), slot, master };
+            let picked = widgets::panel(&response, response.id.with("devices"), widgets::Opener::AtPointer(egui::PointerButton::Primary), |ui| super::device_list::show(ui, &offer, response.clicked(), session));
+            match picked.flatten() {
+                Some(super::device_list::Choice::Own(name)) => *action = Some(Action::Add(name, slot)),
+                Some(super::device_list::Choice::Plugin(info)) => *action = Some(Action::AddPlugin(info, slot)),
+                None => {}
+            }
         }
     }
     Some(hot)
@@ -734,6 +717,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
         return;
     };
     let mut action = None;
+    let master = track_id == project.master.id;
     let sources = video_sources(project, track_id);
     let (keys, sounds) = (project.key_sources(track_id), project.ear_sources(track_id));
     let (time, beats_per_bar) = (super::axis::SongTime::of(project), project.beats_per_bar);
@@ -774,7 +758,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                 for &(item, rect) in &cards {
                     let rect = rect.translate(frame.min.to_vec2());
                     let branch = match item {
-                        Item::Branch(b) | Item::Gap((Some(b), _)) => Some(b),
+                        Item::Gap((Some(b), _)) => Some(b),
                         Item::Device(i) => track.devices[i].branch,
                         _ => None,
                     };
@@ -803,7 +787,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             let response = ui.interact(rect, ui.id().with(("device_slot", track_id, slot.0, slot.1)), Sense::click());
                             widgets::name_area(&response, "Place for a device");
                             widgets::outline(ui.painter(), rect);
-                            if let Some(hot) = insert_point(ui, track, slot, &response, dragging, rect.center() + vec2(10.0, 10.0), session, &mut action) {
+                            if let Some(hot) = insert_point(ui, track, slot, &response, dragging, master, session, &mut action) {
                                 let color = match (dragging.is_some(), hot) {
                                     (true, true) => theme::accent(),
                                     (true, false) => theme::accent().gamma_multiply(0.6),
@@ -814,74 +798,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             }
                             None
                         }
-                        Item::Outputs(index) => {
-                            let id = track.devices[index].id;
-                            let accent = kind_color(track.devices[index].kind);
-                            let word = track.devices[index].output_word();
-                            let adds = if track.devices[index].chain_kind() == ChainKind::Instruments { "an instrument" } else { "effects" };
-                            let name = format!("{word}s of {}", track.devices[index].name);
-                            Some(widgets::card(ui, item, rect, &name, accent, Pick::No, |ui| card(ui, rect, flow, item, &name, |table| {
-                                table.title_with(&format!("{word}s"), "", |ui| {
-                                    let open = session.open_outputs.iter().any(|b| b.source == id);
-                                    if open && widgets::segment(ui, false, "Fold").on_hover_text("Fold the chain shown").clicked() {
-                                        session.open_outputs.retain(|b| b.source != id);
-                                    }
-                                });
-                                let listed = track.listed_outputs(index);
-                                flow.list(("outputs", id), f32::INFINITY).show(table, |table| {
-                                    for (output, name, on) in listed {
-                                        let name = if on { name } else { format!("{name} (off)") };
-                                        let branch = Branch { source: id, output };
-                                        let open = session.open_outputs.contains(&branch);
-                                        let count = track.chain(Some(branch)).len();
-                                        let label = format!("{} {name}", output + 1);
-                                        let detail = if count > 0 { count.to_string() } else { String::new() };
-                                        let response = widgets::ListRow::new(&label).selected(open).accent(accent).dim(count == 0).detail(detail).show(table);
-                                        let word = word.to_lowercase();
-                                        let tip = match (open, count) {
-                                            (true, _) => format!("Fold this {word}'s chain"),
-                                            (false, 0) => format!("Show this {word}'s chain, to add {adds} to it"),
-                                            (false, n) => format!("Show this {word}'s chain of {n}"),
-                                        };
-                                        if response.on_hover_text(tip).clicked() {
-                                            if open {
-                                                session.open_outputs.remove(&branch);
-                                            } else {
-                                                session.show_output(branch);
-                                            }
-                                        }
-                                    }
-                                });
-                            })).0)
-                        }
                         Item::Mix(index) => {
                             let name = format!("Mix of {}", track.devices[index].name);
                             Some(widgets::card(ui, item, rect, &name, kind_color(track.devices[index].kind), Pick::No, |ui| card(ui, rect, flow, item, &name, |table| {
                                 table.heading("Mix");
                                 table.note("The outputs, mixed, go on through the track's chain");
-                            })).0)
-                        }
-                        Item::Branch(branch) => {
-                            let source = track.devices.iter().find(|d| d.id == branch.source);
-                            let accent = source.map_or(theme::accent(), |d| kind_color(d.kind));
-                            let word = source.map_or("Output", Device::output_word);
-                            let instruments = source.is_some_and(|d| d.chain_kind() == ChainKind::Instruments);
-                            let name = track.devices.iter().position(|d| d.id == branch.source).and_then(|i| track.listed_outputs(i).into_iter().find(|o| o.0 == branch.output)).map_or(String::new(), |o| o.1);
-                            Some(widgets::card(ui, item, rect, &name, accent, Pick::No, |ui| card(ui, rect, flow, item, &name, |table| {
-                                table.title_with(&format!("{word} {}", branch.output + 1), "", |ui| {
-                                    if widgets::segment(ui, false, "Fold").on_hover_text("Fold this output's chain; its effects keep playing").clicked() {
-                                        session.open_outputs.remove(&branch);
-                                    }
-                                });
-                                table.line(|ui| widgets::title_cell(ui, &name, true));
-                                table.note(match (instruments, track.chain(Some(branch)).len()) {
-                                    (true, 0) => "No instrument yet: + adds one".to_string(),
-                                    (false, 0) => "No effects yet: + adds one".to_string(),
-                                    (true, 1) => "1 device, then mixed".to_string(),
-                                    (true, n) => format!("{n} devices, then mixed"),
-                                    (false, 1) => "1 effect, then mixed".to_string(),
-                                    (false, n) => format!("{n} effects, then mixed"),
-                                });
                             })).0)
                         }
                         Item::Device(index) => {
@@ -917,17 +838,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 }
                                 None
                             } else {
-                                let rect = if track.devices[index].modulators.is_empty() || folded {
+                                let rect = if folded || !shows_modulators(&track.devices[index]) {
                                     rect
-                                } else if track.devices[index].modulators_folded {
-                                    // Folded to a strip along the card's end, on the card's own lines.
-                                    let column = Rect::from_min_max(pos2(rect.right() - widgets::FOLDED_W, rect.top()), rect.max);
-                                    let count = track.devices[index].modulators.len();
-                                    let (arrow, label) = widgets::folded_strip(ui, ("folded_modulators", id), column, &format!("Modulators · {count}"), false, |_| {});
-                                    if arrow.clicked() || label.on_hover_text("Expand the modulators").clicked() {
-                                        track.devices[index].modulators_folded = false;
-                                    }
-                                    Rect::from_min_max(rect.min, pos2(column.left() + 1.0, rect.bottom()))
                                 } else {
                                     // On the card's own lines, as its rows are.
                                     let column = Rect::from_min_max(pos2(rect.right() - super::modulators::COLUMN_W, rect.top()), rect.max);
@@ -948,10 +860,17 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                             if widgets::segment(ui, false, "×").on_hover_text("Remove").clicked() {
                                                 action = Some(Action::Remove(id));
                                             }
-                                            if track.devices[index].modulators.is_empty()
-                                                && widgets::segment(ui, false, "+ Mod").on_hover_text("Add a modulator: a shape repeating in time with the song that moves parameters").clicked()
-                                            {
-                                                super::modulators::add(track, index, session, beats_per_bar);
+                                            let device = &mut track.devices[index];
+                                            if device.modulators.is_empty() {
+                                                if widgets::segment(ui, false, "+ Mod").on_hover_text("Add a modulator: a shape repeating in time with the song that moves parameters").clicked() {
+                                                    super::modulators::add(track, index, session, beats_per_bar);
+                                                }
+                                            } else if !folded {
+                                                let shown = shows_modulators(device);
+                                                let tip = if shown { "Hide the modulators; they go on" } else { "Show the modulators" };
+                                                if widgets::segment(ui, shown, format!("Mod {}", device.modulators.len())).on_hover_text(tip).clicked() {
+                                                    device.modulators_folded = shown;
+                                                }
                                             }
                                         });
                                         named |= widgets::title_handle(ui, &name, enabled, DeviceDrag(index)).on_hover_text("Click to pick, Shift-click to pick more; drag to reorder").clicked();
@@ -982,6 +901,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                 }
                                             }
                                         });
+                                        output_rows(table, track, index, accent, session);
                                         if track.devices[index].takes_key() {
                                             sidechain_row(table, track, id, &keys, |_| {});
                                         }
@@ -1044,6 +964,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         }
                                         super::presets::menu(ui, track, id, session);
                                     });
+                                    output_rows(table, track, index, accent, session);
                                     if name == "Scope" {
                                         table.note("Draws what it hears in the Scope panel, and passes it on as it came");
                                         return;
@@ -1073,10 +994,10 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                         let (mods, least) = match item {
                             Item::Device(i) => {
                                 let device = &track.devices[i];
-                                match (device.folded, device.modulators_folded) {
+                                match (device.folded, shows_modulators(device)) {
                                     (true, _) => (0.0, theme::ROW_H),
-                                    (false, true) => (0.0, theme::ROW_H * 2.0),
-                                    (false, false) => (super::modulators::natural_height(&device.modulators), theme::ROW_H * 2.0),
+                                    (false, false) => (0.0, theme::ROW_H * 2.0),
+                                    (false, true) => (super::modulators::natural_height(&device.modulators), theme::ROW_H * 2.0),
                                 }
                             }
                             _ => (0.0, theme::ROW_H * 2.0),
@@ -1095,13 +1016,13 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
             // Across, the line before each card; down, the line above it.
             for (card, slot) in seams {
                 let reach = if dragging.is_some() { SEAM_DRAGGING } else { SEAM };
-                let (zone, menu_at) = match flow {
-                    Flow::Across => (Rect::from_x_y_ranges(card.left() - reach..=card.left() + reach, card.y_range()), pos2(card.left() + 10.0, card.center().y + 10.0)),
-                    Flow::Down => (Rect::from_x_y_ranges(card.x_range(), card.top() - reach..=card.top() + reach), pos2(card.center().x + 10.0, card.top() + 10.0)),
+                let zone = match flow {
+                    Flow::Across => Rect::from_x_y_ranges(card.left() - reach..=card.left() + reach, card.y_range()),
+                    Flow::Down => Rect::from_x_y_ranges(card.x_range(), card.top() - reach..=card.top() + reach),
                 };
                 let response = ui.interact(zone, ui.id().with(("device_seam", track_id, slot.0, slot.1)), Sense::click());
                 widgets::name_area(&response, "Place for a device");
-                let Some(hot) = insert_point(ui, track, slot, &response, dragging, menu_at, session, &mut action) else { continue };
+                let Some(hot) = insert_point(ui, track, slot, &response, dragging, master, session, &mut action) else { continue };
                 // The line between the cards marks the place: under the pointer, and while a device
                 // is dragged, every place it can go.
                 if hot || dragging.is_some() {
@@ -1290,15 +1211,15 @@ mod tests {
     fn cards_follow_the_chain_each_chain_ending_in_its_plus() {
         let (track, open, branch) = kit();
         let order: Vec<Item> = items(&track, &open, CARD_MIN_H, true).into_iter().map(|i| i.0).collect();
-        // The Drum Machine with its outputs, the chain shown on one and where they are mixed, then on.
+        // The Drum Machine, the chain shown on one of its outputs and where they are mixed, then on.
         assert_eq!(
             order,
-            vec![Item::Track, Item::Device(0), Item::Device(1), Item::Outputs(1), Item::Branch(branch), Item::Device(2), Item::Gap((Some(branch), 1)), Item::Mix(1), Item::Device(3), Item::Gap((None, 3))]
+            vec![Item::Track, Item::Device(0), Item::Device(1), Item::Device(2), Item::Gap((Some(branch), 1)), Item::Mix(1), Item::Device(3), Item::Gap((None, 3))]
         );
     }
 
     #[test]
-    fn a_folded_device_takes_its_outputs_and_their_chains_with_it() {
+    fn a_folded_device_takes_the_chains_on_its_outputs_with_it() {
         let (mut track, open, _) = kit();
         track.devices[1].folded = true;
         let list = items(&track, &open, CARD_MIN_H, true);
@@ -1325,16 +1246,16 @@ mod tests {
     }
 
     #[test]
-    fn a_folded_device_is_a_strip_and_folded_modulators_one_beside_it() {
+    fn a_folded_device_is_a_strip_and_folded_modulators_are_gone() {
         let mut device = Device::create("Reverb", Uid(1)).unwrap();
-        let open = card_width(&device, CARD_MIN_H, true);
+        let open = card_width(&device, 0, CARD_MIN_H, true);
         device.folded = true;
-        assert_eq!(card_width(&device, CARD_MIN_H, true), widgets::FOLDED_W, "folded, a strip");
+        assert_eq!(card_width(&device, 0, CARD_MIN_H, true), widgets::FOLDED_W, "folded, a strip");
         device.folded = false;
         device.modulators.push(crate::model::Modulator::new(4.0));
-        assert_eq!(card_width(&device, CARD_MIN_H, true), open + super::super::modulators::COLUMN_W, "its modulators' column beside it");
+        assert_eq!(card_width(&device, 0, CARD_MIN_H, true), open + super::super::modulators::COLUMN_W, "its modulators' column beside it");
         device.modulators_folded = true;
-        assert_eq!(card_width(&device, CARD_MIN_H, true), open + widgets::FOLDED_W, "folded, a strip beside it");
+        assert_eq!(card_width(&device, 0, CARD_MIN_H, true), open, "folded, nothing of them is left beside it");
     }
 
     #[test]

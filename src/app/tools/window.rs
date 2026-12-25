@@ -7,7 +7,7 @@ use eframe::egui::{self, Event, Modifiers, PointerButton};
 use serde_json::json;
 
 use super::{App, BEAT, CLIP, Did, FOLDER, ON, Reply, Run, changes, done, loses, something};
-use crate::config::{DeviceParams, Oversampling};
+use crate::config::{DeviceParams, DeviceSort, Oversampling};
 use crate::mcp::tool::{Args, Kind, Param, Tool};
 use crate::model::{AudioExport, ClipContent, Drawing, Stroke};
 use crate::session::{Backdrop, ClipView, PaintTool};
@@ -206,8 +206,18 @@ pub static PANELS: Tool<Run> = Tool {
             crate::ui::transport::apply_layout_request(&mut app.session, request, at);
             done()
         }),
-        changes("hide", "takes a panel away", &[PANEL], |app, _, args| {
-            let request = Request::Hide(panel(app, args)?);
+        changes("remove", "takes a panel out of the layout", &[PANEL], |app, _, args| {
+            let request = Request::Remove(panel(app, args)?);
+            crate::ui::transport::apply_layout_request(&mut app.session, request, egui::Pos2::ZERO);
+            done()
+        }),
+        changes("show_window", "shows a panel that is in a window of its own, or hides it, its window kept", &[PANEL, ON.needed()], |app, _, args| {
+            let request = Request::Show(windowed(app, args)?, args.on("on"));
+            crate::ui::transport::apply_layout_request(&mut app.session, request, egui::Pos2::ZERO);
+            done()
+        }),
+        changes("pin_window", "keeps a panel's window in sight when the user clicks another panel, which hides those not pinned", &[PANEL, ON.needed()], |app, _, args| {
+            let request = Request::Pin(windowed(app, args)?, args.on("on"));
             crate::ui::transport::apply_layout_request(&mut app.session, request, egui::Pos2::ZERO);
             done()
         }),
@@ -274,6 +284,15 @@ fn panel(app: &App, args: &Args) -> Result<Panel, String> {
     Panel::find(&name, &app.session.tabbed_panels).ok_or_else(|| format!("no panel {name} (get_library layouts lists the tabbed ones)"))
 }
 
+/// The panel given, which has to be in a window of its own.
+fn windowed(app: &App, args: &Args) -> Result<Panel, String> {
+    let panel = panel(app, args)?;
+    if app.session.layouts.current().window(&panel).is_none() {
+        return Err(format!("{} is in no window (place puts it in one)", panel.key()));
+    }
+    Ok(panel)
+}
+
 /// The tabbed panel given, by its place among them.
 fn tabbed(app: &App, args: &Args) -> Result<usize, String> {
     let name: String = args.need("name")?;
@@ -336,6 +355,7 @@ const SETTINGS_: &[Param] = &[
     Param::new("audio_export", Kind::Choice(|| AudioExport::ALL.into_iter().map(|a| a.key()).collect()), "What audio clips are exported as"),
     Param::new("video_quality", Kind::count(14, 35), "The CRF of exported video: lower is better and larger"),
     Param::new("device_params", Kind::Choice(|| DeviceParams::ALL.into_iter().map(|d| d.key()).collect()), "How the device panel shows the parameters of mms's own devices"),
+    Param::new("device_sort", Kind::Choice(|| DeviceSort::ALL.into_iter().map(|d| d.key()).collect()), "What the list a device is added from is sorted by"),
     Param::new("clip_opacity", Kind::Number { least: 0.0, most: 100.0, unit: "percent" }, "How solid clips are in the arrangement"),
     Param::new("oversampling", Kind::Choice(oversampling), "How much faster than the output distortion and synths run while playing"),
     Param::new("render_oversampling", Kind::Choice(oversampling), "The same for exports"),
@@ -433,6 +453,7 @@ fn set(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     c.audio_export = args.get::<String>("audio_export").and_then(|key| AudioExport::from_key(&key)).unwrap_or(c.audio_export);
     c.video_quality = args.get("video_quality").unwrap_or(c.video_quality);
     c.device_params = args.get::<String>("device_params").and_then(|key| DeviceParams::from_key(&key)).unwrap_or(c.device_params);
+    c.device_sort = args.get::<String>("device_sort").and_then(|key| DeviceSort::from_key(&key)).unwrap_or(c.device_sort);
     c.clip_opacity = args.get::<f64>("clip_opacity").map_or(c.clip_opacity, |percent| percent.round() / 100.0);
     c.render_oversampling = args.get::<String>("render_oversampling").and_then(|key| Oversampling::from_key(&key)).unwrap_or(c.render_oversampling);
     if let Some(oversampling) = args.get::<String>("oversampling").and_then(|key| Oversampling::from_key(&key)) {

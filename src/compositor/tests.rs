@@ -23,7 +23,7 @@ pub(super) fn layer(image: Image) -> Layer {
 }
 
 pub(super) fn scene(size: [u32; 2], layers: Vec<Layer>) -> Scene {
-    Scene { size, camera: Camera::default(), layers }
+    Scene { size, camera: Camera::default(), layers, finish: None }
 }
 
 fn red(out: &[u8], w: u32, x: u32, y: u32) -> u8 {

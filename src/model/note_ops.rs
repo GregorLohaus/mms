@@ -133,6 +133,25 @@ pub fn legato_with(notes: &mut [Note], selected: &BTreeSet<u32>, gap: f64) -> BT
     ids(notes, &picked)
 }
 
+/// How far notes can be stretched when asked for `factor`, the shortest being `shortest` beats: none
+/// gets shorter than a 128th, unless it was already.
+pub fn stretch_factor(factor: f64, shortest: f64) -> f64 {
+    factor.max((1.0 / 32.0 / shortest).min(1.0))
+}
+
+/// Stretches notes as a clip of sound is: from where the first starts, the starts and lengths of all
+/// become `factor` times what they were, so they stay as they are to one another.
+pub fn stretch(notes: &mut [Note], selected: &BTreeSet<u32>, factor: f64) -> BTreeSet<u32> {
+    let picked = chosen(notes, selected);
+    let least = |of: fn(&Note) -> f64| picked.iter().map(|i| of(&notes[*i])).fold(f64::MAX, f64::min);
+    let (from, factor) = (least(|n| n.start), stretch_factor(factor, least(|n| n.length)));
+    for &i in &picked {
+        notes[i].start = from + (notes[i].start - from) * factor;
+        notes[i].length *= factor;
+    }
+    ids(notes, &picked)
+}
+
 /// Turns every chord (two or more notes starting together) into a rising arpeggio that steps through
 /// its pitches once per grid step for as long as the chord lasted. Single notes are left alone.
 pub fn arpeggiate(notes: &mut Vec<Note>, selected: &BTreeSet<u32>, grid: f64) -> BTreeSet<u32> {
@@ -764,6 +783,15 @@ mod tests {
         let mut n = notes(&[(60, 0.0, 0.25), (64, 0.0, 0.25), (62, 1.0, 0.25), (65, 3.0, 0.5)]);
         legato(&mut n, &BTreeSet::new());
         assert_eq!(shape(&n), vec![(60, 0.0, 1.0), (64, 0.0, 1.0), (62, 1.0, 2.0), (65, 3.0, 0.5)]);
+    }
+
+    #[test]
+    fn stretching_keeps_notes_as_they_are_to_one_another() {
+        let mut n = notes(&[(60, 1.0, 0.5), (62, 2.0, 1.0), (64, 2.5, 0.25), (65, 4.0, 1.0)]);
+        stretch(&mut n, &BTreeSet::from([1, 2, 3]), 2.0);
+        assert_eq!(shape(&n), vec![(60, 1.0, 1.0), (62, 3.0, 2.0), (64, 4.0, 0.5), (65, 4.0, 1.0)], "from the first one's start, the one not picked left alone");
+        stretch(&mut n, &BTreeSet::from([1, 2, 3]), 0.001);
+        assert_eq!(shape(&n), vec![(60, 1.0, 0.0625), (62, 1.125, 0.125), (64, 1.1875, 0.03125), (65, 4.0, 1.0)], "as short as the shortest can get, all by as much");
     }
 
     #[test]

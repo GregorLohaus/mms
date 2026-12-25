@@ -360,6 +360,11 @@ fn notes_are_written_changed_and_deleted() {
     mms.step("notes", json!({ "action": "quantize", "clip": clip, "grid": 0.5 }), "Quantize Notes");
     assert_eq!(told(&mut mms)[1]["start"], 1.0);
 
+    mms.step("notes", json!({ "action": "stretch", "clip": clip, "factor": 2, "note_ids": [ids[1], ids[2]] }), "Stretch Notes");
+    let laid: Vec<_> = told(&mut mms).as_array().unwrap().iter().map(|n| (n["start"].as_f64().unwrap(), n["length"].as_f64().unwrap())).collect();
+    assert_eq!(laid, [(0.0, 1.0), (1.0, 1.0), (3.0, 1.0)]);
+    assert!(mms.call("notes", json!({ "action": "stretch", "clip": clip, "factor": 0 })).is_err());
+
     mms.step("notes", json!({ "action": "remove", "clip": clip, "note_ids": [ids[0], ids[2]] }), "Delete 2 Notes");
     assert_eq!(told(&mut mms).as_array().unwrap().len(), 1);
     // One that is gone is no reason to do the rest.

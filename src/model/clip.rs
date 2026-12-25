@@ -639,7 +639,7 @@ impl MidiData {
     /// Takes the comped notes as edited back into the takes they come from: a changed note changes
     /// its take's (only as it moved, grew and was re-pitched where only part of it plays), a missing
     /// one leaves its take, and a new one goes into the take playing where it starts. A note
-    /// lengthened past where its take plays takes its take along: the comp picks it as far as the
+    /// lengthened or stretched past where its take plays takes its take along: the comp picks it as far as the
     /// note now reaches, so it is heard as it was drawn.
     pub fn set_comped(&mut self, edited: Vec<Note>) {
         if self.comp.is_empty() {
@@ -663,7 +663,9 @@ impl MidiData {
             let (take, id) = Self::take_of(old.id);
             let Some(t) = self.take_notes_mut(take).and_then(|notes| notes.iter_mut().find(|x| x.id == id)) else { continue };
             let lengthened = (n.start - old.start).abs() < 1e-9 && n.end() > old.end() + 1e-9;
-            if lengthened {
+            // Stretched with others, it starts elsewhere too; one only moved is as long as it was.
+            let stretched = (n.length - old.length).abs() > 1e-9 && n.end() > old.end() + 1e-9;
+            if lengthened || stretched {
                 reached.push((take, old.end(), n.end()));
             }
             if (t.start - old.start).abs() < 1e-9 && (t.length - old.length).abs() < 1e-9 {

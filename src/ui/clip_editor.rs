@@ -1189,6 +1189,7 @@ impl ClipEditor {
             HashMap::new()
         };
         let renamed = |v: u32| renames.get(&v).copied().unwrap_or(v);
+        self.roll.rename(renamed);
         self.rank = combined.iter().enumerate().map(|(i, n)| (renamed(n.id), i)).collect();
         session.selection.notes = selected.into_iter().map(renamed).collect();
         session.selection.merged_notes = !single;
@@ -1596,6 +1597,111 @@ mod tests {
         assert_eq!(heard, take(3), "and are heard as they are drawn");
         assert_eq!(session.selection.notes.len(), 3, "still picked");
         assert_eq!(session.action_label.as_deref(), Some("Resize 3 Notes"), "the step is named for the notes, not the comp");
+    }
+
+    fn drag_end(midi: crate::model::MidiData, picked: &[u32], grab: (u8, f64, f64), way: &[(f64, egui::Modifiers)]) -> (Vec<crate::model::MidiData>, Session) {
+        drag_note(midi, picked, grab, 1.0, way)
+    }
+
+    /// Drags the note at `grab` (pitch, start, length), held `part` of the way through it (1 its end),
+    /// through `way`, each a beat the pointer goes to with the modifiers held there, the notes
+    /// `picked` selected. Gives the clip's notes after each, with the drag still on, and the session.
+    fn drag_note(midi: crate::model::MidiData, picked: &[u32], grab: (u8, f64, f64), part: f32, way: &[(f64, egui::Modifiers)]) -> (Vec<crate::model::MidiData>, Session) {
+        let mut project = Project::empty();
+        let track = project.add_track("Keys");
+        let mut clip = project.new_clip(ClipKind::Midi, 0.0, 32.0);
+        clip.content = ClipContent::Midi(midi);
+        let id = clip.id;
+        project.track_mut(track).unwrap().clips.push(clip);
+        let mut session = Session { focus: Focus::Editor, grid: crate::session::Grid::Fixed(0.25), ..Default::default() };
+        session.selection.track = Some(track);
+        let (ctx, mut editor, mut media) = (egui::Context::default(), ClipEditor::default(), MediaCache::new(std::sync::Arc::new(|| {})));
+        let mut frame = |project: &mut Project, session: &mut Session, editor: &mut ClipEditor, events: Vec<egui::Event>, modifiers: egui::Modifiers| {
+            let input = egui::RawInput { events, modifiers, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| editor.show_clip(ui, project, session, &mut media, id));
+            });
+        };
+        let none = egui::Modifiers::NONE;
+        frame(&mut project, &mut session, &mut editor, Vec::new(), none);
+        session.selection.notes = picked.iter().copied().collect();
+        frame(&mut project, &mut session, &mut editor, Vec::new(), none);
+        let r = editor.roll.note_rect(editor.roll.grid, &Note::new(grab.0, grab.1, grab.2, 0.8));
+        let mut at = pos2(r.left() + (r.width() - 2.0) * part, r.center().y);
+        let held = way[0].1;
+        frame(&mut project, &mut session, &mut editor, vec![egui::Event::PointerMoved(at)], held);
+        frame(&mut project, &mut session, &mut editor, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: held }], held);
+        let mut seen = Vec::new();
+        for (beat, held) in way {
+            let to = pos2(editor.roll.axis.x_written(*beat), at.y);
+            for k in 1..=10 {
+                frame(&mut project, &mut session, &mut editor, vec![egui::Event::PointerMoved(at + (to - at) * (k as f32 / 10.0))], *held);
+            }
+            at = to;
+            let ClipContent::Midi(m) = &project.clip(id).unwrap().content else { unreachable!() };
+            seen.push(m.clone());
+        }
+        (seen, session)
+    }
+
+    fn laid(notes: &[Note]) -> Vec<(u8, f64, f64)> {
+        let mut all: Vec<_> = notes.iter().map(|n| (n.pitch, n.start, n.length)).collect();
+        all.sort_by_key(|n| n.0);
+        all
+    }
+
+    #[test]
+    fn picked_notes_are_stretched_together_by_an_end_with_shift() {
+        use egui::Modifiers;
+        let mut m = crate::model::MidiData::default();
+        let ids: Vec<u32> = [(60, 2.0, 1.0), (62, 3.0, 0.5), (64, 4.0, 2.0), (70, 5.0, 1.0)].map(|(p, s, l)| m.add(Note::new(p, s, l, 0.8))).to_vec();
+        let (shift, none) = (Modifiers::SHIFT, Modifiers::NONE);
+        // The last one's end from 6 to 10: twice as long from 2, the note not picked left where it is.
+        let twice = vec![(60, 2.0, 2.0), (62, 4.0, 1.0), (64, 6.0, 4.0), (70, 5.0, 1.0)];
+        let way = [(10.0, shift), (10.0, none), (4.0, shift), (1.0, shift), (10.0, shift)];
+        let (seen, session) = drag_end(m.clone(), &ids[..3], (64, 4.0, 2.0), &way);
+        assert_eq!(laid(&seen[0].notes), twice);
+        assert_eq!(laid(&seen[1].notes), vec![(60, 2.0, 5.0), (62, 3.0, 4.5), (64, 4.0, 6.0), (70, 5.0, 1.0)], "let go of on the way, each is longer by as much from where it was");
+        assert_eq!(laid(&seen[2].notes), vec![(60, 2.0, 0.5), (62, 2.5, 0.25), (64, 3.0, 1.0), (70, 5.0, 1.0)]);
+        assert_eq!(laid(&seen[3].notes), vec![(60, 2.0, 0.0625), (62, 2.0625, 0.03125), (64, 2.125, 0.125), (70, 5.0, 1.0)], "no shorter than the shortest can be, all by as much");
+        assert_eq!(laid(&seen[4].notes), twice, "and back, as nothing is lost on the way");
+        assert_eq!(session.selection.notes, ids[..3].iter().copied().collect());
+        assert_eq!(session.action_label.as_deref(), Some("Stretch 3 Notes"));
+        // By an end in the middle, that one goes where the pointer is.
+        let (seen, _) = drag_end(m.clone(), &ids[..3], (60, 2.0, 1.0), &[(4.0, shift)]);
+        assert_eq!(laid(&seen[0].notes), twice);
+        // A note not picked yet joins the others.
+        let (seen, _) = drag_end(m, &ids[..2], (64, 4.0, 2.0), &[(10.0, shift)]);
+        assert_eq!(laid(&seen[0].notes), twice);
+    }
+
+    #[test]
+    fn a_note_dragged_out_of_its_takes_stretch_isnt_mistaken_for_another() {
+        use crate::model::{MidiData, Take};
+        let mut m = MidiData::default();
+        m.takes.push(Take { id: 3, notes: vec![Note { id: 1, ..Note::new(60, 11.0, 1.0, 0.8) }] });
+        m.takes.push(Take { id: 7, notes: vec![Note { id: 1, ..Note::new(71, 14.0, 1.0, 0.8) }] });
+        m.comp_range(7, 0.0, 32.0);
+        m.comp_range(3, 8.0, 12.0);
+        let (seen, _) = drag_note(m, &[], (60, 11.0, 1.0), 0.5, &[(20.0, egui::Modifiers::NONE)]);
+        assert_eq!(laid(&seen[0].takes[1].notes), vec![(71, 14.0, 1.0)]);
+    }
+
+    #[test]
+    fn notes_stretched_past_where_their_take_plays_take_it_along() {
+        use crate::model::{MidiData, Take};
+        let mut m = MidiData::default();
+        m.takes.push(Take { id: 3, notes: [(1, 60, 8.0), (2, 62, 9.0), (3, 64, 10.0)].map(|(id, p, s)| Note { id, ..Note::new(p, s, 1.0, 0.8) }).to_vec() });
+        m.takes.push(Take { id: 7, notes: vec![Note { id: 1, ..Note::new(71, 14.0, 1.0, 0.8) }] });
+        m.comp_range(7, 0.0, 32.0);
+        m.comp_range(3, 8.0, 12.0);
+        let picked: Vec<u32> = (1..4).map(|n| MidiData::comped_id(3, n, 0)).collect();
+        // By the first one's end to 12, four times as long: the others start in take 7's stretch.
+        let (seen, _) = drag_end(m, &picked, (60, 8.0, 1.0), &[(12.0, egui::Modifiers::SHIFT)]);
+        let take = |t: u32| laid(&seen[0].takes.iter().find(|x| x.id == t).unwrap().notes);
+        assert_eq!(take(7), vec![(71, 14.0, 1.0)], "take 7's note stays as it was");
+        assert_eq!(take(3), vec![(60, 8.0, 4.0), (62, 12.0, 4.0), (64, 16.0, 4.0)]);
+        assert_eq!(laid(&seen[0].comped()), take(3), "all heard as they are drawn, take 7 under them");
     }
 
     /// What a clip plays through its content, an eighth of a beat into each quarter of one: each

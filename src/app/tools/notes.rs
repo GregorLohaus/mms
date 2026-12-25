@@ -33,6 +33,7 @@ const CURVE: Param = Param::new(
     "The points it goes through; without it, none",
 );
 const GRID: Param = Param::new("grid", Kind::Number { least: 0.015625, most: 64.0, unit: "beats" }, "How far apart its steps are: 0.25 is a sixteenth");
+const FACTOR: Param = Param::new("factor", Kind::within(0.01, 100.0), "How many times as long: 2 is twice, 0.5 half").needed();
 const LANE: Param = Param::new("lane", Kind::Choice(|| NoteLane::ALL.into_iter().map(|l| l.key()).collect()), "What the bars under the notes are").needed();
 
 pub static NOTES: Tool<Run> = Tool {
@@ -82,6 +83,10 @@ pub static NOTES: Tool<Run> = Tool {
             on_notes(app, args, "Arpeggiate", |midi, ids| note_ops::arpeggiate(&mut midi.notes, ids, grid))
         }),
         changes("legato", "makes each note reach the next", &[CLIP, SOME], |app, _, args| on_notes(app, args, "Legato", |midi, ids| note_ops::legato(&mut midi.notes, ids))),
+        changes("stretch", "makes notes and the gaps between them longer or shorter together, from where the first starts, as stretching a clip of sound does", &[CLIP, FACTOR, SOME], |app, _, args| {
+            let factor = args.need("factor")?;
+            on_notes(app, args, "Stretch Notes", |midi, ids| note_ops::stretch(&mut midi.notes, ids, factor))
+        }),
         changes("cut", "cuts a note in two; gives the second one's id", &[CLIP, NOTE, AT], |app, _, args| {
             let note: u32 = args.need("note")?;
             let midi = app.midi_mut(args)?;

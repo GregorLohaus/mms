@@ -420,6 +420,7 @@ Writes, changes and deletes the notes of a MIDI clip, and says how the piano rol
 | `quantize clip [grid] [note_ids]` | moves notes to the grid |
 | `arpeggiate clip [grid] [note_ids]` | plays the notes of chords one after another |
 | `legato clip [note_ids]` | makes each note reach the next |
+| `stretch clip factor [note_ids]` | makes notes and the gaps between them longer or shorter together, from where the first starts, as stretching a clip of sound does |
 | `cut clip note at` | cuts a note in two; gives the second one's id |
 | `express clip note expression [curve]` | draws how a note's pitch, pressure or timbre changes while it sounds |
 | `show_lane lane` | picks what the bars under the notes are |
@@ -430,8 +431,9 @@ Writes, changes and deletes the notes of a MIDI clip, and says how the piano rol
 - `clip`: A clip's id
 - `notes`: The notes to write: `pitch start length [velocity] [pan]` each
 - `changes`: Each note with what is to be different of it: `note [pitch] [start] [length] [velocity] [pan]` each
-- `note_ids`: For remove: Which notes, by their ids. For quantize, arpeggiate, legato: Which notes, by their ids; without it the selected ones, or else all
+- `note_ids`: For remove: Which notes, by their ids. For quantize, arpeggiate, legato, stretch: Which notes, by their ids; without it the selected ones, or else all
 - `grid`: How far apart its steps are: 0.25 is a sixteenth (in beats)
+- `factor`: How many times as long: 2 is twice, 0.5 half
 - `note`: A note's id in its clip (get_clips notes)
 - `at`: Where in the clip (in beats of the content)
 - `expression`: Slide is the pitch, in semitones from the note's own; pressure and timbre go from 0 to 1
@@ -1571,7 +1573,7 @@ A MIDI clip builds what it plays in this order: **takes → comp → slices → 
 
 - **Takes** are the raw material. The drawn notes are take 0, and each loop-recording pass adds a take.
 - The **comp** picks which take plays over each range of the content. Where it picks none, the drawn notes play. Nothing is copied: picking a range only chooses, and a note held across a range another take has sounds again after it. A note lengthened in the editor past where its take plays takes its take along: the comp picks that take as far as the note now reaches, so it is heard as drawn.
-- **Slices** arrange the comped notes. A note drawn or edited in the editor goes into the take the comp plays where it starts, through the slice it is heard in, so every slice playing that part has it; lengthened past the end of that slice, it is heard to the slice's end. Its MPE curves are the note's too: drawn over a note a slice plays only part of (neither its start nor its end, say) or plays backwards, they go into just that stretch of the note, the rest of its curve staying as it was; linked slices share them as they share the notes. A note drawn where no slice is gets a new slice filling the gap, with material of its own.
+- **Slices** arrange the comped notes. A note drawn or edited in the editor goes into the take the comp plays where it starts, through the slice it is heard in, so every slice playing that part has it; lengthened past the end of that slice, it is heard to the slice's end. Dragging the end of a picked note makes all the picked ones longer by as much; with Shift it stretches them together, as a clip of sound is stretched: from where the first starts, the notes and the gaps between them grow or shrink by the same factor, and the dragged end stays on the grid. Its MPE curves are the note's too: drawn over a note a slice plays only part of (neither its start nor its end, say) or plays backwards, they go into just that stretch of the note, the rest of its curve staying as it was; linked slices share them as they share the notes. A note drawn where no slice is gets a new slice filling the gap, with material of its own.
 - **Layers** (quantize, arpeggiate, legato, slide, strum, humanize) belong to the clip, each over a range of its content, and rework in order what the slices play. They are edited in the clip editor only. Applying a layer writes its result into an unsliced clip's notes, in the takes they come from. For a sliced clip it writes the result as a slice of its own over the layer's range.
 - The **loop** repeats a region of the content as all of that plays it. The arrangement draws what a clip plays, after its layers.
 

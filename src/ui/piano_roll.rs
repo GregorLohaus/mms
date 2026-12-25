@@ -7,7 +7,7 @@ use eframe::egui::{
 
 use super::axis::TimeAxis;
 use super::theme;
-use crate::model::note_ops::{LayerKind, LayerResult};
+use crate::model::note_ops::{self, LayerKind, LayerResult};
 use crate::model::{ExpressionKind, MidiData, Note, cut_note, fresh_note_id};
 use crate::session::{Snap, Tool};
 use crate::session::{Focus, Session};
@@ -19,18 +19,33 @@ enum Edge {
     Right,
 }
 
+/// A note being dragged, as it was when the drag began.
+struct Held {
+    id: u32,
+    pitch: u8,
+    start: f64,
+    length: f64,
+}
+
+impl Held {
+    fn of(note: &Note) -> Self {
+        Self { id: note.id, pitch: note.pitch, start: note.start, length: note.length }
+    }
+}
+
 enum Drag {
     None,
     Move {
         anchor_beat: f64,
         anchor_pitch: i32,
+        /// The note under the pointer, by its place in `items`, as below.
         primary: usize,
-        items: Vec<(usize, f64, u8)>,
+        items: Vec<Held>,
     },
+    /// By a note's end: every note as much longer, or with its modifier held all of them stretched.
     Resize {
         primary: usize,
-        items: Vec<(usize, f64)>,
-        start: f64,
+        items: Vec<Held>,
     },
     Marquee {
         origin: Pos2,
@@ -106,6 +121,12 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;
     let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
     p.distance(a + ab * t)
+}
+
+/// The notes of `items` that are still among `notes`, each with what it was. One can leave them under
+/// the pointer: moved out of the stretch its take plays in a comp.
+fn still_there<'a>(notes: &'a mut [Note], items: &'a [Held]) -> impl Iterator<Item = (&'a mut Note, &'a Held)> {
+    notes.iter_mut().filter_map(|n| items.iter().find(|i| i.id == n.id).map(|was| (n, was)))
 }
 
 fn light(color: Color32) -> Color32 {
@@ -268,6 +289,13 @@ impl PianoRoll {
         }
     }
 
+    /// Has a drag follow its notes when writing them into their clips gave them other ids.
+    pub(super) fn rename(&mut self, renamed: impl Fn(u32) -> u32) {
+        if let Drag::Move { items, .. } | Drag::Resize { items, .. } = &mut self.drag {
+            items.iter_mut().for_each(|i| i.id = renamed(i.id));
+        }
+    }
+
     fn cut(&mut self, grid: Rect, notes: &mut Vec<Note>, from: Pos2, to: Pos2, snap: Snap, bypass: bool) -> bool {
         let cuts = self.cuts(grid, notes, from, to, snap, bypass);
         for (i, beat) in &cuts {
@@ -321,11 +349,7 @@ impl PianoRoll {
                         let index = notes.len() - 1;
                         self.selected = BTreeSet::from([index]);
                         session.action_label = Some("Draw Note".into());
-                        self.drag = Drag::Resize {
-                            primary: index,
-                            items: vec![(index, snap.min_length())],
-                            start,
-                        };
+                        self.drag = Drag::Resize { primary: 0, items: vec![Held::of(&notes[index])] };
                     }
                     Tool::Slice if !slicing_clip => self.drag = Drag::Cut { origin },
                     Tool::Erase => {
@@ -397,6 +421,8 @@ impl PianoRoll {
                         }
                         self.selected.insert(index);
                     }
+                    let primary = self.selected.iter().position(|i| *i == index).unwrap_or(0);
+                    let held = |notes: &[Note], selected: &BTreeSet<usize>| selected.iter().map(|i| Held::of(&notes[*i])).collect();
                     match edge {
                         Edge::Body => {
                             if copy {
@@ -409,21 +435,11 @@ impl PianoRoll {
                             Drag::Move {
                                 anchor_beat: self.axis.written(origin.x),
                                 anchor_pitch: self.y_pitch(grid, origin.y),
-                                primary: index,
-                                items: self.selected.iter().map(|i| (*i, notes[*i].start, notes[*i].pitch)).collect(),
+                                primary,
+                                items: held(notes, &self.selected),
                             }
                         }
-                        Edge::Right => {
-                            // Named for what it does: lengthening into another take's stretch
-                            // changes the comp too, which would name the step otherwise.
-                            let n = self.selected.len();
-                            session.action_label = Some(if n == 1 { "Resize Note".into() } else { format!("Resize {n} Notes") });
-                            Drag::Resize {
-                                primary: index,
-                                items: self.selected.iter().map(|i| (*i, notes[*i].length)).collect(),
-                                start: notes[index].start,
-                            }
-                        }
+                        Edge::Right => Drag::Resize { primary, items: held(notes, &self.selected) },
                     }
                 }
                 None => Drag::Marquee {
@@ -438,38 +454,55 @@ impl PianoRoll {
         {
             match &self.drag {
                 Drag::Move { anchor_beat, anchor_pitch, primary, items } => {
-                    let primary_start = items.iter().find(|i| i.0 == *primary).map_or(0.0, |i| i.1);
-                    let min_start = items.iter().map(|i| i.1).fold(f64::MAX, f64::min);
+                    let primary_start = items[*primary].start;
+                    let min_start = items.iter().map(|i| i.start).fold(f64::MAX, f64::min);
                     let target = snap.apply(primary_start + self.axis.written(pos.x) - anchor_beat, bypass);
                     let delta = (target - primary_start).max(-min_start);
                     // By rows, so folded the notes only land on the pitches shown.
                     let row = |pitch: u8| self.row_of(pitch as f32).round() as i32;
-                    let top = items.iter().map(|i| row(i.2)).min().unwrap_or(0);
-                    let bottom = items.iter().map(|i| row(i.2)).max().unwrap_or(0);
+                    let top = items.iter().map(|i| row(i.pitch)).min().unwrap_or(0);
+                    let bottom = items.iter().map(|i| row(i.pitch)).max().unwrap_or(0);
                     let last = self.row_count() as i32 - 1;
                     let rows = (self.y_row(grid, pos.y) - row((*anchor_pitch).clamp(0, 127) as u8)).clamp(-top, last - bottom);
-                    // A note can leave what the editor shows under the pointer (moved out of the
-                    // stretch its take plays in a comp), and those after it move up.
-                    for (i, start, pitch) in items {
-                        if let Some(n) = notes.get_mut(*i) {
-                            n.start = start + delta;
-                            n.pitch = self.pitch_of_row(row(*pitch) + rows).clamp(0, 127) as u8;
-                        }
+                    for (n, was) in still_there(notes, items) {
+                        n.start = was.start + delta;
+                        n.pitch = self.pitch_of_row(row(was.pitch) + rows).clamp(0, 127) as u8;
                     }
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 }
-                Drag::Resize { primary, items, start } => {
-                    let min = snap.min_length();
-                    let primary_len = items.iter().find(|i| i.0 == *primary).map_or(1.0, |i| i.1);
-                    let new_len = (snap.apply(self.axis.written(pos.x), bypass) - start).max(min);
-                    let delta = new_len - primary_len;
-                    for (i, len) in items {
-                        if let Some(n) = notes.get_mut(*i) {
-                            n.length = (len + delta).max(min);
+                Drag::Resize { primary, items } => {
+                    let grabbed = &items[*primary];
+                    let end = snap.apply(self.axis.written(pos.x), bypass);
+                    // Looked at all through the drag, so it can be pressed or let go on the way.
+                    let stretch = keymap::active(ui, Action::NoteStretch) && items.len() > 1;
+                    let (did, grip);
+                    if stretch {
+                        let from = items.iter().map(|i| i.start).fold(f64::MAX, f64::min);
+                        let shortest = items.iter().map(|i| i.length).fold(f64::MAX, f64::min);
+                        let factor = note_ops::stretch_factor((end - from) / (grabbed.start + grabbed.length - from), shortest);
+                        for (n, was) in still_there(notes, items) {
+                            n.start = from + (was.start - from) * factor;
+                            n.length = was.length * factor;
                         }
+                        self.last_length = grabbed.length * factor;
+                        (did, grip) = ("Stretch", super::cursor::Grip::Stretch);
+                    } else {
+                        let min = snap.min_length();
+                        let new_len = (end - grabbed.start).max(min);
+                        let delta = new_len - grabbed.length;
+                        for (n, was) in still_there(notes, items) {
+                            n.start = was.start;
+                            n.length = (was.length + delta).max(min);
+                        }
+                        self.last_length = new_len;
+                        (did, grip) = ("Resize", super::cursor::Grip::Trim);
                     }
-                    self.last_length = new_len;
-                    super::cursor::trim(ui.ctx(), true, super::cursor::Grip::Trim);
+                    // Named for what it does: lengthening into another take's stretch changes the
+                    // comp too, which would name the step otherwise.
+                    if tool == Tool::Pointer {
+                        session.action_label = Some(if items.len() == 1 { format!("{did} Note") } else { format!("{did} {} Notes", items.len()) });
+                    }
+                    super::cursor::trim(ui.ctx(), true, grip);
                 }
                 Drag::Erase => {
                     if let Some((i, _)) = self.hit(grid, notes, pos) {
@@ -545,8 +578,11 @@ impl PianoRoll {
         {
             match tool {
                 Tool::Pointer => {
-                    if let Some((_, Edge::Right)) = self.hit(grid, notes, pos) {
-                        super::cursor::trim(ui.ctx(), true, super::cursor::Grip::Trim);
+                    if let Some((i, Edge::Right)) = self.hit(grid, notes, pos) {
+                        // With it held, a note not picked yet joins those that are.
+                        let several = self.selected.iter().any(|s| *s != i);
+                        let stretch = several && keymap::active(ui, Action::NoteStretch) && (self.selected.contains(&i) || keymap::active(ui, Action::AddToSelection));
+                        super::cursor::trim(ui.ctx(), true, if stretch { super::cursor::Grip::Stretch } else { super::cursor::Grip::Trim });
                     }
                 }
                 Tool::Time => ui.ctx().set_cursor_icon(CursorIcon::Text),

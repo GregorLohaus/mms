@@ -1791,12 +1791,14 @@ impl Arranger {
                         }
                     }
                     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
+                    // Its input and monitoring all along its bottom, where it is tall enough for a row of
+                    // them, the line under them that of the header; the meter ends over them.
+                    let row = Rect::from_min_max(pos2(text_x - 8.0, rect.bottom() - widgets::rows_height(1) - 0.5), pos2(rect.right(), rect.bottom() + 0.5));
+                    let inputs = !track.group && rect.height() >= 58.0;
                     let peak = session.meters.get(&track.id).copied().unwrap_or_default();
-                    widgets::paint_meter(&p, Rect::from_min_max(pos2(rect.right() - 9.0, rect.top() + 26.0), pos2(rect.right() - 4.0, rect.bottom() - 6.0)), peak);
-                    // Its input and monitoring along its bottom, where it is tall enough for a row of them,
-                    // the line under them that of the header.
-                    let row = Rect::from_min_max(pos2(text_x - 8.0, rect.bottom() - widgets::rows_height(1) - 0.5), pos2(rect.right() - 13.0, rect.bottom() + 0.5));
-                    if !track.group && rect.height() >= 58.0 && row.intersects(area) {
+                    let meter_bottom = if inputs { row.top() - 4.0 } else { rect.bottom() - 6.0 };
+                    widgets::paint_meter(&p, Rect::from_min_max(pos2(rect.right() - 9.0, rect.top() + 26.0), pos2(rect.right() - 4.0, meter_bottom)), peak);
+                    if inputs && row.intersects(area) {
                         let mut child = ui.new_child(UiBuilder::new().max_rect(row));
                         child.set_clip_rect(visible);
                         crate::ui::track_input::row(&mut child, row, project, index, session.inputs.as_ref());

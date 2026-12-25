@@ -1365,10 +1365,9 @@ impl Dropdown {
     }
 
     /// The drop-down as the rest of a table's row in the small type of `show_in`, for cells too
-    /// narrow to say `text` in the type of the others.
+    /// narrow to say `text` in the type of the others, on whatever the table is on.
     pub fn show_small(self, ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui)) -> Response {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(ui)), Sense::hover());
-        ui.painter().rect_filled(rect, 0.0, ui.visuals().widgets.inactive.weak_bg_fill);
         let response = self.show_in(ui, rect, text, add);
         sides(ui, rect);
         response

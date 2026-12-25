@@ -26,7 +26,11 @@ The tag goes on to GitHub with the push mirror. There the tests run, `mms.app` i
 
 `cargo xtask pkg` makes a trial of what the App Store would take: `target/pkg/mms-sandbox-<version>.pkg`, which installs `mms Sandbox.app` beside the real one, with settings of its own, running in macOS's App Sandbox. [entitlements.csv](packaging/macos/entitlements.csv) lists what it asks macOS for and why. In the sandbox mms can open what one picks in a dialog or drops on it, the Music, Movies and Downloads folders, and what the plugins need; it remembers the picked files and folders. `cargo xtask test-sandboxed` runs the tests in there. The package isn't signed for others to install.
 
-Sources: [the pipeline](.github/workflows/release.yml), [the bundle](xtask/src/bundle.rs), [its ffmpeg](xtask/src/ffmpeg.rs), [the package](xtask/src/pkg.rs), [the cask](xtask/src/cask.rs).
+`cargo xtask download` makes what a website can link to: `target/download/mms-macos-<arch>.dmg`, always called the same, with `mms.app` to drag into Applications. It runs in the App Sandbox too, but as nothing has to pass the App Store's review, it [asks](packaging/macos/download.entitlements) for the whole disk and for the services plugins' licence managers run. macOS still asks the user before mms reads the desktop, documents or another app's data, and plugins that ask macOS for the home folder get the app's container, so they may start afresh there.
+
+For macOS to open it on other Macs without a detour through System Settings, it takes a *Developer ID Application* certificate in the keychain, which comes with the Apple Developer Program, and once `xcrun notarytool store-credentials mms`. With those, `cargo xtask download` also has Apple notarize the app and the image; without, it says so and signs ad hoc.
+
+Sources: [the pipeline](.github/workflows/release.yml), [the bundle](xtask/src/bundle.rs), [its ffmpeg](xtask/src/ffmpeg.rs), [the package](xtask/src/pkg.rs), [the download](xtask/src/download.rs), [the cask](xtask/src/cask.rs).
 
 ## Agents
 

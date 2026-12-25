@@ -2,6 +2,7 @@
 
 mod bundle;
 mod cask;
+mod download;
 mod ffmpeg;
 mod irgen;
 mod pkg;
@@ -14,6 +15,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 cargo xtask ffmpeg                     builds the ffmpeg and ffprobe that go into mms.app
 cargo xtask bundle                     builds mms.app and its zip, in target/bundle
+cargo xtask download                   builds a disk image of mms to download, in target/download
 cargo xtask pkg                        builds a package of mms in the App Sandbox, in target/pkg
 cargo xtask test-sandboxed [ARGS]...   runs mms's tests in the App Sandbox; the arguments go to the tests
 cargo xtask cask VERSION ZIP           prints the Homebrew cask for a release
@@ -42,6 +44,7 @@ fn go(args: &[&str]) -> run::Result<ExitCode> {
     match args {
         ["ffmpeg"] => ffmpeg::build()?,
         ["bundle"] => bundle::build()?,
+        ["download"] => download::build()?,
         ["irgen"] => irgen::make()?,
         ["pkg"] => pkg::build()?,
         ["test-sandboxed", args @ ..] => return sandboxed::test(args),

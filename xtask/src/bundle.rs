@@ -21,7 +21,7 @@ pub fn build() -> Result<()> {
     let app = dir.join("mms.app");
     assemble(&app, dir, &binary, "mms", ID, &version)?;
     // Apple Silicon runs no unsigned code; an ad-hoc signature is enough to start.
-    Signing { identity: "-", id: ID, sandboxed: false }.sign(&app)?;
+    Signing { identity: "-", id: ID, entitlements: None, dated: false }.sign(&app)?;
 
     let zip = dir.join(format!("mms-{version}-macos-{}.zip", read(Command::new("uname").arg("-m"))?));
     run(Command::new("ditto").args(["-c", "-k", "--keepParent"]).arg(&app).arg(&zip))?;
@@ -86,6 +86,11 @@ fn info_plist(name: &str, id: &str, version: &str) -> String {
   <key>NSLocalNetworkUsageDescription</key><string>To connect directly with people in your session who are on the same network.</string>
   <key>NSAudioCaptureUsageDescription</key><string>To record what other programs play into a track whose input is System Audio.</string>
   <key>NSMicrophoneUsageDescription</key><string>To record and monitor the audio input on tracks that take from it, and for plugins that use the microphone.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>To open and save the projects, sounds and videos you keep there.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>To open and save the projects, sounds and videos you keep there.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>To open and save the projects, sounds and videos you keep there.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>To open and save the projects, sounds and videos you keep there.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>To open and save the projects, sounds and videos you keep there.</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 "
     ))
@@ -108,8 +113,17 @@ pub struct Signing<'a> {
     /// The keychain's identity to sign with, or "-" for none.
     pub identity: &'a str,
     pub id: &'a str,
-    /// Whether the app runs in the App Sandbox, with the hardened runtime.
-    pub sandboxed: bool,
+    /// What the app asks for in the App Sandbox, with the hardened runtime; none if it isn't in it.
+    pub entitlements: Option<&'a str>,
+    /// Whether Apple's clock says when it was signed, as its notary wants. It takes the network.
+    pub dated: bool,
+}
+
+/// The keychain's first identity of a `kind`, such as Apple Development, by its hash.
+pub fn identity(kind: &str) -> Result<Option<String>> {
+    // A line for each: 1) 0123… "Apple Development: …"
+    let identities = read(Command::new("security").args(["find-identity", "-v", "-p", "codesigning"]))?;
+    Ok(identities.lines().filter(|line| line.contains(&format!("\"{kind}"))).find_map(|line| line.split_whitespace().nth(1)).map(str::to_owned))
 }
 
 impl Signing<'_> {
@@ -118,15 +132,18 @@ impl Signing<'_> {
         for helper in HELPERS {
             // They take over the app's sandbox, and may ask for nothing else.
             let id = format!("{}.{helper}", self.id);
-            self.codesign(&app.join("Contents/MacOS").join(helper), &id, "packaging/macos/helper.entitlements")?;
+            self.codesign(&app.join("Contents/MacOS").join(helper), &id, self.entitlements.and(Some("packaging/macos/helper.entitlements")))?;
         }
-        self.codesign(app, self.id, "packaging/macos/mms.entitlements")
+        self.codesign(app, self.id, self.entitlements)
     }
 
-    fn codesign(&self, what: &Path, id: &str, entitlements: &str) -> Result<()> {
+    fn codesign(&self, what: &Path, id: &str, entitlements: Option<&str>) -> Result<()> {
         let mut codesign = Command::new("codesign");
         codesign.args(["--force", "--sign", self.identity, "--identifier", id]);
-        if self.sandboxed {
+        if self.dated {
+            codesign.arg("--timestamp");
+        }
+        if let Some(entitlements) = entitlements {
             codesign.args(["--options", "runtime", "--entitlements", entitlements]);
         }
         read(codesign.arg(what)).map(|_| ())

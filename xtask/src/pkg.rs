@@ -11,10 +11,11 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::bundle::{Signing, assemble, compile};
+use crate::bundle::{Signing, assemble, compile, identity};
 use crate::run::{Result, fresh_dir, read, run, version};
 
 const ID: &str = "com.gregorlohaus.mms.sandbox";
+pub const ENTITLEMENTS: &str = "packaging/macos/mms.entitlements";
 
 pub fn build() -> Result<()> {
     let dir = Path::new("target/pkg");
@@ -23,13 +24,13 @@ pub fn build() -> Result<()> {
     let version = version()?;
     let identity = match std::env::var("SIGN") {
         Ok(identity) if !identity.is_empty() => identity,
-        _ => development_identity()?.unwrap_or("-".into()),
+        _ => identity("Apple Development")?.unwrap_or("-".into()),
     };
 
     let binary = compile()?;
     fresh_dir(dir)?;
     assemble(&app, dir, &binary, "mms Sandbox", ID, &version)?;
-    Signing { identity: &identity, id: ID, sandboxed: true }.sign(&app)?;
+    Signing { identity: &identity, id: ID, entitlements: Some(ENTITLEMENTS), dated: false }.sign(&app)?;
     read(Command::new("codesign").args(["--verify", "--strict", "--deep"]).arg(&app))?;
 
     // Not relocatable: the installer would else put it wherever it finds an app with the same identifier.
@@ -46,11 +47,4 @@ pub fn build() -> Result<()> {
         .arg(&pkg))?;
     println!("Built {}", pkg.display());
     Ok(())
-}
-
-/// The keychain's first Apple Development identity, by its hash.
-fn development_identity() -> Result<Option<String>> {
-    // A line for each: 1) 0123… "Apple Development: …"
-    let identities = read(Command::new("security").args(["find-identity", "-v", "-p", "codesigning"]))?;
-    Ok(identities.lines().filter(|line| line.contains("\"Apple Development")).find_map(|line| line.split_whitespace().nth(1)).map(str::to_owned))
 }

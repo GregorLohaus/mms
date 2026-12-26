@@ -415,7 +415,7 @@ fn a_device_that_is_off_gives_what_comes_to_it_and_an_instrument_that_is_off_not
     // A layer off has its chains count for nothing, however late they are.
     let mut p = off(&p, &[layers]);
     add_late(&mut p, tone, Some(branch), 10);
-    let snapshot = snapshot::build(&p, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
+    let snapshot = snapshot::build(&p, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new());
     assert_eq!(snapshot.latency, 240);
 }
 
@@ -425,7 +425,7 @@ fn an_input_is_heard_by_its_monitoring_and_makes_nothing_late_unheard() {
     add_late(&mut p, tone, None, 5);
     let takes = against(&mut p, AudioSource::Track(tone));
     add_late(&mut p, takes, None, 10);
-    let latency = |p: &Project| snapshot::build(p, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new()).latency;
+    let latency = |p: &Project| snapshot::build(p, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new()).latency;
     // (mode, armed, recording, heard, how late the mix is)
     for (mode, armed, recording, heard, late) in [
         (Monitor::In, false, false, true, 720),
@@ -487,7 +487,7 @@ fn any_device_keys_another_in_step_with_what_it_keys() {
     // How long each key waits: the tone is 10 ms late at the ducker.
     for (key, wait) in [(AudioSource::Device(slow), 240), (AudioSource::Output(pad), 240), (AudioSource::Device(machine), 240), (AudioSource::Fader(drums), 240 - crate::audio::distortion::LATENCY)] {
         p.set_key(ducker, Some(key)).unwrap();
-        let snapshot = snapshot::build(&p, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
+        let snapshot = snapshot::build(&p, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new());
         let slot = snapshot.tracks[0].devices.last().unwrap();
         assert_eq!((slot.sidechain.is_some(), slot.key_delay.len()), (true, wait), "{key:?}");
     }
@@ -498,7 +498,7 @@ fn a_track_nobody_takes_from_has_nothing_more_to_do() {
     let mut p = Project::demo();
     p.add_return(None);
     p.tracks.iter_mut().flat_map(|t| &mut t.devices).for_each(|d| d.sidechain = None);
-    let snapshot = snapshot::build(&p, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
+    let snapshot = snapshot::build(&p, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new());
     for t in &snapshot.tracks {
         assert!(t.taps.is_empty() && t.takes.is_none() && t.kept.is_none() && t.clips.len() == 0);
         assert!(t.devices.iter().all(|d| !d.apart && d.own.is_empty() && d.beside.len() == 0 && d.outputs.is_empty()));
@@ -507,7 +507,7 @@ fn a_track_nobody_takes_from_has_nothing_more_to_do() {
     let at = p.tracks.iter().position(Track::takes_clips).unwrap();
     let from = p.tracks.iter().rposition(|t| t.takes_clips() && t.id != p.tracks[at].id).unwrap();
     p.set_input(at, TrackInput::Source(AudioSource::Track(p.tracks[from].id))).unwrap();
-    let build = |p: &Project| snapshot::build(p, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
+    let build = |p: &Project| snapshot::build(p, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new());
     let snapshot = build(&p);
     assert_eq!(snapshot.tracks.iter().map(|t| t.taps.len()).sum::<usize>(), 1);
     assert!(snapshot.tracks[at].takes.is_some() && snapshot.tracks[at].kept.is_none());
@@ -645,7 +645,7 @@ fn it_is_exported_as_it_is_heard() {
     rig.sync(&p, false);
     let mut live = vec![0f32; BLOCK * 2 * 240];
     live.chunks_mut(BLOCK * 2).for_each(|b| rig.renderer.process(b));
-    let snapshot = snapshot::build(&p, false, None, SR, &mut HashSet::new(), None, rig.media.as_mut(), &mut HashSet::new());
+    let snapshot = snapshot::build(&p, false, None, SR, &mut Default::default(), None, rig.media.as_mut(), &mut HashSet::new());
     let latency = snapshot.latency as usize;
     assert!(latency >= 720);
     let mut offline = super::super::offline::Offline::new(snapshot, SR, 0.0);

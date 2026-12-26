@@ -1033,6 +1033,7 @@ pub fn create_device(id: Uid, info: &PluginInfo) -> Result<Device, String> {
         pattern: None,
         kit: None,
         sampler: None,
+        script: None,
         branch: None,
             stands_in_for: None,
             spare: Default::default(),

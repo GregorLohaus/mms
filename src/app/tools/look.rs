@@ -53,6 +53,7 @@ pub static DEVICE: Tool<Run> = Tool {
         reads("presets", "the presets there are for it, and the one it is on", &[super::DEVICE], presets),
         reads("outputs", "what a device with several outputs has on each", &[super::DEVICE], outputs),
         reads("pattern", "the steps of an Acid Synth or an Arpeggiator", &[super::DEVICE], pattern),
+        reads("script", "what is written in a Script, what is wrong in it, and its knobs", &[super::DEVICE], script),
         reads("kit", "the Drum Machine's pads and patterns", &[super::DEVICE], kit),
         reads("zones", "the Sampler's zones and the slices of its loop", &[super::DEVICE], zones),
         reads("cycle", "the Time device's cycle", &[super::DEVICE], cycle),
@@ -98,6 +99,7 @@ pub static LIBRARY: Tool<Run> = Tool {
         reads("dx7_voices", "the voices in a DX7's file (.syx), for device_content fm_voice", &[super::PATH], |_, _, args| {
             Ok(json!({ "voices": voices(args)?.iter().map(|v| v.name.trim()).collect::<Vec<_>>() }).into())
         }),
+        reads("script_language", "all that may be used in a Script, declared and told of", &[], |_, _, _| Ok(json!({ "language": "Luau", "definitions": *crate::script::DEFINITIONS }).into())),
         reads("projects", "the projects that are open, a tab each", &[], projects),
         reads("audio_inputs", "the device mms records from and what a track's input can be", &[], audio_inputs),
         reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those", &[INPUT_OF], audio_sources),
@@ -458,6 +460,16 @@ fn pattern(app: &mut App, _: &egui::Context, args: &Args) -> Did {
         _ => told(json!({ "note": note_name(s.note), "play": s.play.key(), "accent": s.accent, "slide": s.slide })),
     });
     Ok(json!({ "length": pattern.length, "steps": steps.collect::<Vec<_>>() }).into())
+}
+
+/// What is written in the Script given, and what came of it.
+pub(super) fn script(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let (_, d) = app.device_at(args)?;
+    let script = d.script.as_ref().ok_or("this device has no script")?;
+    let made = crate::script::make(&script.text);
+    let wrong = made.as_ref().as_ref().err().into_iter().flatten().map(|p| json!({ "line": p.line, "at": script.text.get(p.at.clone()), "problem": p.text }));
+    let knobs: Vec<&str> = d.params.iter().map(|p| p.name.as_str()).collect();
+    Ok(told(json!({ "script": &*script.text, "problems": wrong.collect::<Vec<_>>(), "plays_meanwhile": (script.plays != script.text).then_some(&*script.plays), "knobs": knobs })).into())
 }
 
 fn kit(app: &mut App, _: &egui::Context, args: &Args) -> Did {

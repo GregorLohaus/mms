@@ -624,6 +624,7 @@ impl PluginHost {
             pattern: None,
             kit: None,
             sampler: None,
+            script: None,
             branch: None,
             stands_in_for: None,
             spare: Default::default(),

@@ -40,6 +40,7 @@ pub mod rotary;
 mod returns;
 pub mod sampler;
 pub mod scale;
+mod script;
 mod source;
 mod settings;
 mod slices;
@@ -57,6 +58,7 @@ pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_H
 pub use clip::{comp, AudioTake, Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, cut_note, fade_curve, fresh_note_id, simplify_curve, warp_source, write_curve_part, saved_markers};
 pub use device::{fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, de_esser, delay, distortion, drum, duck, dynamic_eq, eq, gate, glow, key, kick, layer, limiter, lookahead, makeup, multiband, pitch_correct, pitch_shifter, poly, reverb, saturator, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, utility, vocoder, winds};
 pub use device_board::DeviceBoard;
+pub use script::Script;
 pub use follow::{Follow, Followed};
 pub use pattern::{Pattern, Row, Step};
 pub use graph::{Edge, Flow, Graph};

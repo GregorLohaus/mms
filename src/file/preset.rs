@@ -131,6 +131,7 @@ fn to_element(preset: &Preset) -> Element {
         .children(preset.cycle.iter().map(super::cycle_element))
         .children(preset.tuning.iter().map(super::tuning_element))
         .children(preset.pattern.iter().map(super::pattern_element))
+        .children(preset.script.iter().map(super::script_element))
         .children(preset.kit.iter().map(kit_element))
         .children(preset.sampler.iter().map(|s| super::sampler::element(s, |el, _| el)))
         .children(preset.expressions.iter().map(|all| {
@@ -158,6 +159,7 @@ fn from_element(root: &Element) -> Result<Preset, String> {
         cycle: el.find("cycle").map(super::read_cycle).transpose()?,
         tuning: el.find("tuning").and_then(super::read_tuning),
         pattern: el.find("pattern").map(super::read_pattern).transpose()?,
+        script: el.find("script").map(super::read_script).transpose()?,
         kit: el.find("kit").map(read_kit).transpose()?,
         sampler: el.find("sampler").map(|s| super::sampler::read(s, |_| None)).transpose()?,
         expressions: el.find("expressions").map(|all| all.all("target").map(read_expression).collect::<Result<Vec<_>, _>>()).transpose()?.map(crate::presets::in_order),

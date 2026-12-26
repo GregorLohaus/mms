@@ -147,7 +147,7 @@ pub fn song(beats: &[f64], devices: Vec<Device>, looping: Option<(f64, f64)>, se
     track.devices = std::iter::once(kick).chain(devices).collect();
     project.loop_range = looping.unwrap_or((0.0, 16.0));
     changed(&mut project, drums);
-    let snapshot = super::snapshot::build(&project, looping.is_some(), None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
+    let snapshot = super::snapshot::build(&project, looping.is_some(), None, 48000.0, &mut Default::default(), None, None, &mut HashSet::new());
     let mut out = vec![0f32; (seconds * 48000.0) as usize * 2];
     super::offline::Offline::new(snapshot, 48000.0, 0.0).render(&mut out);
     out.into_iter().step_by(2).collect()

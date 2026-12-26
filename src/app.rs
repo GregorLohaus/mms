@@ -474,6 +474,23 @@ impl App {
         made
     }
 
+    /// Writes what a note effect plays into a clip on its track, and turns it off: over `range`, or the
+    /// time selected, the song's loop while it is on, or the four bars at the playhead. Selects the clip and
+    /// returns it.
+    pub fn write_notes(&mut self, device: crate::model::Uid, range: Option<(f64, f64)>) -> Result<crate::model::Uid, String> {
+        let selected = self.session.selection.time.map(|t| (t.start, t.end));
+        let round = self.session.transport.looping.then_some(self.project.loop_range);
+        let (start, end) = range.or(selected).or(round).filter(|(start, end)| end > start).unwrap_or_else(|| {
+            let bars = self.project.bars();
+            let (_, start, _) = bars.bar_at(self.session.transport.playhead.max(0.0));
+            (start, (0..4).fold(start, |at, _| bars.bar_end(at)))
+        });
+        let clip = crate::bounce::note_clip(&mut self.project, device, start, end)?;
+        self.session.selection.clips = [clip].into();
+        self.session.action_label = Some("Notes to Clip".into());
+        Ok(clip)
+    }
+
     fn run_bounce(&mut self) {
         let now = std::time::Instant::now;
         if std::mem::take(&mut self.session.bounce_request) && self.bounce.is_none() {
@@ -1536,7 +1553,14 @@ impl eframe::App for App {
         }
         *links = project.sync_links(links);
         project.fit_routing();
-        let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() || recorder.is_some() || audio_recorder.is_some();
+        // A script is written for longer than a name is: each time that rests it is a step.
+        let rested = session.script_written.is_some_and(|at| at.elapsed() >= SCRIPT_RESTS);
+        if rested {
+            session.script_written = None;
+        } else if session.script_written.is_some() {
+            ctx.request_repaint_after(SCRIPT_RESTS);
+        }
+        let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() && !rested || recorder.is_some() || audio_recorder.is_some();
         let label = if interacting { None } else { session.action_label.take() };
         history.commit(project, &session.selection, interacting, label);
         if let Some(target) = session.history_jump.take() {
@@ -1549,6 +1573,11 @@ impl eframe::App for App {
         let duplicate = std::mem::take(&mut self.session.duplicate_tracks);
         if !duplicate.is_empty() {
             self.duplicate_tracks(&duplicate);
+        }
+        if let Some(device) = self.session.notes_to_clip.take()
+            && let Err(e) = self.write_notes(device, None)
+        {
+            self.session.status = Some((e, std::time::Instant::now()));
         }
         self.run_bounce();
         self.run_samplings(ctx);
@@ -1566,6 +1595,9 @@ impl eframe::App for App {
         self.leave_all();
     }
 }
+
+/// How long nothing is typed in a script before what was is a step of the history.
+const SCRIPT_RESTS: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Everything the panels draw from, so a layout can put any panel anywhere.
 struct Panels<'a> {

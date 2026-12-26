@@ -175,6 +175,11 @@ impl Param {
         Self::with_curve(name, min, max, default, unit, Curve::Linear)
     }
 
+    /// One that goes in whole numbers.
+    pub fn whole(name: &str, min: f32, max: f32, default: f32, unit: &'static str) -> Self {
+        Self::with_curve(name, min, max, default, unit, Curve::Steps)
+    }
+
     pub fn with_curve(
         name: &str,
         min: f32,
@@ -352,6 +357,8 @@ pub struct Device {
     pub kit: Option<super::drum_machine::Kit>,
     /// The Sampler's zones, and the loop it slices.
     pub sampler: Option<super::sampler::Sampler>,
+    /// What a Script plays, whose knobs are its parameters.
+    pub script: Option<super::Script>,
     /// Set for an effect in a parallel chain: the device output it takes, ahead of the chain the
     /// track's other effects make on the outputs mixed.
     pub branch: Option<Branch>,
@@ -2150,7 +2157,7 @@ impl Device {
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Layer"],
-            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Strum", "Transpose", "Velocity"],
+            DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Script", "Strum", "Transpose", "Velocity"],
             DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask", "Displace", "Visualizer"],
         }
@@ -2233,6 +2240,7 @@ impl Device {
             "Note Echo" => (DeviceKind::NoteFx, super::note_echo::params()),
             "Chord" => (DeviceKind::NoteFx, super::chord::params()),
             "Humanize" => (DeviceKind::NoteFx, super::humanize::params()),
+            "Script" => (DeviceKind::NoteFx, super::Script::default().params()),
             "Quantize" => (
                 DeviceKind::NoteFx,
                 vec![
@@ -2494,6 +2502,7 @@ impl Device {
             },
             kit: (name == "Drum Machine").then(super::drum_machine::Kit::starter),
             sampler: (name == "Sampler").then(super::sampler::Sampler::default),
+            script: (name == "Script").then(super::Script::default),
             branch: None,
             stands_in_for: None,
             spare: Spare::default(),

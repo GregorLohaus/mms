@@ -3167,6 +3167,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "luau"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "mac-addr"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3345,6 +3352,7 @@ dependencies = [
  "iroh",
  "libc",
  "libloading 0.8.9",
+ "luau",
  "midir",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

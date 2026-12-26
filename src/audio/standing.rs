@@ -145,7 +145,7 @@ fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, sile
             }
         }
     }
-    let snapshot = snapshot::build(&part, false, silent.clone(), rate, &mut HashSet::new(), None, Some(media), &mut HashSet::new());
+    let snapshot = snapshot::build(&part, false, silent.clone(), rate, &mut Default::default(), None, Some(media), &mut HashSet::new());
     let frames = (project.beats_to_seconds(beat - from) * rate as f64).round().max(0.0) as usize;
     move || {
         let (telling, latency) = (snapshot.telling(), snapshot.latency as u64);
@@ -206,7 +206,7 @@ mod tests {
 
     /// The sound of `project` from its start, and what was heard at each `every` frames of it.
     fn rendered(project: &Project, frames: usize, every: usize, mut at: impl FnMut(usize, &Heard)) -> Vec<f32> {
-        let snapshot = snapshot::build(project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
+        let snapshot = snapshot::build(project, false, None, 48000.0, &mut Default::default(), None, None, &mut HashSet::new());
         let (telling, latency) = (snapshot.telling(), snapshot.latency as u64);
         let mut engine = Offline::new(snapshot, 48000.0, 0.0);
         engine.keep_heard(telling);
@@ -331,7 +331,7 @@ mod tests {
         let mut exported = Vec::new();
         rendered(&project, 48_000, 64, |_, heard| exported.push((heard.followed().at(id, 1), heard.last(id, 64, 1))));
         for buffer in [128, 1_000] {
-            let snapshot = snapshot::build(&project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
+            let snapshot = snapshot::build(&project, false, None, 48000.0, &mut Default::default(), None, None, &mut HashSet::new());
             let latency = snapshot.latency as usize;
             let mut engine = Offline::new(snapshot, 48000.0, 0.0);
             let (reports, mut told) = Reports::new(1 << 14, 1 << 12, 1);

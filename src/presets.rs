@@ -40,6 +40,8 @@ pub struct Preset {
     /// A Polysynth's tuning from a scale file: its name and its degrees in cents.
     pub(crate) tuning: Option<Tuning>,
     pub(crate) pattern: Option<Pattern>,
+    /// What a Script has written in it.
+    pub(crate) script: Option<crate::model::Script>,
     pub(crate) kit: Option<Kit>,
     /// A Sampler's zones and how it slices its loop, their files among the samples.
     pub(crate) sampler: Option<Sampler>,
@@ -208,6 +210,7 @@ impl Preset {
             cycle: device.cycle.clone(),
             tuning: device.tuning.clone(),
             pattern: device.pattern,
+            script: device.script.clone(),
             kit: device.kit.clone(),
             sampler: device.sampler.as_ref().map(bare),
             expressions: device.takes_expression().then(|| expressions(device)),
@@ -258,6 +261,12 @@ impl Preset {
     /// `apply`, but for the samples: it reads and writes no files.
     fn set(&self, device: &mut Device) -> Vec<String> {
         device.preset = Some(self.name.clone());
+        // A script has its knobs with it.
+        if device.script.is_some() {
+            let script = self.script.clone().unwrap_or_default();
+            device.params = script.params();
+            device.script = Some(script);
+        }
         for p in &mut device.params {
             p.value = p.default;
         }
@@ -363,7 +372,7 @@ fn slug(name: &str) -> String {
 /// Whether a device takes presets: every built-in one that has something to set (the Scope hasn't),
 /// not plugins, which keep their own.
 pub fn supported(device: &Device) -> bool {
-    device.plugin.is_none() && !device.params.is_empty()
+    device.plugin.is_none() && (!device.params.is_empty() || device.script.is_some())
 }
 
 /// Every built-in preset, by device and then by name, read once.
@@ -498,7 +507,7 @@ mod tests {
 
     /// A preset of `device` that says nothing.
     fn bare(device: &str) -> Preset {
-        Preset { name: "Bare".into(), device: device.into(), description: String::new(), params: Vec::new(), samples: Vec::new(), cycle: None, tuning: None, pattern: None, kit: None, sampler: None, expressions: None, followers: Vec::new(), path: None, built_in: None }
+        Preset { name: "Bare".into(), device: device.into(), description: String::new(), params: Vec::new(), samples: Vec::new(), cycle: None, tuning: None, pattern: None, script: None, kit: None, sampler: None, expressions: None, followers: Vec::new(), path: None, built_in: None }
     }
 
     fn bytes(preset: &Preset) -> Vec<u8> {

@@ -452,6 +452,13 @@ pub trait NoteEffect: Send {
             played.release_timed();
         }
     }
+    /// Takes the place of `before` in its chain, whose notes for the keys held it ends.
+    fn take_over(&mut self, _before: &mut dyn NoteEffect) {}
+    /// Whether it gives what it makes of a clip's notes as early as it is wanted, rather than as they
+    /// fall.
+    fn gives_ahead(&mut self) -> bool {
+        self.played().is_some()
+    }
     /// Ends, into `output`, what it still sounds for the keys held: it is switched off or taken away.
     fn let_go(&mut self, output: &mut NoteBuffer) {
         if let Some(played) = self.played() {

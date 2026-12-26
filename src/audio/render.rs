@@ -178,6 +178,14 @@ fn take_processor(old: &mut Snapshot, id: crate::model::Uid) -> Option<Processor
         .and_then(|d| d.processor.take())
 }
 
+/// Puts what `take_processor` took back.
+fn put_back(old: &mut Snapshot, id: crate::model::Uid, processor: Processor) {
+    let slots = old.tracks.iter_mut().chain(std::iter::once(&mut old.master)).flat_map(|t| t.devices.iter_mut());
+    if let Some(slot) = slots.into_iter().find(|d| d.id == id) {
+        slot.processor = Some(processor);
+    }
+}
+
 fn fade(beat: f64, fades: &[(f64, f64, bool)]) -> f32 {
     let mut g = 1.0;
     for &(edge, len, rising) in fades {
@@ -205,8 +213,16 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
         }
     }
     for slot in &mut new.devices {
-        if slot.processor.is_none() {
-            slot.processor = take_processor(old, slot.id);
+        match &mut slot.processor {
+            None => slot.processor = take_processor(old, slot.id),
+            Some(Processor::NoteEffect(fx)) => {
+                if let Some(Processor::NoteEffect(mut before)) = take_processor(old, slot.id) {
+                    fx.take_over(before.as_mut());
+                    // It goes where all of the old snapshot does, to be freed off this thread.
+                    put_back(old, slot.id, Processor::NoteEffect(before));
+                }
+            }
+            Some(_) => {}
         }
         if let Some(previous) = old.tracks.iter_mut().chain(std::iter::once(&mut old.master)).flat_map(|t| t.devices.iter_mut()).find(|s| s.id == slot.id) {
             if previous.key_delay.len() == slot.key_delay.len() {
@@ -339,8 +355,8 @@ fn ahead_of_time(devices: &mut [DeviceSlot], tempo: f64, mut known: f64) -> usiz
 
 /// How far past the block a clip's notes are known after `fx`, before which it is `known` and after
 /// which it is `wanted`.
-fn known_after(fx: &mut dyn dsp::NoteEffect, params: &[f32], tempo: f64, known: f64, wanted: f64) -> f64 {
-    if fx.played().is_some() { (known - fx.lookahead(params, tempo)).clamp(0.0, wanted) } else { 0.0 }
+pub(super) fn known_after(fx: &mut dyn dsp::NoteEffect, params: &[f32], tempo: f64, known: f64, wanted: f64) -> f64 {
+    if fx.gives_ahead() { (known - fx.lookahead(params, tempo)).clamp(0.0, wanted) } else { 0.0 }
 }
 
 /// How far ahead of when they fall the first of `devices` wants a clip's notes, in beats: as far as
@@ -350,7 +366,7 @@ fn lookahead(devices: &mut [DeviceSlot], tempo: f64) -> f64 {
     for slot in devices.iter_mut().filter(|s| s.enabled) {
         if let Some(Processor::NoteEffect(fx)) = &mut slot.processor {
             ahead += fx.lookahead(&slot.values, tempo);
-            if fx.played().is_none() {
+            if !fx.gives_ahead() {
                 break;
             }
         }

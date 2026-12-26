@@ -620,6 +620,13 @@ mod tests {
 
     fn edits() -> Vec<(&'static str, Edit)> {
         vec![
+            ("write a script", Box::new(|p, _| {
+                let device = crate::model::Device::create("Script", p.new_id()).unwrap();
+                let id = device.id;
+                p.tracks[0].devices.push(device);
+                p.tracks[0].write_script(id, "local a = knob('A', { default = 0.5 })\n\treturn input:velocity(a)").unwrap();
+                p.tracks[0].write_script(id, "return \"<&").unwrap();
+            })),
             ("select", Box::new(|p, s| s.clips = [p.tracks[1].clips[0].id].into())),
             ("move", Box::new(|p, _| p.tracks[1].clips[0].start += 4.0)),
             ("resize", Box::new(|p, _| p.tracks[7].clips[0].length = 3.0)),

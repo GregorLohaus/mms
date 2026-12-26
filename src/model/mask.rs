@@ -204,20 +204,7 @@ impl Track {
         }
         let points = &mut d.params[POINTS];
         points.value = points.normalize((count - LEAST) as f32);
-        let follow = |target: &mut ParamTarget| match *target {
-            ParamTarget::Device { device: of, param } if of == device => match moved(param) {
-                Some(param) => {
-                    *target = ParamTarget::Device { device, param };
-                    true
-                }
-                None => false,
-            },
-            _ => true,
-        };
-        self.automation.retain_mut(|lane| follow(&mut lane.target));
-        for m in self.devices.iter_mut().flat_map(|d| &mut d.modulators) {
-            m.targets.retain_mut(|t| follow(&mut t.target));
-        }
+        self.follow_params(device, moved);
     }
 }
 

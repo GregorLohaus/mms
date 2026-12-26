@@ -104,6 +104,6 @@ impl Offline {
 
 pub fn prepare(project: &Project, sample_rate: f32, plugins: &mut PluginHost, media: &mut MediaCache) -> (Box<Snapshot>, Vec<Box<dyn Instance>>) {
     plugins.begin_offline();
-    let snapshot = snapshot::build(project, false, None, sample_rate, &mut HashSet::new(), Some(plugins), Some(media), &mut HashSet::new());
+    let snapshot = snapshot::build(project, false, None, sample_rate, &mut Default::default(), Some(plugins), Some(media), &mut HashSet::new());
     (snapshot, plugins.end_offline())
 }

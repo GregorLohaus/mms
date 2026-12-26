@@ -1,0 +1,1 @@
+Luau 0.751, for the scripts of mms: `source` is what its release has in Analysis, Ast, Bytecode, Common, Compiler, Config and VM, unchanged, with its licences. A newer one goes in place of it the same way. `src/shim.cpp` is what mms calls of it.

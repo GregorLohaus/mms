@@ -61,6 +61,28 @@ pub fn source(project: &Project, target: &Target) -> Project {
     p
 }
 
+/// Writes what comes out of the note effect `device` from `start` to `end` into a new clip on its
+/// track, over what is there, and turns off that device and the note effects before it, which are in the
+/// notes now. Gives the clip.
+pub fn note_clip(project: &mut Project, device: Uid, start: f64, end: f64) -> Result<Uid, String> {
+    let notes = crate::audio::noted::notes(project, device, start, end);
+    if notes.is_empty() {
+        return Err("It plays no notes there".into());
+    }
+    let mut clip = project.new_clip(ClipKind::Midi, start, end - start);
+    let track = project.track_of_device(device).map(|t| t.id).and_then(|id| project.track_mut(id)).ok_or("There is no such device")?;
+    if let ClipContent::Midi(m) = &mut clip.content {
+        notes.into_iter().for_each(|n| {
+            m.add(n);
+        });
+    }
+    let id = clip.id;
+    track.clips.push(clip);
+    let at = track.devices.iter().position(|d| d.id == device).unwrap_or(0);
+    track.devices[..=at].iter_mut().filter(|d| d.kind == DeviceKind::NoteFx).for_each(|d| d.enabled = false);
+    Ok(id)
+}
+
 pub struct Job {
     rx: Receiver<Result<Vec<(Target, PathBuf)>, String>>,
     _instances: Vec<Box<dyn Instance>>,

@@ -1,0 +1,9 @@
+[package]
+name = "luau"
+version = "0.1.0"
+edition = "2024"
+description = "Luau, for mms's scripts: its checker, its suggestions and its machine, behind a few functions"
+publish = false
+
+[build-dependencies]
+cc = { version = "1", features = ["parallel"] }

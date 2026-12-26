@@ -65,6 +65,8 @@ pub mod preview;
 pub mod render_dialog;
 pub mod rotary_editor;
 pub mod response;
+pub mod code_field;
+pub mod script_editor;
 pub mod scope;
 pub mod sections;
 pub mod sends;

@@ -293,7 +293,7 @@ pub static PRESETS: Tool<Run> = Tool {
             let (name, kind) = presets_of(app, args)?;
             let wanted: String = args.need("name")?;
             let preset = crate::presets::find(&name, kind, &wanted).ok_or_else(|| format!("no preset {wanted} for {name} (get_device presets lists them)"))?;
-            let unknown = preset.apply(app.device_mut(args)?);
+            let unknown = apply_preset(app, args, &preset)?;
             app.step(format!("Load Preset {}", preset.name));
             Ok(told(json!({ "done": true, "not_on_this_device": unknown, "samples_not_found": preset.missing_samples() })).into())
         }),
@@ -324,11 +324,18 @@ fn presets_of(app: &App, args: &Args) -> Result<(String, DeviceKind), String> {
     Ok((device.name.clone(), device.kind))
 }
 
+/// Sets the device given to `preset`; tells what of it the device doesn't have.
+fn apply_preset(app: &mut App, args: &Args, preset: &crate::presets::Preset) -> Result<Vec<String>, String> {
+    let (track, device) = app.device_at(args)?;
+    let (track, device) = (track.id, device.id);
+    app.project.track_mut(track).and_then(|t| t.with_params_by_name(device, |d| preset.apply(d))).ok_or_else(|| "no such device".into())
+}
+
 fn step_preset(app: &mut App, args: &Args, by: i32) -> Did {
     let (name, _) = presets_of(app, args)?;
-    let device = app.device_mut(args)?;
+    let (_, device) = app.device_at(args)?;
     let preset = crate::presets::step(device, by).ok_or_else(|| format!("{name} has no presets"))?;
-    preset.apply(device);
+    apply_preset(app, args, &preset)?;
     app.step(format!("Load Preset {}", preset.name));
     Ok(json!({ "name": preset.name }).into())
 }
@@ -535,6 +542,36 @@ pub static PATTERN: Tool<Run> = Tool {
                 }
                 Ok(())
             })
+        }),
+    ],
+};
+
+const SCRIPT_TEXT: Param = Param::new("text", Kind::Text, "The whole script, in Luau").needed();
+const FROM_BEAT: Param = Param { needed: false, about: "Where to start; without it, at the time selected, the loop or the playhead", ..super::START };
+const TO_BEAT: Param = Param { needed: false, about: "Where to stop", ..super::END };
+
+pub static SCRIPT: Tool<Run> = Tool {
+    name: "script",
+    title: "Scripts",
+    about: "Writes what a Script device plays: patterns, generators that need no notes coming in, and what is done to notes that do. A script is Luau with types, and returns its notes: return input:transpose(Interval.Octave). get_library script_language declares all there is, get_device script tells what is written, and get_device presets has examples. Its knobs are the device's parameters.",
+    open: false,
+    actions: &[
+        changes("write", "writes the whole script; tells what is wrong in it, where what was right before plays on, and its knobs", &[DEVICE, SCRIPT_TEXT], |app, ctx, args| {
+            let (track, device) = app.device_at(args)?;
+            let (track, device) = (track.id, device.id);
+            let text: String = args.need("text")?;
+            app.project.track_mut(track).and_then(|t| t.write_script(device, &text)).ok_or("this device has no script")?;
+            app.step("Edit Script");
+            super::look::script(app, ctx, args)
+        }),
+        changes("to_clip", "writes the notes a note effect plays into a new clip on its track, over what is there, and turns it off with the note effects before it; gives the clip", &[DEVICE, FROM_BEAT, TO_BEAT], |app, _, args| {
+            let device = app.device_at(args)?.1.id;
+            let range = match (args.get("start"), args.get("end")) {
+                (Some(start), Some(end)) => Some((start, end)),
+                (None, None) => None,
+                _ => return Err("start and end go together".into()),
+            };
+            Ok(json!({ "clip": app.write_notes(device, range)?.0 }).into())
         }),
     ],
 };

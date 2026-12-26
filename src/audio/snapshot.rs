@@ -306,7 +306,7 @@ impl Snapshot {
 
     pub fn empty() -> Box<Self> {
         let project = Project::empty();
-        let mut known = HashSet::new();
+        let mut known = Known::default();
         build(&project, false, None, 48000.0, &mut known, None, None, &mut HashSet::new())
     }
 }
@@ -387,8 +387,8 @@ pub type RegionKey = (Uid, usize, StretchMode);
 struct Builder<'a> {
     sample_rate: f32,
     tempo: f64,
-    previous: HashSet<Uid>,
-    known: &'a mut HashSet<Uid>,
+    previous: Known,
+    known: &'a mut Known,
     plugins: Option<&'a mut PluginHost>,
     media: Option<&'a mut MediaCache>,
     previous_regions: HashSet<RegionKey>,
@@ -575,24 +575,32 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
     out
 }
 
+/// The devices whose processors the renderer has, and what each was made of, for those made of more
+/// than their name: a script.
+pub type Known = std::collections::HashMap<Uid, u64>;
+
 fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
     let (notes, expressions) = if with_notes { notes(track, &b.silent, &b.swing) } else { (Vec::new(), Vec::new()) };
     let devices = track
         .devices
         .iter()
         .filter_map(|d| {
-            let there = b.previous.contains(&d.id);
+            // One made anew takes over from the one there was (see `NoteEffect::take_over`).
+            let made_of = d.script.as_ref().map_or(0, |s| s.version());
+            let there = b.previous.get(&d.id) == Some(&made_of);
             let processor = if there {
                 None
             } else if d.plugin.as_ref().is_some_and(|p| p.format != crate::model::PluginFormat::Ofx) {
                 b.plugins.as_mut().and_then(|p| p.processor(d, b.sample_rate)).map(Processor::Plugin)
+            } else if let Some(script) = &d.script {
+                Some(super::script::processor(&script.plays))
             } else {
                 dsp::create(&d.name, b.sample_rate)
             };
             // One that isn't installed here lets through what comes to it, as one that is off does.
             let there = there || processor.is_some();
             if there {
-                b.known.insert(d.id);
+                b.known.insert(d.id, made_of);
             } else if !d.sounds() {
                 return None;
             }
@@ -752,7 +760,7 @@ pub fn build(
     looping: bool,
     silent: Silent,
     sample_rate: f32,
-    known: &mut HashSet<Uid>,
+    known: &mut Known,
     plugins: Option<&mut PluginHost>,
     media: Option<&mut MediaCache>,
     regions: &mut HashSet<RegionKey>,
@@ -993,7 +1001,7 @@ mod compensation_tests {
         project.tracks[index].devices[0].modulators[0].set_amount(output, 0.5);
         let band = ParamTarget::Device { device: fx, param: eq::band(0, eq::GAIN) };
         project.tracks[index].devices[1].modulators.push(Modulator::expression(ModSource::Timbre, vec![Modulation { target: band, amount: -0.25 }]));
-        let snapshot = build(&project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
+        let snapshot = build(&project, false, None, 48000.0, &mut Default::default(), None, None, &mut HashSet::new());
         let track = snapshot.tracks.iter().find(|x| x.id == t).unwrap();
         // The Polysynth's own cutoff goes to it note by note, and moves nothing here.
         assert!(track.devices[0].routes.iter().any(|r| r.param == poly::CUTOFF && r.source == ModSource::Pressure));
@@ -1051,7 +1059,7 @@ mod compensation_tests {
         assert!(!project.tracks[index].automatable(target), "its lookahead sets its latency, so nothing moves it");
         let lane = project.tracks[index].ensure_lane(target);
         project.tracks[index].automation[lane].points.push(crate::model::AutomationPoint::new(0.0, 0.0));
-        let snapshot = build(&project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
+        let snapshot = build(&project, false, None, 48000.0, &mut Default::default(), None, None, &mut HashSet::new());
         assert_eq!(snapshot.latency, 480, "10 ms late, the mix waits for it");
         let late = snapshot.tracks.iter().find(|t| t.id == a).unwrap();
         assert_eq!((late.latency, late.delay.len()), (480, 0));
@@ -1059,7 +1067,7 @@ mod compensation_tests {
         assert_eq!(dry.delay.len(), 480, "the other track is held back to meet it");
         assert_eq!(late.devices[0].params[c::LOOKAHEAD].at(0.0, [0.0; 3], &[]), 3.0, "its lane does nothing");
         project.tracks[index].devices[0].enabled = false;
-        let snapshot = build(&project, false, None, 48000.0, &mut HashSet::new(), None, None, &mut HashSet::new());
+        let snapshot = build(&project, false, None, 48000.0, &mut Default::default(), None, None, &mut HashSet::new());
         assert_eq!(snapshot.latency, 0, "off, it is not late");
     }
 

@@ -95,6 +95,7 @@ Tells of one device of a track, by its id.
 | `presets device` | the presets there are for it, and the one it is on |
 | `outputs device` | what a device with several outputs has on each |
 | `pattern device` | the steps of an Acid Synth or an Arpeggiator |
+| `script device` | what is written in a Script, what is wrong in it, and its knobs |
 | `kit device` | the Drum Machine's pads and patterns |
 | `zones device` | the Sampler's zones and the slices of its loop |
 | `cycle device` | the Time device's cycle |
@@ -138,6 +139,7 @@ Tells what there is on this computer to make music with, and how mms is set up.
 | `missing_plugins` | the plugins the project has that aren't here, and what plays in their place |
 | `files [path]` | the folders and media files in a folder |
 | `dx7_voices path` | the voices in a DX7's file (.syx), for device_content fm_voice |
+| `script_language` | all that may be used in a Script, declared and told of |
 | `projects` | the projects that are open, a tab each |
 | `audio_inputs` | the device mms records from and what a track's input can be |
 | `audio_sources [track]` | what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those |
@@ -616,6 +618,20 @@ Writes the steps an Acid Synth plays, or those an Arpeggiator plays its keys by.
 - `length`: How many steps play
 - `by`: How far: steps to the right, or semitones up; less than 0 the other way
 - `seed`: The same number gives the same pattern
+
+### `script`
+
+Writes what a Script device plays: patterns, generators that need no notes coming in, and what is done to notes that do. A script is Luau with types, and returns its notes: return input:transpose(Interval.Octave). get_library script_language declares all there is, get_device script tells what is written, and get_device presets has examples. Its knobs are the device's parameters.
+
+| Action | What it does |
+| --- | --- |
+| `write device text` | writes the whole script; tells what is wrong in it, where what was right before plays on, and its knobs |
+| `to_clip device [start] [end]` | writes the notes a note effect plays into a new clip on its track, over what is there, and turns it off with the note effects before it; gives the clip |
+
+- `device`: A device's id
+- `text`: The whole script, in Luau
+- `start`: Where to start; without it, at the time selected, the loop or the playhead (in beats)
+- `end`: Where to stop (in beats)
 
 ### `drum_kit`
 
@@ -1251,6 +1267,7 @@ Each numbered parameter below is the index that agents set it by (`devices` `set
 | `Key Filter` | 0: Mode (Nearest, Up, Down, Remove): a note outside the scale where it plays goes to the nearest note of it (a tie going down), the next one up or down, or isn't played. The note editor shows what it does, in the clip and timeline views and folded: a note it moves shows faintly, outlined, on the row it sounds on, one it drops is struck through. |
 | `Note Echo` | 0: Time, 10–2000 ms (**log**, used with Sync off); 1: Sync (Off, On to start: the time is Division at the song's tempo); 2: Division (note values, 1/8 to start); 3: Feel (Straight, Dotted, Triplet); 4: Repeats, 1–32 (4 to start); 5: Until (Counted: as many as Repeats says; Too Quiet: until they are softer than 2 of MIDI's 127, 128 at most); 6: Velocity, 10–150%; 7: Length, 25–400% (**log**); 8: Spacing, 50–200% (**log**): how hard, how long and how long after it each echo is, of the one before it; 9: Transpose, −24–24 steps from each to the next; 10: Scale those are steps of (Song: the song's; Chromatic, to start: semitones; or one of its own, as Pitch Correct has them); 11: Root of its own; 12: Range, 1–8 octaves from the note played, past which echoes start over; 13: Let Through (Off, On to start): whether the note played is heard too; 14: Most Echoes sounding at once, 1–64 (16 to start) |
 | `Quantize` | 0: Grid (note values, 1/16 to start); 1: Amount, 0–100%; 2: Length, 0–100% (how far note lengths snap to the grid); 3: Feel (Straight, Dotted, Triplet); 4: Forgiveness, 0–50% (10 to start). Clip notes go to the nearest line, heard ahead so early ones can be moved back. A note played live is judged where it was heard (the output's delay and the mix's latency before what is being played): within the Forgiveness after a line it was meant for that line, only late, and plays at once; later than that it waits for the next. At 50% it goes to the nearest. Recording bakes in the same lines. |
+| `Script` | One for each `knob` and `switch` in its script, in their order; new, it has none |
 | `Velocity` | 0: Mode (Curve, Fixed); 1: In Low and 2: In High, 1–127; 3: Outside (Clamp, Drop: what becomes of a note softer or harder than those); 4: Out Low and 5: Out High, 1–127; 6: Drive, −100–100%; 7: Compand, −100–100%; 8: Velocity, 1–127 (100 to start: the one velocity of Fixed); 9: Random, 0–64 (how many steps harder or softer at the most); 10: Key Tilt, −24–24 steps an octave; 11: Key Center (C-2 to G8, C3 to start); 12: Amount, 0–100% (how far each note goes from the velocity it came with). See [Velocity](#velocity). |
 | `EQ` | Eight band slots, each's seven from 7 × (band − 1): On (Off, On); Type (Bell, Low Shelf, High Shelf, Low Cut, High Cut, Band-pass, Notch); Freq, 20–20000 Hz (**log**); Gain, −24–24 dB (a bell's and a shelf's); Q, 0.1–18 (**log**); Slope (6, 12, 18, 24, 36, 48 dB an octave: how steeply a cut or a band-pass falls, a shelf steps and a notch deepens, each at 12 the textbook analog filter and steeper Butterworth ones of that order; a bell is the bell it is at 12, has sides half as steep at 6, and past 12 lifts or cuts its band flat across with sides that steep; at every slope it has its whole Gain at Freq and half of it a Q's width apart); Place (Stereo, Mid, Side, Left, Right: where the band works, the middle ((L+R)/2) and the sides ((L−R)/2) taken apart, one filtered, and put back, a Stereo band taking nothing apart; also in a band's right-click menu); then 48: Output, −24–24 dB. Each band sounds as its analog filter does up to Nyquist, rather than squeezed below it as the bilinear transform squeezes it: its poles, and its zeros where they are sharp, where the analog's are, and other zeros fitted to the analog at 0 Hz, Nyquist and its frequency (at 44.1 kHz a +12 dB bell at 15 kHz is within 0.8 dB of the analog everywhere, where it was 7.9 dB under it at 20 kHz). The curve drawn is the one played, at the rate the engine runs at: while every band is Stereo one curve; with a band on the middle or the sides, the middle's (solid) and the sides' (dashed), with one on a side the left's and the right's, each named at its right end, and a band not on both sides has its place's letter beside its handle and in its heading. A band moving steps its filter towards where it is going every sample; dragged, typed or loaded, it glides there over up to 20 ms, so a drag's steps, one a frame of the screen, don't zip. A band switched on or off, or to another Type, Slope or Place, fades from what it was over 10 ms rather than clicking. |
 | `Dynamic EQ` | An EQ whose bands' gains move with how loud their own part of the sound is. Six bands, each's thirteen from 13 × (band − 1): On (Off, On); Type (Bell, Low Shelf, High Shelf); Freq, 20–20000 Hz (**log**); Gain, −24–24 dB (where it rests); Q, 0.1–18 (**log**); Slope and Place, all as the `EQ`'s; then Range, −24–24 dB (how far its gain moves from there at most, down or up); Threshold, −80–0 dB (of its part's peaks); When (Above, Below: whether it moves where its part is louder than the threshold, or quieter); Attack, 0.5–200 ms (**log**), and Release, 10–2000 ms (**log**): the time to 1 − 1/e (63%) of the way, in dB, out to where the level puts it and back to rest, whichever way that is; Hears (Key, Itself: what it hears its part of where a sidechain is picked on the device; without one, always itself); then 78: Output, −24–24 dB; 79: Listen (Off, Band 1–6: lets out what that band hears, and only that). The first four are on to start. |
@@ -1454,6 +1471,37 @@ Players don't stray from the beat at random. They wander: early for a while, lat
 A clip's notes are known beforehand, so they come early as well as late, also through other note effects before the Humanize (a Key Filter, Transpose or Quantize). A key played live can't come before it is played: where it would have been early it plays at once, and the notes of an Arpeggiator before the Humanize are the same. What is still to come when a loop goes round stays in its pass, and a loop's first note never comes before the loop does.
 
 All of it is drawn from where a note is in the song and the **Seed**, so it is the same each time it plays, in a render, and for everyone in a shared project; tracks with the same Seed wander together, as a band does, and another Seed is another player. With **Loop Passes** on Each Anew every pass of the song's loop is drawn otherwise, the first as the song. Notes recorded are written as they were played, before the Humanize. Its editor shows how the notes of the bars the song is in spread in time and velocity, the line they wander along, and which are left out, and on a keyboard the keys down and what they sound; a key held there with the mouse plays through the track's devices. Its presets: Tight Drummer, Laid Back, Pushing Ahead, Loose Fingers, Ghosts Come and Go, Thinned Out, Octave Sparks and Wandering Melody.
+
+### Script
+
+A note effect written in a few lines of code. It says what happens to the notes that come in, plays patterns, or makes melodies up without any notes coming in:
+
+```lua
+local density = knob("Density", { default = 60, max = 100, unit = Unit.Percent })
+
+local bass = pattern {
+    step = Length.Sixteenth,
+    steps = { play(Note.C2), rest, play(Note.Eb2, { slide = true }), play(Note.G2) },
+}
+local melody = generate {
+    step = Length.Eighth,
+    notes = scale { root = Note.C3, kind = Scale.MinorPentatonic, octaves = 2 },
+    pick = Pick.Walk { furthest = 2 },
+    chance = density,
+    repeats = bars(4),
+}
+return merge { input:transpose(Interval.Octave), bass, melody }
+```
+
+The language is [Luau](https://luau.org), Lua with types. Notes, note values, intervals, scales and orders are values with names (`Note.C2`, `Length.Eighth`, `Interval.Fifth`), so what can be written is suggested as it is typed and a mistake is underlined where it is. Text is only for what the knobs are called.
+
+**What there is**: `input` is the notes that come in. `pattern` plays steps, `generate` makes notes up, `merge` plays several together. All three give notes, and notes have what is done to them after a colon: `where`, `from`, `below`, `chance`, `transpose`, `scaleSteps`, `snapToScale`, `harmonize`, `velocity`, `length`, `delay`, `rhythm`, `arp`, `quantize`, `echo`, `strum` and `humanize`, the last five as the devices of those names do it. Numbers can move: a `knob`, a `ramp`, a `wave`, a `sequence`, one drawn for each note with `between`, or what `Each` note is. `src/script/definitions.luau` has all of it with what it does, as the editor tells it.
+
+**When a pattern or a generator plays**: with `Run.WithSong`, as without anything said, while the song plays and by where it is, so the same bar has the same notes wherever playback starts; with `Run.WhileHeld` from when a key is pressed until it is let go, moved with the key where a `root` says which plays it as written; with `Run.Always` also while the song is stopped.
+
+A script runs once, when it is changed, and only describes what is to play; notes never wait for it. What is random is drawn from the place in the song and the `seed`, so a render has the notes that were heard. Where something is wrong in a script, the last one that was right plays on. Each `knob` is a parameter of the device, automated and modulated like any other, and keeps its value and its automation while the script is changed around it. A knob in percent is 0 to 1 in the script. A script has 64 parts at most, and one that runs for over a quarter of a second is stopped.
+
+**In the editor** the list of what goes at the caret opens as letters, dots and colons are typed, or with Ctrl+Space; the arrow keys go through it, Enter or Tab takes one with the brackets it needs, and Escape closes it. The pointer over a word tells what it does. Under the script are its knobs and the notes going in and coming out. **Notes to Clip** writes what it plays over the time selected, the loop while it is on, or else the four bars at the playhead, into a clip on the track, over what is there, and turns the device off with the note effects before it. Its presets are examples: Always Drifting, Answer an Octave Up, Bass and Chords, Bass Line, Drum Groove (for a Drum Machine), In the Song's Scale, Loosen Up, Never the Same Bar, Riff on a Key, Swell and Wandering Melody.
 
 ### Phaser
 

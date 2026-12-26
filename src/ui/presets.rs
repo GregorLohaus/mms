@@ -65,16 +65,16 @@ pub fn cycler(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
         panel(&name, track, device, session);
     }
     if step != 0
-        && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)
+        && let Some(d) = track.devices.iter().find(|d| d.id == device)
         && let Some(preset) = crate::presets::step(d, step)
     {
-        load(d, &preset, session);
+        load(track, device, &preset, session);
     }
 }
 
 /// Sets `device` from `preset`, as one step to undo.
-fn load(device: &mut crate::model::Device, preset: &Preset, session: &mut Session) {
-    preset.apply(device);
+fn load(track: &mut Track, device: Uid, preset: &Preset, session: &mut Session) {
+    track.with_params_by_name(device, |d| preset.apply(d));
     session.action_label = Some(format!("Load Preset {}", preset.name));
     super::drum_machine_editor::missing_status(session, preset);
 }
@@ -144,10 +144,8 @@ fn panel(opener: &egui::Response, track: &mut Track, device: Uid, session: &mut 
                 save || field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
             })
         });
-        if let Some(preset) = picked
-            && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)
-        {
-            load(d, preset, session);
+        if let Some(preset) = picked {
+            load(track, device, preset, session);
             ui.close();
         }
         if let Some(gone) = delete {

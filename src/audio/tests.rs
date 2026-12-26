@@ -8,6 +8,7 @@ use super::{Command, Meter, Shared};
 
 use crate::model::{Device, Project, Uid};
 
+mod scripts;
 mod sources;
 
 const SR: f32 = 48000.0;
@@ -19,7 +20,7 @@ struct Rig {
     garbage: rtrb::Consumer<Box<Snapshot>>,
     meters: rtrb::Consumer<Meter>,
     shared: Arc<Shared>,
-    known: HashSet<Uid>,
+    known: snapshot::Known,
     media: Option<crate::media_cache::MediaCache>,
     regions: HashSet<snapshot::RegionKey>,
 }
@@ -37,7 +38,7 @@ impl Rig {
             garbage,
             meters,
             shared,
-            known: HashSet::new(),
+            known: Default::default(),
             media: None,
             regions: HashSet::new(),
         }
@@ -157,7 +158,7 @@ fn snapshots_migrate_processors_and_return_garbage() {
     assert_eq!(returned, 22);
     let created = rig
         .known
-        .iter()
+        .keys()
         .filter(|id| project.tracks.iter().chain([&project.master]).any(|t| t.devices.iter().any(|d| d.id == **id)))
         .count();
     assert_eq!(created, rig.known.len());
@@ -600,7 +601,7 @@ fn looped_midi_clips_repeat_their_notes() {
     }
     clip.loop_region = Some((0.0, 2.0));
     project.track_mut(t).unwrap().clips.push(clip);
-    let mut known = HashSet::new();
+    let mut known = Default::default();
     let snapshot = snapshot::build(&project, false, None, SR, &mut known, None, None, &mut HashSet::new());
     let starts: Vec<(f64, f64)> = snapshot.tracks[0].notes.iter().map(|(b, n)| (*b, n.end)).collect();
     assert_eq!(starts, vec![(4.5, 5.5), (6.5, 7.5), (8.5, 9.5)]);
@@ -774,7 +775,7 @@ fn a_note_echo_renders_as_it_plays() {
     rig.sync(&project, false);
     rig.commands.push(Command::Play { count_in: 0.0 }).ok();
     let live = capture(&mut rig, 5.0);
-    let mut offline = super::offline::Offline::new(snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new()), SR, 0.0);
+    let mut offline = super::offline::Offline::new(snapshot::build(&project, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new()), SR, 0.0);
     let mut buf = vec![0f32; live.len() * 2];
     // In pieces of another size than the live ones.
     buf.chunks_mut(2 * 1000).for_each(|b| offline.render(b));
@@ -1278,7 +1279,7 @@ fn recording_clip_keeps_old_notes_and_mutes_new_ones() {
     };
     project.track_mut(t).unwrap().clips.push(clip);
     let silent = Some((id, Arc::new(kept)));
-    let snapshot = snapshot::build(&project, false, silent, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
+    let snapshot = snapshot::build(&project, false, silent, SR, &mut Default::default(), None, None, &mut HashSet::new());
     let pitches: Vec<u8> = snapshot.tracks[0].notes.iter().map(|(_, n)| n.pitch).collect();
     assert_eq!(pitches, vec![60]);
 }
@@ -1299,7 +1300,7 @@ fn missing_plugins_are_reported_not_fatal() {
     });
     project.track_mut(t).unwrap().devices.push(device);
     let mut plugins = crate::plugin::PluginHost::new(Arc::new(|| {}));
-    let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), Some(&mut plugins), None, &mut HashSet::new());
+    let snapshot = snapshot::build(&project, false, None, SR, &mut Default::default(), Some(&mut plugins), None, &mut HashSet::new());
     let slots = &snapshot.tracks[0].devices;
     assert!(slots.len() == 1 && !slots[0].enabled && slots[0].processor.is_none(), "only its place is there");
     let error = plugins.errors.get(&id).cloned().unwrap_or_default();
@@ -1524,7 +1525,7 @@ fn offline_renders_start_where_a_late_mix_is_heard() {
     let mut project = Project::empty();
     project.tempo = 120.0;
     project.settings.metronome = true;
-    let mut snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
+    let mut snapshot = snapshot::build(&project, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new());
     snapshot.latency = 2400;
     snapshot.click = snapshot::DelayLine::new(2400);
     let mut offline = super::offline::Offline::new(snapshot, SR, 0.0);
@@ -3023,7 +3024,7 @@ fn a_key_from_a_parallel_chain_waits_for_what_it_keys() {
     let mut ducker = Device::create("Ducker", project.new_id()).unwrap();
     ducker.sidechain = Some(AudioSource::Output(Branch { source: machine, output: 0 }));
     project.track_mut(pad).unwrap().devices.push(ducker);
-    let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, None, &mut HashSet::new());
+    let snapshot = snapshot::build(&project, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new());
     let keyed = snapshot.tracks[1].devices.last().unwrap();
     assert!(keyed.sidechain.is_some());
     assert_eq!(keyed.key_delay.len(), 48, "1 ms, as late as the pad is there");
@@ -3087,7 +3088,7 @@ fn sends_sound_the_same_however_the_blocks_fall() {
     assert!(off(&whole, &parts) < 1e-3, "{}", off(&whole, &parts));
     // Rendered to a file it is the same, from where the mix begins.
     let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
-    let snapshot = snapshot::build(&project, false, None, SR, &mut HashSet::new(), None, rig.media.as_mut(), &mut HashSet::new());
+    let snapshot = snapshot::build(&project, false, None, SR, &mut Default::default(), None, rig.media.as_mut(), &mut HashSet::new());
     let latency = snapshot.latency as usize;
     assert_eq!(latency, 240);
     let mut file = vec![0f32; 2 * 90_000];

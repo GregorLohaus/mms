@@ -14,6 +14,8 @@ pub mod distortion;
 pub mod drum;
 pub mod drum_machine;
 pub mod draw;
+pub mod script;
+pub mod noted;
 pub mod dsp;
 pub mod dynamic_eq;
 pub mod de_esser;
@@ -463,7 +465,7 @@ pub struct AudioEngine {
     running: Option<Running>,
     shared: Arc<Shared>,
     stream_error: Arc<Mutex<Option<String>>>,
-    known: HashSet<Uid>,
+    known: snapshot::Known,
     regions: HashSet<snapshot::RegionKey>,
     /// What the snapshot playing was built from: the project, looping, the media generation, the
     /// silenced tracks and which plugins run in their own process.
@@ -515,7 +517,7 @@ impl AudioEngine {
             running: None,
             shared: Arc::new(Shared::default()),
             stream_error: Arc::new(Mutex::new(None)),
-            known: HashSet::new(),
+            known: Default::default(),
             regions: HashSet::new(),
             synced: None,
             latency: HashMap::new(),

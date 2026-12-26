@@ -268,7 +268,7 @@ fn all_that_is_told_can_be_asked_for() {
         mms.get("get_clips", json!({ "action": action, "clip": clip }));
     }
     mms.get("get_clips", json!({ "action": "markers", "clip": animation }));
-    for (name, action) in [("Drum Machine", "kit"), ("Acid Synth", "pattern"), ("Arpeggiator", "pattern"), ("Sampler", "zones"), ("Time", "cycle"), ("Drum Machine", "outputs"), ("Polysynth", "presets"), ("Reverb", "modulators"), ("Color", "inputs"), ("Mask", "mask")] {
+    for (name, action) in [("Drum Machine", "kit"), ("Acid Synth", "pattern"), ("Arpeggiator", "pattern"), ("Script", "script"), ("Sampler", "zones"), ("Time", "cycle"), ("Drum Machine", "outputs"), ("Polysynth", "presets"), ("Reverb", "modulators"), ("Color", "inputs"), ("Mask", "mask")] {
         let device = mms.get("devices", json!({ "action": "add", "track": track, "name": name }))["device"].clone();
         let told = mms.get("get_device", json!({ "action": action, "device": device }));
         assert!(told.as_object().is_some_and(|o| !o.is_empty()), "{name} {action}: {told}");
@@ -281,6 +281,23 @@ fn all_that_is_told_can_be_asked_for() {
     }
     assert_eq!(mms.get("get_library", json!({ "action": "devices" }))["instrument"][0], "Polysynth");
     assert_eq!(mms.get("screenshot", json!({ "region": [0, 0, 10, 10] })), "a picture");
+}
+
+#[test]
+fn an_agent_writes_a_script() {
+    let mut mms = Quiet::new();
+    let track = mms.get("tracks", json!({ "action": "add", "name": "Keys" }))["track"].clone();
+    let device = mms.get("devices", json!({ "action": "add", "track": track, "name": "Script" }))["device"].clone();
+    let wrong = mms.get("script", json!({ "action": "write", "device": device, "text": "return input:transpose(Note.C2)" }));
+    assert_eq!((&wrong["problems"][0]["line"], &wrong["problems"][0]["at"]), (&json!(1), &json!("Note.C2")));
+    assert!(wrong["plays_meanwhile"].as_str().is_some_and(|s| s.ends_with("return input\n")));
+    let bass = "return pattern { step = Length.Eighth, velocity = knob('Hard', { default = 0.5 }), steps = { play(Note.C1), rest } }";
+    mms.step("script", json!({ "action": "write", "device": device, "text": bass }), "Edit Script");
+    let told = mms.get("get_device", json!({ "action": "script", "device": device }));
+    assert_eq!(told, json!({ "script": bass, "knobs": ["Hard"] }));
+    let clip = mms.get("script", json!({ "action": "to_clip", "device": device, "start": 0, "end": 4 }))["clip"].clone();
+    assert_eq!(mms.get("get_clips", json!({ "action": "notes", "clip": clip }))["notes"].as_array().map(Vec::len), Some(4));
+    assert!(mms.call("script", json!({ "action": "to_clip", "device": device, "start": 0 })).is_err());
 }
 
 #[test]
@@ -309,7 +326,7 @@ fn an_agent_sets_up_a_sampler() {
     sampler(&mut mms, &mut |s| assert_eq!(s.slicing.hand, [0.5, 1.25]));
 }
 
-const LIBRARY_ACTIONS: [&str; 10] = ["devices", "plugins", "missing_plugins", "files", "projects", "audio_sources", "midi_inputs", "settings", "themes", "layouts"];
+const LIBRARY_ACTIONS: [&str; 11] = ["devices", "script_language", "plugins", "missing_plugins", "files", "projects", "audio_sources", "midi_inputs", "settings", "themes", "layouts"];
 
 #[test]
 fn an_agent_reaches_the_app_over_http() {

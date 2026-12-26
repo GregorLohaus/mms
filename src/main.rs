@@ -33,6 +33,7 @@ mod render;
 mod report;
 mod sampling;
 mod sandbox;
+mod script;
 mod session;
 mod ui;
 mod media_cache;

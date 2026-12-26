@@ -733,6 +733,10 @@ pub struct Session {
     pub inputs: Option<crate::audio::Inputs>,
     pub mix_latency: u32,
     /// Tracks the arranger asked to duplicate; the app does it once plugin states are synced.
+    /// When a script was last written in, until that is a step of the history.
+    pub script_written: Option<Instant>,
+    /// The Script whose notes are to be written into a clip.
+    pub notes_to_clip: Option<Uid>,
     pub duplicate_tracks: Vec<Uid>,
     /// The grid to come back to when snapping is switched on again: never off.
     pub last_grid: Grid,
@@ -935,6 +939,8 @@ impl Default for Session {
             latency: HashMap::new(),
             inputs: None,
             mix_latency: 0,
+            script_written: None,
+            notes_to_clip: None,
             duplicate_tracks: Vec::new(),
             last_grid: Grid::Auto(0),
             arranger_zoom: 40.0,

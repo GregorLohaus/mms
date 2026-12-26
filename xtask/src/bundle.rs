@@ -47,6 +47,9 @@ pub fn assemble(app: &Path, work: &Path, binary: &Path, name: &str, id: &str, ve
     for licence in std::fs::read_dir(ffmpeg::LICENCES).map_err(|e| format!("{}: {e}", ffmpeg::LICENCES))?.flatten() {
         copy(licence.path(), resources.join("licences").join(licence.file_name()))?;
     }
+    // What runs scripts, and the Lua it comes from.
+    copy(Path::new("luau/source/LICENSE.txt"), resources.join("licences/Luau.txt"))?;
+    copy(Path::new("luau/source/lua_LICENSE.txt"), resources.join("licences/Lua.txt"))?;
     icon(&work.join("mms.iconset"), &resources.join("mms.icns"))?;
     write(contents.join("Info.plist"), info_plist(name, id, version))
 }

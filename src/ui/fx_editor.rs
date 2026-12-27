@@ -883,7 +883,7 @@ pub const EFFECTS: [&str; 21] = ["Audio Script", "EQ", "Dynamic EQ", "Compressor
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[Outlet]) {
     table.set_width(WIDTH);
     match name {
-        "Audio Script" => super::script_editor::body(table, track, device, session, keys),
+        "Audio Script" => super::script_editor::body(table, track, device, session, keys, media),
         "EQ" => super::eq_editor::eq(table, track, device, session),
         "Dynamic EQ" => super::eq_editor::dynamic_eq(table, track, device, session, keys),
         "Compressor" => compressor(table, track, device, session, keys),

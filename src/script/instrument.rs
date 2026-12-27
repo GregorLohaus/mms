@@ -20,6 +20,9 @@ const MOST_PARTS: usize = 32;
 /// or strings.
 const MOST_WAVES: usize = 32;
 const MOST_RINGING: usize = 6;
+/// How many samples it reads at once, and of how many grains.
+const MOST_READ: usize = 8;
+const MOST_GRAINS: usize = 2;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Plan {
@@ -27,6 +30,12 @@ pub struct Plan {
     pub voice: sound::Plan,
     pub after: Option<sound::Plan>,
     pub envelopes: Vec<Rises>,
+    /// The samples it has slots for, and what is read of them.
+    pub samples: Vec<Slot>,
+    pub reads: Vec<Read>,
+    /// The parts that play a sample whose own end is all there is to a note's: there may be a silence
+    /// in it that is no end.
+    pub bare: Vec<usize>,
     /// The envelopes a note is over with: those of its `Amp`s.
     pub ends: Vec<usize>,
     pub voices: usize,
@@ -37,6 +46,37 @@ pub struct Plan {
     /// Whether what a note goes through makes overtones the output has no room for, so that it runs
     /// faster than that and is brought down after.
     pub folds: bool,
+}
+
+/// A slot for a sample.
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+pub struct Slot {
+    pub name: String,
+    /// The knob that says which key it was recorded at, where it is played at a pitch.
+    pub root: Option<usize>,
+}
+
+/// What a part of a note reads of a sample, that is made ready before it plays. Places are from 0, its
+/// start, to 1, its end; `fade` is in milliseconds.
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+pub struct Read {
+    pub slot: usize,
+    pub to: f64,
+    pub backwards: bool,
+    pub looping: Looping,
+    pub loop_from: f64,
+    pub loop_to: f64,
+    pub fade: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Looping {
+    None,
+    Round,
+    Back,
+    /// Round while its note is held.
+    Held,
 }
 
 /// An envelope: its times in milliseconds.
@@ -58,7 +98,7 @@ impl Rises {
 }
 
 /// Whether what each part gives dies away by itself, or once its note is let go.
-fn dies(nodes: &[Node]) -> Vec<bool> {
+fn dies(nodes: &[Node], reads: &[Read]) -> Vec<bool> {
     let mut dies = Vec::<bool>::with_capacity(nodes.len());
     for node in nodes {
         dies.push(match node {
@@ -66,11 +106,28 @@ fn dies(nodes: &[Node]) -> Vec<bool> {
             Node::Pluck { driven, .. } => driven.is_none_or(|d| dies.get(d).copied().unwrap_or(false)),
             // One of the two silent, so are both together.
             Node::Ring { of, with } => [of, with].iter().any(|i| dies.get(**i).copied().unwrap_or(false)),
-            Node::Osc { .. } | Node::Noise => false,
+            Node::Osc { .. } | Node::Noise | Node::Grains { .. } => false,
+            Node::Sample { read, .. } => matches!(reads[*read].looping, Looping::None | Looping::Held),
             _ => node.takes().iter().all(|i| dies.get(*i).copied().unwrap_or(false)),
         });
     }
     dies
+}
+
+/// Which parts of `voice` play a sample that is heard past every `Amp`.
+fn bare(voice: &sound::Plan) -> Vec<usize> {
+    let (mut found, mut seen, mut next) = (Vec::new(), vec![false; voice.nodes.len()], vec![voice.plays]);
+    while let Some(i) = next.pop() {
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        match &voice.nodes[i] {
+            Node::Amp { .. } => {}
+            Node::Sample { .. } => found.push(i),
+            node => next.extend(node.takes()),
+        }
+    }
+    found
 }
 
 /// Whether what `node` does makes overtones of its own, or is a wave with more of them than there is
@@ -78,6 +135,8 @@ fn dies(nodes: &[Node]) -> Vec<bool> {
 fn folds(node: &Node) -> bool {
     match node {
         Node::Osc { shape, fm, feedback, .. } => *shape != Shape::Sine || fm.is_some() || feedback.still() != Some(0.0),
+        // Played faster than it was recorded, it may have more in it than there is room for.
+        Node::Sample { pitch, speed, .. } | Node::Grains { pitch, speed, .. } => pitch.is_some() || speed.still().is_none_or(|s| s > 1.0),
         Node::Filter { filter: kind, .. } => *kind == filter::LADDER,
         Node::Ring { .. } | Node::Drive { .. } | Node::Fold { .. } => true,
         _ => false,
@@ -90,7 +149,7 @@ fn of_note(node: &Node) -> bool {
 }
 
 fn only_of_note(node: &Node) -> bool {
-    matches!(node, Node::Noise | Node::Osc { .. } | Node::Struck { .. } | Node::Pluck { .. } | Node::Amp { .. } | Node::Drive { .. } | Node::Fold { .. })
+    matches!(node, Node::Noise | Node::Osc { .. } | Node::Struck { .. } | Node::Pluck { .. } | Node::Sample { .. } | Node::Grains { .. } | Node::Amp { .. } | Node::Drive { .. } | Node::Fold { .. })
 }
 
 impl Plan {
@@ -102,13 +161,15 @@ impl Plan {
             ears: Vec<Ear>,
             turns: Vec<Value>,
             envelopes: Vec<Rises>,
+            samples: Vec<Slot>,
+            reads: Vec<Read>,
             voice: usize,
             after: Option<usize>,
             voices: usize,
             play: usize,
             glide: Value,
         }
-        let Raw { knobs, nodes, ears, turns, envelopes, voice, after, voices, play, glide } = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let Raw { knobs, nodes, ears, turns, envelopes, samples, reads, voice, after, voices, play, glide } = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let way = |plays: usize| sound::Plan::new(knobs.clone(), nodes.clone(), ears.clone(), turns.clone(), plays);
         let after = after.map(way).transpose()?;
         let voice = way(voice)?;
@@ -127,26 +188,29 @@ impl Plan {
         if glide.of_note() || envelopes.iter().enumerate().any(|(i, e)| e.values().iter().any(|v| v.enveloped().any(|of| of >= i))) {
             return Err("How long something takes is a number, a knob or goes by the note's velocity or pitch".into());
         }
-        if !dies(&voice.nodes)[voice.plays] {
+        if !dies(&voice.nodes, &reads)[voice.plays] {
             return Err("Its notes never end. Give what a note sounds like an envelope last: :amp { release = 200 }".into());
         }
-        let (mut parts, mut waves, mut ringing) = (0, 0, 0);
+        let (mut parts, mut waves, mut ringing, mut read, mut grains) = (0, 0, 0, 0, 0);
         for (_, node) in voice.parts() {
             parts += 1;
             match node {
                 Node::Osc { unison, .. } => waves += unison,
                 Node::Struck { .. } | Node::Pluck { .. } => ringing += 1,
+                Node::Sample { .. } => read += 1,
+                Node::Grains { .. } => (read, grains) = (read + 1, grains + 1),
                 _ => {}
             }
         }
-        for (there, most, what) in [(parts, MOST_PARTS, "parts"), (waves, MOST_WAVES, "waves with their unisons"), (ringing, MOST_RINGING, "strings and things struck")] {
+        for (there, most, what) in [(parts, MOST_PARTS, "parts"), (waves, MOST_WAVES, "waves with their unisons"), (ringing, MOST_RINGING, "strings and things struck"), (read, MOST_READ, "samples playing"), (grains, MOST_GRAINS, "clouds of grains")] {
             if there > most {
                 return Err(format!("There is more in a note than a device plays: {there} {what}, {most} at the most. What can be is better done in after"));
             }
         }
         let ends = voice.parts().filter_map(|(_, n)| if let Node::Amp { envelope, .. } = n { Some(*envelope) } else { None }).collect();
         let folds = voice.parts().any(|(_, n)| folds(n));
-        Ok(Self { knobs, voice, after, envelopes, ends, voices, play, glide, folds })
+        let bare = bare(&voice);
+        Ok(Self { knobs, voice, after, envelopes, samples, reads, bare, ends, voices, play, glide, folds })
     }
 
     /// How late the notes are before what is done after, in samples.

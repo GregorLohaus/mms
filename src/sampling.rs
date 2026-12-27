@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
 use crate::file::sfz;
-use crate::model::sampler::{self, LoopMode, Said};
+use crate::model::sampler::{self, Said};
 use crate::model::{ClipKind, Device, Uid};
 use crate::plugin::Waker;
 
@@ -62,19 +62,7 @@ fn find(paths: &[PathBuf]) -> Result<Found, String> {
     let samples: Vec<Said> = files
         .iter()
         .filter(|p| takes(p))
-        .map(|path| {
-            let mut said = Said::by_name(path);
-            let Some(says) = crate::audio_file::describe(path) else { return said };
-            // Its name goes before what is written in it, where many a sample of no pitch says C3.
-            if said.note.is_none()
-                && let Some((note, cents)) = says.root.filter(|(note, _)| *note != 60)
-            {
-                (said.note, said.tune) = (Some(note), -cents);
-            }
-            let rate = says.rate.max(1) as f64;
-            said.looped = says.looped.map(|(start, end, back)| (if back { LoopMode::PingPong } else { LoopMode::Forward }, start as f64 / rate, end as f64 / rate));
-            said
-        })
+        .map(|path| Said::of_file(path))
         .collect();
     match samples.is_empty() {
         true => Err("No audio files or SFZ instrument in there".into()),

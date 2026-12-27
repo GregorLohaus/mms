@@ -16,12 +16,14 @@
 use std::sync::Arc;
 
 use super::draw::Draw;
-use super::dsp::{Block, Context, Effect, Processor, Ramp, SLICE, blep, db_to_gain, white};
+use super::dsp::{Block, Context, Effect, Processor, Ramp, SLICE, blep, db_to_gain, white, midi_hz};
 use super::echo_line::{EchoLine, NEAREST, contain};
 use super::filter::{Drive, Filter, FilterState, Stage, Svf, warped};
 use super::lfo::{Lfo, Rate};
 use super::snapshot::DelayLine;
-use super::sources::{self, Osc, Struck, Wound};
+use super::sampler::Set;
+use super::sources::{self, Cloud, Osc, Reading, Struck, Wound};
+use super::grains::GrainSettings;
 use super::split::Splitter;
 use super::stereo;
 use super::synth::fold_from;
@@ -61,6 +63,8 @@ enum State {
     /// With its parameters, in their own units.
     Effect(Box<dyn Effect>, Vec<f32>),
     Osc(Box<Osc>),
+    Sample(Box<Reading>),
+    Grains(Box<Cloud>),
     Struck(Box<Struck>),
     Pluck(Box<Wound>),
     Drive([Drive; 2]),
@@ -141,6 +145,10 @@ pub(super) struct Voicing<'a> {
     pub(super) turns: &'a [f64],
     /// How many times faster than the output it runs.
     pub(super) faster: usize,
+    /// Whether it is still held.
+    pub(super) held: bool,
+    /// The samples there are to read.
+    pub(super) set: Option<&'a Set>,
 }
 
 fn plan(made: &Option<Arc<Made>>) -> Option<&Plan> {
@@ -174,6 +182,8 @@ impl Unit {
                 _ => State::Nothing,
             },
             Node::Osc { .. } => State::Osc(Box::default()),
+            Node::Sample { .. } => State::Sample(Box::default()),
+            Node::Grains { .. } => State::Grains(Box::default()),
             Node::Struck { .. } => State::Struck(Box::default()),
             Node::Pluck { .. } => State::Pluck(Box::new(Wound::new(rate))),
             Node::Drive { .. } => State::Drive(Default::default()),
@@ -199,6 +209,7 @@ impl Unit {
         match &mut self.state {
             State::Struck(struck) => struck.strike(again),
             State::Pluck(string) => string.pluck(again),
+            State::Sample(reading) => reading.start(again),
             _ => {}
         }
         if again {
@@ -211,6 +222,7 @@ impl Unit {
                     osc.start(*start, seed.rotate_left(i as u32 * 5));
                 }
             }
+            State::Grains(cloud) => cloud.start(seed.rotate_left(i as u32 * 5 + 3)),
             State::Noise(seeds) => *seeds = [seed.rotate_left(i as u32 * 7) | 1, seed.rotate_left(i as u32 * 7 + 11) ^ 0x7F4A_7C15 | 1],
             State::Filter(own) => own.1.iter_mut().for_each(FilterState::clear),
             State::Lift(sides) => *sides = Default::default(),
@@ -296,6 +308,51 @@ impl Wiring {
         }
     }
 
+    /// Whether any of the samples that `parts` play goes on.
+    pub(super) fn reads(&self, parts: &[usize]) -> bool {
+        parts.iter().any(|i| matches!(&self.units[*i].state, State::Sample(reading) if reading.reads()))
+    }
+
+    /// The samples it plays, by where they are in their set, and where in each it is, in seconds.
+    pub(super) fn places(&self) -> impl Iterator<Item = (usize, f64)> {
+        self.units.iter().filter_map(|u| match &u.state {
+            State::Sample(reading) => Some((reading.layer().index, reading.layer().shown()?)),
+            State::Grains(cloud) => cloud.place(),
+            _ => None,
+        })
+    }
+
+    /// The first film it plays: which of the samples it reads that is, and where in it, in seconds.
+    pub(super) fn film(&self) -> Option<(u32, f64)> {
+        self.units.iter().find_map(|u| match &u.state {
+            State::Sample(reading) => reading.layer().film(),
+            State::Grains(cloud) => cloud.film(),
+            _ => None,
+        })
+    }
+
+    /// Goes on with what `set` has of the samples it plays.
+    pub(super) fn follow(&mut self, set: &Set) {
+        for unit in &mut self.units {
+            match &mut unit.state {
+                State::Sample(reading) => reading.follow(set),
+                State::Grains(cloud) => cloud.follow(set),
+                _ => {}
+            }
+        }
+    }
+
+    /// Lets go of the samples it played.
+    pub(super) fn rest(&mut self) {
+        for unit in &mut self.units {
+            match &mut unit.state {
+                State::Sample(reading) => reading.rest(),
+                State::Grains(cloud) => cloud.rest(),
+                _ => {}
+            }
+        }
+    }
+
     /// Plays a block of `plan`, which it was made for: what comes out.
     pub(super) fn run(&mut self, plan: &Plan, here: &Here) -> &Block {
         let Self { stamps, units, knobs } = self;
@@ -305,6 +362,11 @@ impl Wiring {
         }
         &units[plan.plays].out
     }
+}
+
+/// How many times as fast a sample recorded at the key `root` goes at `hz`; as fast as it was without.
+fn tuned(hz: Option<f64>, root: Option<f64>) -> f64 {
+    hz.map_or(1.0, |hz| hz / midi_hz(root.unwrap_or(60.0)))
 }
 
 /// Plays a block of part `i`, `unit`, on what those `before` it gave.
@@ -545,6 +607,18 @@ fn part(i: usize, node: &Node, plan: &Plan, stamps: &Stamps, knobs: &[f32], befo
             }
             let to = sources::Aim { hz: now(pitch), detune: now(detune), spread: now(spread), depth: now(depth), feedback: now(feedback), moved: now(moved) };
             osc.run(*shape, *table, *unison, &to, fm.map(|_| &by), rate, voice.map_or(1, |v| v.faster), len, out);
+        }
+        Node::Sample { read, pitch, root, speed, from } => {
+            let State::Sample(reading) = state else { return };
+            let speed = now(speed) * tuned(pitch.as_ref().map(&now), root.as_ref().map(&now));
+            reading.run(voice.and_then(|v| v.set), *read, now(from), speed, voice.is_some_and(|v| v.held), rate, len, out);
+        }
+        Node::Grains { read, pitch, root, speed, position, size, density, spray, jitter, unison, detune } => {
+            let State::Grains(cloud) = state else { return };
+            let settings = GrainSettings { size: now(size).clamp(1.0, 2000.0), density: now(density).clamp(0.1, 1000.0), spray: now(spray).clamp(0.0, 1.0), scan: 0.0, jitter: now(jitter), width: 0.7 };
+            let speed = now(speed).clamp(-64.0, 64.0) * tuned(pitch.as_ref().map(&now), root.as_ref().map(&now));
+            let to = sources::Drifting { settings, speed, position: now(position).clamp(0.0, 0.9999), unison: *unison, detune: now(detune) };
+            cloud.run(voice.and_then(|v| v.set), *read, &to, rate, len, out);
         }
         Node::Struck { shape, pitch, decay, damping, position, hardness, bend } => {
             let State::Struck(struck) = state else { return };

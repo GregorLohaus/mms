@@ -17,6 +17,9 @@ pub struct Knob {
     name: String,
     #[serde(default)]
     switch: bool,
+    /// Whether it is a key of the keyboard.
+    #[serde(default)]
+    key: bool,
     default: f32,
     #[serde(default)]
     min: f32,
@@ -33,6 +36,9 @@ impl Knob {
     pub fn param(&self) -> Param {
         if self.switch {
             return Param::choice(&self.name, &["Off", "On"], self.default as usize);
+        }
+        if self.key {
+            return Param::choice(&self.name, &(0..128).map(crate::model::pattern::note_name).collect::<Vec<_>>(), self.default as usize);
         }
         let unit = match self.unit.as_str() {
             "Percent" => "%",

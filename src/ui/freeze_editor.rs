@@ -9,7 +9,7 @@ use super::duck_editor::{Lane, scope, scope_over};
 use super::fx_editor::{PLOT_H, SCOPE_H, SIDE_W, latest, set};
 use super::response::Response;
 use super::spectrum::{self, log_x, x_hz};
-use super::synth_editor::{GrainPlace, choice, grain_picture, knobs, value};
+use super::synth_editor::{GrainPlace, choice, grain_picture, grains_of, knobs, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles};
 use crate::audio::freeze::{ready, tone};
@@ -72,7 +72,7 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
             overlap: params[f::DENSITY] * params[f::SIZE] / 1000.0,
             wraps: false,
         };
-        let view = session.grains.get(&(device, 0)).filter(|(_, when)| when.elapsed().as_secs_f32() < 0.25).map(|(view, _)| *view);
+        let view = grains_of(session, device, 0);
         match view.as_ref().and_then(|v| v.wave) {
             Some(wave) => stretches(&painter, rect, &wave, color.gamma_multiply(if held > 0.0 { 0.35 } else { 0.6 })),
             None => widgets::placeholder(&painter, rect, "Play the song or a note to see what the grains are taken from"),

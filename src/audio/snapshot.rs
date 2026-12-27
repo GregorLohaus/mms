@@ -626,7 +626,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                 beside: DelayLine::default(),
                 apart: false,
                 samples: {
-                    let samples: Vec<_> = d.samples.iter().map(|m| b.media.as_mut()?.played(m.as_ref()?)).collect();
+                    let samples: Vec<_> = d.samples.iter().filter(|_| !d.reads_samples()).map(|m| b.media.as_mut()?.played(m.as_ref()?)).collect();
                     if d.plugin.is_none() {
                         // Its impulse response is built here, before the audio thread needs it.
                         for buffer in samples.iter().flatten() {
@@ -672,7 +672,11 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                 tuning: d.tuning.as_ref().map(|t| std::sync::Arc::new(t.cents.clone())),
                 pattern: d.pattern,
                 kit: d.kit.as_ref().map(super::drum_machine::Compiled::new),
-                zones: d.sampler.as_ref().and_then(|s| Some(super::sampler::Set::new(d.id, s, b.media.as_mut()?))),
+                zones: match (&d.sampler, &d.script, b.media.as_mut()) {
+                    (Some(s), _, Some(media)) => Some(super::sampler::Set::new(d.id, s, media)),
+                    (_, Some(script), Some(media)) => script.said().as_ref().as_ref().ok().and_then(|said| said.instrument()).filter(|plan| !plan.reads.is_empty()).map(|plan| super::sampler::Set::of_script(d.id, plan, &d.samples, media)),
+                    _ => None,
+                },
                 projector: d.plays_films().then(|| Projector { pads: (0..d.samples.len()).map(|pad| d.film(pad as u32).is_some()).collect(), ..Projector::default() }),
                 branch: None,
                 gather: (d.name == "Scope" && d.plugin.is_none()).then(super::scope::Gather::default),

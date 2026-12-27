@@ -2,6 +2,8 @@
 //! keys and velocities in `model::sampler`), at any pitch and round their loops (`sample`), through a
 //! filter, two envelopes and an LFO of its own. The slices of a loop are zones too, a key each.
 //!
+//! An Instrument Script reads its samples the same way, each part that plays one a zone (`Set::of_script`).
+//!
 //! What it plays is made ready off the audio thread, as a `Set`: the samples decoded, their halvings
 //! and loops made. A new one is taken up between blocks; notes sounding go on, in the zone they play
 //! as it is set now.
@@ -11,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use super::dsp::{Block, Context, Expression, Glides, Instrument, NoteOn, Ramp, Route, Routes, SLICE, note_seed, param};
+use super::grains::{GrainSettings, GrainView, Granulator};
 use super::filter::{self, Drive, Filter, FilterState};
 use super::heard::Film;
 use super::oversample::{self, Decimator};
@@ -20,7 +23,8 @@ use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
 use crate::model::filter::{COMB, KINDS};
 use crate::model::sampler::{self as model, LAYERS, LoopMode, Play, Slicing, Zone};
-use crate::model::{Uid, poly};
+use crate::model::{MediaRef, Uid, poly};
+use crate::script::instrument::{self, Looping};
 
 /// How many notes sound at once, and how many that play their samples to the end whatever the note
 /// does; and how many more slots there are of each for those taken for new ones to fade out in.
@@ -36,6 +40,8 @@ const EDGE: f64 = 0.0005;
 /// How long going over from a loop to what comes after it takes, in seconds, and going out at a
 /// zone's end.
 const LEAVE: f64 = 0.005;
+/// Over how many places from left to right grains are spread.
+const SPREAD: usize = 8;
 /// How many octaves the filter's envelope, its LFO and velocity move it at full.
 const ENV_OCTAVES: f64 = 6.0;
 const LFO_OCTAVES: f64 = 3.0;
@@ -48,6 +54,8 @@ const TURNS: f64 = 4.0;
 pub struct Playing {
     zone: Zone,
     film: bool,
+    /// Whether it is played from its end to its start: where it is is then how far it is from there.
+    backwards: bool,
     sample: Arc<SampleMips>,
     looped: Option<Arc<Loop>>,
     rate: f64,
@@ -59,7 +67,7 @@ pub struct Playing {
 }
 
 impl Playing {
-    fn new(zone: &Zone, sample: Arc<SampleMips>, looped: Option<Arc<Loop>>) -> Self {
+    fn new(zone: &Zone, backwards: bool, sample: Arc<SampleMips>, looped: Option<Arc<Loop>>) -> Self {
         let rate = sample.buffer().rate as f64;
         let len = sample.buffer().len() as f64;
         let (l, r) = pan_gains(zone.pan as f64 / 100.0);
@@ -68,6 +76,7 @@ impl Playing {
         Self {
             zone: zone.clone(),
             film: zone.media.as_ref().is_some_and(|m| m.is_film()),
+            backwards,
             looped,
             rate,
             start: (zone.start * rate).min(end),
@@ -76,6 +85,40 @@ impl Playing {
             gains: [gain * l, gain * r],
             sample,
         }
+    }
+
+    /// How many of its frames there are to a second.
+    pub(super) fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    pub(super) fn id(&self) -> usize {
+        self.zone.id as usize
+    }
+
+    /// Its zone's id where it is a film.
+    pub(super) fn film(&self) -> Option<u32> {
+        self.film.then_some(self.zone.id)
+    }
+
+    /// How far from its start to its end `from` is, that being from 0 to 1 of the whole file.
+    pub(super) fn share(&self, from: f64) -> f64 {
+        let from = if self.backwards { 1.0 - from } else { from }.clamp(0.0, 1.0) * self.sample.buffer().len() as f64;
+        (from - self.start) / (self.end - self.start).max(1.0)
+    }
+
+    pub(super) fn sample(&self) -> &SampleMips {
+        &self.sample
+    }
+
+    /// Both sides of it `pos` frames in, moving `step` a sample.
+    fn read(&self, pos: f64, step: f64) -> (f64, f64) {
+        self.sample.read(sample::fine(), self.placed(pos), step)
+    }
+
+    /// Where in the file `pos` frames into what is played is.
+    fn placed(&self, pos: f64) -> f64 {
+        if self.backwards { self.sample.buffer().len() as f64 - 1.0 - pos } else { pos }
     }
 
     /// How many of its frames go by a second at `pitch`, `cents` further up.
@@ -110,11 +153,16 @@ pub struct Head {
 
 impl Set {
     /// Says what sounds: written on the audio thread, for whoever looks.
-    fn show(&self, sounding: impl Iterator<Item = (usize, u8, f64)>) {
+    pub(super) fn show(&self, sounding: impl Iterator<Item = (usize, u8, f64)>) {
         let mut sounding = sounding.map(|(zone, key, at)| (key as u64) << 48 | (zone as u64 + 1) << 32 | (at as f32).to_bits() as u64);
         for head in &self.heads {
             head.store(sounding.next().unwrap_or(0), Ordering::Relaxed);
         }
+    }
+
+    /// Its zone `id`, and where that is among them.
+    pub(super) fn zone(&self, id: usize) -> Option<(usize, &Arc<Playing>)> {
+        self.zones.iter().enumerate().find(|(_, p)| p.zone.id as usize == id)
     }
 
     fn shown(&self) -> impl Iterator<Item = Head> {
@@ -190,24 +238,35 @@ impl Set {
     pub fn new(device: Uid, sampler: &model::Sampler, media: &mut MediaCache) -> Arc<Self> {
         let sliced = heard(&sampler.slicing, media).filter(|_| sampler.slices).map_or_else(Vec::new, |(duration, hits)| sampler.slicing.zones(duration, &hits));
         let zones = if sampler.slices { &sliced } else { &sampler.zones };
+        Self::made(device, sampler.slices, zones.iter().map(|z| (z, false)), media)
+    }
+
+    /// What the parts of `device`'s `plan` that read its `samples` play, each a zone with its number.
+    pub fn of_script(device: Uid, plan: &instrument::Plan, samples: &[Option<MediaRef>], media: &mut MediaCache) -> Arc<Self> {
+        let zones = script_zones(plan, samples, media);
+        Self::made(device, false, zones.iter().map(|(z, backwards)| (z, *backwards)), media)
+    }
+
+    /// What `device` plays of `zones`, each forwards or backwards; `sliced` where they are a loop's.
+    fn made<'a>(device: Uid, sliced: bool, zones: impl ExactSizeIterator<Item = (&'a Zone, bool)>, media: &mut MediaCache) -> Arc<Self> {
         let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         kept.let_go();
         let Kept { sets, zones: kept } = &mut *kept;
         let output = media.rate() as f64;
         let mut playing = Vec::with_capacity(zones.len());
-        for zone in zones {
+        for (zone, backwards) in zones {
             let Some(path) = zone.media.as_ref().and_then(|m| m.path.as_deref()) else { continue };
             let Some(sample) = media.sample(path) else { continue };
             let rate = sample.buffer().rate as f64;
             let sample = if wants_halvings(zone, rate, output) { media.halved(path).unwrap_or(sample) } else { sample };
-            let versions = kept.entry((device, sampler.slices, zone.id)).or_default();
+            let versions = kept.entry((device, sliced, zone.id)).or_default();
             let looped = loop_at(zone, rate, sample.buffer().len()).and_then(|at| {
                 // Until a loop just moved is made, the one before it goes on.
                 media.looped(path, at).unwrap_or_else(|| versions.last().and_then(|p| p.looped.clone()))
             });
-            let same = |p: &&Arc<Playing>| p.zone == *zone && Arc::ptr_eq(&p.sample, &sample) && p.looped.as_ref().map(Arc::as_ptr) == looped.as_ref().map(Arc::as_ptr);
+            let same = |p: &&Arc<Playing>| p.zone == *zone && p.backwards == backwards && Arc::ptr_eq(&p.sample, &sample) && p.looped.as_ref().map(Arc::as_ptr) == looped.as_ref().map(Arc::as_ptr);
             let found = versions.iter().find(same).cloned().unwrap_or_else(|| {
-                let new = Arc::new(Playing::new(zone, sample.clone(), looped.clone()));
+                let new = Arc::new(Playing::new(zone, backwards, sample.clone(), looped.clone()));
                 versions.push(new.clone());
                 new
             });
@@ -230,6 +289,26 @@ impl Set {
         sets.push(set.clone());
         set
     }
+}
+
+/// The parts of `plan` that read `samples` as zones, with whether it is backwards: those whose sample is
+/// there and decoded.
+fn script_zones(plan: &instrument::Plan, samples: &[Option<MediaRef>], media: &mut MediaCache) -> Vec<(Zone, bool)> {
+    let zone = |(id, read): (usize, &instrument::Read)| {
+        let of = samples.get(read.slot)?.as_ref()?;
+        let whole = media.sample(of.path.as_deref()?)?.buffer().duration();
+        // How far it is from where it starts to where it ends, from whichever end that is.
+        let length = if read.backwards { 1.0 - read.to } else { read.to };
+        let looping = match read.looping {
+            Looping::None => LoopMode::Off,
+            Looping::Round => LoopMode::Forward,
+            Looping::Back => LoopMode::PingPong,
+            Looping::Held => LoopMode::UntilRelease,
+        };
+        let zone = Zone { id: id as u32, end: (length < 1.0).then_some(length * whole), looping, loop_start: read.loop_from * whole, loop_end: Some(read.loop_to * whole), loop_fade: read.fade / 1000.0, ..Zone::of(of.clone()) };
+        Some((zone, read.backwards))
+    };
+    plan.reads.iter().enumerate().filter_map(zone).collect()
 }
 
 /// How long the loop `slicing` cuts is and where the hits in it are: none until it is decoded and
@@ -268,21 +347,30 @@ pub fn waiting(sampler: &model::Sampler, media: &mut MediaCache) -> usize {
         }
         return (media.sample(path).is_none() || sampler.slicing.cuts == model::Cuts::Hits && media.hits(path, sampler.slicing.sensitivity).is_none()) as usize;
     }
-    let waits = |zone: &&Zone| {
-        let Some(path) = zone.media.as_ref().and_then(|m| m.path.as_deref()) else { return false };
-        let Some(sample) = media.sample(path) else { return media.sample_error(path).is_none() };
-        let rate = sample.buffer().rate as f64;
-        wants_halvings(zone, rate, output) && media.halved(path).is_none() || loop_at(zone, rate, sample.buffer().len()).is_some_and(|at| media.looped(path, at).is_none())
-    };
-    sampler.zones.iter().filter(waits).count()
+    sampler.zones.iter().filter(|zone| waits(zone, output, media)).count()
+}
+
+/// Whether something of `zone` is still being made ready.
+fn waits(zone: &Zone, output: f64, media: &mut MediaCache) -> bool {
+    let Some(path) = zone.media.as_ref().and_then(|m| m.path.as_deref()) else { return false };
+    let Some(sample) = media.sample(path) else { return media.sample_error(path).is_none() };
+    let rate = sample.buffer().rate as f64;
+    wants_halvings(zone, rate, output) && media.halved(path).is_none() || loop_at(zone, rate, sample.buffer().len()).is_some_and(|at| media.looped(path, at).is_none())
+}
+
+/// How many of the samples and loops `plan` reads of `samples` are still being made ready.
+pub fn script_waiting(plan: &instrument::Plan, samples: &[Option<MediaRef>], media: &mut MediaCache) -> usize {
+    let output = media.rate() as f64;
+    let coming = samples.iter().flatten().filter_map(|m| m.path.as_deref()).filter(|path| media.sample(path).is_none() && media.sample_error(path).is_none()).count();
+    coming + script_zones(plan, samples, media).iter().filter(|(zone, _)| waits(zone, output, media)).count()
 }
 
 /// One sample of a note: where in it it is, and how loud.
 #[derive(Clone, Default)]
-struct Layer {
-    zone: Option<Arc<Playing>>,
+pub(super) struct Layer {
+    pub(super) zone: Option<Arc<Playing>>,
     /// Which of the set's that is, or was when it changed.
-    index: usize,
+    pub(super) index: usize,
     /// How loud its zone is for the note's key and velocity.
     level: f64,
     pos: f64,
@@ -294,26 +382,76 @@ struct Layer {
     rise: f64,
     /// Whether another has started where its zone ends, just as it got there: a loop's next slice.
     joined: bool,
-    step: Ramp,
-    gains: [Ramp; 2],
+    /// The grains it plays instead, where its note does, and how far into its zone they are asked for.
+    cloud: Option<(Granulator, f64)>,
+    pub(super) step: Ramp,
+    pub(super) gains: [Ramp; 2],
 }
 
 impl Layer {
     /// Where in its file it is, in seconds.
-    fn shown(&self) -> Option<f64> {
+    pub(super) fn shown(&self) -> Option<f64> {
         let zone = self.zone.as_ref()?;
-        Some(self.round.map_or(self.pos, |round| zone.loop_start + zone.looped.as_ref().map_or(round, |looped| looped.shown(round))) / zone.rate)
+        if let Some((grains, _)) = self.cloud.as_ref().filter(|(grains, _)| grains.started) {
+            return Some(grains.at() * zone.sample.buffer().duration());
+        }
+        let pos = self.round.map_or(self.pos, |round| zone.loop_start + zone.looped.as_ref().map_or(round, |looped| looped.shown(round)));
+        Some(zone.placed(pos).max(0.0) / zone.rate)
+    }
+
+    /// The film it plays, if it is one, by its zone's id, and where in it it is, in seconds.
+    pub(super) fn film(&self) -> Option<(u32, f64)> {
+        Some((self.zone.as_ref().filter(|z| z.film)?.zone.id, self.shown()?))
+    }
+
+    /// Goes on in its zone as it is in `set`, where the same sample is still in that.
+    pub(super) fn follow(&mut self, set: &Set) {
+        let Some(old) = &self.zone else { return };
+        let Some((index, new)) = set.zone(old.zone.id as usize) else { return };
+        self.index = index;
+        // Past an end just moved to before it, it plays on to where that was rather than stop dead.
+        if self.cloud.is_none() && self.round.is_none() && self.pos > new.end && self.pos < old.end {
+            return;
+        }
+        if Arc::ptr_eq(new.sample.buffer(), old.sample.buffer()) && new.backwards == old.backwards && !Arc::ptr_eq(new, old) {
+            if new.looped.is_none() && let Some(round) = self.round.take() {
+                // No loop any more: on from there to the end.
+                self.pos = old.loop_start + round.min(old.end - old.loop_start);
+                self.leaving = 0.0;
+            }
+            self.zone = Some(new.clone());
+        }
     }
 
     /// From `share` of the way (0 to 1) into its zone.
-    fn start(zone: &Arc<Playing>, index: usize, level: f64, share: f64) -> Self {
+    pub(super) fn start(zone: &Arc<Playing>, index: usize, level: f64, share: f64) -> Self {
         let pos = zone.start + (zone.end - zone.start) * share.clamp(0.0, 1.0);
         Self { zone: Some(zone.clone()), index, level, pos, rise: if pos > 0.0 { 0.0 } else { 1.0 }, ..Self::default() }
     }
 
+    /// Plays grains of it from now on instead of going through it.
+    fn scatter(&mut self, share: f64) {
+        self.cloud = Some((Granulator::default(), share));
+    }
+
+    /// Its part of as many samples in grains, those that start now taken from `share` of the way into
+    /// its zone and as far on as they have come since.
+    fn scattered(&mut self, fast: f64, share: f64, settings: GrainSettings, seed: &mut u32, out: [&mut [f64]; 2]) {
+        let (Some(zone), Some((grains, last))) = (&self.zone, &mut self.cloud) else { return };
+        grains.scan += share - std::mem::replace(last, share);
+        let [left, right] = out;
+        for (l_out, r_out) in left.iter_mut().zip(right) {
+            let (gain_l, gain_r) = (self.gains[0].next(), self.gains[1].next());
+            let ratio = self.step.next() * fast / zone.rate;
+            let (l, r) = grains.next(zone.sample.buffer(), Some(&zone.sample), [zone.start, zone.end], settings, ratio, share, SPREAD, 0.0, fast, seed);
+            *l_out += l * gain_l;
+            *r_out += r * gain_r;
+        }
+    }
+
     /// Its part of the next `out[0].len()` samples of a voice, `fast` of them a second. `held` while
     /// the note is.
-    fn run(&mut self, fast: f64, held: bool, out: [&mut [f64]; 2]) {
+    pub(super) fn run(&mut self, fast: f64, held: bool, out: [&mut [f64]; 2]) {
         let Some(zone) = &self.zone else { return };
         let kernel = sample::fine();
         let edge = EDGE * zone.rate;
@@ -344,7 +482,7 @@ impl Layer {
                     *round += step;
                 }
                 if self.leaving > 0.0 {
-                    let after = zone.sample.read(kernel, self.pos, step);
+                    let after = zone.read(self.pos, step);
                     self.pos += step;
                     sound = (after.0 + (sound.0 - after.0) * self.leaving, after.1 + (sound.1 - after.1) * self.leaving);
                     self.leaving -= 1.0 / (LEAVE * fast);
@@ -361,7 +499,7 @@ impl Layer {
                     self.zone = None;
                     return;
                 }
-                sound = zone.sample.read(kernel, at, step);
+                sound = zone.read(at, step);
                 let level = if self.joined { left } else { left * left * (3.0 - 2.0 * left) };
                 sound = (sound.0 * level, sound.1 * level);
                 self.pos += step;
@@ -509,11 +647,11 @@ impl Sampler {
         turns.1
     }
 
-    /// The zones `play`ing for `note`: of each round robin group, the one whose `turn` it is.
-    fn pick(&self, note: &NoteOn, play: Play, turn: u32) -> Picked {
+    /// The zones for `note` that play as one of `plays`: of each round robin group, the one whose `turn` it is.
+    fn pick(&self, note: &NoteOn, plays: &[Play], turn: u32) -> Picked {
         let mut picked = Picked { zones: [(0, 0.0); LAYERS], count: 0 };
         let Some(of_key) = self.set.keys.get(note.pitch as usize) else { return picked };
-        let sounding = || of_key.iter().map(|i| (*i as usize, &self.set.zones[*i as usize].zone)).filter(|(_, z)| z.play == play).map(|(i, z)| (i, z, z.level(note.pitch, note.velocity as f64))).filter(|z| z.2 > 0.0);
+        let sounding = || of_key.iter().map(|i| (*i as usize, &self.set.zones[*i as usize].zone)).filter(|(_, z)| plays.contains(&z.play)).map(|(i, z)| (i, z, z.level(note.pitch, note.velocity as f64))).filter(|z| z.2 > 0.0);
         for (i, zone, level) in sounding() {
             if zone.robin > 0 {
                 let group = || sounding().filter(|z| z.1.robin == zone.robin);
@@ -581,8 +719,10 @@ impl Instrument for Sampler {
         self.struck += 1;
         let turn = self.turn(&note);
         let share = param(params, model::START, 0.0) / 100.0;
-        let held = self.pick(&note, Play::Held, turn);
-        let awaits = self.pick(&note, Play::Release, turn).count > 0;
+        // Grains have no end to play to: what is played whole lasts as long as its note too.
+        let grains = param(params, model::GRAINS, 0.0) >= 0.5;
+        let held = self.pick(&note, if grains { &[Play::Held, Play::Whole] } else { &[Play::Held] }, turn);
+        let awaits = self.pick(&note, &[Play::Release], turn).count > 0;
         if held.count > 0 || awaits {
             let glides = param(params, model::GLIDE, 0.0) > 0.5;
             let slot = match self.keys.start(&mut self.notes, NOTES, mode, glides, note.pitch, note.pitch, note, false) {
@@ -601,14 +741,16 @@ impl Instrument for Sampler {
             if let Some(slot) = slot {
                 self.notes[slot].begin(&held, &self.set, share, note_seed(&note), self.struck);
                 self.notes[slot].awaits = awaits;
-                if share == 0.0 {
+                if grains {
+                    self.notes[slot].layers.iter_mut().filter(|l| l.zone.is_some()).for_each(|l| l.scatter(share));
+                } else if share == 0.0 {
                     self.join(&held);
                 }
                 self.choke(&held);
             }
         }
-        let whole = self.pick(&note, Play::Whole, turn);
-        if whole.count > 0 {
+        let whole = self.pick(&note, &[Play::Whole], turn);
+        if whole.count > 0 && !grains {
             self.start_whole(note, &whole, share, 0);
         }
     }
@@ -619,22 +761,7 @@ impl Instrument for Sampler {
         }
         // What sounds goes on in its zone as it is now, where the same sample is still in it.
         for layer in self.notes.iter_mut().chain(&mut self.whole).filter(|v| v.note.active).flat_map(|v| &mut v.layers) {
-            let Some(old) = &layer.zone else { continue };
-            let Some(index) = set.zones.iter().position(|new| new.zone.id == old.zone.id) else { continue };
-            layer.index = index;
-            let new = &set.zones[index];
-            // Past an end just moved to before it, it plays on to where that was rather than stop dead.
-            if layer.round.is_none() && layer.pos > new.end && layer.pos < old.end {
-                continue;
-            }
-            if Arc::ptr_eq(new.sample.buffer(), old.sample.buffer()) && !Arc::ptr_eq(new, old) {
-                if new.looped.is_none() && let Some(round) = layer.round.take() {
-                    // No loop any more: on from there to the end.
-                    layer.pos = old.loop_start + round.min(old.end - old.loop_start);
-                    layer.leaving = 0.0;
-                }
-                layer.zone = Some(new.clone());
-            }
+            layer.follow(set);
         }
         self.set = set.clone();
     }
@@ -679,7 +806,7 @@ impl Instrument for Sampler {
             }
             v.let_go = true;
             let note = NoteOn { pitch: v.note.root, velocity: v.note.velocity as f32, beat: ctx.beat + at as f64 * ctx.beats_per_sample, end: f64::INFINITY, channel: v.note.channel };
-            let picked = self.pick(&note, Play::Release, self.turns[note.pitch as usize & 127].1);
+            let picked = self.pick(&note, &[Play::Release], self.turns[note.pitch as usize & 127].1);
             if picked.count > 0 {
                 self.struck += 1;
                 self.start_whole(note, &picked, 0.0, at);
@@ -767,7 +894,19 @@ impl Instrument for Sampler {
                         ramp.aim(gain * layer.level, glide);
                     }
                     let [l, r] = &mut sound;
-                    layer.run(fast, held, [&mut l[..m], &mut r[..m]]);
+                    if layer.cloud.is_some() {
+                        let settings = GrainSettings {
+                            size: value(model::GRAIN_SIZE).max(1.0),
+                            density: value(model::GRAIN_DENSITY),
+                            spray: value(model::GRAIN_SPRAY) / 100.0,
+                            scan: value(model::GRAIN_SCAN) / 100.0,
+                            jitter: value(model::GRAIN_JITTER),
+                            width: value(model::GRAIN_WIDTH) / 100.0,
+                        };
+                        layer.scattered(fast, (value(model::START) / 100.0).clamp(0.0, 0.9999), settings, &mut v.seed, [&mut l[..m], &mut r[..m]]);
+                    } else {
+                        layer.run(fast, held, [&mut l[..m], &mut r[..m]]);
+                    }
                 }
                 if !left && !(v.awaits && held) {
                     v.note.active = false;
@@ -827,11 +966,19 @@ impl Instrument for Sampler {
         }
     }
 
+    /// The grains of whatever sounds of the sample the last note plays.
+    fn grains(&self, osc: usize) -> Option<GrainView> {
+        let playing = || self.notes.iter().filter(|v| v.note.active && !v.note.stolen).flat_map(|v| v.layers.iter().filter_map(|l| Some((v.struck, l.level, l.zone.as_ref()?, &l.cloud.as_ref().filter(|(grains, _)| grains.started)?.0))));
+        let (_, _, of, newest) = playing().filter(|_| osc == 0).max_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))?;
+        let same = playing().filter(|(_, _, zone, _)| Arc::ptr_eq(zone.sample.buffer(), of.sample.buffer()));
+        Some(GrainView { of: of.zone.id, ..GrainView::of(same.flat_map(|(.., grains)| grains.shown()), newest.at() as f32) })
+    }
+
     /// Of the films in a note, the loudest.
     fn film(&self, _films: &[bool]) -> Option<Film> {
         let voices = self.notes.iter().chain(&self.whole).filter(|v| v.note.active && !v.note.stolen);
         let shown = voices.filter_map(|v| {
-            let films = v.layers.iter().filter_map(|l| Some((l.zone.as_ref().filter(|z| z.film)?.zone.id, l.level, l.shown()?)));
+            let films = v.layers.iter().filter_map(|l| l.film().map(|(id, at)| (id, l.level, at)));
             let (sample, _, at) = films.max_by(|a, b| a.1.total_cmp(&b.1))?;
             Some((v.struck, Film { sample, struck: v.began?, at }))
         });
@@ -1228,6 +1375,75 @@ mod tests {
             assert!(steepest(&x) < 0.045, "{mode} {glide}: {}", steepest(&x));
             assert!(tone(&x[14400..], 220.0 * 2f64.powf(7.0 / 12.0), RATE).1 < -40.0, "{mode} {glide}: only the new note goes on");
         }
+    }
+
+    /// A Sampler playing grains of a second of A3 and then a second of A4, its root A3.
+    fn grainy(change: impl Fn(&mut Zone)) -> Rig {
+        let tone = |i: usize| (std::f32::consts::TAU * if i < 48000 { 220.0 } else { 440.0 } * i as f32 / RATE).sin() * 0.5;
+        let side: Vec<f32> = (0..96000).map(tone).collect();
+        let mut rig = Rig::with(RATE, AudioBuffer::new(48000, side.clone(), side), |z| {
+            z.root = 57;
+            change(z);
+        });
+        rig.set(model::GRAINS, 1.0);
+        rig.set(model::GRAIN_SPRAY, 0.0);
+        rig.set(model::GRAIN_WIDTH, 0.0);
+        rig
+    }
+
+    #[test]
+    fn grains_are_as_high_as_their_note_from_wherever_they_are_taken() {
+        let at = |out: &[f32], hz: f64| db((-20..=20).map(|off| crate::audio::measure::level(out, hz + off as f64, RATE)).sum());
+        let mut rig = grainy(|_| {});
+        rig.ready();
+        rig.note(57, 1.0, 100.0);
+        let out = rig.play(1.0);
+        assert!(at(&out[24000..], 220.0) - at(&out[24000..], 440.0) > 40.0);
+        // Start moves on while the note is held, and what sounds of it with that; its pitch doesn't.
+        rig.set(model::START, 70.0);
+        let out = rig.play(1.0);
+        assert!(at(&out[24000..], 440.0) - at(&out[24000..], 220.0) > 40.0);
+        let view = rig.sampler.grains(0).unwrap();
+        assert!((view.scan - 0.7).abs() < 0.01 && view.count > 0 && rig.sampler.grains(1).is_none());
+        let mut rig = grainy(|_| {});
+        rig.ready();
+        rig.note(64, 1.0, 100.0);
+        let out = rig.play(1.0);
+        assert!(at(&out[24000..], 329.6276) - at(&out[24000..], 220.0) > 30.0);
+        // Scan goes through it as fast as it was recorded: past the first second into the next.
+        let mut rig = grainy(|_| {});
+        rig.set(model::GRAIN_SCAN, 100.0);
+        rig.ready();
+        rig.note(57, 1.0, 100.0);
+        let out = rig.play(1.875);
+        assert!(at(&out[20000..40000], 220.0) - at(&out[20000..40000], 440.0) > 40.0 && at(&out[60000..84000], 440.0) - at(&out[60000..84000], 220.0) > 40.0);
+    }
+
+    #[test]
+    fn grains_stay_in_their_zone_and_last_as_long_as_their_note() {
+        let at = |out: &[f32], hz: f64| db((-20..=20).map(|off| crate::audio::measure::level(out, hz + off as f64, RATE)).sum());
+        // What is after the zone's end is never heard, from however near it they start.
+        for play in [Play::Held, Play::Whole] {
+            let mut rig = grainy(|z| (z.end, z.play) = (Some(1.0), play));
+            rig.set(model::START, 98.0);
+            rig.set(model::GRAIN_SPRAY, 30.0);
+            rig.set(model::GRAIN_SIZE, 200.0);
+            rig.ready();
+            rig.note(57, 1.0, 4.0);
+            let out = rig.play(2.5);
+            assert!(at(&out[24000..90000], 220.0) - at(&out[24000..90000], 440.0) > 35.0, "{play:?}");
+            assert!(out[90000..95000].iter().any(|x| x.abs() > 0.05) && out[100000..].iter().all(|x| x.abs() < 1e-4), "{play:?}");
+            assert!(rig.sampler.grains(0).is_none());
+        }
+        // The same each time it is played from the same place in the song.
+        let played = || {
+            let mut rig = grainy(|_| {});
+            rig.set(model::GRAIN_SPRAY, 50.0);
+            rig.ready();
+            rig.note(57, 1.0, 100.0);
+            rig.play(0.4166666666666667)
+        };
+        assert!(played() == played());
     }
 
     #[test]

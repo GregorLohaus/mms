@@ -595,6 +595,8 @@ impl Device {
             "Polysynth" => &[poly::CHORUS, poly::CHORUS_RATE, poly::DELAY_FEEDBACK, poly::DELAY_MIX, poly::REVERB_SIZE, poly::REVERB_DECAY, poly::REVERB_DAMPING, poly::REVERB_MIX, poly::ARP_GATE, poly::ARP_OCTAVES, poly::MACRO_BASE, poly::MACRO_BASE + 1, poly::MACRO_BASE + 2, poly::MACRO_BASE + 3],
             "FM Synth" => &[fm::UNISON, fm::TUNING_ROOT],
             "String Synth" => &[strings::BODY_AMOUNT, strings::MIC_POSITION, strings::MIC_WIDTH, strings::MIC_MIX, strings::VOLUME, strings::SYMPATHY, strings::GLIDE, strings::STRUM],
+            // Grains are taken from there for as long as a note sounds; without them it starts there.
+            "Sampler" if self.params.get(super::sampler::GRAINS).is_some_and(|p| p.value >= 0.5) => &[],
             "Sampler" => &[super::sampler::START],
             "Instrument Script" => &[],
             _ => &[winds::VOLUME, winds::GLIDE],
@@ -2051,8 +2053,13 @@ impl Device {
     }
 
     /// The film it plays as the sample `sample`, as the audio thread tells them apart: a Drum
-    /// Machine's pad, or a Sampler's zone by its id (its slices are all of one file).
+    /// Machine's pad, a Sampler's zone by its id (its slices are all of one file), or what an Instrument
+    /// Script reads.
     pub fn film(&self, sample: u32) -> Option<&super::MediaRef> {
+        if let Some(script) = &self.script {
+            let slot = script.said().as_ref().as_ref().ok()?.instrument()?.reads.get(sample as usize)?.slot;
+            return self.samples.get(slot)?.as_ref().filter(|m| m.is_film());
+        }
         let media = match (&self.kit, &self.sampler) {
             (Some(kit), _) => {
                 let pad = sample as usize;
@@ -2067,13 +2074,23 @@ impl Device {
 
     /// All the films it plays.
     pub fn films(&self) -> impl Iterator<Item = &super::MediaRef> {
+        let read = self.script.as_ref().map(|s| s.said());
+        let read = read.as_ref().and_then(|said| said.as_ref().as_ref().ok()?.instrument());
+        if let Some(plan) = read {
+            return (0..plan.reads.len() as u32).filter_map(|read| self.film(read)).collect::<Vec<_>>().into_iter();
+        }
         let samples: Vec<u32> = match (&self.kit, &self.sampler) {
             (Some(kit), _) => (0..kit.pads.len() as u32).collect(),
             (_, Some(sampler)) if sampler.slices => vec![0],
             (_, Some(sampler)) => sampler.zones.iter().map(|z| z.id).collect(),
             _ => Vec::new(),
         };
-        samples.into_iter().filter_map(|sample| self.film(sample))
+        samples.into_iter().filter_map(|sample| self.film(sample)).collect::<Vec<_>>().into_iter()
+    }
+
+    /// Whether its samples are made ready for it alone, at their own rate (see `audio::sampler::Set`).
+    pub fn reads_samples(&self) -> bool {
+        self.sampler.is_some() || self.script.is_some()
     }
 
     /// Whether any of what it plays is a film, so that its track shows a picture as it plays.

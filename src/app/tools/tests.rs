@@ -300,6 +300,21 @@ fn an_agent_writes_an_audio_script() {
 }
 
 #[test]
+fn an_agent_gives_an_instrument_script_its_samples() {
+    let mut mms = Quiet::new();
+    let track = mms.get("tracks", json!({ "action": "add", "name": "Keys" }))["track"].clone();
+    let device = mms.get("devices", json!({ "action": "add", "track": track, "name": "Instrument Script" }))["device"].clone();
+    mms.step("script", json!({ "action": "write", "device": device, "text": "local v = sample('Vox')\nreturn instrument { voice = function(note) return v:play { pitch = note.pitch } end }" }), "Edit Script");
+    let path = std::env::temp_dir().join(format!("mms-tool-{} E2.wav", std::process::id()));
+    crate::audio_data::write_wav(&path, 48000, &[0.1; 480], &[0.1; 480]).unwrap();
+    assert!(mms.call("script", json!({ "action": "sample", "device": device, "slot": "Voice", "path": path })).unwrap_err().contains("only: Vox"));
+    mms.step("script", json!({ "action": "sample", "device": device, "slot": "Vox", "path": path }), "Load Sample");
+    let told = mms.get("get_device", json!({ "action": "script", "device": device }));
+    assert_eq!(told["samples"], json!([{ "slot": "Vox", "file": path }]));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn an_agent_writes_a_script() {
     let mut mms = Quiet::new();
     let track = mms.get("tracks", json!({ "action": "add", "name": "Keys" }))["track"].clone();

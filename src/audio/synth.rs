@@ -13,7 +13,7 @@ use rustfft::num_complex::Complex;
 use super::dsp::{Block, Context, Expression, Glides, Instrument, NoteBuffer, NoteOn, Ramp, Route, SLICE, midi_hz, param};
 use super::filter::{self, Drive, Filter, FilterState};
 use super::oversample::{self, Decimator, hermite};
-use super::grains::{GrainView, Grains, Start};
+use super::grains::{GrainSettings, GrainView, Granulator};
 use super::voices::{self, Drift, EnvShape, Envelope, Keys, LEAST_RELEASE, Lfo, Note, STEAL_FADE, STRETCH, Took, UNISON, Unison, lfo_rate, ms, pan_gains, random};
 use super::sample::{self, SampleMips, read_frames, sample_mips};
 use crate::audio_data::AudioBuffer;
@@ -29,8 +29,6 @@ const VOICES: usize = 16;
 /// Voices taken for new notes fade out in slots of their own: as many as can be taken at once, by a
 /// chord over a chord.
 const SPARE: usize = VOICES;
-/// The most grains sounding at once per oscillator of a voice: no more start in one's length.
-pub const GRAINS: usize = 24;
 /// The most parameters notes' expressions move, and the most parameters there are to move.
 const ROUTES: usize = 64;
 const PARAMS: usize = 320;
@@ -425,68 +423,6 @@ impl voices::Voice for Voice {
     }
 }
 
-/// The grains of one oscillator of a voice, and where in the sample they are taken from.
-#[derive(Clone, Copy, Default)]
-struct Granulator {
-    grains: Grains<GRAINS>,
-    /// Where the next grain starts, as a fraction of the sample; moved by Scan.
-    scan: f64,
-    started: bool,
-    /// How many frames the sample it plays has.
-    frames: usize,
-}
-
-/// The settings a Granular oscillator plays with, read once per block.
-#[derive(Clone, Copy)]
-struct GrainSettings {
-    size: f64,
-    density: f64,
-    spray: f64,
-    scan: f64,
-    jitter: f64,
-}
-
-impl Granulator {
-    /// One output sample of the grains of a sample `buffer`. `ratio` is the pitch as a playback
-    /// rate of the sample, `position` where grains come from (0 to 1), `spread` how many unison
-    /// voices to spread them over, with `detune` semitones and `width` of pan between them.
-    #[allow(clippy::too_many_arguments)]
-    fn next(&mut self, buffer: &AudioBuffer, mips: Option<&SampleMips>, settings: GrainSettings, ratio: f64, position: f64, spread: usize, detune: f64, sr: f64, seed: &mut u32) -> (f64, f64) {
-        let frames = buffer.left.len();
-        if frames < 2 {
-            return (0.0, 0.0);
-        }
-        self.frames = frames;
-        if !self.started {
-            self.started = true;
-            self.scan = position;
-        }
-        let seconds = frames as f64 / buffer.rate as f64;
-        self.scan = (self.scan + settings.scan / seconds / sr).rem_euclid(1.0);
-        let length = (settings.size / 1000.0 * sr).max(16.0);
-        let every = Grains::<GRAINS>::every(length, settings.density, sr);
-        let start = || {
-            let start = (self.scan + (random(seed) * 2.0 - 1.0) * settings.spray).rem_euclid(1.0);
-            let unison = if spread > 1 { (random(seed) * spread as f64) as usize % spread } else { 0 };
-            let place = if spread > 1 { unison as f64 / (spread - 1) as f64 * 2.0 - 1.0 } else { 0.0 };
-            let cents = (random(seed) * 2.0 - 1.0) * settings.jitter + place * detune * 100.0;
-            let (left, right) = pan_gains(place * 0.7);
-            Start { at: start * (frames - 1) as f64, step: ratio * 2f64.powf(cents / 1200.0) * buffer.rate as f64 / sr, left, right, next: every }
-        };
-        let read = |at: f64, step: f64| {
-            (at as usize + 1 < frames).then(|| match mips {
-                Some(m) => m.read(sample::quick(), at, step),
-                None => read_frames(sample::quick(), [&buffer.left, &buffer.right], at),
-            })
-        };
-        let (l, r) = self.grains.next(length, start, read);
-        // As many grains overlap as start in one grain's length; keep the level steady.
-        let norm = 1.0 / (length / every).max(1.0).sqrt();
-        (l * norm, r * norm)
-    }
-}
-
-
 /// Folds a sample back on itself when driven past full scale: a triangle fold.
 fn fold(x: f64) -> f64 {
     1.0 - ((x + 1.0).rem_euclid(4.0) - 2.0).abs()
@@ -580,6 +516,7 @@ fn read_osc(value: &dyn Fn(usize, f64) -> f64, i: usize) -> Osc {
             spray: p(poly::GRAIN_SPRAY, 10.0) / 100.0,
             scan: p(poly::GRAIN_SCAN, 0.0) / 100.0,
             jitter: p(poly::GRAIN_JITTER, 0.0),
+            width: 0.7,
         },
         harmonics: (p(poly::HARMONICS, 16.0).round() as usize).clamp(1, PARTIALS),
         tilt: p(poly::TILT, 0.0),
@@ -761,7 +698,7 @@ impl Instrument for Polysynth {
         }
         let playing = || self.voices.iter().filter(move |v| v.note.active && v.grains[osc].started);
         let newest = playing().max_by_key(|v| v.note.age)?;
-        Some(GrainView::of(playing().flat_map(|v| v.grains[osc].grains.shown(0.0, v.grains[osc].frames.max(1) as f64)), newest.grains[osc].scan as f32))
+        Some(GrainView::of(playing().flat_map(|v| v.grains[osc].shown()), newest.grains[osc].scan as f32))
     }
 
     fn note_on(&mut self, note: NoteOn, params: &[f32]) {
@@ -1256,7 +1193,7 @@ impl Polysynth {
                                 let Some(Some(buffer)) = samples.get(o) else { continue };
                                 let ratio = centers[o] / midi_hz(osc.root);
                                 let (gl, gr) = pan_gains(osc.pan);
-                                let (sl, sr2) = v.grains[o].next(buffer, halvings[o].as_deref(), osc.grain, ratio, position, osc.unison, osc.detune, fast, &mut v.noise);
+                                let (sl, sr2) = v.grains[o].next(buffer, halvings[o].as_deref(), [0.0, buffer.len() as f64], osc.grain, ratio, position, osc.unison, osc.detune, fast, &mut v.noise);
                                 first = (sl + sr2) * 0.5;
                                 let level = if osc.on { osc.level } else { 0.0 };
                                 l += saturate(sl, drive) * gl * level;

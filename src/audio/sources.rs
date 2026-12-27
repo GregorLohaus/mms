@@ -12,7 +12,10 @@ use super::strings::{Allpass, LOWEST, Line, Loss, MIDDLE, REGISTER, SHORTEST, ST
 use super::synth::{level_for, square_level, tables};
 use super::thiran::Thiran;
 use super::voices::{UNISON, Unison, pan_gains, random};
+use super::sampler::{Layer, Playing, Set};
+use super::grains::{GrainSettings, Granulator};
 use crate::script::sound::Shape;
+use std::sync::Arc;
 
 /// How many times a second a wave that moves itself is looked at, at the most: what it was goes back in
 /// from one time to the next, so that a strong one sounds the same however fast a voice runs.
@@ -316,5 +319,152 @@ impl Wound {
             (out.l[k], out.r[k]) = (x as f32, x as f32);
         }
         self.loss = Some(now);
+    }
+}
+
+/// How long a note taken again takes from what it played to what it plays now, in seconds.
+const AGAIN: f64 = 0.004;
+
+/// A sample as a note reads it: a Sampler's layer, and those before it going out where the note was
+/// taken again, each with how much of it is still heard.
+#[derive(Default)]
+pub(super) struct Reading {
+    now: Layer,
+    before: [(Layer, f64); 2],
+    /// Whether it starts with the next block.
+    due: bool,
+}
+
+impl Reading {
+    pub(super) fn start(&mut self, again: bool) {
+        let now = std::mem::take(&mut self.now);
+        if again {
+            // In the place of the one that is gone the furthest.
+            let gone = usize::from(self.before[1].1 < self.before[0].1);
+            self.before[gone] = (now, 1.0);
+        } else {
+            self.before = Default::default();
+        }
+        self.due = true;
+    }
+
+    /// Lets go of what it read.
+    pub(super) fn rest(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether there is more of it to come.
+    pub(super) fn reads(&self) -> bool {
+        self.now.zone.is_some()
+    }
+
+    pub(super) fn layer(&self) -> &Layer {
+        &self.now
+    }
+
+    pub(super) fn follow(&mut self, set: &Set) {
+        self.now.follow(set);
+        self.before.iter_mut().for_each(|(layer, _)| layer.follow(set));
+    }
+
+    /// A block of `read` in `set` at `rate`, `speed` times as fast as it was recorded by its end, `held`
+    /// while the note is. It starts `from` of the way into the sample.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run(&mut self, set: Option<&Set>, read: usize, from: f64, speed: f64, held: bool, rate: f64, len: usize, out: &mut Block) {
+        out.clear();
+        let begun = !std::mem::take(&mut self.due);
+        if !begun && let Some((index, zone)) = set.and_then(|s| s.zone(read)).filter(|(_, zone)| zone.share(from) < 1.0) {
+            self.now = Layer::start(zone, index, 1.0, zone.share(from));
+        }
+        let mut sound = [[0f64; super::dsp::SLICE]; 2];
+        let [l, r] = &mut sound;
+        let run = |layer: &mut Layer, begun: bool, l: &mut [f64], r: &mut [f64]| {
+            let Some(zone) = &layer.zone else { return };
+            let glide = begun.then_some(len);
+            layer.step.aim((speed.abs() * zone.rate() / rate).clamp(1e-6, 64.0), glide);
+            layer.gains.iter_mut().for_each(|g| g.aim(1.0, glide));
+            layer.run(rate, held, [l, r]);
+        };
+        for (layer, left) in self.before.iter_mut().filter(|(layer, _)| layer.zone.is_some()) {
+            let mut going = [[0f64; super::dsp::SLICE]; 2];
+            let [gl, gr] = &mut going;
+            run(layer, true, &mut gl[..len], &mut gr[..len]);
+            for k in 0..len {
+                *left = (*left - 1.0 / (AGAIN * rate)).max(0.0);
+                (l[k], r[k]) = (l[k] + gl[k] * *left, r[k] + gr[k] * *left);
+            }
+            if *left == 0.0 {
+                *layer = Layer::default();
+            }
+        }
+        run(&mut self.now, begun, &mut l[..len], &mut r[..len]);
+        for k in 0..len {
+            (out.l[k], out.r[k]) = (l[k] as f32, r[k] as f32);
+        }
+    }
+}
+
+/// A cloud of grains of a sample.
+#[derive(Default)]
+pub(super) struct Cloud {
+    grains: Granulator,
+    zone: Option<Arc<Playing>>,
+    /// Which of the set's that is.
+    index: usize,
+    seed: u32,
+    due: bool,
+}
+
+/// How a cloud is by the end of a block: `position` from 0 to 1 of the sample, `detune` in cents.
+pub(super) struct Drifting {
+    pub(super) settings: GrainSettings,
+    pub(super) speed: f64,
+    pub(super) position: f64,
+    pub(super) unison: usize,
+    pub(super) detune: f64,
+}
+
+impl Cloud {
+    pub(super) fn start(&mut self, seed: u32) {
+        *self = Self { seed: seed | 1, due: true, ..Self::default() };
+    }
+
+    pub(super) fn rest(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Which of its set's zones they are of, and where in it, in seconds.
+    pub(super) fn place(&self) -> Option<(usize, f64)> {
+        Some((self.index, self.grains.at() * self.zone.as_ref()?.sample().buffer().duration()))
+    }
+
+    /// The film they are of, if it is one, and where in it they are, in seconds.
+    pub(super) fn film(&self) -> Option<(u32, f64)> {
+        let zone = self.zone.as_ref()?;
+        Some((zone.film()?, self.place()?.1))
+    }
+
+    pub(super) fn follow(&mut self, set: &Set) {
+        let Some(old) = &self.zone else { return };
+        if let Some((index, new)) = set.zone(old.id()) {
+            (self.index, self.zone) = (index, Some(new.clone()));
+        }
+    }
+
+    pub(super) fn run(&mut self, set: Option<&Set>, read: usize, to: &Drifting, rate: f64, len: usize, out: &mut Block) {
+        out.clear();
+        if std::mem::take(&mut self.due) {
+            if let Some((index, zone)) = set.and_then(|s| s.zone(read)) {
+                (self.index, self.zone) = (index, Some(zone.clone()));
+            }
+        }
+        let Some(zone) = &self.zone else { return };
+        // Each starts where the position is by now, not where the first one did.
+        self.grains.scan = to.position;
+        let sample = zone.sample();
+        for k in 0..len {
+            let (l, r) = self.grains.next(sample.buffer(), Some(sample), [0.0, sample.buffer().len() as f64], to.settings, to.speed, to.position, to.unison, to.detune / 100.0, rate, &mut self.seed);
+            (out.l[k], out.r[k]) = (l as f32, r as f32);
+        }
     }
 }

@@ -52,6 +52,27 @@ return instrument {
 - `struck { shape = Struck.Bar }`: marimbas, bells, bowls, drums. `hardness = note.velocity` has it brighter the harder it is played.
 - `pluck { }`: a string; `driven = noise():amp { decay = 30 }` sets it going by something else.
 
+## Samples
+
+`sample("Vox")` is a slot under the script that a recording, or a video, is put into; nothing in a script names a file. An agent fills one with the tool `script`, action `sample`. `vox:play { … }` plays it, `vox:grains { … }` makes a cloud of short pieces of it.
+
+```lua
+local vox = sample("Vox")
+return instrument {
+    voice = function(note)
+        local through = envelope { attack = 3000 }
+        local cloud = vox:grains { pitch = note.pitch, position = through * 0.8, size = 120, spray = 0.02, unison = 5 }
+        return mix { vox:play { pitch = note.pitch }:level(0.5), cloud }:amp { attack = 50, release = 800 }
+    end,
+}
+```
+
+- With `pitch` it follows the keys, and the device has a parameter `Vox Root`, the key it was recorded at: read from the file's name or C3. Without it, as for drums, it sounds as recorded on every key.
+- Places in it are from 0 to 1: `from` can move or be left to chance (`note:random(0, 0.9)`), and is taken as the note starts; `to`, `loopFrom` and `loopTo` are plain numbers.
+- Played once it ends by itself, and with `Looping.WhileHeld` too. With `Looping.Round` or `BackAndForth`, and as grains, it needs an `:amp`. `:amp { release = 30 }` cuts one off with its key.
+- `position` of grains moves while they play, so an envelope goes through a word at any speed without changing its pitch.
+- What a video shows is seen as the track's picture where it is read.
+
 ## Pitch
 
 `pitch` takes the note's pitch or a number of Hz. `note.pitch + Interval.Fifth`, `note.pitch - 12`, `note.pitch + lfo { rate = 5, from = -0.2, to = 0.2 }` (semitones), `note.pitch:partial(3)` (times its frequency), and `note.pitch:hertz() * 4` as a cutoff that goes with the keys. Glide and pitch bend are in it already.
@@ -64,5 +85,5 @@ return instrument {
 
 - A sound as loud as can be is at -12 dB as it comes out, so a chord fits. Add several up with levels under 1.
 - `:drive`, `:fold`, `:ladder` and FM make overtones; the voices then run faster than the output so nothing folds back. How late that makes the instrument, and what `after` does, is worked out and made up for by itself.
-- A note has up to 32 parts, 32 waves counting each of a unison, 6 strings and things struck, and 24 envelopes. A script has 64 parts in all.
-- Types to name in functions of your own: `Voice` for what a note is made of, `Sound` for what `after` does, `Pitch`, `PlayedNote`, `Varying`, `Condition`, `Span`, `Interval`.
+- A note has up to 32 parts, 32 waves counting each of a unison, 6 strings and things struck, 8 samples playing, 2 of them grains, and 24 envelopes. A script has 8 slots for samples. A script has 64 parts in all.
+- Types to name in functions of your own: `Sample`, `Voice` for what a note is made of, `Sound` for what `after` does, `Pitch`, `PlayedNote`, `Varying`, `Condition`, `Span`, `Interval`.

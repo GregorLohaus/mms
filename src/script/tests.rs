@@ -271,6 +271,24 @@ return instrument {
 }
 
 #[test]
+fn an_instrument_reads_samples() {
+    let plan = instrument("
+local one, two = sample('One'), sample('Two')
+local k = knob('K', { default = 0.5 })
+return instrument { voice = function(note)
+    return mix {
+        one:play { pitch = note.pitch, speed = k, from = note:random(0, k), to = 0.9, loop = Looping.BackAndForth, loopFrom = 0.2, loopTo = 0.6, fade = 5 }:amp {},
+        one:play { backwards = true, from = k },
+        two:grains { position = envelope { attack = 900 }, pitch = 220, speed = k, size = k * 100, density = k, spray = k, jitter = k, unison = 4, detune = k }:amp {},
+    }
+end }");
+    let names: Vec<_> = plan.knobs.iter().map(|k| k.param().name).collect();
+    assert_eq!(names, ["K", "One Root", "Two Root"], "a knob for the key of each played at a pitch");
+    assert_eq!(plan.samples.iter().map(|s| (s.name.as_str(), s.root)).collect::<Vec<_>>(), [("One", Some(1)), ("Two", Some(2))]);
+    assert_eq!((plan.reads.len(), plan.reads.iter().map(|r| r.slot).collect::<Vec<_>>(), plan.bare.len(), plan.reads[1].to), (3, vec![0, 0, 1], 1, 0.0));
+}
+
+#[test]
 fn what_is_wrong_in_an_instrument_is_said() {
     let voice = |of: &str| format!("return instrument {{ voice = function(note) return {of} end }}");
     let after = |of: &str| format!("return instrument {{ voice = function(note) return struck {{ pitch = note.pitch }} end, after = function(sound) return {of} end }}");
@@ -284,6 +302,12 @@ fn what_is_wrong_in_an_instrument_is_said() {
         (after("noise()"), "noise", "Sound"),
         (after("mix { sound, noise() }"), "", "Voice"),
         ("local v = nil\nreturn instrument { voice = function(note) v = note.velocity return struck { pitch = note.pitch } end, after = function(sound) return sound:level(v :: any) end }".into(), "", "one of them"),
+        (voice("sample('A'):grains {}"), "", "never end"),
+        (voice("sample('A'):play { loop = Looping.Round }"), "", "never end"),
+        (voice("sample('A'):play { loop = Looping.Round, backwards = true }:amp {}"), "", "doesn't loop"),
+        (voice("sample('A'):play { to = 2 }"), "", "from 0"),
+        (voice("mix { sample('A'):play {}, sample('A'):play {} }"), "", "two samples"),
+        (voice("sample('A')"), "", "Voice"),
         ("return 3".into(), "", "instrument"),
         ("return instrument { voices = 20, voice = function(note) return struck { pitch = note.pitch } end }".into(), "", "1 to 16"),
         ("return instrument { voice = function(note) local s = saw { pitch = note.pitch } for i = 1, 40 do s = s:gain(1) end return s:amp {} end }".into(), "", "32 at the most"),
@@ -311,6 +335,9 @@ fn an_instrument_is_suggested_as_it_is_written() {
     has(&within("mix { | }"), &["saw", "struck"], &[]);
     assert_eq!(names(&within("mix { str| }"))[0], "struck");
     assert_eq!(names(&within("mix { Str| }"))[0], "Struck");
+    has(&within("sample('A'):|"), &["play", "grains"], &["lowpass"]);
+    has(&within("sample('A'):play { | }"), &["pitch", "from", "loop", "backwards"], &["density"]);
+    has(&within("sample('A'):play { loop = | }"), &["Looping"], &["Playing"]);
     has(&at("return instrument { voice = function(note) return noise():amp {} end, after = function(sound) return sound:| end }"), &["reverb", "lowpass"], &["amp"]);
 }
 

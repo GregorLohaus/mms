@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use crate::audio::heard::Heard;
 use crate::media_cache::MediaCache;
 use crate::model::{Device, MediaRef, Track, drum_machine, sampler};
+use crate::script::sound::Node;
 
 /// What `track` shows of the films on it now, and where in its file that is, in seconds: of all that
 /// sound, the one struck last.
@@ -32,6 +33,16 @@ fn starts(device: &Device, media: &mut MediaCache) -> Vec<(PathBuf, f64)> {
     if let Some(kit) = &device.kit {
         let share = |pad: usize| kit.pads[pad].real().get(drum_machine::sample::START).map_or(0.0, |s| *s as f64 / 100.0);
         return (0..kit.pads.len()).filter_map(|pad| start(device.film(pad as u32)?, 0.0, None, share(pad), media)).collect();
+    }
+    if let Some(script) = &device.script {
+        let said = script.said();
+        let Some(plan) = said.as_ref().as_ref().ok().and_then(|s| s.instrument()) else { return Vec::new() };
+        // Where each starts to be played, as far as that is said by a number.
+        let from = |read: usize| plan.voice.parts().find_map(|(_, n)| match n {
+            Node::Sample { read: r, from: at, .. } | Node::Grains { read: r, position: at, .. } if *r == read => at.still(),
+            _ => None,
+        });
+        return (0..plan.reads.len()).filter_map(|read| start(device.film(read as u32)?, 0.0, None, from(read).unwrap_or(0.0), media)).collect();
     }
     let Some(of) = &device.sampler else { return Vec::new() };
     let share = device.params.get(sampler::START).map_or(0.0, |p| p.denormalize(p.value) as f64 / 100.0);
@@ -230,6 +241,24 @@ pub mod tests {
         m.notes[1].pitch = 61;
         let at: Vec<_> = shown(&project, id, &[0.2, 2.2]).iter().map(|f| (f.unwrap().at * 100.0).round()).collect();
         assert_eq!(at, [170.0, 70.0], "each key's own part");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_scripts_film_is_where_its_note_reads_it() {
+        let dir = folder("script");
+        let path = dir.join("film.mp4");
+        film(&path, 0, 20);
+        let mut project = Project::empty();
+        project.tempo = 120.0;
+        let mut device = Device::create("Instrument Script", project.new_id()).unwrap();
+        let script = "local s = sample('Film')\nreturn instrument { voice = function(note) return mix { s:play { pitch = note.pitch, from = 0.25 } }:amp { release = 20 } end }";
+        let script = crate::model::Script { language: crate::script::Language::Instrument, text: script.into(), plays: script.into() };
+        device.set_script(script);
+        assert!(device.load_script_sample(0, path.clone()) && !device.load_script_sample(1, path.clone()));
+        assert_eq!((device.films().count(), device.params[0].name.as_str()), (1, "Film Root"));
+        let (_, id) = playing(&mut project, device, &[(60, 0.0, 1.0), (72, 4.0, 1.0)]);
+        assert_shown(&project, id, &[(0.2, Some((0, 0.7))), (0.4, Some((0, 0.9))), (1.0, None), (2.2, Some((0, 0.9)))]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

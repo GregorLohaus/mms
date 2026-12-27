@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 use super::audio_script::{FADE, FALLS, Here, MOST_TURNS, RINGS, SECTIONS, Voicing, Wiring, held};
 use super::draw::Draw;
+use super::heard::Film;
+use super::sampler::Set;
 use super::dsp::{Biquad, Block, Context, Expression, Glides, Instrument, NoteOn, Processor, Route, Routes, SLICE, note_seed, scrambled};
 use super::oversample::{Decimator, FASTEST};
 use super::snapshot::DelayLine;
@@ -56,6 +58,8 @@ struct Voice {
     draw: Draw,
     /// What it is to begin with, by what luck and whether from where it is.
     due: Option<(u32, bool)>,
+    /// The output frame it was struck at.
+    began: u64,
     /// How many samples it has been silent.
     quiet: usize,
 }
@@ -78,12 +82,13 @@ struct Stretch<'a> {
     fast: Context,
     faster: usize,
     bars: &'a Bars,
+    set: Option<&'a Set>,
     knobs: &'a [f32],
 }
 
 impl Voice {
     fn new(plan: &Plan, fast: f64) -> Self {
-        Self { note: Note::default(), wiring: Wiring::new(&plan.voice, fast), envelopes: vec![Envelope::default(); plan.envelopes.len()], levels: vec![0.0; plan.envelopes.len()], turns: vec![0.0; plan.voice.turns.len()], draw: Draw::new(0), due: None, quiet: 0 }
+        Self { note: Note::default(), wiring: Wiring::new(&plan.voice, fast), envelopes: vec![Envelope::default(); plan.envelopes.len()], levels: vec![0.0; plan.envelopes.len()], turns: vec![0.0; plan.voice.turns.len()], draw: Draw::new(0), due: None, began: 0, quiet: 0 }
     }
 
     /// Starts what its note begins with: all of it anew, or `again` from where it is.
@@ -101,9 +106,10 @@ impl Voice {
 
     /// A stretch of it, added to `mix`.
     fn play(&mut self, plan: &Plan, stretch: &Stretch, mix: [&mut [f64]; 2]) {
-        let Stretch { n, sr, ref fast, faster, bars, knobs } = *stretch;
+        let Stretch { n, sr, ref fast, faster, bars, set, knobs } = *stretch;
         if let Some((seed, again)) = self.due.take() {
             self.start(plan, seed, again, fast.sample_rate as f64);
+            self.began = fast.frame;
         }
         self.wiring.knobs.copy_from_slice(knobs);
         let song = Song { bars, tempo: fast.tempo };
@@ -128,7 +134,7 @@ impl Voice {
             let hz = number(&plan.voice.turns[i], key, &self.levels, &self.turns).clamp(0.0, MOST_TURNS);
             self.turns[i] = (self.turns[i] + hz * n as f64 / sr).fract();
         }
-        let voicing = Voicing { played: Played { key, pressure, slide, envelopes: &self.levels }, velocity, draw, turns: &self.turns, faster };
+        let voicing = Voicing { played: Played { key, pressure, slide, envelopes: &self.levels }, velocity, draw, turns: &self.turns, faster, held: !self.note.releasing, set };
         let out = self.wiring.run(&plan.voice, &Here { ctx: fast, bars, late: 0, input: &Block::default(), key: None, voice: Some(voicing) });
         let was = self.note.fade;
         if self.note.stolen {
@@ -148,8 +154,9 @@ impl Voice {
         self.note.begun = true;
         // One that still rises, or is only down for now, isn't over.
         let ended = plan.ends.iter().all(|e| self.levels[*e] < 1e-6 && (self.envelopes[*e].over() || self.envelopes[*e].stays()));
-        if (self.note.stolen && self.note.fade <= 0.0) || (ended && self.quiet as f64 > OVER * sr) {
+        if (self.note.stolen && self.note.fade <= 0.0) || (ended && self.quiet as f64 > OVER * sr && !self.wiring.reads(&plan.bare)) {
             self.note.active = false;
+            self.wiring.rest();
         }
     }
 }
@@ -170,6 +177,8 @@ struct Playing {
     line: DelayLine,
     decimator: Decimator,
     middle: Biquad,
+    /// The samples it reads.
+    set: Option<Arc<Set>>,
     /// Its knobs as they were last, which they stay once another script plays.
     knobs: Vec<f32>,
     /// How many samples neither a voice nor what is done after has been heard.
@@ -189,7 +198,7 @@ impl Playing {
         let line = after.as_ref().map_or(DelayLine::default(), |(wiring, plan)| held(-wiring.gives(plan)));
         let mut middle = Biquad::default();
         middle.highpass(LOWEST, rate);
-        Self { voices, keys: Keys::default(), after: after.map(|a| a.0), line, decimator: Decimator::default(), middle, knobs: plan.map_or(Vec::new(), |p| vec![0.0; p.knobs.len()]), quiet: usize::MAX, leaves: usize::MAX, falls: 1, made }
+        Self { voices, keys: Keys::default(), after: after.map(|a| a.0), line, decimator: Decimator::default(), middle, set: None, knobs: plan.map_or(Vec::new(), |p| vec![0.0; p.knobs.len()]), quiet: usize::MAX, leaves: usize::MAX, falls: 1, made }
     }
 
     fn sounds(&self) -> bool {
@@ -254,7 +263,7 @@ impl Playing {
                     &self.knobs[..count]
                 };
                 let [l, r] = &mut fast;
-                v.play(plan, &Stretch { n, sr, fast: ctx, faster, bars, knobs }, [&mut l[span.clone()], &mut r[span.clone()]]);
+                v.play(plan, &Stretch { n, sr, fast: ctx, faster, bars, set: self.set.as_deref(), knobs }, [&mut l[span.clone()], &mut r[span.clone()]]);
             }
             i += n;
         }
@@ -350,6 +359,18 @@ impl Instrument for InstrumentScript {
         self.bars.copy(bars);
     }
 
+    fn follow_zones(&mut self, set: &Arc<Set>) {
+        let Some(now) = self.now.as_mut().filter(|now| now.set.as_ref().is_none_or(|s| !Arc::ptr_eq(s, set))) else { return };
+        now.voices.iter_mut().filter(|v| v.note.active).for_each(|v| v.wiring.follow(set));
+        now.set = Some(set.clone());
+    }
+
+    /// Of the notes that play one, the last one's.
+    fn film(&self, _films: &[bool]) -> Option<Film> {
+        let sounding = self.now.iter().flat_map(|now| &now.voices).filter(|v| v.note.active && !v.note.stolen);
+        sounding.filter_map(|v| v.wiring.film().map(|(sample, at)| (v.note.age, Film { sample, struck: v.began, at }))).max_by_key(|(age, _)| *age).map(|(_, film)| film)
+    }
+
     fn expression(&mut self, e: Expression) {
         self.all().for_each(|p| p.keys.express(&mut p.voices, e));
     }
@@ -371,6 +392,11 @@ impl Instrument for InstrumentScript {
         let routes = Routes::new(&self.routes);
         if let Some(now) = &mut self.now {
             now.render(ctx, Some(&knobs), &routes, &self.bars, out);
+            if let Some(set) = &now.set {
+                set.show(now.voices.iter().filter(|v| v.note.active && !v.note.stolen).flat_map(|v| {
+                    v.wiring.places().map(|(zone, at)| (zone, v.note.root, at))
+                }));
+            }
         }
         for before in self.leaving.iter_mut().flatten() {
             before.render(ctx, None, &Routes::new(&[]), &self.bars, out);
@@ -657,6 +683,140 @@ mod tests {
         }
     }
 
+    /// A file of `wave` at 48 kHz, `seconds` long, on both sides.
+    fn recorded(name: &str, seconds: f64, wave: impl Fn(f64) -> f64) -> (std::path::PathBuf, Vec<f32>) {
+        let path = std::env::temp_dir().join(format!("mms-script-{name}-{}.wav", std::process::id()));
+        let side: Vec<f32> = (0..(seconds * RATE) as usize).map(|i| wave(i as f64 / RATE) as f32).collect();
+        crate::audio_data::write_wav(&path, 48000, &side, &side).unwrap();
+        (path, side)
+    }
+
+    /// Has `synth` read `media` in its script's slots, once that is ready.
+    fn fill(synth: &mut InstrumentScript, media: &[Option<crate::model::MediaRef>]) {
+        let mut cache = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+        let made = synth.now.as_ref().unwrap().made.clone();
+        let plan = plan(&made).unwrap();
+        for _ in 0..1000 {
+            cache.poll_audio();
+            let set = Set::of_script(crate::model::Uid(1), plan, media, &mut cache);
+            if crate::audio::sampler::script_waiting(plan, media, &mut cache) == 0 {
+                synth.follow_zones(&set);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the samples don't load");
+    }
+
+    fn file(path: &std::path::Path) -> Option<crate::model::MediaRef> {
+        let mut media = crate::model::MediaRef::default();
+        media.set_path(path.to_path_buf());
+        Some(media)
+    }
+
+    /// One whose notes are `voice` of a sample `s`, that at `path`, recorded at C3.
+    fn sampled(path: &std::path::Path, voice: &str) -> InstrumentScript {
+        let mut synth = device(&format!("local s = sample('S')\n{}", note(voice)));
+        fill(&mut synth, &[file(path)]);
+        synth
+    }
+
+    const C3: f64 = 261.6255653;
+
+    /// `side` as loud as a note is and with what is below hearing taken away, as all that comes out is.
+    fn as_heard(side: &[f32]) -> Vec<f32> {
+        let mut middle = Biquad::default();
+        middle.highpass(LOWEST, RATE);
+        side.iter().map(|x| middle.run(*x as f64 * LOUD, 0) as f32).collect()
+    }
+
+    #[test]
+    fn a_sample_is_what_was_recorded_and_follows_the_keys_where_it_is_told_to() {
+        let (path, side) = recorded("tone", 1.0, |t| 0.5 * (std::f64::consts::TAU * C3 * t).sin());
+        // As it was, on any key.
+        let mut synth = sampled(&path, "s:play {}");
+        let out = play_on(&mut synth, &[(0, on(72))], &[], 0, 60000);
+        let side = as_heard(&side);
+        assert!((100..47000).all(|i| (out[i][0] - side[i]).abs() < 1e-3));
+        assert!(!synth.now.as_ref().unwrap().sounds(), "it ends with its sample");
+        for (voice, key, root, hz) in [("s:play { pitch = note.pitch }", 72, 60.0, 2.0 * C3), ("s:play { pitch = note.pitch }", 60, 72.0, 0.5 * C3), ("s:play { pitch = note.pitch, speed = 1.5 }", 60, 60.0, 1.5 * C3), ("s:play { speed = 0.5 }", 90, 0.0, 0.5 * C3)] {
+            let mut synth = sampled(&path, voice);
+            let out = left(&play_on(&mut synth, &[(0, on(key))], &[root], 0, 24000));
+            let is = pitch(&out[4000..12192], hz);
+            assert!((1200.0 * (is / hz).log2()).abs() < 2.0, "{voice} at {key}: {is} for {hz}");
+        }
+        // Grains of it are as high, wherever they are taken from, and go on for as long as they are held.
+        let mut synth = sampled(&path, "s:grains { pitch = note.pitch, position = 0.5, spray = 0 }:amp { release = 20 }");
+        let out = left(&play_on(&mut synth, &[(0, on(67)), (96000, NoteOn::off(67))], &[60.0], 0, 120000));
+        let loudest = (300..500).max_by(|a, b| crate::audio::measure::level(&out[60000..80000], *a as f64, RATE as f32).total_cmp(&crate::audio::measure::level(&out[60000..80000], *b as f64, RATE as f32))).unwrap();
+        assert!((375..410).contains(&loudest) && rms(&out[80000..95000]) > 0.01 && rms(&out[110000..]) < 1e-4, "{loudest}");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_sample_is_played_from_where_and_as_it_is_told_to() {
+        // Rising from 0 to 1, so that how far it is can be read off it; silent from 0.4 to 0.6 of it.
+        let (path, side) = recorded("ramp", 1.0, |t| if (0.4..0.6).contains(&t) { 0.0 } else { 0.8 * t * (std::f64::consts::TAU * 1000.0 * t).sin() });
+        let play = |voice: &str, off: usize, len: usize| {
+            let mut synth = sampled(&path, voice);
+            let out = left(&play_on(&mut synth, &[(0, on(60)), (off, NoteOn::off(60))], &[], 0, len));
+            (out, synth.now.as_ref().unwrap().sounds())
+        };
+        let near = |out: &[f32], at: &dyn Fn(usize) -> usize, range: std::ops::Range<usize>| {
+            let should = as_heard(&(0..range.end).map(|i| side[at(i)]).collect::<Vec<_>>());
+            range.into_iter().all(|i| (out[i] - should[i]).abs() < 2e-3)
+        };
+        let (out, on) = play("s:play {}", 100, 60000);
+        assert!(near(&out, &|i| i, 0..47000) && !on, "a silence in it is not its end");
+        let (out, on) = play("s:play { from = 0.65, to = 0.8 }", 100, 24000);
+        assert!(near(&out, &|i| 31200 + i, 100..7000) && rms(&out[9000..]) < 1e-4 && !on);
+        let (out, _) = play("s:play { backwards = true }", 100, 60000);
+        assert!(near(&out, &|i| 47999 - i, 100..47000));
+        let (out, on) = play("s:play { backwards = true, from = 0.3, to = 0.1 }", 100, 24000);
+        assert!(near(&out, &|i| 14399 - i, 100..9000) && rms(&out[11500..]) < 1e-4 && !on);
+        assert!(!play("s:play { from = 0.9, to = 0.5 }", 100, 9600).1);
+        // Round and round, and out of it to the end.
+        let round = "loop = Looping.WhileHeld, loopFrom = 0.7, loopTo = 0.9, fade = 0";
+        let (out, on) = play(&format!("s:play {{ {round} }}"), 96000, 120000);
+        assert!(near(&out, &|i| if i < 43200 { i } else { 33600 + (i - 33600) % 9600 }, 100..95000) && !on, "held it goes round, let go it ends");
+        assert!(play("s:play { loop = Looping.Round }:amp {}", 200000, 120000).1);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_sample_goes_on_while_the_script_changes_and_starts_again_without_a_click() {
+        let (path, _) = recorded("held", 4.0, |t| 0.5 * (std::f64::consts::TAU * 200.0 * t).cos());
+        let script = |level: f64, mono: &str| format!("local s = sample('S')\nreturn instrument {{ {mono} voice = function(note) return s:play {{}}:level({level}):amp {{ release = 20 }} end }}");
+        let mut before = device(&script(1.0, ""));
+        fill(&mut before, &[file(&path)]);
+        let mut out = play_on(&mut before, &[(0, on(60))], &[], 0, 9600);
+        let mut after = device(&script(0.9, ""));
+        after.take_over(&mut before);
+        fill(&mut after, &[file(&path)]);
+        out.extend(play_on(&mut after, &[(20000, NoteOn::off(60))], &[], 9600, 24000));
+        let smooth = 0.5 * LOUD * std::f64::consts::TAU * 200.0 / RATE;
+        assert!((roughest(&left(&out)[10..]) as f64) < smooth * 1.6 && rms(&left(&out[12000..20000])) > 0.05 && rms(&left(&out[22000..])) < 1e-4);
+        std::fs::remove_file(path).unwrap();
+        // One that starts from nothing, so that a jump is only ever the note before it cut off.
+        let (path, _) = recorded("rising", 4.0, |t| 0.5 * (std::f64::consts::TAU * 200.0 * t).sin());
+        let mut synth = device(&script(1.0, "play = Playing.Mono,"));
+        fill(&mut synth, &[file(&path)]);
+        let out = left(&play_on(&mut synth, &[(0, on(60)), (12060, on(60)), (12190, on(60))], &[], 0, 24000));
+        assert!((roughest(&out[10..]) as f64) < smooth * 2.5, "{} against {smooth}", roughest(&out[10..]));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn nothing_of_a_sample_folds_back_however_high_it_is_played() {
+        let (path, _) = recorded("saw", 4.0, |t| (1..=100).map(|k| (std::f64::consts::TAU * 200.0 * k as f64 * t).sin() / k as f64).sum::<f64>() * 0.4);
+        for (key, times) in [(60, 1.0), (67, 1.498307), (79, 2.996614), (91, 5.993228)] {
+            let out = left(&play_on(&mut sampled(&path, "s:play { pitch = note.pitch }"), &[(0, on(key))], &[60.0], 0, 20000));
+            let off = db(folded(&out, (200.0 * times) as f32, RATE as f32));
+            assert!(off < -65.0, "{key}: {off:.1} dB");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
     /// With HEAR a folder: a phrase of each preset is written there. All are as loud as other instruments' are,
     /// none clips, and each dies away.
     #[test]
@@ -668,6 +828,7 @@ mod tests {
             preset.apply(&mut d);
             let knobs: Vec<f32> = d.params.iter().map(|p| p.denormalize(p.value)).collect();
             let mut synth = device(&d.script.as_ref().unwrap().plays);
+            fill(&mut synth, &d.samples);
             let low = ["Bass", "Sub", "808", "Growl"].iter().any(|w| preset.name.contains(w));
             let single = plan(&synth.now.as_ref().unwrap().made).unwrap().play != crate::model::poly::POLY;
             let mut notes = Vec::new();
@@ -691,7 +852,9 @@ mod tests {
                 preset.apply(&mut d);
                 let knobs: Vec<f32> = d.params.iter().map(|p| p.denormalize(p.value)).collect();
                 let each = |key: u8, velocity: f32| {
-                    let out = left(&play_on(&mut device(&d.script.as_ref().unwrap().plays), &[(0, NoteOn::held(key, velocity))], &knobs, 0, 48000));
+                    let mut synth = device(&d.script.as_ref().unwrap().plays);
+                    fill(&mut synth, &d.samples);
+                    let out = left(&play_on(&mut synth, &[(0, NoteOn::held(key, velocity))], &knobs, 0, 48000));
                     format!("{:.0}/{:.2}", 2.0 * db(rms(&out)), out.iter().fold(0f32, |m, x| m.max(x.abs())))
                 };
                 println!("{}: {:?} soft {}", preset.name, [28, 40, 52, 64, 76, 88].map(|k| each(k, 1.0)), each(60, 0.3));

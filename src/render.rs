@@ -144,7 +144,7 @@ fn media_paths(project: &Project) -> Vec<PathBuf> {
             ClipContent::Audio(m) | ClipContent::Video(m) => m.path.clone(),
             ClipContent::Midi(_) | ClipContent::Animation(_) => None,
         })
-        .chain(project.with_master().flat_map(|t| &t.devices).filter(|d| d.on()).filter(|d| d.sampler.is_none()).flat_map(|d| d.samples.iter().flatten().filter(|m| !m.is_film()).filter_map(|m| m.path.clone())))
+        .chain(project.with_master().flat_map(|t| &t.devices).filter(|d| d.on()).filter(|d| !d.reads_samples()).flat_map(|d| d.samples.iter().flatten().filter(|m| !m.is_film()).filter_map(|m| m.path.clone())))
         .collect();
     paths.sort();
     paths.dedup();
@@ -193,9 +193,11 @@ pub fn clip_has_effects(project: &Project, clip: Uid) -> bool {
 
 pub fn decoding(project: &Project, media: &mut MediaCache) -> usize {
     let samplers = project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.on()).filter_map(|d| d.sampler.as_ref()).map(|s| crate::audio::sampler::waiting(s, media)).sum::<usize>();
-    let films: Vec<&crate::model::MediaRef> = project.with_master().flat_map(|t| &t.devices).filter(|d| d.on() && d.sampler.is_none()).flat_map(|d| d.films()).collect();
+    let scripts = project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.on()).filter_map(|d| Some((d.script.as_ref()?.said(), &d.samples)));
+    let scripts = scripts.map(|(said, samples)| said.as_ref().as_ref().ok().and_then(|s| s.instrument()).map_or(0, |plan| crate::audio::sampler::script_waiting(plan, samples, media))).sum::<usize>();
+    let films: Vec<&crate::model::MediaRef> = project.with_master().flat_map(|t| &t.devices).filter(|d| d.on() && !d.reads_samples()).flat_map(|d| d.films()).collect();
     let films = films.into_iter().filter(|f| media.played(f).is_none() && media.played_error(f).is_none()).count();
-    samplers + films + media_paths(project).iter().filter(|p| media.audio(p).is_none() && media.audio_error(p).is_none()).count()
+    samplers + scripts + films + media_paths(project).iter().filter(|p| media.audio(p).is_none() && media.audio_error(p).is_none()).count()
 }
 
 /// How many exports were started, to tell apart what each writes meanwhile.

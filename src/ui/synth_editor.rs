@@ -117,6 +117,11 @@ pub(super) struct GrainPlace {
     pub wraps: bool,
 }
 
+/// What the grains of `device`'s oscillator `osc` were last doing, while they sound.
+pub(super) fn grains_of(session: &Session, device: Uid, osc: usize) -> Option<crate::audio::grains::GrainView> {
+    session.grains.get(&(device, osc)).filter(|(_, when)| when.elapsed().as_secs_f32() < 0.25).map(|(view, _)| *view)
+}
+
 /// What grains do, over a picture of the sound: where they are taken from (Spray either side of the
 /// Position, or of where they have got to while they play), and, while they play, each one sounding
 /// as the stretch it reads, shaped by its window and as bright as its window is loud, with where it
@@ -310,7 +315,7 @@ fn oscillator(row: &mut Blocks<'_>, track: &mut Track, device: Uid, osc: usize, 
         match mode {
             poly::SAMPLE => sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, color),
             poly::GRANULAR => {
-                let view = session.grains.get(&(device, osc)).filter(|(_, when)| when.elapsed().as_secs_f32() < 0.25).map(|(view, _)| view);
+                let view = grains_of(session, device, osc);
                 graph.on_hover_text("Grains are taken from the shaded stretch: Spray either side of the Position (the bright line), moving with Scan while it plays. Each grain sounding is drawn over the stretch of the sample it reads, as bright as it is loud, with a line where it has got to.");
                 let rect = rect.shrink(4.0);
                 if waveform(&painter, rect, buffer.as_deref(), color.gamma_multiply(if view.is_some() { 0.35 } else { 0.6 }), NO_SAMPLE) {
@@ -319,10 +324,10 @@ fn oscillator(row: &mut Blocks<'_>, track: &mut Track, device: Uid, osc: usize, 
                         position: v(track, poly::POSITION) / 100.0,
                         spray: v(track, poly::GRAIN_SPRAY) / 100.0,
                         length: size * buffer.as_ref().map_or(0, |b| b.rate) as f32 / frames,
-                        overlap: (v(track, poly::GRAIN_DENSITY) * size).clamp(1.0, crate::audio::synth::GRAINS as f32),
+                        overlap: (v(track, poly::GRAIN_DENSITY) * size).clamp(1.0, crate::audio::grains::GRAINS as f32),
                         wraps: true,
                     };
-                    grain_picture(&painter, rect, &place, view, color);
+                    grain_picture(&painter, rect, &place, view.as_ref(), color);
                 }
             }
             poly::ADDITIVE => {
@@ -754,7 +759,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Organ" => super::organ_editor::body(table, track, device, session),
                         "Acid Synth" => super::acid_editor::body(table, track, device, session, &time, scale),
                         "Drum Machine" => super::drum_machine_editor::body(table, track, device, session, media, &time, tempo),
-                        "Instrument Script" => super::script_editor::body(table, track, device, session, &[]),
+                        "Instrument Script" => super::script_editor::body(table, track, device, session, &[], media),
                         "Mask" => super::mask_editor::body(table, track, device, session, pictured.as_ref().expect("made for it")),
                         "Displace" => super::displace_editor::body(table, track, device, session, pictured.as_ref().expect("made for it")),
                         "Ducker" => super::duck_editor::body(table, track, device, session, &keys),
@@ -764,7 +769,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Sampler" => super::sampler_editor::body(table, track, device, session, media),
                         "Vocoder" => super::vocoder_editor::body(table, track, device, session, &keys),
                         "Polysynth" => polysynth_body(table, track, device, session, media),
-                        name if note_effect => super::note_fx_editor::body(table, track, device, session, name, &time, tempo, scale.map_or(0, |s| s.mask())),
+                        name if note_effect => super::note_fx_editor::body(table, track, device, session, name, &time, tempo, scale.map_or(0, |s| s.mask()), media),
                         name if super::fx_editor::EFFECTS.contains(&name) => super::fx_editor::body(table, track, device, session, name, tempo, media, &keys),
                         _ => {}
                     }

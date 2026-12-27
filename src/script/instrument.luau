@@ -1,9 +1,9 @@
 -- What there is for an instrument: what a note is made of, and what is done to all of them after.
-local Voice, Pitch, PlayedNote, Instrument = {}, {}, {}, {}
+local Voice, Pitch, PlayedNote, Instrument, Sample = {}, {}, {}, {}, {}
 for name, does in Parts do
     Voice[name] = does
 end
-local envelopes, draws = {}, 0
+local envelopes, samples, reads, draws = {}, {}, {}, 0
 local function voice(fields)
     return made(Voice, { node = part(fields) })
 end
@@ -78,6 +78,55 @@ function pluck(o)
     })
 end
 
+-- What the user puts in a slot of that name.
+function sample(name)
+    check(name ~= "", "A sample has a name")
+    check(#samples < 8, "There are 8 samples at the most")
+    for _, other in samples do
+        check(other.name ~= name, "There are two samples of that name")
+    end
+    table.insert(samples, { name = name })
+    return made(Sample, { slot = #samples })
+end
+Looping = numbered({ { "Round", "round" }, { "BackAndForth", "back" }, { "WhileHeld", "held" } })
+local function share(n)
+    return finite(n) and n >= 0 and n <= 1
+end
+-- What reads a sample, and by which knob it goes where it is played at a pitch: the key it was recorded at.
+local function reading(self, kind, o, read, fields)
+    local of = samples[self.slot]
+    if o.pitch and not of.root then
+        of.root = control(of.name .. " Root", { key = true, default = 60 })
+    end
+    read.slot = self.slot - 1
+    table.insert(reads, read)
+    fields.kind, fields.read, fields.speed = kind, #reads - 1, o.speed or 1
+    if o.pitch then
+        fields.pitch, fields.root = hertz(o.pitch), varying("knob", of.root)
+    end
+    return voice(fields)
+end
+function Sample:play(o)
+    local back = o.backwards or false
+    local to = o.to or (if back then 0 else 1)
+    local first, last, fade = o.loopFrom or 0, o.loopTo or 1, o.fade or 20
+    check(share(to) and share(first) and share(last), "A place in a sample is from 0, its start, to 1, its end")
+    check(first < last, "A loop goes from loopFrom up to loopTo")
+    check(finite(fade) and fade >= 0, "A fade takes some milliseconds, or none")
+    check(not (back and o.loop), "What is played backwards doesn't loop")
+    return reading(self, "sample", o, {
+        to = to, backwards = back, looping = if o.loop then o.loop.number else "none", loop_from = first, loop_to = last, fade = fade,
+    }, { from = o.from or (if back then 1 else 0) })
+end
+function Sample:grains(o)
+    local unison = o.unison or 1
+    check(unison >= 1 and unison <= 8 and unison == math.round(unison), "A unison is 1 to 8 of it")
+    return reading(self, "grains", o, { to = 1, backwards = false, looping = "none", loop_from = 0, loop_to = 1, fade = 0 }, {
+        position = o.position or 0, size = o.size or 80, density = o.density or 40, spray = o.spray or 0.01, jitter = o.jitter or 0,
+        unison = unison, detune = o.detune or 15,
+    })
+end
+
 local function rises(o)
     if #envelopes >= 24 then
         error("A note has 24 envelopes at the most", 3)
@@ -112,7 +161,7 @@ return function(given)
     end
     local out = {}
     write({
-        knobs = knobs, nodes = nodes, ears = ears, turns = turns, envelopes = envelopes,
+        knobs = knobs, nodes = nodes, ears = ears, turns = turns, envelopes = envelopes, samples = samples, reads = reads,
         voice = given.voice, after = given.after, voices = given.voices, play = given.play, glide = given.glide,
     }, out)
     return table.concat(out)

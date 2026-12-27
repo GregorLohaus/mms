@@ -505,7 +505,9 @@ pub(super) fn script(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let made = script.language.make(&script.text);
     let wrong = made.as_ref().as_ref().err().into_iter().flatten().map(|p| json!({ "line": p.line, "at": script.text.get(p.at.clone()), "problem": p.text }));
     let knobs: Vec<&str> = d.params.iter().map(|p| p.name.as_str()).collect();
-    Ok(told(json!({ "script": &*script.text, "problems": wrong.collect::<Vec<_>>(), "plays_meanwhile": (script.plays != script.text).then_some(&*script.plays), "knobs": knobs, "milliseconds_late": (script.language != Language::Notes).then(|| round(d.late())) })).into())
+    let slots = script.slots();
+    let samples: Vec<_> = slots.iter().zip(&d.samples).map(|(name, m)| told(json!({ "slot": name, "file": m.as_ref().and_then(|m| m.path.as_ref()).map(|p| p.display().to_string()) }))).collect();
+    Ok(told(json!({ "samples": Some(samples).filter(|s| !s.is_empty()), "script": &*script.text, "problems": wrong.collect::<Vec<_>>(), "plays_meanwhile": (script.plays != script.text).then_some(&*script.plays), "knobs": knobs, "milliseconds_late": (script.language != Language::Notes).then(|| round(d.late())) })).into())
 }
 
 fn kit(app: &mut App, _: &egui::Context, args: &Args) -> Did {

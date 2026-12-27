@@ -21,14 +21,14 @@ const NOTES_H: f32 = 120.0;
 
 /// `scale` is the song's notes at the playhead (a bit for each of the twelve), 0 for none.
 #[allow(clippy::too_many_arguments)]
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, time: &SongTime, tempo: f64, scale: u16) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, time: &SongTime, tempo: f64, scale: u16, media: &mut crate::media_cache::MediaCache) {
     match name {
         "Arpeggiator" => arpeggiator(table, track, device, session, time),
         "Chord" => super::chord_editor::body(table, track, device, session, scale),
         "Humanize" => super::humanize_editor::body(table, track, device, session, tempo),
         "Strum" => super::strum_editor::body(table, track, device, session, tempo),
         "Note Echo" => super::note_echo_editor::body(table, track, device, session, tempo, scale),
-        "Script" => super::script_editor::body(table, track, device, session, &[]),
+        "Script" => super::script_editor::body(table, track, device, session, &[], media),
         "Velocity" => super::velocity_editor::body(table, track, device, session),
         name => {
             table.set_width(WIDTH);

@@ -7,9 +7,10 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, DragValue, FontId, Mesh, P
 
 use super::piano::{self, Piano};
 use super::piano_roll::note_name;
-use super::synth_editor::{NO_SAMPLE, choice, combo, envelope_block, film_row, filter_graph, knobs, mpe, toggle, value};
+use super::synth_editor::{GrainPlace, grain_picture, grains_of, NO_SAMPLE, choice, combo, envelope_block, film_row, filter_graph, knobs, mpe, toggle, value};
 use super::theme;
 use super::widgets::{self, Dropdown, Handle, List, ListRow, Table};
+use crate::audio::grains::GrainView;
 use crate::audio::sampler::{self as sounding, Head};
 use crate::audio_data::AudioBuffer;
 use crate::keymap::{self, Action};
@@ -76,12 +77,21 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         view.picked.extend(of.zones.first().map(|z| z.id));
     }
     let heads = sounding::heads(device);
+    let playhead = session.transport.playhead;
+    let get = |index| value(track, device, index, playhead);
+    let cloud = (get(sampler::GRAINS) >= 0.5).then(|| Cloud {
+        position: get(sampler::START) / 100.0,
+        spray: get(sampler::GRAIN_SPRAY) / 100.0,
+        size: get(sampler::GRAIN_SIZE) / 1000.0,
+        density: get(sampler::GRAIN_DENSITY),
+        view: grains_of(session, device, 0),
+    });
     let mut pressed = None;
     source(table, device, &mut of, session, media);
     if of.slices {
-        slices(table, device, &mut of, &mut view, &heads, &mut pressed, session, media);
+        slices(table, device, &mut of, &mut view, &heads, cloud.as_ref(), &mut pressed, session, media);
     } else {
-        zones(table, device, &mut of, &mut view, &heads, &mut pressed, session, media);
+        zones(table, device, &mut of, &mut view, &heads, cloud.as_ref(), &mut pressed, session, media);
     }
     if !heads.is_empty() || pressed.is_some() {
         table.ui().ctx().request_repaint();
@@ -134,7 +144,8 @@ fn source(table: &mut Table<'_>, device: Uid, of: &mut Sampler, session: &mut Se
 
 /// The zones' map and list, and the settings of the one picked.
 #[allow(clippy::too_many_arguments)]
-fn zones(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View, heads: &[Head], pressed: &mut Option<(u8, f32)>, session: &mut Session, media: &mut MediaCache) {
+#[allow(clippy::too_many_arguments)]
+fn zones(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View, heads: &[Head], cloud: Option<&Cloud>, pressed: &mut Option<(u8, f32)>, session: &mut Session, media: &mut MediaCache) {
     let color = theme::accent();
     table.blocks(2, |row| {
         let mut over = None;
@@ -179,7 +190,7 @@ fn zones(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View, 
         return;
     };
     let mut zone = shown.clone();
-    zone_wave(table, &mut zone, view, heads, media);
+    zone_wave(table, &mut zone, view, heads, cloud, media);
     zone_settings(table, &mut zone, session);
     if zone != shown {
         for picked in &view.picked {
@@ -441,6 +452,16 @@ fn moved(of: &mut Sampler, zones: &[Zone], grip: Grip, keys: i32, velocities: i3
     }
 }
 
+/// How the grains are that are played of the samples, sizes in seconds and the rest in shares of what
+/// a zone plays; and those sounding.
+struct Cloud {
+    position: f32,
+    spray: f32,
+    size: f32,
+    density: f32,
+    view: Option<GrainView>,
+}
+
 /// A sample across a graph, as much of it as is in sight: the wheel goes along it, and closer as on a
 /// timeline.
 struct Wave {
@@ -507,6 +528,20 @@ impl Wave {
         }
     }
 
+    /// The grains of `cloud` taken from between `within`, in seconds, as they sound or as they would.
+    fn grains(&self, cloud: &Cloud, within: [f64; 2], view: Option<&GrainView>) {
+        let whole = Rect::from_x_y_ranges(self.x(0.0)..=self.x(self.duration), self.rect().y_range());
+        let share = ((within[1] - within[0]) / self.duration) as f32;
+        let place = GrainPlace {
+            position: (within[0] / self.duration) as f32 + cloud.position * share,
+            spray: cloud.spray * share,
+            length: cloud.size / self.duration as f32,
+            overlap: (cloud.density * cloud.size).clamp(1.0, crate::audio::grains::GRAINS as f32),
+            wraps: false,
+        };
+        grain_picture(&self.painter.with_clip_rect(self.rect()), whole, &place, view, theme::violet());
+    }
+
     /// Its length and how to come closer, in its corner.
     fn corner(&self) {
         let whole = self.to - self.from > self.duration * 0.999;
@@ -536,7 +571,7 @@ enum Mark {
 }
 
 /// The picked zone's sample, with what of it plays and goes round to drag.
-fn zone_wave(table: &mut Table<'_>, zone: &mut Zone, view: &mut View, heads: &[Head], media: &mut MediaCache) {
+fn zone_wave(table: &mut Table<'_>, zone: &mut Zone, view: &mut View, heads: &[Head], cloud: Option<&Cloud>, media: &mut MediaCache) {
     let color = theme::accent();
     let path = zone.media.as_ref().and_then(|m| m.path.clone());
     let Some(sample) = sample(table, path.as_deref(), media) else { return };
@@ -545,7 +580,8 @@ fn zone_wave(table: &mut Table<'_>, zone: &mut Zone, view: &mut View, heads: &[H
     let duration = wave.duration;
     let end = zone.end.unwrap_or(duration).min(duration);
     let loop_end = zone.loop_end.unwrap_or(end).min(end);
-    let loops = zone.looping != LoopMode::Off && zone.play == Play::Held;
+    // Grains go round no loop.
+    let loops = zone.looping != LoopMode::Off && zone.play == Play::Held && cloud.is_none();
     if loops {
         wave.band(zone.loop_start, loop_end, looped.gamma_multiply(0.1));
         wave.band(loop_end - zone.loop_fade, loop_end, looped.gamma_multiply(0.12));
@@ -557,7 +593,10 @@ fn zone_wave(table: &mut Table<'_>, zone: &mut Zone, view: &mut View, heads: &[H
     wave.band(end, duration, past);
     wave.line(zone.start, Stroke::new(1.5_f32, theme::select()));
     wave.line(end, Stroke::new(1.5_f32, theme::select()));
-    wave.heads(heads.iter().filter(|h| h.zone == zone.id));
+    match cloud {
+        Some(cloud) => wave.grains(cloud, [zone.start, end], cloud.view.as_ref().filter(|v| v.of == zone.id)),
+        None => wave.heads(heads.iter().filter(|h| h.zone == zone.id)),
+    }
     wave.corner();
     let rect = wave.rect();
     let (top, bottom) = (rect.top() + 9.0, rect.bottom() - 9.0);
@@ -686,7 +725,7 @@ fn zone_settings(table: &mut Table<'_>, zone: &mut Zone, session: &mut Session) 
 
 /// The loop and where it is cut.
 #[allow(clippy::too_many_arguments)]
-fn slices(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View, heads: &[Head], pressed: &mut Option<(u8, f32)>, session: &mut Session, media: &mut MediaCache) {
+fn slices(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View, heads: &[Head], cloud: Option<&Cloud>, pressed: &mut Option<(u8, f32)>, session: &mut Session, media: &mut MediaCache) {
     let color = theme::accent();
     let path = of.slicing.media.as_ref().and_then(|m| m.path.clone());
     let mut cuts = Vec::new();
@@ -695,6 +734,13 @@ fn slices(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View,
         let wave = Wave::show(table, "Loop", path.as_deref().unwrap_or(Path::new("")), sample.buffer(), view, color);
         cuts = sounding::cuts(&of.slicing, media);
         cut_wave(&wave, &mut of.slicing, &cuts, view, heads, pressed);
+        // Of the slice they are taken from, while they are.
+        if let Some(cloud) = cloud
+            && let Some(grains) = &cloud.view
+            && let Some(slice) = cuts.iter().find(|[_, end]| (grains.scan as f64) < end / wave.duration)
+        {
+            wave.grains(cloud, *slice, Some(grains));
+        }
     });
     if let Some(path) = widgets::files_drop(&block.response, color).into_iter().find(|p| crate::model::ClipKind::from_path(p).is_some()) {
         crate::sandbox::keep(&path);
@@ -863,6 +909,11 @@ fn voice(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
             table.note("Start is how far into its sample a note starts: map velocity or a modulator to it");
         });
         row.block(|table| mpe(table, track, device, session));
+    });
+    table.part(|table| {
+        table.heading_with("Grains", |ui| toggle(ui, track, device, sampler::GRAINS, "On", moves));
+        knobs(table, track, device, session, moves, &[(sampler::START, "Start"), (sampler::GRAIN_SIZE, "Size"), (sampler::GRAIN_DENSITY, "Density"), (sampler::GRAIN_SPRAY, "Spray"), (sampler::GRAIN_SCAN, "Scan"), (sampler::GRAIN_JITTER, "Jitter"), (sampler::GRAIN_WIDTH, "Width")]);
+        table.note("On, a note plays short pieces of its samples over one another for as long as it is held, at its own pitch wherever they are from: from Start, Spray to either side of it, moving on by Scan (100% is as fast as it was recorded). Loops aren't gone round");
     });
 }
 

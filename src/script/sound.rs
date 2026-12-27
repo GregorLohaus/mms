@@ -148,6 +148,10 @@ pub enum Node {
     },
     Struck { shape: usize, pitch: Value, decay: Value, damping: Value, position: Value, hardness: Value, bend: Value },
     Pluck { pitch: Value, decay: Value, damping: Value, stiffness: Value, position: Value, hardness: Value, driven: Option<usize> },
+    /// What `read` says of a sample, from `from` of the way into it, as recorded or at `pitch`, `root`
+    /// the key it was recorded at; and grains of it.
+    Sample { read: usize, pitch: Option<Value>, root: Option<Value>, speed: Value, from: Value },
+    Grains { read: usize, pitch: Option<Value>, root: Option<Value>, speed: Value, position: Value, size: Value, density: Value, spray: Value, jitter: Value, unison: usize, detune: Value },
     /// As loud as the note's envelope is, and as `by` has it.
     Amp { of: usize, envelope: usize, by: Value },
     Drive { of: usize, amount: Value },
@@ -231,7 +235,7 @@ impl Node {
     /// The parts whose sounds it takes, all brought in step.
     pub fn takes(&self) -> Vec<usize> {
         match self {
-            Node::Input | Node::Sidechain | Node::Tone { .. } | Node::Noise | Node::Round { .. } | Node::Struck { .. } => Vec::new(),
+            Node::Input | Node::Sidechain | Node::Tone { .. } | Node::Noise | Node::Round { .. } | Node::Struck { .. } | Node::Sample { .. } | Node::Grains { .. } => Vec::new(),
             Node::Osc { fm: by, .. } | Node::Pluck { driven: by, .. } => by.iter().copied().collect(),
             Node::Gain { of, .. } | Node::Pan { of, .. } | Node::Width { of, .. } | Node::Side { of, .. } | Node::Filter { of, .. } | Node::Lift { of, .. } | Node::Split { of, .. } | Node::Above { of } | Node::Delay { of, .. } | Node::Amp { of, .. } | Node::Drive { of, .. } | Node::Fold { of, .. } => vec![*of],
             Node::Blend { of, with, .. } | Node::Ring { of, with } => vec![*of, *with],
@@ -253,6 +257,8 @@ impl Node {
             Node::Osc { pitch, detune, spread, depth, feedback, moved, .. } => vec![pitch, detune, spread, depth, feedback, moved],
             Node::Struck { pitch, decay, damping, position, hardness, bend, .. } => vec![pitch, decay, damping, position, hardness, bend],
             Node::Pluck { pitch, decay, damping, stiffness, position, hardness, .. } => vec![pitch, decay, damping, stiffness, position, hardness],
+            Node::Sample { pitch, root, speed, from, .. } => pitch.iter().chain(root).chain([speed, from]).collect(),
+            Node::Grains { pitch, root, speed, position, size, density, spray, jitter, detune, .. } => pitch.iter().chain(root).chain([speed, position, size, density, spray, jitter, detune]).collect(),
             Node::Amp { by: v, .. } | Node::Drive { amount: v, .. } | Node::Fold { amount: v, .. } => vec![v],
             Node::Input | Node::Sidechain | Node::Noise | Node::Ring { .. } | Node::Side { .. } | Node::Above { .. } | Node::Mix { .. } | Node::Stereo { .. } => Vec::new(),
         }
@@ -278,6 +284,8 @@ impl Node {
                 (Node::Delay { time: a, .. }, Node::Delay { time: b, .. }) | (Node::Round { time: a }, Node::Round { time: b }) => a.room() == b.room(),
                 (Node::Feedback { round: a, .. }, Node::Feedback { round: b, .. }) => a == b,
                 (Node::Osc { shape: a, table: at, unison: au, start: r, .. }, Node::Osc { shape: b, table: bt, unison: bu, start: s, .. }) => (a, at, au, r) == (b, bt, bu, s),
+                (Node::Sample { read: a, .. }, Node::Sample { read: b, .. }) => a == b,
+                (Node::Grains { read: a, unison: au, .. }, Node::Grains { read: b, unison: bu, .. }) => (a, au) == (b, bu),
                 (Node::Amp { envelope: a, .. }, Node::Amp { envelope: b, .. }) => a == b,
                 (Node::Effect(a), Node::Effect(b)) => {
                     let fixed = |e: &Effect| e.device.params.iter().map(|p| p.value).collect::<Vec<_>>();

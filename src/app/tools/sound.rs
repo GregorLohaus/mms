@@ -562,7 +562,7 @@ pub(super) fn stretch(args: &Args) -> Result<Option<(f64, f64)>, String> {
 pub static SCRIPT: Tool<Run> = Tool {
     name: "script",
     title: "Scripts",
-    about: "Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect: patterns, generators that need no notes coming in, and what is done to notes that do. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them, put together as you like. An Instrument Script is an instrument: it says what a note sounds like, of waves, FM, strings, things struck, filters and envelopes, and what is done to all notes after. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters. How late a sound comes out of one is worked out and made up for by itself.",
+    about: "Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect: patterns, generators that need no notes coming in, and what is done to notes that do. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them, put together as you like. An Instrument Script is an instrument: it says what a note sounds like, of waves, FM, strings, things struck, samples, filters and envelopes, and what is done to all notes after. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample. How late a sound comes out of one is worked out and made up for by itself.",
     open: false,
     actions: &[
         changes("write", "writes the whole script; tells what is wrong in it, where what was right before plays on, and its knobs", &[DEVICE, SCRIPT_TEXT], |app, ctx, args| {
@@ -573,12 +573,22 @@ pub static SCRIPT: Tool<Run> = Tool {
             app.step("Edit Script");
             super::look::script(app, ctx, args)
         }),
+        changes("sample", "puts a sound file, or a video, whose picture the track shows as it plays, in a slot that an Instrument Script made with sample(…); the parameter named after it with Root is the key it was recorded at, which its file's name says or which is C3 to begin with", &[DEVICE, SLOT, PATH], |app, _, args| {
+            let (name, path) = (args.need::<String>("slot")?, file(args)?);
+            let device = app.device_mut(args)?;
+            let slots = device.script.as_ref().ok_or("this device has no script")?.slots();
+            let slot = slots.iter().position(|s| *s == name).ok_or_else(|| format!("its script has no sample of that name, only: {}", slots.join(", ")))?;
+            device.load_script_sample(slot, path);
+            app.did("Load Sample")
+        }),
         changes("to_clip", "writes the notes a note effect plays into a new clip on its track, over what is there, and turns it off with the note effects before it; gives the clip", &[DEVICE, FROM_BEAT, TO_BEAT], |app, _, args| {
             let device = app.device_at(args)?.1.id;
             Ok(json!({ "clip": app.write_notes(device, stretch(args)?)?.0 }).into())
         }),
     ],
 };
+
+const SLOT: Param = Param::new("slot", Kind::Text, "The sample's name in the script").needed();
 
 /// Does something to the pattern of a device, which is told whether that is an Arpeggiator.
 fn on_pattern(app: &mut App, args: &Args, act: impl FnOnce(&mut Pattern, bool) -> Result<(), String>) -> Did {

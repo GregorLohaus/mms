@@ -12,6 +12,10 @@
 
 use std::f64::consts::TAU;
 
+use super::sample::{self, SampleMips, read_frames};
+use super::voices::{pan_gains, random};
+use crate::audio_data::AudioBuffer;
+
 /// A grain as it starts.
 pub(super) struct Start {
     /// Where in the sound it begins, in its samples, and how far it moves each output sample; below
@@ -109,6 +113,90 @@ impl<const MOST: usize> Grains<MOST> {
     }
 }
 
+/// The most grains sounding at once per voice (and oscillator): no more start in one's length.
+pub const GRAINS: usize = 24;
+
+/// The grains one voice plays of a sample, and where in the sample they are taken from.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Granulator {
+    pub(super) grains: Grains<GRAINS>,
+    /// Where the next grain starts, as a fraction of the stretch they are of; moved by Scan.
+    pub(super) scan: f64,
+    pub(super) started: bool,
+    /// From which frame to which of the sample they are taken, and how many that has.
+    within: [f64; 2],
+    frames: usize,
+}
+
+/// How they are: `size` in milliseconds, `density` a second, `spray` to either side in parts of the
+/// stretch they are of, `scan` seconds of it a second, `jitter` in cents, and `width` how far apart
+/// from left to right those spread out are, 1 for all the way.
+#[derive(Clone, Copy)]
+pub(super) struct GrainSettings {
+    pub(super) size: f64,
+    pub(super) density: f64,
+    pub(super) spray: f64,
+    pub(super) scan: f64,
+    pub(super) jitter: f64,
+    pub(super) width: f64,
+}
+
+impl Granulator {
+    /// Where in the whole sample the next grain starts, as a fraction of it.
+    pub(super) fn at(&self) -> f64 {
+        (self.within[0] + self.scan * (self.within[1] - self.within[0])) / self.frames.max(1) as f64
+    }
+
+    /// Those sounding, in fractions of the whole sample.
+    pub(super) fn shown(&self) -> impl Iterator<Item = ShownGrain> + '_ {
+        self.grains.shown(0.0, self.frames.max(1) as f64)
+    }
+
+    /// One output sample of the grains of a sample `buffer`, of its frames `within`. `ratio` is the pitch as a playback
+    /// rate of the sample, `position` where grains come from (0 to 1), `spread` how many unison
+    /// voices to spread them over, with `detune` semitones between them.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn next(&mut self, buffer: &AudioBuffer, mips: Option<&SampleMips>, within: [f64; 2], settings: GrainSettings, ratio: f64, position: f64, spread: usize, detune: f64, sr: f64, seed: &mut u32) -> (f64, f64) {
+        let frames = buffer.left.len();
+        if frames < 2 {
+            return (0.0, 0.0);
+        }
+        (self.within, self.frames) = (within, frames);
+        let whole = (within[1] - within[0]).max(1.0);
+        if !self.started {
+            self.started = true;
+            self.scan = position;
+        }
+        let seconds = whole / buffer.rate as f64;
+        self.scan = (self.scan + settings.scan / seconds / sr).rem_euclid(1.0);
+        let length = (settings.size / 1000.0 * sr).max(16.0);
+        let every = Grains::<GRAINS>::every(length, settings.density, sr);
+        let start = || {
+            let start = (self.scan + (random(seed) * 2.0 - 1.0) * settings.spray).rem_euclid(1.0);
+            let unison = if spread > 1 { (random(seed) * spread as f64) as usize % spread } else { 0 };
+            let place = if spread > 1 { unison as f64 / (spread - 1) as f64 * 2.0 - 1.0 } else { 0.0 };
+            let cents = (random(seed) * 2.0 - 1.0) * settings.jitter + place * detune * 100.0;
+            let (left, right) = pan_gains(place * settings.width);
+            let step = ratio * 2f64.powf(cents / 1200.0) * buffer.rate as f64 / sr;
+            // Back from the end by as much as it reads, where there is room: cut off there it clicks,
+            // and what comes after may be another sound.
+            let reads = step * length.floor();
+            let at = (within[0] + start * (whole - 1.0)).min(within[1] - 2.0 - reads.max(0.0)).max(within[0] - reads.min(0.0));
+            Start { at, step, left, right, next: every }
+        };
+        let read = |at: f64, step: f64| {
+            (at >= 0.0 && at as usize + 1 < frames).then(|| match mips {
+                Some(m) => m.read(sample::quick(), at, step),
+                None => read_frames(sample::quick(), [&buffer.left, &buffer.right], at),
+            })
+        };
+        let (l, r) = self.grains.next(length, start, read);
+        // As many grains overlap as start in one grain's length; keep the level steady.
+        let norm = 1.0 / (length / every).max(1.0).sqrt();
+        (l * norm, r * norm)
+    }
+}
+
 /// The most grains a picture shows at once.
 pub const SHOWN_GRAINS: usize = 64;
 
@@ -134,12 +222,14 @@ pub struct GrainView {
     pub scan: f32,
     /// How loud each stretch of what they are taken from is, when that is what was heard and no file.
     pub wave: Option<[f32; WAVE]>,
+    /// The Sampler's zone that the last note plays, where they are of one.
+    pub of: u32,
 }
 
 impl GrainView {
     /// One of as many of `grains` as it has room for.
     pub(super) fn of(grains: impl Iterator<Item = ShownGrain>, scan: f32) -> Self {
-        let mut view = Self { grains: [ShownGrain::default(); SHOWN_GRAINS], count: 0, scan, wave: None };
+        let mut view = Self { grains: [ShownGrain::default(); SHOWN_GRAINS], count: 0, scan, wave: None, of: 0 };
         for grain in grains.take(SHOWN_GRAINS) {
             view.grains[view.count] = grain;
             view.count += 1;

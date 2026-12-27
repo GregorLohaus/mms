@@ -111,6 +111,62 @@ type StringOptions = {
     driven: Voice?,
 }
 
+--- How a sample goes round.
+declare extern type LoopingKind with
+end
+
+--- How a sample is played.
+type PlayOptions = {
+    --- How high: the note's pitch, or Hz. It goes faster for it, as a tape does. Without it the sample sounds as it was recorded, whatever the key.
+    pitch: (Pitch | Value)?,
+    --- How many times as fast it goes on top of that: 1 without it.
+    speed: Value?,
+    --- Where in it each note starts, from 0 to 1. Its start without it, or backwards its end. note:random(0, 0.9) is another piece each time.
+    from: Value?,
+    --- Where in it a note stops, from 0 to 1: its other end, without it.
+    to: number?,
+    --- Whether it is played from its end to its start.
+    backwards: boolean?,
+    --- How it goes round, over and over: it doesn't, without it, and a note ends where the sample does.
+    loop: LoopingKind?,
+    --- Where the loop starts, from 0 to 1: at 0 without it.
+    loopFrom: number?,
+    --- Where the loop ends, from 0 to 1: at 1 without it.
+    loopTo: number?,
+    --- How many milliseconds before its end fade into what is before its start: 20 without it. There has to be as much before loopFrom.
+    fade: number?,
+}
+
+--- How a cloud of grains is made of a sample.
+type GrainOptions = {
+    --- Where in the sample they are taken from, from 0 to 1: its start without it. Moved by an envelope, a ramp or an lfo it goes through the sample at any speed, the pitch as it is.
+    position: Value?,
+    --- How high: the note's pitch, or Hz. As recorded without it.
+    pitch: (Pitch | Value)?,
+    --- How many times as fast each grain is read on top of that: 1 without it.
+    speed: Value?,
+    --- How long a grain is, in milliseconds: 80 without it.
+    size: Value?,
+    --- How many start a second: 40 without it.
+    density: Value?,
+    --- How far to either side of the position they are taken from, from 0 to 1 of the sample: 0.01 without it.
+    spray: Value?,
+    --- How far out of tune each may be, in cents: 0 without it.
+    jitter: Value?,
+    --- Over how many places from left to right they are spread, 1 to 8: 1 without it.
+    unison: number?,
+    --- How far out of tune the outermost of those are, in cents: 15 without it.
+    detune: Value?,
+}
+
+--- A sample in one of the device's slots.
+declare extern type Sample with
+    --- Plays it, once or round a loop. Once through it ends by itself; round a loop it needs an amp.
+    function play(self, options: PlayOptions): Voice
+    --- A cloud of short pieces of it, over one another. It never ends by itself, so it needs an amp.
+    function grains(self, options: GrainOptions): Voice
+end
+
 --- How something rises and falls with a note.
 type NoteEnvelopeOptions = {
     @stages
@@ -146,6 +202,16 @@ type InstrumentOptions = {
     play: PlayingKind?,
     --- How long a note takes to slide from the one before, in milliseconds: not at all, without it.
     glide: Value?,
+}
+
+--- Ways for a sample to go round.
+declare Looping: {
+    --- From the loop's start to its end, over and over.
+    Round: LoopingKind,
+    --- To its end, and back the way it came.
+    BackAndForth: LoopingKind,
+    --- Round while the key is held, and on to the sample's end once it is let go.
+    WhileHeld: LoopingKind,
 }
 
 --- What can be struck.
@@ -206,6 +272,8 @@ declare function noise(): Voice
 declare function struck(options: StruckOptions): Voice
 --- A string that is plucked, or set going by another sound. It rings and dies away by itself.
 declare function pluck(options: StringOptions): Voice
+--- A slot of that name under the script, for a recording or a video to be dropped into. Played with a pitch it has a knob for the key it was recorded at.
+declare function sample(name: string): Sample
 --- Rises and falls with the note, from 0 to 1: to move a cutoff, a pitch, how far one wave moves another.
 declare function envelope(options: NoteEnvelopeOptions): Varying
 --- All of these together: what one note is made of, or what is done after.

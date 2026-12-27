@@ -38,20 +38,48 @@ impl Script {
     pub fn params(&self) -> Vec<Param> {
         self.said().as_ref().as_ref().map_or(Vec::new(), |said| said.knobs().iter().map(|k| k.param()).collect())
     }
+
+    /// What the slots it has for samples are called.
+    pub fn slots(&self) -> Vec<String> {
+        self.said().as_ref().as_ref().ok().and_then(|said| said.instrument()).map_or(Vec::new(), |plan| plan.samples.iter().map(|s| s.name.clone()).collect())
+    }
 }
 
-/// Where each knob of `old` is in `new`: by its name, or in its place where as many are left and it
+/// Where each knob (or slot) of `old` is in `new`: by its name, or in its place where as many are left and it
 /// is the name that is new, as while that is typed.
-fn same_knobs(old: &[Param], new: &[Param]) -> Vec<Option<usize>> {
-    let named = |all: &[Param], name: &str| all.iter().position(|p| p.name == name);
-    let renamed = |i: usize| old.len() == new.len() && named(old, &new[i].name).is_none();
-    old.iter().enumerate().map(|(i, p)| named(new, &p.name).or_else(|| renamed(i).then_some(i))).collect()
+fn same_names(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
+    let named = |all: &[&str], name: &str| all.iter().position(|n| *n == name);
+    let renamed = |i: usize| old.len() == new.len() && named(old, new[i]).is_none();
+    old.iter().enumerate().map(|(i, name)| named(new, name).or_else(|| renamed(i).then_some(i))).collect()
+}
+
+impl Device {
+    /// Has it be what `script` says: its knobs as they start, and a slot for each of its samples.
+    pub fn set_script(&mut self, script: Script) {
+        self.params = script.params();
+        self.samples.resize(script.slots().len(), None);
+        self.script = Some(script);
+    }
+
+    /// Puts the recording or video at `path` in the slot `slot` of its script, its root the key the
+    /// file says it is of, or C3. Says whether there is that slot.
+    pub fn load_script_sample(&mut self, slot: usize, path: std::path::PathBuf) -> bool {
+        let Some(said) = self.script.as_ref().map(Script::said) else { return false };
+        let Some(of) = said.as_ref().as_ref().ok().and_then(|s| s.instrument()).and_then(|plan| plan.samples.get(slot)) else { return false };
+        if let Some(root) = of.root.and_then(|knob| self.params.get_mut(knob)) {
+            root.value = super::sampler::Said::of_file(&path).note.map_or(root.default, |note| root.normalize(note as f32));
+        }
+        let mut media = super::MediaRef::default();
+        media.set_path(path);
+        self.samples[slot] = Some(media);
+        true
+    }
 }
 
 impl Track {
     /// Writes `text` into the Script `device`. Where nothing is wrong in it, it plays, and its knobs
     /// are the device's: one that was there by its name, or was only given another, stays as it was turned,
-    /// with its automation and what modulates it. Says what came of it, or None where that is no Script.
+    /// with its automation and what modulates it; its samples stay in the slots of their names alike. Says what came of it, or None where that is no Script.
     pub fn write_script(&mut self, device: Uid, text: &str) -> Option<Arc<Made>> {
         let d = self.devices.iter_mut().find(|d| d.id == device)?;
         let script = d.script.as_mut()?;
@@ -62,9 +90,19 @@ impl Track {
         if made.is_err() || script.plays == script.text {
             return Some(made);
         }
+        let held = script.slots();
         script.plays = script.text.clone();
-        let mut params = script.params();
-        let went = same_knobs(&d.params, &params);
+        let (mut params, slots) = (script.params(), script.slots());
+        let names = |all: &[Param]| all.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let same = |old: &[String], new: &[String]| same_names(&old.iter().map(String::as_str).collect::<Vec<_>>(), &new.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut samples = vec![None; slots.len()];
+        for (sample, at) in d.samples.drain(..).zip(same(&held, &slots)) {
+            if let Some(at) = at {
+                samples[at] = sample;
+            }
+        }
+        d.samples = samples;
+        let went = same(&names(&d.params), &names(&params));
         for (old, at) in d.params.iter().zip(&went) {
             if let Some(p) = at.map(|at| &mut params[at]) {
                 p.value = p.normalize(old.denormalize(old.value));
@@ -118,6 +156,31 @@ mod tests {
 
     fn target(param: usize) -> ParamTarget {
         ParamTarget::Device { device: SCRIPT, param }
+    }
+
+    #[test]
+    fn samples_stay_in_their_slots() {
+        let mut track = Track::new(Uid(1), "Keys", eframe::egui::Color32::WHITE);
+        track.devices.push(Device::create("Instrument Script", SCRIPT).unwrap());
+        let written = |names: &[&str]| {
+            let slots: String = names.iter().map(|n| format!("local {n} = sample('{n}')\n")).collect();
+            let plays: Vec<_> = names.iter().map(|n| format!("{n}:play {{ pitch = note.pitch }}")).collect();
+            format!("{slots}return instrument {{ voice = function(note) return mix {{ {} }} end }}", plays.join(", "))
+        };
+        let files = |track: &Track| track.devices[0].samples.iter().map(|m| m.as_ref().and_then(|m| Some(m.path.as_ref()?.to_string_lossy().into_owned()))).collect::<Vec<_>>();
+        let roots = |track: &Track| track.devices[0].params.iter().map(|p| (p.name.clone(), p.format(p.value))).collect::<Vec<_>>();
+        assert!(track.write_script(SCRIPT, &written(&["a", "b"])).unwrap().is_ok());
+        assert_eq!(files(&track), [None, None]);
+        assert!(track.devices[0].load_script_sample(0, "/x/Bell F#2.wav".into()) && track.devices[0].load_script_sample(1, "/x/hit.wav".into()));
+        assert_eq!(roots(&track), [("a Root".into(), "F#2".into()), ("b Root".into(), "C3".to_string())]);
+        let [bell, hit] = ["/x/Bell F#2.wav", "/x/hit.wav"].map(|p| Some(p.to_string()));
+        assert!(track.write_script(SCRIPT, &written(&["b", "c", "a"])).unwrap().is_ok());
+        assert_eq!(files(&track), [hit.clone(), None, bell.clone()]);
+        assert_eq!(roots(&track)[2], ("a Root".into(), "F#2".to_string()));
+        assert!(track.write_script(SCRIPT, &written(&["b", "c", "bell"])).unwrap().is_ok(), "another name for it");
+        assert_eq!(files(&track), [hit, None, bell]);
+        assert!(track.write_script(SCRIPT, "return 3").unwrap().is_err());
+        assert_eq!(files(&track).iter().flatten().count(), 2, "what is wrong changes nothing");
     }
 
     #[test]

@@ -264,8 +264,7 @@ impl Preset {
         // A script has its knobs with it.
         if let Some(was) = &device.script {
             let script = self.script.clone().unwrap_or_else(|| crate::model::Script::new(was.language));
-            device.params = script.params();
-            device.script = Some(script);
+            device.set_script(script);
         }
         for p in &mut device.params {
             p.value = p.default;
@@ -948,6 +947,22 @@ mod tests {
         crate::audio::sampler::Set::new(Uid(1), sampler, &mut media)
     }
 
+    /// What `script` reads of `samples`, once that is ready.
+    fn read_by(script: &crate::model::Script, samples: &[Option<MediaRef>]) -> std::sync::Arc<crate::audio::sampler::Set> {
+        let mut media = crate::media_cache::MediaCache::new(std::sync::Arc::new(|| {}));
+        let said = script.said();
+        let plan = said.as_ref().as_ref().unwrap().instrument().unwrap();
+        for _ in 0..1000 {
+            media.poll_audio();
+            let set = crate::audio::sampler::Set::of_script(Uid(1), plan, samples, &mut media);
+            if crate::audio::sampler::script_waiting(plan, samples, &mut media) == 0 {
+                return set;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("its samples don't load");
+    }
+
     #[test]
     fn every_built_in_instrument_preset_sounds_without_clipping() {
         use crate::audio::dsp::{Block, Context, NoteOn, Processor, SLICE, create};
@@ -978,6 +993,9 @@ mod tests {
                 let Some(Processor::Instrument(mut synth)) = made else { panic!("{} is not an instrument", preset.device) };
                 if let Some(kit) = &device.kit {
                     synth.follow_kit(&crate::audio::drum_machine::Compiled::new(kit));
+                }
+                if let Some(script) = &device.script {
+                    synth.follow_zones(&read_by(script, &device.samples));
                 }
                 if let Some(sampler) = &device.sampler {
                     synth.follow_zones(&zones_of(sampler));

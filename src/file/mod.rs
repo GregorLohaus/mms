@@ -361,9 +361,9 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         if let (Some(pattern), Some(p)) = (device.pattern.as_mut(), d.find("pattern")) {
             *pattern = read_pattern(p)?;
         }
-        if let (Some(script), Some(s)) = (device.script.as_mut(), d.find("script")) {
-            *script = read_script(s, script.language)?;
-            device.params = script.params();
+        if let (Some(script), Some(s)) = (&device.script, d.find("script")) {
+            let script = read_script(s, script.language)?;
+            device.set_script(script);
         }
         for p in d.all("param") {
             let name = p.req("name")?;

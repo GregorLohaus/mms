@@ -48,6 +48,16 @@ pub const LFO_LEVEL: usize = 33;
 pub const LFO_PAN: usize = 34;
 /// How far into its sample a note starts, as a share of it.
 pub const START: usize = 35;
+/// Whether notes play grains of their samples, short pieces over one another, from Start on: how long
+/// each is, how many start a second, from how far either side of there, how fast that moves on, how
+/// far out of tune and how far from left to right they are.
+pub const GRAINS: usize = 36;
+pub const GRAIN_SIZE: usize = 37;
+pub const GRAIN_DENSITY: usize = 38;
+pub const GRAIN_SPRAY: usize = 39;
+pub const GRAIN_SCAN: usize = 40;
+pub const GRAIN_JITTER: usize = 41;
+pub const GRAIN_WIDTH: usize = 42;
 
 /// The most zones one note plays at once: the microphones, layers and crossfades of a real set.
 pub const LAYERS: usize = 8;
@@ -94,6 +104,13 @@ pub fn params() -> Vec<Param> {
         Param::new("LFO Level", 0.0, 100.0, 0.0, "%"),
         Param::new("LFO Pan", 0.0, 100.0, 0.0, "%"),
         Param::new("Start", 0.0, 100.0, 0.0, "%"),
+        Param::choice("Grains", &["Off", "On"], 0),
+        Param::with_curve("Grain Size", 5.0, 500.0, 80.0, "ms", Curve::Square),
+        Param::with_curve("Grain Density", 1.0, 200.0, 30.0, "/s", Curve::Square),
+        Param::new("Grain Spray", 0.0, 100.0, 2.0, "%"),
+        Param::new("Grain Scan", -200.0, 200.0, 0.0, "%"),
+        Param::with_curve("Grain Jitter", 0.0, 1200.0, 0.0, "cents", Curve::Square),
+        Param::new("Grain Width", 0.0, 100.0, 50.0, "%"),
     ]
 }
 
@@ -550,6 +567,21 @@ impl Said {
         const DYNAMICS: [&str; 9] = ["pppp", "ppp", "pp", "p", "mp", "mf", "f", "ff", "fff"];
         let dynamic = || words.iter().find_map(|w| DYNAMICS.iter().position(|d| *d == w.to_lowercase()).map(|d| d as u32 + 1));
         Self { path: path.to_path_buf(), note, hardness: counted(&["velocity", "vel", "layer", "v"]).or_else(dynamic), turn: counted(&["rr", "take", "round"]), ..Self::default() }
+    }
+
+    /// What its name says and what is written in it. The name goes first, as many a sample of no pitch
+    /// has C3 written in it.
+    pub fn of_file(path: &Path) -> Self {
+        let mut said = Self::by_name(path);
+        let Some(says) = crate::audio_file::describe(path) else { return said };
+        if said.note.is_none()
+            && let Some((note, cents)) = says.root.filter(|(note, _)| *note != 60)
+        {
+            (said.note, said.tune) = (Some(note), -cents);
+        }
+        let rate = says.rate.max(1) as f64;
+        said.looped = says.looped.map(|(start, end, back)| (if back { LoopMode::PingPong } else { LoopMode::Forward }, start as f64 / rate, end as f64 / rate));
+        said
     }
 
     fn zone(self, root: u8, keys: [u8; 2]) -> Zone {

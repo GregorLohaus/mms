@@ -528,13 +528,13 @@ fn own_width(device: &Device, card_h: f32, bars: bool) -> f32 {
 /// How the cards are laid out: across a wide panel in one row, each its whole height, scrolling
 /// sideways; down a tall one in one column, each its whole width, scrolling down.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Flow {
+pub(super) enum Flow {
     Across,
     Down,
 }
 
 impl Flow {
-    fn of(size: egui::Vec2) -> Flow {
+    pub(super) fn of(size: egui::Vec2) -> Flow {
         if size.y > size.x { Flow::Down } else { Flow::Across }
     }
 
@@ -604,12 +604,6 @@ fn first_height(item: Item) -> f32 {
         Item::Mix(_) => theme::ROW_H * 2.0,
         _ => CARD_MIN_H,
     }
-}
-
-/// A + drawn as two strokes, so it sits exactly on `center`.
-fn plus(painter: &egui::Painter, center: egui::Pos2, half: f32, width: f32, color: Color32) {
-    painter.line_segment([center - vec2(half, 0.0), center + vec2(half, 0.0)], Stroke::new(width, color));
-    painter.line_segment([center - vec2(0.0, half), center + vec2(0.0, half)], Stroke::new(width, color));
 }
 
 /// A device's outputs (a layer device's layers, a splitter's bands, a drum machine's pads) as rows of
@@ -784,18 +778,14 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             })).0)
                         }
                         Item::Gap(slot) => {
-                            let response = ui.interact(rect, ui.id().with(("device_slot", track_id, slot.0, slot.1)), Sense::click());
-                            widgets::name_area(&response, "Place for a device");
-                            widgets::outline(ui.painter(), rect);
-                            if let Some(hot) = insert_point(ui, track, slot, &response, dragging, master, session, &mut action) {
-                                let color = match (dragging.is_some(), hot) {
+                            widgets::add_card(ui, ("device_slot", track_id, slot.0, slot.1), rect, "Place for a device", |response| {
+                                let hot = insert_point(ui, track, slot, response, dragging, master, session, &mut action)?;
+                                Some(match (dragging.is_some(), hot) {
                                     (true, true) => theme::accent(),
                                     (true, false) => theme::accent().gamma_multiply(0.6),
-                                    (false, true) => Color32::WHITE,
-                                    (false, false) => Color32::from_white_alpha(120),
-                                };
-                                plus(ui.painter(), rect.center(), 4.5, 1.5, color);
-                            }
+                                    (false, hot) => widgets::add_color(hot),
+                                })
+                            });
                             None
                         }
                         Item::Mix(index) => {
@@ -850,7 +840,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 Some(card(ui, rect, flow, item, &name, |table| {
                                     table.line(|ui| {
                                         if widgets::fold_cell(ui, folded).clicked() {
-                                            track.devices[index].folded = !folded;
+                                            super::modulators::fold_device(&mut track.devices[index], !folded, session);
                                         }
                                         let enabled = track.devices[index].enabled;
                                         if widgets::segment_in(ui, enabled, "I", accent).on_hover_text("Enable").clicked() {
@@ -869,7 +859,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                 let shown = shows_modulators(device);
                                                 let tip = if shown { "Hide the modulators; they go on" } else { "Show the modulators" };
                                                 if widgets::segment(ui, shown, format!("Mod {}", device.modulators.len())).on_hover_text(tip).clicked() {
-                                                    device.modulators_folded = shown;
+                                                    super::modulators::fold(device, shown, session);
                                                 }
                                             }
                                         });
@@ -1041,7 +1031,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                     };
                     if hot {
                         ui.painter().circle_filled(center, 8.0, color);
-                        plus(ui.painter(), center, 4.0, 1.6, theme::panel_dark());
+                        widgets::plus(ui.painter(), center, 4.0, 1.6, theme::panel_dark());
                     }
                 }
             }

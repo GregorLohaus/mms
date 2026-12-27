@@ -11,7 +11,7 @@ use super::widgets::{self, Table};
 use super::theme;
 use crate::audio::heard::Heard;
 use crate::keymap::{self, Action};
-use crate::model::{Follow, MAP_AMOUNT, ModSource, Modulator, Param, Outlet, ParamTarget, Track, Uid, follow, mod_length_label, mod_lengths};
+use crate::model::{Device, Follow, MAP_AMOUNT, ModSource, Modulator, Param, Outlet, ParamTarget, Track, Uid, follow, mod_length_label, mod_lengths};
 use crate::session::{Session, Snap};
 
 /// The column's width, beside the card's own.
@@ -342,6 +342,27 @@ fn follow_graph(table: &mut Table<'_>, follow: &mut Follow, (device, id): (Uid, 
     }
 }
 
+/// Folds the device's modulators away, or shows them again. Folded they map nothing: what says that
+/// one is mapping, and stops it, is gone with them.
+pub fn fold(device: &mut Device, folded: bool, session: &mut Session) {
+    device.modulators_folded = folded;
+    if folded {
+        stop_mapping(device, session);
+    }
+}
+
+/// Folds the device to its name, its modulators with it, or opens it again.
+pub fn fold_device(device: &mut Device, folded: bool, session: &mut Session) {
+    device.folded = folded;
+    if folded {
+        stop_mapping(device, session);
+    }
+}
+
+fn stop_mapping(device: &Device, session: &mut Session) {
+    session.mapping = session.mapping.filter(|m| m.0 != device.id);
+}
+
 /// Adds a modulator a bar long to the track's device at `index`, and starts it mapping.
 pub fn add(track: &mut Track, index: usize, session: &mut Session, beats_per_bar: u32) {
     let device = &mut track.devices[index];
@@ -423,6 +444,22 @@ mod tests {
                 });
             });
             assert_eq!(height, natural_height(&track.devices[0].modulators));
+        }
+    }
+
+    #[test]
+    fn folded_modulators_map_nothing() {
+        let mut session = Session::default();
+        let mut track = Track::new(Uid(1), "Lead", Color32::WHITE);
+        track.devices = vec![Device::create("Reverb", Uid(2)).unwrap(), Device::create("Delay", Uid(3)).unwrap()];
+        for way in [fold, fold_device] {
+            add(&mut track, 0, &mut session, 4);
+            way(&mut track.devices[1], true, &mut session);
+            assert!(mapping(&track, &session).is_some(), "another device's fold is nothing to it");
+            way(&mut track.devices[0], true, &mut session);
+            assert!(mapping(&track, &session).is_none(), "nothing says any more that it maps, so it doesn't");
+            way(&mut track.devices[0], false, &mut session);
+            assert!(mapping(&track, &session).is_none(), "nor by itself once it shows again");
         }
     }
 }

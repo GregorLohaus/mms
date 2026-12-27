@@ -2387,6 +2387,29 @@ pub fn card<R>(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, name: &st
     (inner, response)
 }
 
+/// A + drawn as two strokes, so it sits exactly on `center`.
+pub fn plus(painter: &egui::Painter, center: egui::Pos2, half: f32, width: f32, color: Color32) {
+    painter.line_segment([center - vec2(half, 0.0), center + vec2(half, 0.0)], Stroke::new(width, color));
+    painter.line_segment([center - vec2(0.0, half), center + vec2(0.0, half)], Stroke::new(width, color));
+}
+
+/// The colour of an `add_card`'s +, brighter while it is pointed at.
+pub fn add_color(hot: bool) -> Color32 {
+    if hot { Color32::WHITE } else { Color32::from_white_alpha(120) }
+}
+
+/// The place after cards or strips where another is added, filling `rect`: outlined as they are, a +
+/// in its middle in the colour `mark` gives (none where nothing can be added now).
+pub fn add_card(ui: &Ui, id_salt: impl std::hash::Hash, rect: Rect, name: &str, mark: impl FnOnce(&Response) -> Option<Color32>) -> Response {
+    let response = ui.interact(rect, ui.id().with(id_salt), Sense::click());
+    name_area(&response, name);
+    outline(ui.painter(), rect);
+    if let Some(color) = mark(&response) {
+        plus(ui.painter(), rect.center(), 4.5, 1.5, color);
+    }
+    response
+}
+
 /// Something folded to a strip `FOLDED_W` wide (a device, its modulators), `id_salt` telling it
 /// from others, filling `rect`: its fold arrow at the top, then the cells `add` puts under it, one
 /// row high, then `text` running down the rest, dim when `dim` (a device switched off). Says how its
@@ -2504,6 +2527,20 @@ pub fn text_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
 /// A `text_cell` of note text: a count, a placeholder, what something is.
 pub fn note_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
     cell_of(ui, egui::Label::new(note_text(text)))
+}
+
+/// Note text as wide as it is, among what is `at_end` of a row; left out where what fills the row
+/// would have no room for its own.
+pub fn end_note(ui: &mut Ui, text: impl Into<String>) -> Response {
+    const LEAST: f32 = 60.0;
+    let galley = egui::WidgetText::from(note_text(text)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
+    let width = galley.size().x + INDENT;
+    if ui.available_width() < width + LEAST {
+        return left_out(ui);
+    }
+    let (rect, response) = ui.allocate_exact_size(vec2(width, row_h(ui)), Sense::hover());
+    ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, theme::text_dim());
+    response
 }
 
 /// A `text_cell` saying something is wrong.

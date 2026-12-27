@@ -146,8 +146,11 @@ pub static DEVICES: Tool<Run> = Tool {
             done()
         }),
         changes("fold", "folds a device in the device panel to its name, or hides its modulators", &[DEVICE, WHAT, ON.needed()], |app, _, args| {
-            let (what, device) = (args.need::<String>("what")?, app.device_mut(args)?);
-            *(if what == "device" { &mut device.folded } else { &mut device.modulators_folded }) = args.on("on");
+            let what = args.need::<String>("what")?;
+            let (track, id) = app.device_at(args).map(|(track, device)| (track.id, device.id))?;
+            let device = app.project.track_mut(track).and_then(|t| t.devices.iter_mut().find(|d| d.id == id)).ok_or("no such device")?;
+            let fold = if what == "device" { ui::modulators::fold_device } else { ui::modulators::fold };
+            fold(device, args.on("on"), &mut app.session);
             done()
         }),
         changes("reload_plugin", "starts a plugin that has crashed again", &[DEVICE], |app, _, args| {

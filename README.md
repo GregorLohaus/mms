@@ -1161,6 +1161,12 @@ A `D` after a value makes it dotted, a `T` a triplet (`1/8T`). The **Auto** grid
 
 Sources: [operations](src/ops.rs), [project edits](src/model/mod.rs), [selection and snap](src/session.rs).
 
+### The mixer
+
+A strip for each track, group and return, and the master's at the end: its input and monitoring, sends, pan, fader, meter and switches (phase, mute, solo, record arm). A click on a strip selects its track. In a panel wider than tall the strips stand side by side; in one taller than wide, as down a side of the window, they lie one under another, fader and meter across them, with the master and its goniometer at the bottom.
+
+Sources: [mixer](src/ui/mixer.rs), [input and monitoring](src/ui/track_input.rs), [sends](src/ui/sends.rs).
+
 ### Return tracks and sends
 
 A return is a track that plays what others send to it, through audio effects of its own, so that many tracks share one reverb. It takes no clips, notes or input and stands in no group. **+ Return** at the top left of the arranger, or **+** beside the returns in the mixer, adds one; there can be any number. Returns are always the last tracks: at the bottom of the arranger, over the master, and at the right end of the mixer.

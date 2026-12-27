@@ -3,18 +3,21 @@
 
 use eframe::egui::{Rect, Ui};
 
-use super::{sources, widgets};
+use super::{sources, widgets::{self, Table}};
 use crate::audio::Inputs;
 use crate::model::{Monitor, Project, TrackInput};
 
 /// The two beside one another along `rect`, a track's header in the arranger.
 pub fn row(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, inputs: Option<&Inputs>) {
-    widgets::table_in(ui, ("track_input", project.tracks[index].id), rect, |table| {
-        table.line(|ui| {
-            widgets::columns(ui, 2, |ui, k| match k {
-                0 => input(ui, project, index, inputs),
-                _ => monitor(ui, project, index),
-            });
+    widgets::table_in(ui, ("track_input", project.tracks[index].id), rect, |table| beside(table, project, index, inputs));
+}
+
+/// The two beside one another as a row of `table`, a lying strip in the mixer.
+pub fn beside(table: &mut Table<'_>, project: &mut Project, index: usize, inputs: Option<&Inputs>) {
+    table.line(|ui| {
+        widgets::columns(ui, 2, |ui, k| match k {
+            0 => input(ui, project, index, inputs),
+            _ => monitor(ui, project, index),
         });
     });
 }

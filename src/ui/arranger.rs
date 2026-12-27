@@ -547,7 +547,10 @@ fn paint_body(painter: &Painter, content: Rect, clip: &Clip, color: Color32, bod
             super::slices::paint_segments(painter, content, clip.content.slices(), piece.content, piece.content + len, &|c| axis.x(piece.start + c - piece.content), ink.gamma_multiply(0.8), !matches!(clip.content, ClipContent::Midi(_)));
         }
         if let ClipContent::Audio(_) | ClipContent::Video(_) = &clip.content {
-            super::slices::paint_fades(painter, content, clip, &|b| axis.x(b), &|b| axis.x(b), ink);
+            for piece in clip.pieces() {
+                let part = Rect::from_x_y_ranges(axis.x(piece.start).max(content.left())..=axis.x(piece.end).min(content.right()), content.y_range());
+                super::slices::paint_fades(painter, part, clip, &|c| axis.x(piece.start + c - piece.content), ink);
+            }
         }
     }
 }

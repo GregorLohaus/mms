@@ -9,22 +9,18 @@ use super::note_ops::NoteLayer;
 use super::{Clip, ClipContent, Frame, MediaRef, NextId, Project, Segment, Slice, Slices, Uid};
 
 /// A stretch of one of the joined clips, in song beats: where it starts, until where it is heard
-/// (the next stretch takes over where they overlap), and whether it is its clip's first or last.
+/// (the next stretch takes over where they overlap).
 struct Part<'a> {
     clip: &'a Clip,
     piece: Piece,
     end: f64,
-    first: bool,
-    last: bool,
 }
 
 fn parts<'a>(clips: &[&'a Clip], overlap: bool) -> Vec<Part<'a>> {
     let mut parts: Vec<Part> = clips
         .iter()
         .flat_map(|c| {
-            let pieces = c.pieces();
-            let n = pieces.len();
-            pieces.into_iter().enumerate().map(move |(i, piece)| Part { clip: c, end: piece.end, piece, first: i == 0, last: i + 1 == n })
+            c.pieces().into_iter().map(move |piece| Part { clip: c, end: piece.end, piece })
         })
         .collect();
     parts.sort_by(|a, b| a.piece.start.total_cmp(&b.piece.start));
@@ -63,7 +59,7 @@ fn join_slices(parts: &[Part], start: f64, source: &Played) -> Vec<Slice> {
     for part in parts {
         let (a, b) = (part.piece.start - start, part.end - start);
         let c = part.piece.content;
-        let (fin, fout) = part.clip.fades();
+        let ((fin, fout), pass) = (part.clip.fades(), part.clip.pass(&part.piece));
         for (g, own) in source(part, c, c + (b - a)) {
             let (lo, _) = g.source();
             let mut slice = Slice { id: 0, start: a + (g.start - c), length: g.end - g.start, source: lo, reversed: g.reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 };
@@ -79,11 +75,11 @@ fn join_slices(parts: &[Part], start: f64, source: &Played) -> Vec<Slice> {
                     slice.crossfade = own.crossfade;
                 }
             }
-            // A clip's own fades go to the slices at its edges.
-            if part.first && (g.start - c).abs() < 1e-9 {
+            // A clip's own fades go to the slices at its edges, or at its loop's in each pass.
+            if (part.piece.start - pass.0).abs() < 1e-9 && (g.start - c).abs() < 1e-9 {
                 slice.fade_in = slice.fade_in.max(fin);
             }
-            if part.last && (part.end - part.piece.end).abs() < 1e-9 && (g.end - (c + b - a)).abs() < 1e-9 {
+            if (part.end - pass.1).abs() < 1e-9 && (g.end - (c + b - a)).abs() < 1e-9 {
                 slice.fade_out = slice.fade_out.max(fout);
             }
             slices.push(slice);
@@ -127,7 +123,8 @@ fn join_media(parts: &[Part], start: f64, length: f64) -> (MediaRef, f64, f64) {
 /// The slices of a joined clip whose original is what its parts played, laid out where they
 /// played it: one slice where each part played, nothing between.
 fn as_heard(parts: &[Part], start: f64, length: f64) -> Slices {
-    // Each part plays the original where it is; a clip's repeats one after another are one slice.
+    // Each part plays the original where it is; a clip's repeats one after another are one slice,
+    // where they don't fade.
     let mut slices: Vec<(Uid, Slice)> = Vec::new();
     let made = join_slices(parts, start, &|_, a, b| vec![(Segment { start: a, end: b, base: a, reversed: false }, None)]);
     let mut made = made.into_iter();
@@ -135,7 +132,7 @@ fn as_heard(parts: &[Part], start: f64, length: f64) -> Slices {
         let (a, b) = (part.piece.start - start, part.end - start);
         let Some(s) = made.next() else { break };
         match slices.last_mut() {
-            Some((clip, last)) if *clip == part.clip.id && (last.end() - a).abs() < 1e-9 => {
+            Some((clip, last)) if *clip == part.clip.id && (last.end() - a).abs() < 1e-9 && last.fade_out == 0.0 && s.fade_in == 0.0 => {
                 last.length = b - last.start;
                 last.fade_out = s.fade_out;
             }

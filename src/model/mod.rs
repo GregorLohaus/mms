@@ -915,7 +915,9 @@ impl Project {
         right.id = self.new_id();
         let new = right.id;
         self.tracks[t].clips[c].length = beat - clip.start;
-        self.tracks[t].clips[c].fade_out = 0.0;
+        if clip.active_loop().is_none() {
+            self.tracks[t].clips[c].fade_out = 0.0;
+        }
         self.tracks[t].clips.insert(c + 1, right);
         Some(new)
     }
@@ -1710,6 +1712,43 @@ mod tests {
         assert_eq!(clip.content_at(0.0), 3.0);
         let trimmed = clip.trimmed(12.0, 18.0).unwrap();
         assert_eq!(trimmed.pieces()[0].content, 3.0);
+    }
+
+    #[test]
+    fn a_looped_clip_fades_in_every_pass() {
+        let mut p = Project::empty();
+        let t = p.add_track("A");
+        let mut clip = p.new_clip(ClipKind::Audio, 8.0, 10.0);
+        (clip.offset, clip.fade_in, clip.fade_out) = (1.0, 1.0, 2.0);
+        let ends = |c: &Clip| [8.0, 9.0, 18.0].map(|b| c.fade_gain(b));
+        assert_eq!(ends(&clip), [0.0, 1.0, 0.0], "without a loop, at its ends");
+        clip.loop_region = Some((0.0, 4.0));
+        let id = clip.id;
+        p.track_mut(t).unwrap().clips.push(clip);
+        // Passes start at 7, 11 and 15; it starts a beat into the first and ends within the last.
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        let whole = p.clip(id).unwrap().clone();
+        let half = fade_curve(0.5) as f32;
+        for (beat, gain) in [(8.0, 1.0), (9.0, 1.0), (10.0, half), (11.0, 0.0), (11.5, half), (12.5, 1.0), (14.0, half), (15.0, 0.0), (16.5, 1.0)] {
+            assert!(near(whole.fade_gain(beat), gain), "{beat}: {}", whole.fade_gain(beat));
+        }
+        let beats = || (0..100).map(|i| 8.0 + i as f64 * 0.1);
+        // Split, joined or played by the launcher it fades where it did.
+        let looped = launcher::looped(&whole, 8.0, 8.0, 18.0);
+        assert!(beats().all(|b| near(looped.fade_gain(b), whole.fade_gain(b))));
+        let right = p.split_clip(id, 12.6).unwrap();
+        let heard = |p: &Project, b: f64| {
+            let c = p.track(t).unwrap().clips.iter().find(|c| b >= c.start - 1e-9 && b < c.end() - 1e-9).unwrap();
+            let slices: f32 = c.content.slices().sounding(c.content_at(b - c.start)).iter().map(|s| s.1).sum();
+            c.fade_gain(b) * slices
+        };
+        assert!(beats().all(|b| near(heard(&p, b), whole.fade_gain(b))) && p.clip(right).is_some());
+        p.join_range(8.0, 18.0, &[t]).unwrap();
+        assert_eq!(p.track(t).unwrap().clips.len(), 1);
+        // But for a fade the clip ends in the middle of: a slice's are whole.
+        for b in beats().filter(|b| *b < 17.0) {
+            assert!((heard(&p, b) - whole.fade_gain(b)).abs() < 1e-3, "{b}: {} for {}", heard(&p, b), whole.fade_gain(b));
+        }
     }
 
     #[test]

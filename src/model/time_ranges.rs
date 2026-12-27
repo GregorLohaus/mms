@@ -236,9 +236,9 @@ impl Project {
                         for part in clip.heard_parts(start, end, View::Song) {
                             let id = self.new_id();
                             made.push(id);
-                            let (fade_in, fade_out) = clip.fades();
+                            let ((fade_in, fade_out), (a, b)) = (clip.fades(), clip.visible_content());
                             let edge = |a: f64, b: f64, fade: f64| if (a - b).abs() < 1e-9 { fade } else { 0.0 };
-                            let (fade_in, fade_out) = (edge(start + part.start, clip.start, fade_in), edge(start + part.end(), clip.end(), fade_out));
+                            let (fade_in, fade_out) = (edge(part.offset, a, fade_in), edge(part.offset + part.length, b, fade_out));
                             let part = Clip { id, start: end - part.end(), fade_in, fade_out, ..part };
                             if let Some(t) = self.track_mut(track) {
                                 t.clips.push(part);

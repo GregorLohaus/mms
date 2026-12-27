@@ -1425,6 +1425,7 @@ pub struct Clip {
     pub muted: bool,
     pub content: ClipContent,
     pub loop_region: Option<(f64, f64)>,
+    /// See `fades`.
     pub fade_in: f64,
     pub fade_out: f64,
 }
@@ -1469,22 +1470,39 @@ impl Clip {
         }
     }
 
+    /// How long it fades in and out: at its edges or, looped, at its loop's, in every pass.
     pub fn fades(&self) -> (f64, f64) {
-        let fin = self.fade_in.clamp(0.0, self.length);
-        (fin, self.fade_out.clamp(0.0, self.length - fin))
+        let (a, b) = self.visible_content();
+        let fin = self.fade_in.clamp(0.0, b - a);
+        (fin, self.fade_out.clamp(0.0, b - a - fin))
+    }
+
+    /// How loud its fades leave the moment `content` of its content: as it is outside what it plays.
+    pub fn content_gain(&self, content: f64) -> f32 {
+        let ((a, b), (fin, fout)) = (self.visible_content(), self.fades());
+        if content < a || content > b {
+            return 1.0;
+        }
+        let mut g = 1.0;
+        if fin > 1e-9 && content < a + fin {
+            g *= fade_curve((content - a) / fin);
+        }
+        if fout > 1e-9 && content > b - fout {
+            g *= fade_curve((b - content) / fout);
+        }
+        g as f32
     }
 
     pub fn fade_gain(&self, beat: f64) -> f32 {
-        let (fin, fout) = self.fades();
-        let t = beat - self.start;
-        let mut g = 1.0;
-        if fin > 1e-9 && t < fin {
-            g *= fade_curve((t / fin).clamp(0.0, 1.0));
-        }
-        if fout > 1e-9 && t > self.length - fout {
-            g *= fade_curve(((self.length - t) / fout).clamp(0.0, 1.0));
-        }
-        g as f32
+        self.content_gain(self.content_at(beat - self.start))
+    }
+
+    /// Where in the song the whole of what `piece` is a part of would be, from where it fades in to
+    /// where it is faded out: the pass of its loop, or itself.
+    pub fn pass(&self, piece: &Piece) -> (f64, f64) {
+        let (a, b) = self.visible_content();
+        let start = piece.start - (piece.content - a);
+        (start, start + b - a)
     }
 
     pub fn next_jump(&self, t: f64, horizon: f64) -> Option<f64> {
@@ -1704,11 +1722,14 @@ impl Clip {
         clip.offset += s - self.start;
         clip.start = s;
         clip.length = e - s;
-        if s > self.start + 1e-9 {
-            clip.fade_in = 0.0;
-        }
-        if e < self.end() - 1e-9 {
-            clip.fade_out = 0.0;
+        // A loop's fades are where it comes round, not at the clip's edges.
+        if self.active_loop().is_none() {
+            if s > self.start + 1e-9 {
+                clip.fade_in = 0.0;
+            }
+            if e < self.end() - 1e-9 {
+                clip.fade_out = 0.0;
+            }
         }
         Some(clip)
     }

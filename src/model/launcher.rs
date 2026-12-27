@@ -19,7 +19,7 @@ pub struct Slot {
 
 /// `clip` played from `origin` over and over, as heard from `from` to `to`: a clip of the arranger
 /// that starts at `from` and loops the clip's loop, or the whole clip where it has none, in step
-/// with where it started. Within one pass of a clip without a loop it is that clip, cut short.
+/// with where it started, each pass with its fades. Within one pass of a clip without a loop it is that clip, cut short.
 pub fn looped(clip: &Clip, origin: f64, from: f64, to: f64) -> Clip {
     let length = (to - from).max(0.0);
     if clip.active_loop().is_none() && (from - origin).abs() < 1e-9 && length <= clip.length + 1e-9 {
@@ -36,10 +36,6 @@ pub fn looped(clip: &Clip, origin: f64, from: f64, to: f64) -> Clip {
     out.offset = out.content_at(from - origin);
     out.start = from;
     out.length = length;
-    if (from - origin).abs() > 1e-9 {
-        out.fade_in = 0.0;
-    }
-    out.fade_out = 0.0;
     out
 }
 

@@ -74,13 +74,15 @@ pub fn paint_fade(painter: &Painter, rect: Rect, x0: f32, x1: f32, rising: bool,
     painter.add(Shape::line(line, Stroke::new(1.2_f32, color)));
 }
 
-pub fn paint_fades(painter: &Painter, rect: Rect, clip: &Clip, x_in: &dyn Fn(f64) -> f32, x_out: &dyn Fn(f64) -> f32, color: Color32) {
-    let (fin, fout) = clip.fades();
+/// The fades of `clip` over `rect`, a stretch of it in which `x` says where each moment of its content is.
+pub fn paint_fades(painter: &Painter, rect: Rect, clip: &Clip, x: &dyn Fn(f64) -> f32, color: Color32) {
+    let ((fin, fout), (a, b)) = (clip.fades(), clip.visible_content());
+    let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     if fin > 1e-9 {
-        paint_fade(painter, rect, x_in(clip.start), x_in(clip.start + fin), true, color);
+        paint_fade(&inside, rect, x(a), x(a + fin), true, color);
     }
     if fout > 1e-9 {
-        paint_fade(painter, rect, x_out(clip.end() - fout), x_out(clip.end()), false, color);
+        paint_fade(&inside, rect, x(b - fout), x(b), false, color);
     }
 }
 

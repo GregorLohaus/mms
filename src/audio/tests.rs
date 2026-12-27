@@ -1345,6 +1345,35 @@ fn groups_mix_their_tracks_like_busses() {
 }
 
 #[test]
+fn a_looped_clips_fades_are_heard_in_every_pass() {
+    use crate::model::ClipContent;
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let t = project.add_track("Audio");
+    let path = std::path::PathBuf::from("/virtual/tone.wav");
+    let mut clip = project.new_clip(crate::model::ClipKind::Audio, 0.0, 8.0);
+    if let ClipContent::Audio(m) = &mut clip.content {
+        m.path = Some(path.clone());
+    }
+    (clip.loop_region, clip.fade_out) = (Some((0.0, 2.0)), 1.0);
+    project.track_mut(t).unwrap().clips.push(clip);
+    let mut rig = Rig::new();
+    let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+    let tone: Vec<f32> = (0..(SR * 4.0) as usize).map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / SR).sin() * 0.5).collect();
+    media.insert_audio(&path, crate::audio_data::AudioBuffer::new(SR as u32, tone.clone(), tone));
+    rig.media = Some(media);
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let out = capture(&mut rig, 4.0);
+    let level = |from: f32| rms(&out[(from * SR) as usize..((from + 0.04) * SR) as usize]);
+    // A pass a second, the second half of each going down.
+    for pass in 0..4 {
+        let (full, late) = (level(pass as f32 + 0.3), level(pass as f32 + 0.94));
+        assert!(full > 0.2 && late < full * 0.25, "pass {pass}: {full}, then {late}");
+    }
+}
+
+#[test]
 fn reversed_slices_play_backwards_and_fades_shape_the_clip() {
     use crate::model::{ClipContent, StretchMode, WarpMarker};
     for mode in [StretchMode::Off, StretchMode::Stretch] {

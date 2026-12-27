@@ -286,7 +286,8 @@ pub struct Snapshot {
     pub tempo: f64,
     pub bars: crate::model::Bars,
     pub metronome: bool,
-    pub meters: Vec<(f64, u16)>,
+    /// The song's scale from each section's start on.
+    pub scales: Vec<(f64, Option<crate::model::Scale>)>,
     /// The song's swing: automation and modulators are read where the playhead is written.
     pub swing: crate::model::Swing,
     pub order: Vec<usize>,
@@ -875,7 +876,7 @@ pub fn build(
         tempo: project.tempo,
         bars: project.bars(),
         metronome: project.settings.metronome,
-        meters: project.meters().iter().map(|m| (m.start, m.scale.map_or(0, |s| s.mask()))).collect(),
+        scales: project.meters().iter().map(|m| (m.start, m.scale)).collect(),
         swing: b.swing.clone(),
         loop_range: project.loop_range,
         looping,

@@ -54,6 +54,7 @@ pub static DEVICE: Tool<Run> = Tool {
         reads("outputs", "what a device with several outputs has on each", &[super::DEVICE], outputs),
         reads("pattern", "the steps of an Acid Synth or an Arpeggiator", &[super::DEVICE], pattern),
         reads("script", "what is written in a Script, what is wrong in it, and its knobs", &[super::DEVICE], script),
+        reads("notes", "the notes a note effect plays over a stretch of the song, as a Script's or an Arpeggiator's, without changing anything: each one's start, pitch, length and velocity", &[super::DEVICE, super::sound::FROM_BEAT, super::sound::TO_BEAT], plays),
         reads("kit", "the Drum Machine's pads and patterns", &[super::DEVICE], kit),
         reads("zones", "the Sampler's zones and the slices of its loop", &[super::DEVICE], zones),
         reads("cycle", "the Time device's cycle", &[super::DEVICE], cycle),
@@ -99,7 +100,8 @@ pub static LIBRARY: Tool<Run> = Tool {
         reads("dx7_voices", "the voices in a DX7's file (.syx), for device_content fm_voice", &[super::PATH], |_, _, args| {
             Ok(json!({ "voices": voices(args)?.iter().map(|v| v.name.trim()).collect::<Vec<_>>() }).into())
         }),
-        reads("script_language", "all that may be used in a Script, declared and told of", &[], |_, _, _| Ok(json!({ "language": "Luau", "definitions": *crate::script::DEFINITIONS }).into())),
+        reads("script_language", "how a Script is written, and all that may be used in one, declared and told of", &[], |_, _, _| Ok(json!({ "language": "Luau", "guide": crate::script::GUIDE, "definitions": *crate::script::DEFINITIONS }).into())),
+        reads("script_examples", "whole Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums, and what is played on keys", &[FIND], script_examples),
         reads("projects", "the projects that are open, a tab each", &[], projects),
         reads("audio_inputs", "the device mms records from and what a track's input can be", &[], audio_inputs),
         reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those", &[INPUT_OF], audio_sources),
@@ -437,8 +439,30 @@ fn presets(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     if !crate::presets::supported(d) {
         return Err(if d.plugin.is_some() { "a plugin keeps its own presets" } else { "it has nothing to set" }.into());
     }
-    let list: Vec<Value> = crate::presets::list(&d.name, d.kind).iter().map(|p| told(json!({ "name": p.name, "file": p.path }))).collect();
+    let list: Vec<Value> = crate::presets::list(&d.name, d.kind).iter().map(|p| told(json!({ "name": p.name, "about": p.description, "file": p.path }))).collect();
     Ok(told(json!({ "on": d.preset, "changed_since": d.preset.is_some() && crate::presets::edited(d), "presets": list })).into())
+}
+
+fn script_examples(_: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let find = args.get::<String>("find").unwrap_or_default().to_lowercase();
+    let all = crate::presets::list("Script", crate::model::DeviceKind::NoteFx);
+    let found = all.iter().filter(|p| p.name.to_lowercase().contains(&find));
+    Ok(json!({ "examples": found.map(|p| told(json!({ "name": p.name, "about": p.description, "script": p.script.as_ref().map(|s| &*s.text) }))).collect::<Vec<_>>() }).into())
+}
+
+/// The most notes told of at once.
+const MOST_NOTES: usize = 500;
+
+fn plays(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let (_, d) = app.device_at(args)?;
+    if d.kind != crate::model::DeviceKind::NoteFx {
+        return Err("only a note effect gives notes".into());
+    }
+    let (start, end) = app.notes_range(super::sound::stretch(args)?);
+    let mut all = crate::audio::noted::notes(&app.project, d.id, start, end);
+    all.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+    let list = all.iter().take(MOST_NOTES).map(|n| json!({ "start": round(start + n.start), "pitch": note_name(n.pitch), "length": round(n.length), "velocity": round(n.velocity) }));
+    Ok(told(json!({ "from": start, "to": end, "count": all.len(), "notes": list.collect::<Vec<_>>(), "more": all.len() > MOST_NOTES })).into())
 }
 
 fn outputs(app: &mut App, _: &egui::Context, args: &Args) -> Did {

@@ -15,6 +15,8 @@ const MOST_OPS: usize = 256;
 const DEEP: usize = 24;
 /// How many steps a generator's picks go on for before they come again.
 const PICKS: usize = 1 << 14;
+/// The scale of a song without one, for notes made up from it: C major.
+const WHITE_KEYS: u16 = 0b1010_1011_0101;
 /// The velocity of a note where nothing says it.
 pub const PLAIN: f64 = 0.8;
 
@@ -339,6 +341,8 @@ pub enum Act {
     Transpose(i32),
     ScaleSteps(i32),
     Snap,
+    /// Written in C in a scale of these notes, to be played in the song's.
+    InSongKey(Vec<u8>),
     Harmonize(Vec<i32>),
     Velocity(Value),
     Length(Span),
@@ -433,7 +437,7 @@ enum Pick {
 #[serde(untagged)]
 pub enum Keys {
     List { keys: Vec<u8> },
-    /// The song's scale from a note on, over so many octaves.
+    /// The song's scale from a note on, over so many octaves; the white keys where it has none.
     Song { song: u8, octaves: i32 },
 }
 
@@ -450,9 +454,10 @@ impl Keys {
         match self {
             Keys::List { keys } => keys.get(pick).copied(),
             Keys::Song { song, octaves } => {
+                let mask = if mask == 0 { WHITE_KEYS } else { mask };
                 let first = crate::audio::note_fx::snap_to_scale(*song, mask, 1)? as i32;
                 // A scale has as many notes as it has: past the octaves asked for they start over.
-                let size = if mask == 0 { 12 } else { mask.count_ones() as i32 };
+                let size = mask.count_ones() as i32;
                 let steps = pick as i32 % (octaves * size + 1);
                 u8::try_from(scale::stepped(first, steps, mask)).ok().filter(|p| *p < 128)
             }

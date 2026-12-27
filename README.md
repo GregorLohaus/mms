@@ -96,6 +96,7 @@ Tells of one device of a track, by its id.
 | `outputs device` | what a device with several outputs has on each |
 | `pattern device` | the steps of an Acid Synth or an Arpeggiator |
 | `script device` | what is written in a Script, what is wrong in it, and its knobs |
+| `notes device [start] [end]` | the notes a note effect plays over a stretch of the song, as a Script's or an Arpeggiator's, without changing anything: each one's start, pitch, length and velocity |
 | `kit device` | the Drum Machine's pads and patterns |
 | `zones device` | the Sampler's zones and the slices of its loop |
 | `cycle device` | the Time device's cycle |
@@ -104,6 +105,8 @@ Tells of one device of a track, by its id.
 
 - `device`: A device's id
 - `find`: Only those with this in their name
+- `start`: Where to start; without it, at the time selected, the loop or the playhead (in beats)
+- `end`: Where to stop (in beats)
 
 ### `get_song`
 
@@ -139,7 +142,8 @@ Tells what there is on this computer to make music with, and how mms is set up.
 | `missing_plugins` | the plugins the project has that aren't here, and what plays in their place |
 | `files [path]` | the folders and media files in a folder |
 | `dx7_voices path` | the voices in a DX7's file (.syx), for device_content fm_voice |
-| `script_language` | all that may be used in a Script, declared and told of |
+| `script_language` | how a Script is written, and all that may be used in one, declared and told of |
+| `script_examples [find]` | whole Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums, and what is played on keys |
 | `projects` | the projects that are open, a tab each |
 | `audio_inputs` | the device mms records from and what a track's input can be |
 | `audio_sources [track]` | what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those |
@@ -621,7 +625,7 @@ Writes the steps an Acid Synth plays, or those an Arpeggiator plays its keys by.
 
 ### `script`
 
-Writes what a Script device plays: patterns, generators that need no notes coming in, and what is done to notes that do. A script is Luau with types, and returns its notes: return input:transpose(Interval.Octave). get_library script_language declares all there is, get_device script tells what is written, and get_device presets has examples. Its knobs are the device's parameters.
+Writes what a Script device plays: patterns, generators that need no notes coming in, and what is done to notes that do. A script is Luau with types, and returns its notes: return input:transpose(Interval.Octave). Read get_library script_language first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what it plays, and get_device script what is written. Its knobs are the device's parameters.
 
 | Action | What it does |
 | --- | --- |
@@ -1495,13 +1499,15 @@ return merge { input:transpose(Interval.Octave), bass, melody }
 
 The language is [Luau](https://luau.org), Lua with types. Notes, note values, intervals, scales and orders are values with names (`Note.C2`, `Length.Eighth`, `Interval.Fifth`), so what can be written is suggested as it is typed and a mistake is underlined where it is. Text is only for what the knobs are called.
 
-**What there is**: `input` is the notes that come in. `pattern` plays steps, `generate` makes notes up, `merge` plays several together. All three give notes, and notes have what is done to them after a colon: `where`, `from`, `below`, `chance`, `transpose`, `scaleSteps`, `snapToScale`, `harmonize`, `velocity`, `length`, `delay`, `rhythm`, `arp`, `quantize`, `echo`, `strum` and `humanize`, the last five as the devices of those names do it. Numbers can move: a `knob`, a `ramp`, a `wave`, a `sequence`, one drawn for each note with `between`, or what `Each` note is. `src/script/definitions.luau` has all of it with what it does, as the editor tells it.
+**What there is**: `input` is the notes that come in. `pattern` plays steps, `generate` makes notes up, `merge` plays several together. All three give notes, and notes have what is done to them after a colon: `where`, `from`, `below`, `chance`, `transpose`, `scaleSteps`, `snapToScale`, `inSongKey`, `harmonize`, `velocity`, `length`, `delay`, `rhythm`, `arp`, `quantize`, `echo`, `strum` and `humanize`, the last five as the devices of those names do it. Numbers can move: a `knob`, a `ramp`, a `wave`, a `sequence`, one drawn for each note with `between`, or what `Each` note is. `src/script/definitions.luau` has all of it with what it does, as the editor tells it.
 
 **When a pattern or a generator plays**: with `Run.WithSong`, as without anything said, while the song plays and by where it is, so the same bar has the same notes wherever playback starts; with `Run.WhileHeld` from when a key is pressed until it is let go, moved with the key where a `root` says which plays it as written; with `Run.Always` also while the song is stopped.
 
+**In key**: `:inSongKey(Scale.Minor)` takes lines written in C minor to the song's key and scale, each note on the same step of it, section by section; in a song without a scale they stay as written.
+
 A script runs once, when it is changed, and only describes what is to play; notes never wait for it. What is random is drawn from the place in the song and the `seed`, so a render has the notes that were heard. Where something is wrong in a script, the last one that was right plays on. Each `knob` is a parameter of the device, automated and modulated like any other, and keeps its value and its automation while the script is changed around it. A knob in percent is 0 to 1 in the script. A script has 64 parts at most, and one that runs for over a quarter of a second is stopped.
 
-**In the editor** the list of what goes at the caret opens as letters, dots and colons are typed, or with Ctrl+Space; the arrow keys go through it, Enter or Tab takes one with the brackets it needs, and Escape closes it. The pointer over a word tells what it does. Under the script are its knobs and the notes going in and coming out. **Notes to Clip** writes what it plays over the time selected, the loop while it is on, or else the four bars at the playhead, into a clip on the track, over what is there, and turns the device off with the note effects before it. Its presets are examples: Always Drifting, Answer an Octave Up, Bass and Chords, Bass Line, Drum Groove (for a Drum Machine), In the Song's Scale, Loosen Up, Never the Same Bar, Riff on a Key, Swell and Wandering Melody.
+**In the editor** the list of what goes at the caret opens as letters, dots and colons are typed, or with Ctrl+Space; the arrow keys go through it, Enter or Tab takes one with the brackets it needs, and Escape closes it. The pointer over a word tells what it does. Under the script are its knobs and the notes going in and coming out. **Notes to Clip** writes what it plays over the time selected, the loop while it is on, or else the four bars at the playhead, into a clip on the track, over what is there, and turns the device off with the note effects before it. Its presets are examples to change: Four Chords, Bass Under the Chords, Arp Over the Chords and Hook, which play together on a track each; Acid Line, Endless Melody and Ambient Drift; House Beat, Dusty Break and Trap Beat for a Drum Machine; and for what is played on keys One-Finger Chords, Strummed Rhythm, Pumping Chords, Riff on a Key, Climbing Echoes and Bass Left, Arp Right.
 
 ### Phaser
 

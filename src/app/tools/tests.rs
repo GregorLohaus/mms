@@ -295,6 +295,10 @@ fn an_agent_writes_a_script() {
     mms.step("script", json!({ "action": "write", "device": device, "text": bass }), "Edit Script");
     let told = mms.get("get_device", json!({ "action": "script", "device": device }));
     assert_eq!(told, json!({ "script": bass, "knobs": ["Hard"] }));
+    let plays = mms.get("get_device", json!({ "action": "notes", "device": device, "start": 0, "end": 4 }));
+    assert!(plays["count"].as_u64().unwrap() > 0 && plays["notes"][0]["start"] == 0.0, "{plays}");
+    let examples = mms.get("get_library", json!({ "action": "script_examples", "find": "hook" }))["examples"].clone();
+    assert!(examples.as_array().unwrap().len() == 1 && examples[0]["script"].as_str().unwrap().contains("pattern"));
     let clip = mms.get("script", json!({ "action": "to_clip", "device": device, "start": 0, "end": 4 }))["clip"].clone();
     assert_eq!(mms.get("get_clips", json!({ "action": "notes", "clip": clip }))["notes"].as_array().map(Vec::len), Some(4));
     assert!(mms.call("script", json!({ "action": "to_clip", "device": device, "start": 0 })).is_err());

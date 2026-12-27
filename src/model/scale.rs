@@ -102,6 +102,22 @@ impl Scale {
             .fold(0, |m, i| m | 1 << ((self.root + i) % 12))
     }
 
+    /// Where `pitch`, written in C in a scale of the notes `written`, is in this one: the same step
+    /// of it, as much over or under it as it was. A scale of another size has no such step, and
+    /// takes its note nearest to where the pitch is from its own root.
+    pub fn takes(self, pitch: u8, written: &[u8]) -> Option<u8> {
+        let (octave, over) = (pitch as i32 / 12 * 12, pitch as i32 % 12);
+        // To the root the shorter way.
+        let root = octave + (self.root as i32 + 5) % 12 - 5;
+        let own = self.kind.intervals();
+        if own.len() != written.len() {
+            let moved = u8::try_from(root + over).ok().filter(|p| *p < 128)?;
+            return crate::audio::note_fx::snap_to_scale(moved, self.mask(), 0);
+        }
+        let step = written.iter().rposition(|w| *w as i32 <= over)?;
+        u8::try_from(root + own[step] as i32 + over - written[step] as i32).ok().filter(|p| *p < 128)
+    }
+
     pub fn contains(self, pitch: u8) -> bool {
         self.mask() & 1 << (pitch % 12) != 0
     }

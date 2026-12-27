@@ -125,6 +125,11 @@ fn made(act: &Act, draw: Draw, here: &Here, scale: u16, n: &NoteOn, mut give: im
             let on = (0..steps.abs()).try_fold(n.pitch, |p, _| scale_step(p, scale, *steps > 0));
             on.into_iter().for_each(|pitch| give(NoteOn { pitch, ..*n }));
         }
+        Act::InSongKey(written) => {
+            let place = if here.ctx.playing { at.place } else { here.ctx.position };
+            let pitch = here.score.scale_at(place).map_or(Some(n.pitch), |song| song.takes(n.pitch, written));
+            pitch.into_iter().for_each(|pitch| give(NoteOn { pitch, ..*n }));
+        }
         Act::Snap => snap_to_scale(n.pitch, scale, 0).into_iter().for_each(|pitch| give(NoteOn { pitch, ..*n })),
         Act::Harmonize(with) => {
             moved(0);

@@ -474,17 +474,22 @@ impl App {
         made
     }
 
-    /// Writes what a note effect plays into a clip on its track, and turns it off: over `range`, or the
-    /// time selected, the song's loop while it is on, or the four bars at the playhead. Selects the clip and
-    /// returns it.
-    pub fn write_notes(&mut self, device: crate::model::Uid, range: Option<(f64, f64)>) -> Result<crate::model::Uid, String> {
+    /// The stretch of the song a note effect's notes are asked for over: `range`, or the time selected,
+    /// the song's loop while it is on, or the four bars at the playhead.
+    pub fn notes_range(&self, range: Option<(f64, f64)>) -> (f64, f64) {
         let selected = self.session.selection.time.map(|t| (t.start, t.end));
         let round = self.session.transport.looping.then_some(self.project.loop_range);
-        let (start, end) = range.or(selected).or(round).filter(|(start, end)| end > start).unwrap_or_else(|| {
+        range.or(selected).or(round).filter(|(start, end)| end > start).unwrap_or_else(|| {
             let bars = self.project.bars();
             let (_, start, _) = bars.bar_at(self.session.transport.playhead.max(0.0));
             (start, (0..4).fold(start, |at, _| bars.bar_end(at)))
-        });
+        })
+    }
+
+    /// Writes what a note effect plays into a clip on its track, and turns it off, over the
+    /// `notes_range` of `range`. Selects the clip and returns it.
+    pub fn write_notes(&mut self, device: crate::model::Uid, range: Option<(f64, f64)>) -> Result<crate::model::Uid, String> {
+        let (start, end) = self.notes_range(range);
         let clip = crate::bounce::note_clip(&mut self.project, device, start, end)?;
         self.session.selection.clips = [clip].into();
         self.session.action_label = Some("Notes to Clip".into());

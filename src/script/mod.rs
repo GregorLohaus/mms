@@ -25,6 +25,9 @@ pub const STARTER: &str = "-- Notes go through as they are. Type a colon after i
 /// The most a script is, in bytes.
 pub const LONGEST: usize = 64 << 10;
 
+/// How a script is written, for one who reads it before `DEFINITIONS`: an agent.
+pub const GUIDE: &str = include_str!("guide.md");
+
 /// The names of the keys, each with its MIDI note: C3 is 60, Cs3 and Db3 the one above it, and C_1 the
 /// C of octave -1.
 fn keys() -> impl Iterator<Item = (String, u8)> {

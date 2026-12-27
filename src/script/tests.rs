@@ -55,6 +55,7 @@ local keys = input
     :velocity(ramp { from = 0.4, to = 1, over = bars(1) })
     :chance(density)
     :snapToScale()
+    :inSongKey(Scale.Minor)
     :scaleSteps(-2)
     :transpose(Interval.OctaveDown:plus(semitones(1)))
     :harmonize { Interval.MajorThird, Interval.Fifth:down() }
@@ -155,4 +156,11 @@ fn what_goes_there_is_suggested_first() {
     let (place, said, _) = word_at("return input:transpose(Interval.Octave)", 15).unwrap();
     assert_eq!((place, said), (13..22, "Moves them up, or down with an interval that goes down."));
     assert!(word_at("return Length.Eighth", 9).is_some());
+}
+
+#[test]
+fn what_the_guide_shows_plays() {
+    let shown: Vec<_> = GUIDE.split("```lua\n").skip(1).map(|code| code.split("```").next().unwrap()).collect();
+    assert!(shown.len() >= 2);
+    shown.into_iter().for_each(|script| drop(made(script)));
 }

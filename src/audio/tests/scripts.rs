@@ -192,6 +192,28 @@ fn what_a_script_plays_is_written_into_a_clip() {
 }
 
 #[test]
+fn what_is_written_in_c_plays_in_the_songs_key() {
+    use crate::model::{Scale, ScaleKind};
+    let script = "return pattern { step = Length.Quarter, steps = { play(Note.C2), play(Note.Eb2), play(Note.Fs2), play(Note.Bb2) } }:inSongKey(Scale.Minor)";
+    let song = |scale: Option<Scale>| {
+        let edit = move |p: &mut Project| {
+            with(script)(p);
+            p.scale = scale;
+        };
+        heard(&note_run(&[], &[("Script", &[])], edit, None, 0.0, 1.9, 512)).iter().map(|n| n.1).collect::<Vec<_>>()
+    };
+    let scale = |root, kind| song(Some(Scale { root, kind }));
+    assert_eq!(song(None), [48, 51, 54, 58]);
+    // The third and the seventh are the major's; what is between two notes stays between them.
+    assert_eq!(scale(0, ScaleKind::Major), [48, 52, 54, 59]);
+    // To G and to A it is nearer down, to F up.
+    assert_eq!(scale(7, ScaleKind::Minor), [43, 46, 49, 53]);
+    assert_eq!(scale(5, ScaleKind::Minor), [53, 56, 59, 63]);
+    // A scale of five has no such steps: its nearest notes.
+    assert!(scale(9, ScaleKind::MajorPentatonic).iter().all(|k| Scale { root: 9, kind: ScaleKind::MajorPentatonic }.contains(*k)));
+}
+
+#[test]
 fn every_built_in_script_plays() {
     let presets = crate::presets::built_in("Script");
     assert!(presets.len() >= 10);
@@ -204,9 +226,22 @@ fn every_built_in_script_plays() {
         let at = |start: f64| heard(&note_run(&starts, &[("Script", &[])], load, None, start, 4.0, 512));
         let all = at(0.0);
         assert!(all.len() >= 3, "{}: {all:?}", preset.name);
-        // From the second bar on it is what it was there, but for what each keyboard's notes were before.
-        if !script.text.contains("input") && !script.text.contains("Always") && !script.text.contains("WhileHeld") {
-            let (whole, later) = (all.iter().filter(|n| n.0 >= 192).map(|n| (n.0 - 192, n.1, n.2)).collect::<Vec<_>>(), at(4.0));
+        // What plays by itself is in the song's key, but for drums and the acid's one passing note.
+        let drums = ["House Beat", "Dusty Break", "Trap Beat"].contains(&preset.name.as_str());
+        if !script.text.contains("input") && !script.text.contains("WhileHeld") && !drums {
+            let song = crate::model::Scale { root: 9, kind: crate::model::ScaleKind::Major };
+            let edit = |p: &mut Project| {
+                load(p);
+                p.scale = Some(song);
+            };
+            let all = heard(&note_run(&[], &[("Script", &[])], edit, None, 0.0, 16.0, 512));
+            let outside = all.iter().filter(|n| !song.contains(n.1)).count();
+            let passing = if preset.name == "Acid Line" { all.len() / 20 } else { 0 };
+            assert!(outside <= passing && !all.is_empty(), "{}: {outside} outside", preset.name);
+        }
+        // From the second bar on it is what it was there, but for echoes of the first and what each keyboard's notes were before.
+        if !script.text.contains("input") && !script.text.contains("Always") && !script.text.contains(":delay") && !script.text.contains("WhileHeld") {
+            let (whole, later) = (all.iter().filter(|n| n.0 >= 192).map(|n| (n.0 - 192, n.1, n.2)).filter(|n| n.0 < 192).collect::<Vec<_>>(), at(4.0));
             assert_eq!(later.iter().filter(|n| n.0 < 192 && n.0 > 0).collect::<Vec<_>>(), whole.iter().filter(|n| n.0 > 0).collect::<Vec<_>>(), "{}", preset.name);
         }
     }

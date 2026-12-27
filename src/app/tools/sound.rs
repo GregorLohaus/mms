@@ -547,13 +547,22 @@ pub static PATTERN: Tool<Run> = Tool {
 };
 
 const SCRIPT_TEXT: Param = Param::new("text", Kind::Text, "The whole script, in Luau").needed();
-const FROM_BEAT: Param = Param { needed: false, about: "Where to start; without it, at the time selected, the loop or the playhead", ..super::START };
-const TO_BEAT: Param = Param { needed: false, about: "Where to stop", ..super::END };
+pub(super) const FROM_BEAT: Param = Param { needed: false, about: "Where to start; without it, at the time selected, the loop or the playhead", ..super::START };
+pub(super) const TO_BEAT: Param = Param { needed: false, about: "Where to stop", ..super::END };
+
+/// From where to where, if it was said.
+pub(super) fn stretch(args: &Args) -> Result<Option<(f64, f64)>, String> {
+    match (args.get("start"), args.get("end")) {
+        (Some(start), Some(end)) => Ok(Some((start, end))),
+        (None, None) => Ok(None),
+        _ => Err("start and end go together".into()),
+    }
+}
 
 pub static SCRIPT: Tool<Run> = Tool {
     name: "script",
     title: "Scripts",
-    about: "Writes what a Script device plays: patterns, generators that need no notes coming in, and what is done to notes that do. A script is Luau with types, and returns its notes: return input:transpose(Interval.Octave). get_library script_language declares all there is, get_device script tells what is written, and get_device presets has examples. Its knobs are the device's parameters.",
+    about: "Writes what a Script device plays: patterns, generators that need no notes coming in, and what is done to notes that do. A script is Luau with types, and returns its notes: return input:transpose(Interval.Octave). Read get_library script_language first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what it plays, and get_device script what is written. Its knobs are the device's parameters.",
     open: false,
     actions: &[
         changes("write", "writes the whole script; tells what is wrong in it, where what was right before plays on, and its knobs", &[DEVICE, SCRIPT_TEXT], |app, ctx, args| {
@@ -566,12 +575,7 @@ pub static SCRIPT: Tool<Run> = Tool {
         }),
         changes("to_clip", "writes the notes a note effect plays into a new clip on its track, over what is there, and turns it off with the note effects before it; gives the clip", &[DEVICE, FROM_BEAT, TO_BEAT], |app, _, args| {
             let device = app.device_at(args)?.1.id;
-            let range = match (args.get("start"), args.get("end")) {
-                (Some(start), Some(end)) => Some((start, end)),
-                (None, None) => None,
-                _ => return Err("start and end go together".into()),
-            };
-            Ok(json!({ "clip": app.write_notes(device, range)?.0 }).into())
+            Ok(json!({ "clip": app.write_notes(device, stretch(args)?)?.0 }).into())
         }),
     ],
 };

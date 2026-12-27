@@ -388,13 +388,18 @@ pub trait Effect: Send {
     fn mix_output(&mut self, _ctx: &Context, _params: &[f32], _output: usize, _block: &mut Block) {}
 }
 
+/// The scale the song has at `place`, of `scales` with where each starts.
+pub fn scale_at(scales: &[(f64, Option<crate::model::Scale>)], place: f64) -> Option<crate::model::Scale> {
+    scales[..scales.partition_point(|s| s.0 <= place + 1e-9)].last().and_then(|s| s.1)
+}
+
 /// More of the song than its block, for a note effect: a clip's notes can be known before they play.
 #[derive(Clone, Copy)]
 pub struct Score<'a> {
     /// The song's bars, as written.
     pub bars: &'a crate::model::Bars,
-    /// From where which notes are in the song's scale, a bit for each of the twelve.
-    pub scales: &'a [(f64, u16)],
+    /// From where the song has which scale.
+    pub scales: &'a [(f64, Option<crate::model::Scale>)],
     /// The loop the song goes round: past its end comes what is at its start.
     pub round: Option<(f64, f64)>,
     /// How often it has gone round since playback started.
@@ -419,8 +424,12 @@ impl Score<'_> {
         if n.beat < ctx.beat + ctx.len as f64 * ctx.beats_per_sample || !n.beat.is_finite() {
             return ctx.scale;
         }
-        let at = self.place(n.beat);
-        self.scales[..self.scales.partition_point(|s| s.0 <= at + 1e-9)].last().map_or(ctx.scale, |s| s.1)
+        if self.scales.is_empty() { ctx.scale } else { self.scale_at(self.place(n.beat)).map_or(0, |s| s.mask()) }
+    }
+
+    /// The scale the song has at `place` in it.
+    pub fn scale_at(&self, place: f64) -> Option<crate::model::Scale> {
+        scale_at(self.scales, place)
     }
 }
 

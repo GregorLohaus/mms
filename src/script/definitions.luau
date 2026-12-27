@@ -289,6 +289,8 @@ declare extern type Notes with
     function scaleSteps(self, steps: number): Notes
     --- Moves those outside the song's scale to the nearest note in it.
     function snapToScale(self): Notes
+    --- For notes written in C in this scale: plays them in the song's key, each on the same step of the song's scale. Where the song has no scale they stay as written.
+    function inSongKey(self, written: ScaleKind): Notes
     --- Adds a note this far from each, for every interval in the list.
     function harmonize(self, with: { Interval }): Notes
     --- Sets how hard they are, from 0 to 1. Each.velocity is how hard they were.
@@ -456,7 +458,7 @@ declare function merge(notes: { Notes }): Notes
 
 --- The notes of a scale, for generate.
 declare function scale(options: ScaleOptions): { Pitch }
---- The notes of the scale the song has where it is, for generate.
+--- The notes of the scale the song has where it is, for generate: the white keys where it has none.
 declare function songScale(options: SongScaleOptions): SongScale
 
 --- So many bars.

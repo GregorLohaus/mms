@@ -318,7 +318,7 @@ fn recall(devices: &mut [DeviceSlot], ctx: &Context, score: &dsp::Score, swing: 
     let (mut past, mut made) = (&mut a, &mut b);
     for together in before[before.len().saturating_sub(RECALLED)..].chunk_by(|a, b| b.0 - a.0 < 1e-6) {
         let at = together[0].0;
-        let scale = score.scales[..score.scales.partition_point(|m| m.0 <= at + 1e-9)].last().map_or(0, |m| m.1);
+        let scale = score.scale_at(at).map_or(0, |s| s.mask());
         let ctx = Context { beat: from, scale, swing: swing.at(at), ..*ctx };
         past.clear();
         together.iter().for_each(|(_, n)| past.push(*n));
@@ -1381,9 +1381,7 @@ impl Renderer {
         // Stopped, a clock of its own keeps time for what plays live (an arpeggiator's steps), but
         // the song stays where the playhead is: automation and the meter are read there.
         let clock = if self.playing { self.beat } else { self.idle_beat };
-        let meters = &self.snapshot.meters;
         let at = self.beat;
-        let meter = meters.get(meters.partition_point(|m| m.0 <= at + 1e-9).saturating_sub(1)).copied().unwrap_or((0.0, 0));
         // Automation and modulators are on the grid: they are read where the playhead is written.
         let written = self.snapshot.swing.written(at);
         if !self.playing {
@@ -1399,7 +1397,7 @@ impl Renderer {
             tempo: self.snapshot.tempo,
             playing: self.playing,
             frame: self.frame,
-            scale: meter.1,
+            scale: dsp::scale_at(&self.snapshot.scales, at).map_or(0, |s| s.mask()),
             swing: self.snapshot.swing.at(at),
             oversample: self.shared.oversample(),
         };
@@ -1558,7 +1556,7 @@ impl Renderer {
                 }
             }
             let TrackSnapshot { devices, state, notes, taps, ears, .. } = track;
-            let score = dsp::Score { bars: &self.snapshot.bars, scales: &self.snapshot.meters, round: wrap.filter(|_| playing), lap: self.rounds, known, wanted: 0.0 };
+            let score = dsp::Score { bars: &self.snapshot.bars, scales: &self.snapshot.scales, round: wrap.filter(|_| playing), lap: self.rounds, known, wanted: 0.0 };
             if chase || round {
                 let given = ahead_of_time(devices, ctx.tempo, known);
                 if chase {

@@ -200,6 +200,7 @@ function Notes:scaleSteps(steps)
     return act(self, "scale_steps", steps)
 end
 function Notes:snapToScale() return act(self, "snap") end
+function Notes:inSongKey(written) return act(self, "in_song_key", written.over) end
 function Notes:harmonize(with)
     check(#with > 0 and #with <= 12, "It adds 1 to 12 notes")
     local by = {}

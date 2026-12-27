@@ -442,7 +442,6 @@ impl Body {
         out
     }
 
-    /// How long a model struck so rings, down 80 dB.
     /// Pushes every mode by `x` where the model was struck, as noise driving it does: a wash.
     pub fn excite(&mut self, x: f64) {
         for k in 0..self.count {
@@ -450,6 +449,7 @@ impl Body {
         }
     }
 
+    /// How long a model struck so rings, down 80 dB.
     pub fn length(strike: &Strike) -> f64 {
         strike.tau(1.0) * 10000f64.ln() + strike.contact()
     }

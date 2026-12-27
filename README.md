@@ -142,8 +142,8 @@ Tells what there is on this computer to make music with, and how mms is set up.
 | `missing_plugins` | the plugins the project has that aren't here, and what plays in their place |
 | `files [path]` | the folders and media files in a folder |
 | `dx7_voices path` | the voices in a DX7's file (.syx), for device_content fm_voice |
-| `script_language [of]` | how a Script (notes) or an Audio Script (an effect on a sound) is written, and all that may be used in one, declared and told of |
-| `script_examples [of] [find]` | whole Scripts or Audio Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound |
+| `script_language [of]` | how a Script (notes), an Audio Script (an effect on a sound) or an Instrument Script (what a note sounds like) is written, and all that may be used in one, declared and told of |
+| `script_examples [of] [find]` | whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound; basses, pads, keys, bells, strings and drums |
 | `projects` | the projects that are open, a tab each |
 | `audio_inputs` | the device mms records from and what a track's input can be |
 | `audio_sources [track]` | what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those |
@@ -626,7 +626,7 @@ Writes the steps an Acid Synth plays, or those an Arpeggiator plays its keys by.
 
 ### `script`
 
-Writes what a Script or an Audio Script does. A Script is a note effect: patterns, generators that need no notes coming in, and what is done to notes that do. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them, put together as you like. A script is Luau with types, and returns its notes or its sound: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters. How late a sound comes out of an Audio Script is worked out and made up for by itself.
+Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect: patterns, generators that need no notes coming in, and what is done to notes that do. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them, put together as you like. An Instrument Script is an instrument: it says what a note sounds like, of waves, FM, strings, things struck, filters and envelopes, and what is done to all notes after. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters. How late a sound comes out of one is worked out and made up for by itself.
 
 | Action | What it does |
 | --- | --- |
@@ -1257,6 +1257,7 @@ Each numbered parameter below is the index that agents set it by (`devices` `set
 | `Sampler` | 0: Volume, −36–12 dB; 1: Transpose, −24–24 st; 2: Fine, −100–100 cents; 3: Attack, 0–4000 ms (**square**); 4: Hold, 0–2000 ms (**square**); 5: Decay, 1–8000 ms (**square**); 6: Sustain; 7: Release, 0–8000 ms (**square**); 8: Curve, −100–100%; 9: Velocity (how much softer the softest note is); 10: Velocity Curve, −100–100%; 11: Voices (Poly, Mono, Legato); 12: Glide, 0–2000 ms (**square**); 13: Filter On (Off, On: off, samples come out as they are); 14: Filter (the Polysynth's); 15: Cutoff, 20–20000 Hz (**log**); 16: Resonance; 17: Drive; 18: Key Track; 19: Filter Env, −100–100%; 20: Filter Velocity; 21–26: Filter Attack, Hold, Decay, Sustain, Release, Curve, as 3–8; 27: LFO Shape; 28: LFO Rate, 0.05–40 Hz (**log**); 29: LFO Sync (Off, then the note values); 30: LFO Delay, 0–4000 ms (**square**); 31: LFO Pitch, 0–100 cents; 32: LFO Cutoff, −100–100%; 33: LFO Level; 34: LFO Pan; 35: Start (how far into its sample a note starts). Amounts are 0–100%. Its zones and its loop are no parameters (see [Sampler](#sampler-1)). |
 | `Drum Machine` | 0: Volume, −24–6 dB; 1: Rate (its patterns' step, 1/16 to start); 2: Feel (Straight, Dotted, Triplet); then each pad's Level, 0–100%, and Pan, −100–100%: 3 + 2 × (pad − 1) and 4 + 2 × (pad − 1) for pads 1–16. Each pad's sound is kept with the pad, not as parameters (see [Drum Machine](#drum-machine)). |
 | `Acid Synth` | 0: Wave (Saw, Square); 1: Tune, −12–12 st; 2: Cutoff, 40–6000 Hz (**log**); 3: Resonance; 4: Env Mod; 5: Decay, 150–2500 ms (**square**); 6: Accent; 7: Slide, 10–300 ms (**square**); 8: Drive; 9: Volume, −24–6 dB; 10: Sequencer (Off, Song, Keys); 11: Rate (note values, 1/16 to start); 12: Feel (Straight, Dotted, Triplet); 13: Gate, 10–100%; 14: Snap (Off, On: to the project's scale). Amounts are 0–100%. |
+| `Instrument Script` | One for each `knob` and `switch` in its script, in their order; new, it has none. See [Instrument Script](#instrument-script) |
 | `Distortion` | 0: Mode (Soft, Hard, Tube, Fold, Rectify, Crush); 1: Drive, 0–48 dB; 2: Bias, −100–100%; 3: Tone, 500–20000 Hz (**log**); 4: Low Cut, 20–1000 Hz (**log**); 5: Mix, 0–100%; 6: Output, −24–6 dB; 7: Clean Lows, 20–500 Hz (**log**, 20 is off): under it the signal goes round the shaper untouched (a Linkwitz-Riley pair, adding back flat), held back as long as the shaper's path takes |
 | `Saturator` | 0: Mode (Tape, Console, Tube); 1: Drive, −12–36 dB; 2: Bias, −100–100%; 3: Tone, −100–100% (a tilt round 1 kHz, 6 dB either way at full); 4: Speed (7.5, 15, 30 ips; Tape's); 5: Head Bump, 0–6 dB (Tape's); 6: Crosstalk, −80–−20 dB at 1 kHz (−80 is none; the Console's); 7: Wow, 0–50 cents at most (**square**); 8: Wow Rate, 0.3–4 Hz (**log**); 9: Flutter, 0–25 cents (**square**); 10: Flutter Rate, 4–40 Hz (**log**); 11: Noise, −100–−30 dB (−100 is none, the default); 12: Makeup Mode (Manual, Auto (the default): matches the loudness of what comes out to what went in, by up to 24 dB either way); 13: Output, −24–12 dB; 14: Mix, 0–100% |
 | `Amp` | 0: Amp (Clean, Edge, Crunch, Lead, High Gain, Bass); 1: Gain, 2: Bright, 3: Bass, 4: Middle, 5: Treble, 6: Presence, 7: Depth, 8: Master, 9: Sag, each 0–10; 10: Preamp, 11: Power Amp, 12: Cabinet (each Off, On); 13: Speaker (1x12 Open, 2x12 Open, 2x12 Closed, 4x12 Vintage, 4x12 Modern, 8x10 and 1x15, for a bass, Radio, IR: its one sample, an impulse response); 14: Microphone (Dynamic, Ribbon, Condenser); 15: Position, 0–100% from the cone's middle to its edge; 16: Distance, 0–100 cm (**square**); 17: Angle, 0–60°; 18: Gate, −90–−20 dB (−90 is off, the default); 19: Input (Stereo, Mono, Left, Right); 20: Makeup Mode (Manual, Auto (the default), as the Saturator's); 21: Output, −24–12 dB; 22: Mix, 0–100% |
@@ -1536,6 +1537,38 @@ It is written, suggested, underlined and kept playing as a [Script](#script) is,
 **What there is**: `input`, `sidechain` (another track, picked under the script), `tone` and `noise`; `gain`, `level`, `when`, `pan`, `width`, `mid`, `side`, `left`, `right`, `invert`, `ring`; `lowpass`, `highpass`, `bandpass`, `ladder`, `comb`, `vowel`, `bell`, `lowShelf`, `highShelf`, `split`; `delay` and `feedback`; `saturate`, `distort`, `compress`, `limit`, `gate`, `punch`, `chorus`, `phaser`, `rotary`, `reverb`, `pitch` and `shift` as the devices of those names do it; `mix`, `blend` and `stereo` to put sounds together. Beside what moves the numbers of a Script there are `lfo`, at a speed in Hz, and `:envelope`, how loud a sound is.
 
 Changed by its numbers a script goes on as it was, echoes and all; one put together otherwise fades in over 30 ms while the one before rings out for up to three seconds. What goes round a loop is bent back where it passes full scale, so none runs away. A round takes at least about 2 ms and what is done on the way. There are at most 64 parts, 16 effects of mms's own among them, 4 reverbs, and 12 delays and feedbacks; what isn't in the sound returned is not played. Its presets: Dub Echo, Shimmer, Pump, Duck to Sidechain, Talking Filter, Gate Pattern, Lo-Fi Tape, Parallel Crush, Reese Widener, Ghost Choir, Robot Radio and Build-Up.
+
+### Instrument Script
+
+And the same for instruments: a script that says what one note sounds like, which is then played on the keys.
+
+```lua
+local tone = knob("Tone", { min = 200, max = 8000, default = 900, unit = Unit.Hertz })
+
+return instrument {
+    voice = function(note)
+        local bright = envelope { attack = 2, decay = 350, sustain = 0.2 }
+        local body = saw { pitch = note.pitch, unison = 5, detune = 14 }
+        local sub = sine { pitch = note.pitch - Interval.Octave }
+        return mix { body, sub:level(0.5) }
+            :lowpass { cutoff = tone + bright * note.velocity * 5000, resonance = 0.3 }
+            :amp { attack = 3, release = 300 }
+    end,
+    after = function(sound)
+        return mix { sound, sound:reverb { decay = 2 }:level(0.2) }
+    end,
+}
+```
+
+`voice` is what each note goes through by itself, and has what is cheap enough for that; `after`, which can be left out, is what is done to all of them together, with everything an [Audio Script](#audio-script) has. It is written, suggested, underlined and kept playing as a [Script](#script) is. `voice` runs once, when the script is changed, with a note that stands for any: nothing of it waits for Luau while notes play.
+
+**What makes sound**: `sine`, `triangle`, `saw`, `square` and `wavetable`, the Polysynth's, each as many as eight in a unison and each moved by another with `fm` and `depth` or by itself with `feedback`; `struck`, the Drum Synth's bars, skins, plates, shells, bells and bowls; `pluck`, a string that is plucked or `driven` by another sound; and `noise`. After a colon there are the Audio Script's filters, levels and places, and `drive`, `fold` and `amp`. A note has its `pitch`, with glide and bend in it, `velocity`, `pressure`, `slide`, `octave` and `random`, and there are `envelope` and `lfo`. `voices`, `play` and `glide` say how notes share the voices.
+
+**How a note ends**: once nothing is heard of it. A script whose notes never would, a wave without an `:amp`, is wrong and says so; what is struck or plucked dies away by itself.
+
+**How late it is** is worked out as an Audio Script's is. Waves that are moved, driven or folded, and saws and squares, run faster than the output, as the Oversampling setting lets them, which takes 12 samples; what is done after comes on top. Changed by its numbers a script goes on with the notes that sound; one put together otherwise plays the next notes, while those begun go on as they were until they end, and what was done after them rings out for up to three seconds. A note has at most 32 parts, 32 waves counting each of a unison, and 6 strings and things struck. A note as loud as can be peaks at about -12 dB, so that a chord fits.
+
+Its presets: Glass Tines, Wide Saws, Rubber Bass, Prowling Reese Bass, Choir of Vowels, Marimba Grove, Temple Bells, Nylon Room, Bowed Drift, Hollow Flute, Folding Lead, Long 808, Dub Stab, Haunted Piano and Clockwork.
 
 ### Phaser
 

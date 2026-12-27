@@ -82,8 +82,9 @@ fn all_that_is_declared_is_there_and_plays() {
 
 #[test]
 fn all_that_is_declared_is_made() {
-    for (language, first) in [(Language::Notes, "Notes"), (Language::Sound, "Sound")] {
+    for (language, first) in [(Language::Notes, "Notes"), (Language::Sound, "Sound"), (Language::Instrument, "Voice")] {
         let tongue = language.tongue();
+        let gives = if language == Language::Instrument { "return instrument { voice = function(note) return struck { pitch = note.pitch } end }" } else { "return input" };
         assert!(tongue.docs.of.keys().any(|(owner, _)| owner == first));
         // Everything declared by itself is made by the prelude: a name with nothing behind it is nil.
         for ((owner, name), (_, declared)) in &tongue.docs.of {
@@ -96,14 +97,14 @@ fn all_that_is_declared_is_made() {
                 _ if tongue.docs.of.contains_key(&(String::new(), owner.clone())) => format!("{owner}.{name}"),
                 _ => continue,
             };
-            assert!(luau::run(&tongue.prelude, &format!("assert({path} ~= nil) return input")).is_ok(), "{path}");
+            assert!(luau::run(&tongue.prelude, &format!("assert({path} ~= nil) {gives}")).is_ok(), "{path}");
         }
     }
 }
 
 #[test]
 fn everything_declared_says_what_it_is() {
-    for ((owner, name), (said, _)) in NOTES.docs.of.iter().chain(&SOUND.docs.of) {
+    for ((owner, name), (said, _)) in NOTES.docs.of.iter().chain(&SOUND.docs.of).chain(&INSTRUMENT.docs.of) {
         let plain = ["Length", "Shape", "Note", "Scale", "RampOptions", "WaveOptions"].contains(&owner.as_str());
         assert!(!said.is_empty() || plain, "{owner} {name}");
     }
@@ -228,4 +229,106 @@ fn what_is_wrong_in_an_audio_script_is_said_too() {
     }
     let found = Language::Sound.suggest("return input:", 13);
     assert!(names(&found).contains(&"reverb") && !names(&found).contains(&"arp"), "{found:?}");
+}
+
+fn instrument(script: &str) -> instrument::Plan {
+    Language::Instrument.work_out(script).unwrap_or_else(|wrong| panic!("{script}: {wrong:#?}")).instrument().unwrap().clone()
+}
+
+#[test]
+fn an_instrument_takes_all_it_says_it_does() {
+    let all = "
+local k = knob('K', { default = 0.5 })
+return instrument {
+    voices = 4,
+    play = Playing.Legato,
+    glide = k * 100,
+    voice = function(note)
+        local env = envelope { attack = k, hold = 1, decay = note.velocity * 200, sustain = k, release = k, curve = k, repeats = true }
+        local swing = lfo { rate = 5, from = -0.1, to = 0.1 } * env
+        local up = (note.pitch + swing - Interval.Octave):plus(semitones(3)):minus(k)
+        local move = sine { pitch = up:partial(3.5), feedback = k, start = 0.25 }
+        local waves = mix {
+            sine { pitch = up, unison = 3, detune = k, spread = k, fm = move, depth = env * 4 - 1 },
+            triangle { pitch = note.pitch }, saw { pitch = 440 }, square { pitch = note.pitch, width = 0.3 + swing },
+            wavetable { table = Wavetable.Sync, pitch = note.pitch, position = env },
+            noise():bandpass { cutoff = note.pitch:hertz() * 2, resonance = 0.9 },
+        }
+        local rings = struck { pitch = note.pitch, shape = Struck.Bowl, decay = k, damping = k, position = k, hardness = note.velocity, bend = k }
+        local low, high = waves:split(400)
+        return mix { low, high:drive(k):fold(env), rings:gain(-3), pluck { pitch = note.pitch, decay = k, damping = k, stiffness = k, position = k, hardness = k, driven = noise():amp { decay = 10 } } }
+            :ladder { cutoff = 100 + 4000 * env / 2, resonance = k }:pan(-swing + note:random(-0.5, 0.5)):when(note.slide:above(0.1)):amp { by = note.pressure + note.octave * 0.1 }
+    end,
+    after = function(sound)
+        return mix { sound, sound:reverb {}:level(k), sound:feedback { time = Length.Eighth, amount = 0.3 } }:when(sound:envelope {}:above(0))
+    end,
+}";
+    let plan = instrument(all);
+    assert_eq!((plan.voices, plan.play, plan.knobs.len(), plan.folds), (4, 2, 1, true));
+    // Those of the notes alone are the notes', and what is after is not in them.
+    assert!(plan.after.unwrap().parts().count() < 10 && plan.ends.len() == 2);
+    instrument(Language::Instrument.starter());
+}
+
+#[test]
+fn what_is_wrong_in_an_instrument_is_said() {
+    let voice = |of: &str| format!("return instrument {{ voice = function(note) return {of} end }}");
+    let after = |of: &str| format!("return instrument {{ voice = function(note) return struck {{ pitch = note.pitch }} end, after = function(sound) return {of} end }}");
+    for (script, there, said) in [
+        (voice("saw { pich = note.pitch }"), "pich", "pich"),
+        (voice("saw { pitch = note.pitch }:reverb {}"), "reverb", "reverb"),
+        (voice("saw { pitch = Interval.Octave }:amp {}"), "", "Interval"),
+        (voice("note.pitch"), "", "Voice"),
+        (voice("saw { pitch = note.pitch, unison = 9 }:amp {}"), "", "1 to 8"),
+        (voice("saw { pitch = note.pitch }"), "", "never end"),
+        (after("noise()"), "noise", "Sound"),
+        (after("mix { sound, noise() }"), "", "Voice"),
+        ("local v = nil\nreturn instrument { voice = function(note) v = note.velocity return struck { pitch = note.pitch } end, after = function(sound) return sound:level(v :: any) end }".into(), "", "one of them"),
+        ("return 3".into(), "", "instrument"),
+        ("return instrument { voices = 20, voice = function(note) return struck { pitch = note.pitch } end }".into(), "", "1 to 16"),
+        ("return instrument { voice = function(note) local s = saw { pitch = note.pitch } for i = 1, 40 do s = s:gain(1) end return s:amp {} end }".into(), "", "32 at the most"),
+        ("return instrument { voice = function(note) local s = saw { pitch = note.pitch, unison = 8 } for i = 1, 4 do s = mix { s, saw { pitch = note.pitch, unison = 8 } } end return s:amp {} end }".into(), "", "waves"),
+    ] {
+        let found = Language::Instrument.work_out(&script).expect_err(&script);
+        assert!(found.iter().any(|p| script[p.at.clone()].contains(there) && p.text.contains(said)), "{script}: {found:#?}");
+    }
+}
+
+#[test]
+fn an_instrument_is_suggested_as_it_is_written() {
+    let at = |script: &str| Language::Instrument.suggest(&script.replacen('|', "", 1), script.find('|').unwrap());
+    let within = |of: &str| at(&format!("return instrument {{ voice = function(note) return {of} end }}"));
+    let has = |found: &Suggestions, all: &[&str], none: &[&str]| {
+        let names = names(found);
+        assert!(all.iter().all(|n| names.contains(n)) && !none.iter().any(|n| names.contains(n)) && !names.iter().any(|n| n.starts_with("__")), "{names:?}");
+    };
+    has(&at("return instrument { | }"), &["voice", "after", "voices", "glide"], &["pitch"]);
+    has(&within("saw { pitch = note.pitch }:|"), &["lowpass", "amp", "drive"], &["reverb", "feedback"]);
+    has(&within("note.|"), &["pitch", "velocity"], &["voice"]);
+    has(&within("note.pitch:|"), &["partial", "hertz"], &["times"]);
+    has(&within("square { | }"), &["pitch", "width", "unison"], &["attack"]);
+    has(&within("struck { shape = | }"), &["Struck"], &["Playing"]);
+    has(&within("mix { | }"), &["saw", "struck"], &[]);
+    assert_eq!(names(&within("mix { str| }"))[0], "struck");
+    assert_eq!(names(&within("mix { Str| }"))[0], "Struck");
+    has(&at("return instrument { voice = function(note) return noise():amp {} end, after = function(sound) return sound:| end }"), &["reverb", "lowpass"], &["amp"]);
+}
+
+/// Numbers that move are reckoned with as numbers are, in every language.
+#[test]
+fn signs_do_what_the_methods_do() {
+    let by = |of: &str| sound(&format!("local k = knob('K', {{ default = 0.5 }})\nreturn input:level({of})")).nodes[2].clone();
+    for (signs, methods) in [("k * 0.5 + 1", "k:times(0.5):plus(1)"), ("2 * k", "k:times(2)"), ("k - k", "k:minus(k)"), ("-k / 2", "k:times(-1):times(0.5)")] {
+        let (a, b) = (by(signs), by(methods));
+        assert!(a == b || signs == "2 * k", "{signs}: {a:?}");
+    }
+    made("return input:transpose(Interval.Octave + -Interval.Fifth)");
+    assert!(Language::Sound.work_out("return input:level(input * 2)").is_err());
+}
+
+#[test]
+fn the_guide_to_instruments_shows_what_works() {
+    let shown: Vec<_> = Language::Instrument.guide().split("```lua\n").skip(1).map(|code| code.split("```").next().unwrap()).collect();
+    assert!(shown.len() >= 2);
+    shown.into_iter().for_each(|code| drop(instrument(code)));
 }

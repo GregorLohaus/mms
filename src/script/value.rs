@@ -118,6 +118,17 @@ pub struct At<'a> {
     /// How loud what a sound's script follows is, and how many turns each of its waves has made there.
     pub heard: &'a [f64],
     pub turns: &'a [f64],
+    pub played: Played<'a>,
+}
+
+/// The note an instrument's script plays, where it is by now: what key it sounds as, gliding and bent,
+/// how far that is pressed and slid (0 to 1), and how far each of its envelopes is.
+#[derive(Clone, Copy, Default)]
+pub struct Played<'a> {
+    pub key: f64,
+    pub pressure: f64,
+    pub slide: f64,
+    pub envelopes: &'a [f64],
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -151,6 +162,12 @@ enum Op {
     Turns(usize, Wave),
     /// Wanders between 0 and 1, to another place each time so long has gone by.
     Drift(u32, Span),
+    /// The key the note being played sounds as, how far that is pressed and slid, and how far its `n`th
+    /// envelope is.
+    Played,
+    Pressure,
+    Slide,
+    Envelope(usize),
 }
 
 /// The shape of a wave.
@@ -232,6 +249,10 @@ fn reckon(json: &Json, ops: &mut Vec<Op>, deep: usize) -> Result<(), String> {
         }
         "knob" => Op::Knob(count("a")? as usize),
         "velocity" => Op::Velocity,
+        "played" => Op::Played,
+        "pressure" => Op::Pressure,
+        "slide" => Op::Slide,
+        "envelope" => Op::Envelope(count("a")? as usize),
         "pitch" => Op::Pitch,
         "beat" => Op::Beat,
         "bar" => Op::Bar,
@@ -266,6 +287,10 @@ impl Value {
                 Op::Knob(i) => (0, at.knobs.get(*i).copied().unwrap_or(0.0) as f64),
                 Op::Velocity => (0, at.velocity),
                 Op::Pitch => (0, at.pitch as f64),
+                Op::Played => (0, at.played.key),
+                Op::Pressure => (0, at.played.pressure),
+                Op::Slide => (0, at.played.slide),
+                Op::Envelope(i) => (0, at.played.envelopes.get(*i).copied().unwrap_or(0.0)),
                 Op::Beat => (0, (at.place - at.song.bars.bar_at(at.place).1).max(0.0)),
                 Op::Bar => (0, (at.song.bars.bar_at(at.place).0 + 1) as f64),
                 Op::Plus => (2, two(|a, b| a + b)),
@@ -318,6 +343,16 @@ impl Value {
 
     pub fn turning(&self) -> impl Iterator<Item = usize> {
         self.0.iter().filter_map(|op| if let Op::Turns(i, _) = op { Some(*i) } else { None })
+    }
+
+    /// Which of a note's envelopes it goes by.
+    pub fn enveloped(&self) -> impl Iterator<Item = usize> {
+        self.0.iter().filter_map(|op| if let Op::Envelope(i) = op { Some(*i) } else { None })
+    }
+
+    /// Whether it is another one for each note.
+    pub fn of_note(&self) -> bool {
+        self.0.iter().any(|op| matches!(op, Op::Velocity | Op::Pitch | Op::Draw(_) | Op::Played | Op::Pressure | Op::Slide | Op::Envelope(_)))
     }
 
     pub fn is(&self, at: &At) -> bool {

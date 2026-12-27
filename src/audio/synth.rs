@@ -500,7 +500,7 @@ fn fold_area(x: f64) -> f64 {
 
 /// `x` folded, as the mean of the fold on the way from the sample before: what turns back between two
 /// samples is heard, so less of it folds down in pitch as well.
-fn fold_from(before: f64, x: f64) -> f64 {
+pub(super) fn fold_from(before: f64, x: f64) -> f64 {
     let way = x - before;
     if way.abs() < 1e-5 { fold(0.5 * (x + before)) } else { (fold_area(x) - fold_area(before)) / way }
 }

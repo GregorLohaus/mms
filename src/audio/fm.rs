@@ -64,7 +64,7 @@ const COUNT: [f64; MOST] = {
 /// The sine of `x` cycles: brought within a quarter either side of none, where a polynomial is it to
 /// 1e-9. With nothing in it to look up or decide, the processor works out several at once.
 #[inline(always)]
-fn sine(x: f64) -> f64 {
+pub(super) fn sine(x: f64) -> f64 {
     // Adding and taking away this rounds to a whole number.
     const ROUND: f64 = 6755399441055744.0;
     let r = x - ((x + ROUND) - ROUND);

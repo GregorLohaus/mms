@@ -18,9 +18,11 @@ declare extern type Interval with
     function down(self): Interval
     --- This and another one on top.
     function plus(self, other: Interval): Interval
+    function __add(self, other: Interval): Interval
+    function __unm(self): Interval
 end
 
---- A number that moves: a knob, a ramp, something drawn for each note.
+--- A number that moves: a knob, a ramp, something drawn for each note. It is reckoned with as numbers are: amount * 0.5 + 1.
 declare extern type Varying with
     --- Multiplied by a number, or by another that moves.
     function times(self, by: Value): Varying
@@ -38,6 +40,11 @@ declare extern type Varying with
     function above(self, other: Value): Condition
     --- True while it is less than this.
     function below(self, other: Value): Condition
+    function __mul(self, by: Value): Varying
+    function __add(self, other: Value): Varying
+    function __sub(self, other: Value): Varying
+    function __div(self, by: number): Varying
+    function __unm(self): Varying
 end
 
 --- A number, or one that moves.

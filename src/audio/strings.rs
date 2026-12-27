@@ -25,9 +25,9 @@ const SPARE: usize = 4;
 /// The most strings a note has.
 const STRANDS: usize = 3;
 /// The lowest a string is tuned, for how long its delay lines are.
-const LOWEST: f64 = 20.0;
+pub(super) const LOWEST: f64 = 20.0;
 /// The shortest a stretch of string is, in samples, so its delay reads between samples it holds.
-const SHORTEST: f64 = 2.5;
+pub(super) const SHORTEST: f64 = 2.5;
 /// How long a taken voice takes to fade out.
 const STEAL_FADE: f64 = 0.005;
 /// Pluck release duration as a share of the period, and brightness rounding range in octaves above f0.
@@ -41,10 +41,10 @@ const STRIKE: f64 = 0.70;
 const BOW_SPEED: f64 = 0.20;
 const CONTACT: f64 = 0.00044;
 /// Reference pitch (C4) for pitch-dependent scaling.
-const MIDDLE: f64 = 261.63;
+pub(super) const MIDDLE: f64 = 261.63;
 /// How much sooner a string rings out the higher it is tuned: Decay is C4's, others' go as their
 /// pitch to the minus this.
-const REGISTER: f64 = 0.6;
+pub(super) const REGISTER: f64 = 0.6;
 /// How much of a pluck and of a strike moves the string along the bridge, which takes less of that,
 /// so it rings on when the rest has gone, in this share of the Decay. How far apart in tune the two
 /// are, and how far that varies from string to string, in cents.
@@ -52,7 +52,7 @@ const SIDEWAYS: (f64, f64) = (0.2, 0.12);
 const PROMPT: f64 = 0.6;
 const APART: (f64, f64) = (0.6, 0.2);
 /// Allpasses in the loop that stretch its partials, and how inharmonic C4 is at full Stiffness.
-const STIFF_STAGES: usize = 4;
+pub(super) const STIFF_STAGES: usize = 4;
 const STIFFEST: f64 = 1.5e-3;
 /// How many of its cycles a harmonic rings for as the string's material goes (its Q), undamped and
 /// at full Damping; and the harmonics the loop's two shelves start at, which lose each harmonic
@@ -151,21 +151,21 @@ impl Line {
 
 /// A first-order allpass: `a` its coefficient, from -1 (holding the lows back most) to 0 (none).
 #[derive(Clone, Copy, Default)]
-struct Allpass {
+pub(super) struct Allpass {
     x1: f64,
     y1: f64,
 }
 
 impl Allpass {
     #[inline]
-    fn run(&mut self, a: f64, x: f64) -> f64 {
+    pub(super) fn run(&mut self, a: f64, x: f64) -> f64 {
         let y = a * x + self.x1 - a * self.y1;
         (self.x1, self.y1) = (x, y);
         y
     }
 
     /// How many samples one with coefficient `a` holds back `w` radians a sample.
-    fn delay(a: f64, w: f64) -> f64 {
+    pub(super) fn delay(a: f64, w: f64) -> f64 {
         let z = Complex64::from_polar(1.0, -w);
         let h = (a + z) / (1.0 + a * z);
         -h.arg() / w
@@ -177,17 +177,17 @@ impl Allpass {
 /// a step it takes a sample), which pass DC whole and nothing louder, and `keep` of it all, under 1,
 /// vertically and horizontally.
 #[derive(Clone, Copy)]
-struct Loss {
+pub(super) struct Loss {
     pole: [f64; 2],
     depth: [f64; 2],
-    keep: [f64; 2],
+    pub(super) keep: [f64; 2],
 }
 
 impl Loss {
     /// The losses for a string of `freq` whose lowest harmonic rings for `rings` seconds (60 dB),
     /// vertically and horizontally, `damping` from 0 to 1 as lossy as its material goes; and how
     /// many samples they hold the note back by.
-    fn new(freq: f64, rings: [f64; 2], damping: f64, rate: f64) -> (Self, f64) {
+    pub(super) fn new(freq: f64, rings: [f64; 2], damping: f64, rate: f64) -> (Self, f64) {
         // In nepers each time round: the lowest harmonic's, and the most the shelves take of it.
         let lowest = rings.map(|t| 1000f64.ln() / (freq * t.max(0.005)));
         let most = 0.45 * lowest[0].min(lowest[1]);
@@ -209,7 +209,7 @@ impl Loss {
         (loss, delay)
     }
 
-    fn run(&self, state: &mut [f64; 2], x: f64) -> f64 {
+    pub(super) fn run(&self, state: &mut [f64; 2], x: f64) -> f64 {
         let mut y = x;
         for ((low, pole), depth) in state.iter_mut().zip(self.pole).zip(self.depth) {
             *low += (y - *low) * pole;
@@ -226,7 +226,7 @@ impl Loss {
     }
 
     /// Moves `share` of the way to `to`.
-    fn glide(&mut self, to: &Self, share: f64) {
+    pub(super) fn glide(&mut self, to: &Self, share: f64) {
         for (from, to) in [(&mut self.pole, to.pole), (&mut self.depth, to.depth), (&mut self.keep, to.keep)] {
             for (from, to) in from.iter_mut().zip(to) {
                 *from += (to - *from) * share;
@@ -237,7 +237,7 @@ impl Loss {
 
 /// How inharmonic a string of `freq` is at `stiffness` (0 to 1): its partial n sounds at
 /// n · freq · √(1 + B n²), this the B.
-fn inharmonicity(freq: f64, stiffness: f64) -> f64 {
+pub(super) fn inharmonicity(freq: f64, stiffness: f64) -> f64 {
     let up = freq / MIDDLE;
     STIFFEST * stiffness * stiffness * up.powf(if up > 1.0 { 1.5 } else { 0.8 })
 }
@@ -246,7 +246,7 @@ fn inharmonicity(freq: f64, stiffness: f64) -> f64 {
 /// samples long by `b` (as `inharmonicity` has it), holding it back by no more than `room` samples.
 /// One that holds DC back by D samples holds w back by D (D² - 1) w² / 12 less, so for the n-th
 /// partial's period to be B n² / 2 of itself shorter, D³ - D = 6 B period³ / (4 π² stages).
-fn stiff_coefficient(b: f64, period: f64, room: f64) -> f64 {
+pub(super) fn stiff_coefficient(b: f64, period: f64, room: f64) -> f64 {
     let want = 1.5 * b * period.powi(3) / (PI * PI * STIFF_STAGES as f64);
     // Newton from above the root: the cubic is convex there.
     let mut d = 1.0 + want.cbrt();

@@ -101,11 +101,11 @@ pub static LIBRARY: Tool<Run> = Tool {
         reads("dx7_voices", "the voices in a DX7's file (.syx), for device_content fm_voice", &[super::PATH], |_, _, args| {
             Ok(json!({ "voices": voices(args)?.iter().map(|v| v.name.trim()).collect::<Vec<_>>() }).into())
         }),
-        reads("script_language", "how a Script (notes) or an Audio Script (an effect on a sound) is written, and all that may be used in one, declared and told of", &[SCRIPT_OF], |_, _, args| {
+        reads("script_language", "how a Script (notes), an Audio Script (an effect on a sound) or an Instrument Script (what a note sounds like) is written, and all that may be used in one, declared and told of", &[SCRIPT_OF], |_, _, args| {
             let language = written_in(args)?;
             Ok(json!({ "language": "Luau", "device": language.device(), "guide": language.guide(), "definitions": language.definitions() }).into())
         }),
-        reads("script_examples", "whole Scripts or Audio Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound", &[SCRIPT_OF, FIND], script_examples),
+        reads("script_examples", "whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound; basses, pads, keys, bells, strings and drums", &[SCRIPT_OF, FIND], script_examples),
         reads("projects", "the projects that are open, a tab each", &[], projects),
         reads("audio_inputs", "the device mms records from and what a track's input can be", &[], audio_inputs),
         reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those", &[INPUT_OF], audio_sources),
@@ -448,7 +448,7 @@ fn presets(app: &mut App, _: &egui::Context, args: &Args) -> Did {
 }
 
 /// Which kind of script is asked about.
-const SCRIPT_OF: Param = Param::new("of", Kind::Choice(|| vec![Language::Notes.device(), Language::Sound.device()]), "The device it is for; a Script without it");
+const SCRIPT_OF: Param = Param::new("of", Kind::Choice(|| Language::ALL.iter().map(|l| l.device()).collect()), "The device it is for; a Script without it");
 
 fn written_in(args: &Args) -> Result<Language, String> {
     Ok(args.get::<String>("of").and_then(|of| Language::of(&of)).unwrap_or(Language::Notes))
@@ -505,7 +505,7 @@ pub(super) fn script(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let made = script.language.make(&script.text);
     let wrong = made.as_ref().as_ref().err().into_iter().flatten().map(|p| json!({ "line": p.line, "at": script.text.get(p.at.clone()), "problem": p.text }));
     let knobs: Vec<&str> = d.params.iter().map(|p| p.name.as_str()).collect();
-    Ok(told(json!({ "script": &*script.text, "problems": wrong.collect::<Vec<_>>(), "plays_meanwhile": (script.plays != script.text).then_some(&*script.plays), "knobs": knobs, "milliseconds_late": (script.language == Language::Sound).then(|| round(d.late())) })).into())
+    Ok(told(json!({ "script": &*script.text, "problems": wrong.collect::<Vec<_>>(), "plays_meanwhile": (script.plays != script.text).then_some(&*script.plays), "knobs": knobs, "milliseconds_late": (script.language != Language::Notes).then(|| round(d.late())) })).into())
 }
 
 fn kit(app: &mut App, _: &egui::Context, args: &Args) -> Did {

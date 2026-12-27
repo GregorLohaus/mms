@@ -16,6 +16,8 @@ pub mod drum_machine;
 pub mod draw;
 pub mod script;
 mod audio_script;
+pub mod instrument_script;
+mod sources;
 pub mod noted;
 pub mod dsp;
 pub mod dynamic_eq;

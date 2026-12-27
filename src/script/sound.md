@@ -51,11 +51,11 @@ return mix { input, shimmer:gain(-10) }
 - By its own speed: `lfo { rate = 0.4, from = 300, to = 3000 }`.
 - With a sound: `input:envelope {}` is how loud it is, from 0 to 1; `sidechain:envelope {}` the other track.
 
-They are reckoned with methods, not signs: `amount:times(0.5)`, never `amount * 0.5`. To go from one number to another with one that is 0 to 1 use `:across(from, to)`, after `:within(0, 1)` where it may go past them, and for frequencies `:sweep(from, to)`, which is even to the ear:
+They are reckoned with as numbers are: `amount * 0.5 + 1`. To go from one number to another with one that is 0 to 1 use `:across(from, to)`, after `:within(0, 1)` where it may go past them, and for frequencies `:sweep(from, to)`, which is even to the ear:
 
 ```lua
 local open = input:envelope { attack = 3, release = 200 }
-return input:lowpass { cutoff = open:times(2):within(0, 1):sweep(200, 8000), resonance = 0.5 }
+return input:lowpass { cutoff = (open * 2):within(0, 1):sweep(200, 8000), resonance = 0.5 }
 ```
 
 An `if` can't ask a value, as the script has ended when sound plays: use `:when(…)`, `:blend(…)` or a `switch` with `:across`.

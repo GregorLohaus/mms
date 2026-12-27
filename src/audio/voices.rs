@@ -159,6 +159,11 @@ impl Envelope {
         self.level
     }
 
+    /// Whether it stays where its last stage took it.
+    pub fn stays(&self) -> bool {
+        self.stage == 4
+    }
+
     /// Whether it has run out, or hasn't started.
     pub fn over(&self) -> bool {
         self.stage == 0

@@ -228,6 +228,12 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
                     put_back(old, slot.id, Processor::Effect(before));
                 }
             }
+            Some(Processor::Instrument(inst)) => {
+                if let Some(Processor::Instrument(mut before)) = take_processor(old, slot.id) {
+                    inst.take_over(before.as_mut());
+                    put_back(old, slot.id, Processor::Instrument(before));
+                }
+            }
             Some(_) => {}
         }
         if let Some(previous) = old.tracks.iter_mut().chain(std::iter::once(&mut old.master)).flat_map(|t| t.devices.iter_mut()).find(|s| s.id == slot.id) {
@@ -737,6 +743,7 @@ impl Effects<'_> {
             inst.follow_cycle(cycle);
         }
         inst.follow_tuning(tuning);
+        inst.follow_bars(self.bars);
         for e in self.expressions.as_slice() {
             inst.expression(*e);
         }

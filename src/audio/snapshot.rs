@@ -597,6 +597,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                 Some(match script.language {
                     crate::script::Language::Notes => super::script::processor(&script.plays),
                     crate::script::Language::Sound => super::audio_script::processor(&script.plays, b.sample_rate),
+                    crate::script::Language::Instrument => super::instrument_script::processor(&script.plays, b.sample_rate),
                 })
             } else {
                 dsp::create(&d.name, b.sample_rate)

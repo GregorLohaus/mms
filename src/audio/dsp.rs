@@ -302,6 +302,13 @@ pub trait Instrument: Send {
     /// The tuning the device plays in from a scale file, its degrees in cents; given before each
     /// block, None without one.
     fn follow_tuning(&mut self, _cents: Option<&std::sync::Arc<Vec<f64>>>) {}
+    /// Where the song's bars are, for an instrument that goes by them; given before each block.
+    fn follow_bars(&mut self, _bars: &crate::model::Bars) {}
+    /// As an effect's (`Effect::take_over`).
+    fn take_over(&mut self, _before: &mut dyn Instrument) {}
+    fn instrument_script(&mut self) -> Option<&mut super::instrument_script::InstrumentScript> {
+        None
+    }
     /// Cuts off what is sounding, quickly but without a click: another pad in its choke group hit.
     fn choke(&mut self) {
         self.kill_all();

@@ -1,5 +1,7 @@
 //! What an Audio Script says, as the device plays it: the knobs it has and the parts the sound goes
-//! through, each after those it takes its sound from. Read from what `sound.luau` writes.
+//! through, each after those it takes its sound from. Read from what `sound.luau` writes. What one note
+//! of an Instrument Script goes through, and what is done to all of them after, are two more of these
+//! (`instrument`).
 //!
 //! **How late everything is** is worked out here, and nowhere said by the script. Each part has a
 //! stamp: how many samples after the song's own time its sound comes. What comes into the device has 0;
@@ -128,6 +130,39 @@ pub enum Node {
     Effect(Box<Effect>),
     Mix { of: Vec<usize> },
     Stereo { left: usize, right: usize },
+    /// What only a note is made of: waves, `fm` moving one `depth` far (in radians), things struck and
+    /// strings, set going by `driven` in place of a pluck.
+    Osc {
+        shape: Shape,
+        table: usize,
+        pitch: Value,
+        unison: usize,
+        detune: Value,
+        spread: Value,
+        fm: Option<usize>,
+        depth: Value,
+        feedback: Value,
+        start: f64,
+        /// How wide a square is, and where in its row a wavetable.
+        moved: Value,
+    },
+    Struck { shape: usize, pitch: Value, decay: Value, damping: Value, position: Value, hardness: Value, bend: Value },
+    Pluck { pitch: Value, decay: Value, damping: Value, stiffness: Value, position: Value, hardness: Value, driven: Option<usize> },
+    /// As loud as the note's envelope is, and as `by` has it.
+    Amp { of: usize, envelope: usize, by: Value },
+    Drive { of: usize, amount: Value },
+    Fold { of: usize, amount: Value },
+}
+
+/// The shape of a note's wave.
+#[derive(Clone, Copy, PartialEq, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    Sine,
+    Triangle,
+    Saw,
+    Square,
+    Table,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize)]
@@ -196,8 +231,9 @@ impl Node {
     /// The parts whose sounds it takes, all brought in step.
     pub fn takes(&self) -> Vec<usize> {
         match self {
-            Node::Input | Node::Sidechain | Node::Tone { .. } | Node::Noise | Node::Round { .. } => Vec::new(),
-            Node::Gain { of, .. } | Node::Pan { of, .. } | Node::Width { of, .. } | Node::Side { of, .. } | Node::Filter { of, .. } | Node::Lift { of, .. } | Node::Split { of, .. } | Node::Above { of } | Node::Delay { of, .. } => vec![*of],
+            Node::Input | Node::Sidechain | Node::Tone { .. } | Node::Noise | Node::Round { .. } | Node::Struck { .. } => Vec::new(),
+            Node::Osc { fm: by, .. } | Node::Pluck { driven: by, .. } => by.iter().copied().collect(),
+            Node::Gain { of, .. } | Node::Pan { of, .. } | Node::Width { of, .. } | Node::Side { of, .. } | Node::Filter { of, .. } | Node::Lift { of, .. } | Node::Split { of, .. } | Node::Above { of } | Node::Delay { of, .. } | Node::Amp { of, .. } | Node::Drive { of, .. } | Node::Fold { of, .. } => vec![*of],
             Node::Blend { of, with, .. } | Node::Ring { of, with } => vec![*of, *with],
             Node::Feedback { of, through, .. } => vec![*of, *through],
             Node::Effect(e) => std::iter::once(e.of).chain(e.key).collect(),
@@ -207,14 +243,18 @@ impl Node {
     }
 
     /// The numbers it goes by.
-    fn values(&self) -> Vec<&Value> {
+    pub(super) fn values(&self) -> Vec<&Value> {
         match self {
             Node::Tone { pitch: v, .. } | Node::Gain { by: v, .. } | Node::Blend { amount: v, .. } | Node::Pan { to: v, .. } | Node::Width { to: v, .. } | Node::Split { at: v, .. } | Node::Feedback { amount: v, .. } => vec![v],
             Node::Filter { cutoff, resonance, .. } => vec![cutoff, resonance],
             Node::Lift { at, gain, q, .. } => vec![at, gain, q],
             Node::Delay { time, .. } | Node::Round { time } => time.values().into_iter().collect(),
             Node::Effect(e) => e.sets.iter().map(|(_, v, _)| v).collect(),
-            _ => Vec::new(),
+            Node::Osc { pitch, detune, spread, depth, feedback, moved, .. } => vec![pitch, detune, spread, depth, feedback, moved],
+            Node::Struck { pitch, decay, damping, position, hardness, bend, .. } => vec![pitch, decay, damping, position, hardness, bend],
+            Node::Pluck { pitch, decay, damping, stiffness, position, hardness, .. } => vec![pitch, decay, damping, stiffness, position, hardness],
+            Node::Amp { by: v, .. } | Node::Drive { amount: v, .. } | Node::Fold { amount: v, .. } => vec![v],
+            Node::Input | Node::Sidechain | Node::Noise | Node::Ring { .. } | Node::Side { .. } | Node::Above { .. } | Node::Mix { .. } | Node::Stereo { .. } => Vec::new(),
         }
     }
 
@@ -237,6 +277,8 @@ impl Node {
                 (Node::Filter { filter: a, .. }, Node::Filter { filter: b, .. }) => a == b,
                 (Node::Delay { time: a, .. }, Node::Delay { time: b, .. }) | (Node::Round { time: a }, Node::Round { time: b }) => a.room() == b.room(),
                 (Node::Feedback { round: a, .. }, Node::Feedback { round: b, .. }) => a == b,
+                (Node::Osc { shape: a, table: at, unison: au, start: r, .. }, Node::Osc { shape: b, table: bt, unison: bu, start: s, .. }) => (a, at, au, r) == (b, bt, bu, s),
+                (Node::Amp { envelope: a, .. }, Node::Amp { envelope: b, .. }) => a == b,
                 (Node::Effect(a), Node::Effect(b)) => {
                     let fixed = |e: &Effect| e.device.params.iter().map(|p| p.value).collect::<Vec<_>>();
                     a.device.name == b.device.name && a.key == b.key && fixed(a) == fixed(b)
@@ -294,6 +336,11 @@ impl Plan {
             plays: usize,
         }
         let Raw { knobs, nodes, ears, turns, plays } = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        Self::new(knobs, nodes, ears, turns, plays)
+    }
+
+    /// The one that gives what the part `plays` does.
+    pub fn new(knobs: Vec<Knob>, nodes: Vec<Node>, ears: Vec<Ear>, turns: Vec<Value>, plays: usize) -> Result<Self, String> {
         let count = nodes.len();
         let known = |i: &usize| *i < count;
         let in_order = nodes.iter().enumerate().all(|(i, n)| n.takes().iter().all(|from| *from < i)) && known(&plays) && ears.iter().all(|e| known(&e.of));

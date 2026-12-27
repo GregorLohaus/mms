@@ -9,36 +9,44 @@
 //!
 //! A script changed by its numbers alone goes on as it was. Another one fades in while the one before
 //! gets no more sound and rings out.
+//!
+//! What plays the parts (`Wiring`) is an Instrument Script's too (`instrument_script`): each note goes
+//! through one of its own, and all of them through another after.
 
 use std::sync::Arc;
 
 use super::draw::Draw;
 use super::dsp::{Block, Context, Effect, Processor, Ramp, SLICE, blep, db_to_gain, white};
 use super::echo_line::{EchoLine, NEAREST, contain};
-use super::filter::{Filter, FilterState, Stage, Svf, warped};
+use super::filter::{Drive, Filter, FilterState, Stage, Svf, warped};
 use super::lfo::{Lfo, Rate};
 use super::snapshot::DelayLine;
+use super::sources::{self, Osc, Struck, Wound};
 use super::split::Splitter;
 use super::stereo;
+use super::synth::fold_from;
+use crate::model::filter::COMB;
 use crate::model::{Bars, seconds_per_beat, split};
 use crate::script::sound::{Ear, LONGEST, LONGEST_MOVING, Lift, Node, Plan, Side, Stamps, Time};
-use crate::script::value::{At, Song, Value, Wave};
+use crate::script::value::{At, Played, Song, Value, Wave};
 use crate::script::{Language, Made};
 
 /// How long one script takes to fade over to the next, and how long the one before may ring out, in
 /// seconds; it fades over the last half second of it.
-const FADE: f64 = 0.03;
-const RINGS: f64 = 3.0;
-const FALLS: f64 = 0.5;
+pub(super) const FADE: f64 = 0.03;
+pub(super) const RINGS: f64 = 3.0;
+pub(super) const FALLS: f64 = 0.5;
 /// How many sections of the song's bars there is room for.
-const SECTIONS: usize = 256;
+pub(super) const SECTIONS: usize = 256;
 /// The slope a sound is parted at, a choice of `split::SLOPES`: 24 dB an octave.
 const SLOPE: usize = 1;
 /// The most a part makes louder, in dB.
 const LOUDEST: f64 = 48.0;
 /// The most times as loud it makes something, and the fastest a wave turns, in Hz.
 const MOST_TIMES: f64 = 256.0;
-const MOST_TURNS: f64 = 1000.0;
+pub(super) const MOST_TURNS: f64 = 1000.0;
+/// How many times over a wave is as loud as it is before it is folded all the way.
+const MOST_FOLDED: f64 = 7.0;
 
 /// What a part keeps from one block to the next.
 enum State {
@@ -52,6 +60,12 @@ enum State {
     Line(EchoLine),
     /// With its parameters, in their own units.
     Effect(Box<dyn Effect>, Vec<f32>),
+    Osc(Box<Osc>),
+    Struck(Box<Struck>),
+    Pluck(Box<Wound>),
+    Drive([Drive; 2]),
+    /// What came last on each side.
+    Fold([f64; 2]),
 }
 
 /// A sound followed for one part: held back until it is as late as that part, and how loud it is.
@@ -91,23 +105,42 @@ impl Numbers {
     }
 }
 
-/// A script's parts at work.
-struct Graph {
-    made: Option<Arc<Made>>,
+/// The parts of a plan at work: whoever has it runs it by that plan.
+pub(super) struct Wiring {
     stamps: Stamps,
     units: Vec<Unit>,
     /// The knobs as they were last.
-    knobs: Vec<f32>,
+    pub(super) knobs: Vec<f32>,
+}
+
+/// A script's parts at work.
+struct Graph {
+    made: Option<Arc<Made>>,
+    wiring: Wiring,
 }
 
 /// What the block is of the song and the device.
-struct Here<'a> {
-    ctx: &'a Context,
-    bars: &'a Bars,
+pub(super) struct Here<'a> {
+    pub(super) ctx: &'a Context,
+    pub(super) bars: &'a Bars,
     /// How late what comes into the device is.
-    late: i64,
-    input: &'a Block,
-    key: Option<&'a Block>,
+    pub(super) late: i64,
+    pub(super) input: &'a Block,
+    pub(super) key: Option<&'a Block>,
+    pub(super) voice: Option<Voicing<'a>>,
+}
+
+/// The note the parts play, for those that play one.
+#[derive(Clone, Copy)]
+pub(super) struct Voicing<'a> {
+    pub(super) played: Played<'a>,
+    pub(super) velocity: f64,
+    /// What is left to chance in it.
+    pub(super) draw: Draw,
+    /// How many turns each wave with a speed of its own has made since it began.
+    pub(super) turns: &'a [f64],
+    /// How many times faster than the output it runs.
+    pub(super) faster: usize,
 }
 
 fn plan(made: &Option<Arc<Made>>) -> Option<&Plan> {
@@ -115,7 +148,7 @@ fn plan(made: &Option<Arc<Made>>) -> Option<&Plan> {
 }
 
 /// Holds a sound back so many samples, none if it is late enough already.
-fn held(samples: i64) -> DelayLine {
+pub(super) fn held(samples: i64) -> DelayLine {
     DelayLine::new(samples.max(0) as usize)
 }
 
@@ -126,9 +159,11 @@ impl Unit {
             Node::Tone { .. } => State::Tone(0.0),
             // Each side its own, and each part of a script too.
             Node::Noise => State::Noise([0x9E37_79B9 ^ (i as u32 + 1), 0x7F4A_7C15 ^ ((i as u32 + 1) << 8)]),
-            Node::Filter { .. } => {
+            Node::Filter { filter: kind, .. } => {
                 let mut sides: [FilterState; 2] = Default::default();
-                sides.iter_mut().for_each(|s| s.room(rate));
+                if *kind == COMB {
+                    sides.iter_mut().for_each(|s| s.room(rate));
+                }
                 State::Filter(Box::new((Filter::default(), sides)))
             }
             Node::Lift { .. } => State::Lift(Default::default()),
@@ -138,6 +173,11 @@ impl Unit {
                 Some(Processor::Effect(fx)) => State::Effect(fx, e.device.params.iter().map(|p| p.denormalize(p.value)).collect()),
                 _ => State::Nothing,
             },
+            Node::Osc { .. } => State::Osc(Box::default()),
+            Node::Struck { .. } => State::Struck(Box::default()),
+            Node::Pluck { .. } => State::Pluck(Box::new(Wound::new(rate))),
+            Node::Drive { .. } => State::Drive(Default::default()),
+            Node::Fold { .. } => State::Fold([0.0; 2]),
             _ => State::Nothing,
         };
         let moved = &plan.moved[i];
@@ -150,6 +190,34 @@ impl Unit {
             turns: vec![0.0; if moved.turns.is_empty() { 0 } else { plan.turns.len() }],
             numbers: Numbers::default(),
             out: Block::default(),
+        }
+    }
+
+    /// Has it play part `i` of a note from the start, `seed` what that leaves to chance: from silence, or
+    /// `again` where the note before is still heard, whose waves and filters go on.
+    fn start(&mut self, i: usize, node: &Node, seed: u32, again: bool, rate: f64) {
+        match &mut self.state {
+            State::Struck(struck) => struck.strike(again),
+            State::Pluck(string) => string.pluck(again),
+            _ => {}
+        }
+        if again {
+            return;
+        }
+        self.numbers = Numbers::default();
+        match &mut self.state {
+            State::Osc(osc) => {
+                if let Node::Osc { start, .. } = node {
+                    osc.start(*start, seed.rotate_left(i as u32 * 5));
+                }
+            }
+            State::Noise(seeds) => *seeds = [seed.rotate_left(i as u32 * 7) | 1, seed.rotate_left(i as u32 * 7 + 11) ^ 0x7F4A_7C15 | 1],
+            State::Filter(own) => own.1.iter_mut().for_each(FilterState::clear),
+            State::Lift(sides) => *sides = Default::default(),
+            State::Split(own) => own.0 = Splitter::new(rate),
+            State::Drive(sides) => *sides = Default::default(),
+            State::Fold(before) => *before = [0.0; 2],
+            _ => {}
         }
     }
 
@@ -185,20 +253,17 @@ impl Graph {
     fn new(made: Arc<Made>, rate: f64) -> Self {
         let made = Some(made);
         let Some(p) = plan(&made) else { return Self::empty() };
-        let stamps = p.stamps(rate as f32);
-        let units = (0..p.nodes.len()).map(|i| if p.used[i] { Unit::new(i, p, &stamps, rate) } else { Unit::idle() }).collect();
-        let knobs = vec![0.0; p.knobs.len()];
-        Self { stamps, units, knobs, made }
+        Self { wiring: Wiring::new(p, rate), made }
     }
 
     /// One that is silent, and takes no room.
     fn empty() -> Self {
-        Self { made: None, stamps: Stamps { takes: Vec::new(), gives: Vec::new(), total: 0 }, units: Vec::new(), knobs: Vec::new() }
+        Self { made: None, wiring: Wiring { stamps: Stamps { takes: Vec::new(), gives: Vec::new(), total: 0 }, units: Vec::new(), knobs: Vec::new() } }
     }
 
     /// Whether `next` is this with other numbers.
     fn same(&self, next: &Graph) -> bool {
-        self.stamps == next.stamps && plan(&self.made).zip(plan(&next.made)).is_some_and(|(a, b)| a.same(b))
+        self.wiring.stamps == next.wiring.stamps && plan(&self.made).zip(plan(&next.made)).is_some_and(|(a, b)| a.same(b))
     }
 
     /// Whether it sounds by itself.
@@ -208,13 +273,37 @@ impl Graph {
 
     /// Plays a block of it: what comes out.
     fn run(&mut self, here: &Here) -> Option<&Block> {
-        let Self { made, stamps, units, knobs } = self;
-        let plan = plan(made)?;
+        Some(self.wiring.run(plan(&self.made)?, here))
+    }
+}
+
+impl Wiring {
+    pub(super) fn new(plan: &Plan, rate: f64) -> Self {
+        let stamps = plan.stamps(rate as f32);
+        let units = (0..plan.nodes.len()).map(|i| if plan.used[i] { Unit::new(i, plan, &stamps, rate) } else { Unit::idle() }).collect();
+        Self { stamps, units, knobs: vec![0.0; plan.knobs.len()] }
+    }
+
+    /// How much later or sooner what `plan` plays comes out than the song's own time.
+    pub(super) fn gives(&self, plan: &Plan) -> i64 {
+        self.stamps.gives[plan.plays]
+    }
+
+    /// Has the parts of `plan` play a note from its start (see `Unit::start`).
+    pub(super) fn start(&mut self, plan: &Plan, seed: u32, again: bool, rate: f64) {
+        for (i, node) in plan.parts() {
+            self.units[i].start(i, node, seed, again, rate);
+        }
+    }
+
+    /// Plays a block of `plan`, which it was made for: what comes out.
+    pub(super) fn run(&mut self, plan: &Plan, here: &Here) -> &Block {
+        let Self { stamps, units, knobs } = self;
         for (i, node) in plan.parts() {
             let (before, rest) = units.split_at_mut(i);
             part(i, node, plan, stamps, knobs, before, &mut rest[0], here);
         }
-        Some(&units[plan.plays].out)
+        &units[plan.plays].out
     }
 }
 
@@ -228,7 +317,9 @@ fn part(i: usize, node: &Node, plan: &Plan, stamps: &Stamps, knobs: &[f32], befo
     let late = here.late + stamps.takes[i];
     let place = ctx.swing.written(ctx.beat + (len as i64 - late) as f64 * ctx.beats_per_sample);
     let song = Song { bars: here.bars, tempo: ctx.tempo };
-    let number = |value: &Value, heard: &[f64], turns: &[f64]| value.at(&At { knobs, song, place, drawn: place, pitch: 60, velocity: 0.0, draw: Draw::new(0), heard, turns });
+    let voice = here.voice;
+    let (velocity, played, draw, drawn) = voice.map_or((0.0, Played::default(), Draw::new(0), place), |v| (v.velocity, v.played, v.draw, 0.0));
+    let number = |value: &Value, heard: &[f64], turns: &[f64]| value.at(&At { knobs, song, place, drawn, pitch: 60, velocity, draw, heard, turns, played });
     let moved = &plan.moved[i];
     for (follow, ear) in follows.iter_mut().zip(&moved.ears) {
         let Ear { of, attack, release } = plan.ears[*ear];
@@ -241,11 +332,13 @@ fn part(i: usize, node: &Node, plan: &Plan, stamps: &Stamps, knobs: &[f32], befo
         }
         heard[*ear] = follow.loud.min(1.0);
     }
-    for (lfo, turn) in turning.iter_mut().zip(&moved.turns) {
+    // A note's own turn from where it began.
+    for (lfo, turn) in turning.iter_mut().zip(&moved.turns).filter(|_| voice.is_none()) {
         let hz = number(&plan.turns[*turn], heard, turns).clamp(0.0, MOST_TURNS);
         lfo.place(ctx, len, late as f64, Rate::Hz(hz));
         turns[*turn] = lfo.phase() as f64;
     }
+    let turns = voice.map_or(&turns[..], |v| v.turns);
     let now = |value: &Value| number(value, heard, turns);
     // The `k`th sound it takes, once the latest of them is there.
     let mut take = |k: usize, from: usize, into: &mut Block| {
@@ -270,7 +363,9 @@ fn part(i: usize, node: &Node, plan: &Plan, stamps: &Stamps, knobs: &[f32], befo
         }
         Node::Noise => {
             let State::Noise(seeds) = state else { return };
-            on(out, len, |_| [white(&mut seeds[0]), white(&mut seeds[1])]);
+            // As loud where it is heard however much faster it runs, which has part of it out of hearing.
+            let loud = voice.map_or(1.0, |v| (v.faster as f64).sqrt());
+            on(out, len, |_| [white(&mut seeds[0]) * loud, white(&mut seeds[1]) * loud]);
         }
         Node::Gain { of, by, decibels } => {
             take(0, *of, out);
@@ -442,6 +537,57 @@ fn part(i: usize, node: &Node, plan: &Plan, stamps: &Stamps, knobs: &[f32], befo
                 }
             }
         }
+        Node::Osc { shape, table, pitch, unison, detune, spread, fm, depth, feedback, moved, .. } => {
+            let State::Osc(osc) = state else { return };
+            let mut by = Block::default();
+            if let Some(from) = fm {
+                take(0, *from, &mut by);
+            }
+            let to = sources::Aim { hz: now(pitch), detune: now(detune), spread: now(spread), depth: now(depth), feedback: now(feedback), moved: now(moved) };
+            osc.run(*shape, *table, *unison, &to, fm.map(|_| &by), rate, voice.map_or(1, |v| v.faster), len, out);
+        }
+        Node::Struck { shape, pitch, decay, damping, position, hardness, bend } => {
+            let State::Struck(struck) = state else { return };
+            struck.run(&sources::strike(*shape, now(pitch), now(decay), now(damping), now(position), now(hardness), now(bend)), rate, len, out);
+        }
+        Node::Pluck { pitch, decay, damping, stiffness, position, hardness, driven } => {
+            let State::Pluck(string) = state else { return };
+            let mut by = Block::default();
+            if let Some(from) = driven {
+                take(0, *from, &mut by);
+            }
+            let to = sources::Strung { hz: now(pitch), decay: now(decay), damping: now(damping), stiffness: now(stiffness), position: now(position), hardness: now(hardness) };
+            string.run(&to, driven.map(|_| &by), rate, len, out);
+        }
+        Node::Amp { of, envelope, by } => {
+            take(0, *of, out);
+            let level = played.envelopes.get(*envelope).copied().unwrap_or(0.0) * now(by).clamp(0.0, MOST_TIMES);
+            // From nothing, however fast it rises.
+            numbers.begun = true;
+            let [gain, ..] = numbers.aim([level], len);
+            on(out, len, |x| {
+                let gain = gain.next();
+                x.map(|x| x * gain)
+            });
+        }
+        Node::Drive { of, amount } => {
+            take(0, *of, out);
+            let State::Drive(sides) = state else { return };
+            let [amount, ..] = numbers.aim([now(amount).clamp(0.0, 1.0)], len);
+            on(out, len, |x| {
+                let amount = amount.next();
+                [sides[0].run(x[0], amount), sides[1].run(x[1], amount)]
+            });
+        }
+        Node::Fold { of, amount } => {
+            take(0, *of, out);
+            let State::Fold(before) = state else { return };
+            let [gain, ..] = numbers.aim([1.0 + MOST_FOLDED * now(amount).clamp(0.0, 1.0)], len);
+            on(out, len, |x| {
+                let gain = gain.next();
+                [0, 1].map(|side| fold_from(std::mem::replace(&mut before[side], x[side] * gain), x[side] * gain))
+            });
+        }
         Node::Stereo { left, right } => {
             let mut other = Block::default();
             take(0, *left, out);
@@ -501,7 +647,7 @@ impl AudioScript {
     /// One that plays what came of a script, or lets the sound through where that is nothing.
     pub fn new(made: Arc<Made>, rate: f64) -> Self {
         let graph = Graph::new(made, rate);
-        let line = plan(&graph.made).map_or(DelayLine::default(), |p| held(-graph.stamps.gives[p.plays]));
+        let line = plan(&graph.made).map_or(DelayLine::default(), |p| held(-graph.wiring.gives(p)));
         Self { rate, graph, line, leaving: Graph::empty(), leaves: 0, falls: FALLS, faded: usize::MAX, bars: Bars::with_room(SECTIONS), late: 0 }
     }
 }
@@ -521,8 +667,9 @@ impl Effect for AudioScript {
 
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, key: Option<&Block>) {
         let len = ctx.len;
-        let known = self.graph.knobs.len().min(params.len());
-        self.graph.knobs[..known].copy_from_slice(&params[..known]);
+        let knobs = &mut self.graph.wiring.knobs;
+        let known = knobs.len().min(params.len());
+        knobs[..known].copy_from_slice(&params[..known]);
         on(buf, len, |x| x.map(|x| if x.is_finite() { x } else { 0.0 }));
         let fade = (FADE * self.rate) as usize;
         let fading = self.faded < fade;
@@ -536,7 +683,7 @@ impl Effect for AudioScript {
                 sent.l[i] *= left;
                 sent.r[i] *= left;
             }
-            let here = Here { ctx, bars: &self.bars, late: self.late as i64, input: &sent, key };
+            let here = Here { ctx, bars: &self.bars, late: self.late as i64, input: &sent, key, voice: None };
             if let Some(out) = self.leaving.run(&here) {
                 rest.clone_from(out);
             }
@@ -547,7 +694,7 @@ impl Effect for AudioScript {
                 rest.r[i] *= left;
             }
         }
-        let here = Here { ctx, bars: &self.bars, late: self.late as i64, input: buf, key };
+        let here = Here { ctx, bars: &self.bars, late: self.late as i64, input: buf, key, voice: None };
         let out = self.graph.run(&here).cloned();
         if let Some(out) = out {
             *buf = out;
@@ -575,7 +722,7 @@ impl Effect for AudioScript {
         std::mem::swap(&mut self.leaving, &mut before.leaving);
         (self.leaves, self.falls, self.faded) = (before.leaves, before.falls, before.faded);
         if before.graph.same(&self.graph) {
-            std::mem::swap(&mut self.graph.units, &mut before.graph.units);
+            std::mem::swap(&mut self.graph.wiring.units, &mut before.graph.wiring.units);
             std::mem::swap(&mut self.line, &mut before.line);
         } else {
             // What sounds by itself would never have rung out.

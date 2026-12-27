@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{Device, Param, ParamTarget, Track, Uid};
 use crate::script::{Language, Made};
 
-/// A Script's or an Audio Script's script.
+/// What is written in a Script, an Audio Script or an Instrument Script.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Script {
     pub language: Language,

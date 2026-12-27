@@ -40,7 +40,7 @@ impl<'a> Here<'a> {
     }
 
     fn at(&self, place: f64, note: &NoteOn, draw: Draw) -> At<'a> {
-        At { knobs: self.knobs, song: self.song(), place, drawn: place, pitch: note.pitch, velocity: note.velocity as f64, draw, heard: &[], turns: &[] }
+        At { knobs: self.knobs, song: self.song(), place, drawn: place, pitch: note.pitch, velocity: note.velocity as f64, draw, heard: &[], turns: &[], played: Default::default() }
     }
 
     fn of(&self, note: &NoteOn, draw: Draw) -> At<'a> {

@@ -1,15 +1,17 @@
-//! Scripts: what a Script and an Audio Script play, written in Luau (Lua with types). A script runs
+//! Scripts: what a Script, an Audio Script and an Instrument Script play, written in Luau (Lua with types). A script runs
 //! once, when it is changed, and never while anything plays: what it calls only notes down what is to
 //! happen, and what comes of it, a plan, is what the audio thread plays. So a script can't be too slow,
 //! nor play otherwise in a render than live.
 //!
-//! There are two kinds, `Language`: one makes notes (`plan`), the other is an effect on a sound
-//! (`sound`). Both say things with the same knobs, lengths and movements (`common.luau`, `value`), and
-//! each has its own beside them (`notes.luau`, `sound.luau`). What a script may use is declared in the
-//! `.d.luau` next to those, which it is checked against and suggestions come from. A script says things by
+//! There are three kinds, `Language`: one makes notes (`plan`), one is an effect on a sound (`sound`)
+//! and one an instrument (`instrument`). All say things with the same knobs, lengths and movements
+//! (`common.luau`, `value`), the last two do the same things to sounds (`effects.luau`), and each has its
+//! own beside them (`notes.luau`, `sound.luau`, `instrument.luau`). What a script may use is declared in
+//! the `.d.luau` next to those, which it is checked against and suggestions come from. A script says things by
 //! name (`Note.C3`, `Length.Eighth`), so that everything it can say is suggested and what isn't there is
 //! underlined; text is only for the names of knobs.
 
+pub mod instrument;
 pub mod plan;
 pub mod sound;
 pub mod value;
@@ -33,6 +35,8 @@ pub enum Language {
     Notes,
     /// It is an effect on a sound.
     Sound,
+    /// It is an instrument: it says what a note sounds like.
+    Instrument,
 }
 
 /// What there is of a language.
@@ -78,13 +82,24 @@ static NOTES: LazyLock<Tongue> = LazyLock::new(|| {
     Tongue::new(text, format!("{}local NOTES, SCALES = {{{}}}, {{{}}}\n{}", include_str!("common.luau"), keys.join(","), scales.join(","), include_str!("notes.luau")))
 });
 
-static SOUND: LazyLock<Tongue> = LazyLock::new(|| Tongue::new(format!("{}\n{}", include_str!("common.d.luau"), include_str!("sound.d.luau")), format!("{}{}", include_str!("common.luau"), include_str!("sound.luau"))));
+/// The tongue of what does things to sounds, `own` its own definitions and `prelude` what they do.
+fn of_sounds(own: &str, prelude: &str) -> Tongue {
+    // What is done to a sound and to a note's is declared once.
+    let filled = |text: &str, of: &str| text.replace("    @parts\n", &include_str!("parts.d.luau").replace("Itself", of));
+    let own = filled(own, "Voice").replace("    @wave\n", include_str!("wave.d.luau")).replace("    @stages\n", include_str!("stages.d.luau"));
+    let definitions = format!("{}\n{}\n{own}", include_str!("common.d.luau"), filled(include_str!("effects.d.luau"), "Sound"));
+    Tongue::new(definitions, format!("{}{}{prelude}", include_str!("common.luau"), include_str!("effects.luau")))
+}
+
+static SOUND: LazyLock<Tongue> = LazyLock::new(|| of_sounds(include_str!("sound.d.luau"), include_str!("sound.luau")));
+static INSTRUMENT: LazyLock<Tongue> = LazyLock::new(|| of_sounds(include_str!("instrument.d.luau"), include_str!("instrument.luau")));
 
 /// What a script says.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Said {
     Notes(Plan),
     Sound(sound::Plan),
+    Instrument(instrument::Plan),
 }
 
 impl Said {
@@ -92,6 +107,7 @@ impl Said {
         match self {
             Said::Notes(plan) => &plan.knobs,
             Said::Sound(plan) => &plan.knobs,
+            Said::Instrument(plan) => &plan.knobs,
         }
     }
 
@@ -102,6 +118,19 @@ impl Said {
     pub fn sound(&self) -> Option<&sound::Plan> {
         if let Said::Sound(plan) = self { Some(plan) } else { None }
     }
+
+    pub fn instrument(&self) -> Option<&instrument::Plan> {
+        if let Said::Instrument(plan) = self { Some(plan) } else { None }
+    }
+
+    /// How late what it says makes its sound at the rate `rate`, in samples.
+    pub fn latency(&self, rate: f32) -> u32 {
+        match self {
+            Said::Notes(_) => 0,
+            Said::Sound(plan) => plan.latency(rate),
+            Said::Instrument(plan) => plan.latency(rate),
+        }
+    }
 }
 
 /// What came of a script: what it says, or all that is wrong in it.
@@ -110,9 +139,11 @@ pub type Made = Result<Said, Vec<Problem>>;
 const KEPT: usize = 256;
 
 impl Language {
+    pub const ALL: [Self; 3] = [Language::Notes, Language::Sound, Language::Instrument];
+
     /// The one the built-in device `name` is written in, if it is.
     pub fn of(name: &str) -> Option<Self> {
-        [Language::Notes, Language::Sound].into_iter().find(|l| l.device() == name)
+        Self::ALL.into_iter().find(|l| l.device() == name)
     }
 
     /// The device written in it.
@@ -120,14 +151,16 @@ impl Language {
         match self {
             Language::Notes => "Script",
             Language::Sound => "Audio Script",
+            Language::Instrument => "Instrument Script",
         }
     }
 
-    /// What its device is new: what comes in goes through as it is.
+    /// What its device is new: what comes in goes through as it is, and an instrument plays.
     pub fn starter(self) -> &'static str {
         match self {
             Language::Notes => "-- Notes go through as they are. Type a colon after input to see what can be done to them.\nreturn input\n",
             Language::Sound => "-- The sound goes through as it is. Type a colon after input to see what can be done to it.\nreturn input\n",
+            Language::Instrument => include_str!("starter.luau"),
         }
     }
 
@@ -136,6 +169,7 @@ impl Language {
         match self {
             Language::Notes => include_str!("notes.md"),
             Language::Sound => include_str!("sound.md"),
+            Language::Instrument => include_str!("instrument.md"),
         }
     }
 
@@ -148,6 +182,7 @@ impl Language {
         match self {
             Language::Notes => &NOTES,
             Language::Sound => &SOUND,
+            Language::Instrument => &INSTRUMENT,
         }
     }
 
@@ -184,6 +219,7 @@ impl Language {
         match self {
             Language::Notes => Plan::read(&text).map(Said::Notes),
             Language::Sound => sound::Plan::read(&text).map(Said::Sound),
+            Language::Instrument => instrument::Plan::read(&text).map(Said::Instrument),
         }
         .map_err(whole)
     }
@@ -214,7 +250,9 @@ impl Language {
             let starts = s.name.to_lowercase().starts_with(&typed);
             let own = s.kind != Kind::Binding || docs.is_ours(&s.name) || !BESIDE.contains(&s.name.as_str());
             let first = s.kind == Kind::Option || s.kind == Kind::Binding && fits(s);
-            !starts as u8 * 4 + !first as u8 * 2 + !own as u8
+            // As it is written before what only reads alike: struck, not Struck.
+            let alike = s.name.starts_with(&script[found.word.clone()]);
+            !starts as u8 * 8 + !first as u8 * 4 + !own as u8 * 2 + !alike as u8
         };
         // Where options go nothing else does; and between a word's letters others are found too.
         found.list.retain(|s| (!options || s.kind == Kind::Option) && within(&typed, &s.name.to_lowercase()));
@@ -245,6 +283,8 @@ impl Language {
     pub fn form(self, s: &Suggestion) -> Form {
         let declared = self.about(&s.owner, &s.name).map_or(s.of.as_str(), |(_, declared)| declared);
         let rest = declared.strip_prefix(s.name.as_str()).unwrap_or(declared).trim_start_matches([':', ' ']);
+        // Past what it is of, where that is left open: mix<Kind>(…).
+        let rest = rest.strip_prefix('<').and_then(|r| r.split_once('>')).map_or(rest, |(_, r)| r);
         let Some(takes) = rest.strip_prefix('(') else { return Form::Value };
         if takes.starts_with(')') {
             return Form::Called;
@@ -257,6 +297,8 @@ impl Language {
     pub fn gives(self, s: &Suggestion) -> &str {
         match (s.kind, self.about(&s.owner, &s.name)) {
             (Kind::Keyword, _) => "",
+            // What it is given.
+            (_, Some((_, declared))) if declared[s.name.len()..].starts_with('<') => "",
             (_, Some((_, declared))) => {
                 let of = declared.rsplit_once(")").map_or(declared, |(_, after)| after);
                 of.rsplit_once(": ").or(of.rsplit_once("-> ")).map_or("", |(_, of)| of)
@@ -328,6 +370,10 @@ impl Docs {
             } else if let Some(owner) = &within {
                 let member = line.strip_prefix("function ").unwrap_or(line);
                 let name = word(member);
+                // What a sign does isn't asked for by a name.
+                if name.starts_with("__") {
+                    continue;
+                }
                 if let Some((_, of)) = line.trim_end_matches(',').split_once(": ").filter(|_| !line.starts_with("function")) {
                     docs.tables.entry(owner.clone()).or_insert_with(|| of.to_string());
                 }

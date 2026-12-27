@@ -30,7 +30,7 @@ With a colon, one after the other: `input:below(Note.C3):transpose(Interval.Octa
 
 ## Values that move
 
-`Value` is a number or one that moves: a `knob`, `ramp`, `wave`, `sequence`, `between` (drawn for each note) or `Each.velocity`, `Each.pitch`, `Each.beat`, `Each.bar`. They are reckoned with methods, not signs: `Each.velocity:times(0.5)`, never `Each.velocity * 0.5`. Conditions come from `:above`, `:below`, `inBar`, `onGrid` and `switch`, and go into `:where(…)`; an `if` can't ask them, as the script has ended when notes play. A bar in every eighth: `:where(inBar { number = 8, of = 8 })`.
+`Value` is a number or one that moves: a `knob`, `ramp`, `wave`, `sequence`, `between` (drawn for each note) or `Each.velocity`, `Each.pitch`, `Each.beat`, `Each.bar`. They are reckoned with as numbers are: `Each.velocity * 0.5 + 0.2`. Conditions come from `:above`, `:below`, `inBar`, `onGrid` and `switch`, and go into `:where(…)`; an `if` can't ask them, as the script has ended when notes play. A bar in every eighth: `:where(inBar { number = 8, of = 8 })`.
 
 ## In key
 

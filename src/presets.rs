@@ -971,7 +971,11 @@ mod tests {
                 _ => &[&[60]],
             };
             for chord in chords {
-                let Some(Processor::Instrument(mut synth)) = create(&preset.device, rate) else { panic!("{} is not an instrument", preset.device) };
+                let made = match &device.script {
+                    Some(script) => Some(crate::audio::instrument_script::processor(&script.plays, rate)),
+                    None => create(&preset.device, rate),
+                };
+                let Some(Processor::Instrument(mut synth)) = made else { panic!("{} is not an instrument", preset.device) };
                 if let Some(kit) = &device.kit {
                     synth.follow_kit(&crate::audio::drum_machine::Compiled::new(kit));
                 }

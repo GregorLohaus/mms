@@ -1,4 +1,4 @@
-//! The Script's editor and the Audio Script's: what one is written in, the knobs it has, and for notes
+//! The editor of a Script, an Audio Script and an Instrument Script: what one is written in, the knobs it has, and for notes
 //! those that come of it.
 
 use eframe::egui;

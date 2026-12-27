@@ -69,6 +69,7 @@ end
 function Interval:plus(other)
     return made(Interval, { semitones = self.semitones + other.semitones })
 end
+Interval.__add, Interval.__unm = Interval.plus, Interval.down
 local intervals = {}
 for i, name in { "Semitone", "Tone", "MinorThird", "MajorThird", "Fourth", "Tritone", "Fifth", "MinorSixth", "MajorSixth", "MinorSeventh", "MajorSeventh", "Octave" } do
     intervals[name] = semitones(i)
@@ -85,6 +86,13 @@ end
 function Varying:times(by) return varying("times", self, by) end
 function Varying:plus(other) return varying("plus", self, other) end
 function Varying:minus(other) return varying("minus", self, other) end
+-- The same with signs, whichever side the number is on.
+Varying.__mul, Varying.__add, Varying.__sub = Varying.times, Varying.plus, Varying.minus
+function Varying.__unm(value) return varying("times", value, -1) end
+function Varying.__div(value, by)
+    check(type(value) ~= "number" and type(by) == "number" and by ~= 0, "Only a number that isn't 0 divides one that moves")
+    return varying("times", value, 1 / by)
+end
 function Varying:above(other) return condition("above", self, other) end
 function Varying:below(other) return condition("above", other, self) end
 function Condition:both(other) return condition("times", self, other) end

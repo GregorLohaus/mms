@@ -578,7 +578,7 @@ impl Device {
 
     /// Whether it plays each note's MPE expressions into its own parameters, note by note.
     pub fn takes_expression(&self) -> bool {
-        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "FM Synth" | "String Synth" | "Wind Synth" | "Organ" | "Sampler")
+        self.plugin.is_none() && matches!(self.name.as_str(), "Polysynth" | "FM Synth" | "String Synth" | "Wind Synth" | "Organ" | "Sampler" | "Instrument Script")
     }
 
     /// Whether it plays in a tuning, and so in a scale file's (`tuning`).
@@ -596,6 +596,7 @@ impl Device {
             "FM Synth" => &[fm::UNISON, fm::TUNING_ROOT],
             "String Synth" => &[strings::BODY_AMOUNT, strings::MIC_POSITION, strings::MIC_WIDTH, strings::MIC_MIX, strings::VOLUME, strings::SYMPATHY, strings::GLIDE, strings::STRUM],
             "Sampler" => &[super::sampler::START],
+            "Instrument Script" => &[],
             _ => &[winds::VOLUME, winds::GLIDE],
         };
         self.takes_expression() && self.params.get(param).is_some_and(|p| p.labels.is_empty()) && !together.contains(&param)
@@ -2020,7 +2021,7 @@ impl Device {
                 // It shapes a frame at a time.
                 "Transient Shaper" => return crate::audio::transient::latency(sample_rate) as u32,
                 // As late as the slowest way through what its script makes.
-                "Audio Script" => return self.script.as_ref().map_or(0, |s| s.said().as_ref().as_ref().ok().and_then(|said| said.sound()).map_or(0, |plan| plan.latency(sample_rate))),
+                "Audio Script" | "Instrument Script" => return self.script.as_ref().map_or(0, |s| s.said().as_ref().as_ref().map_or(0, |said| said.latency(sample_rate))),
                 "Time" => return crate::audio::time::LATENCY as u32,
                 "Rotary" => return crate::audio::rotary::EFFECT_LATENCY as u32,
                 "Organ" => return crate::audio::organ::LATENCY as u32,
@@ -2164,7 +2165,7 @@ impl Device {
 
     pub fn catalog(kind: DeviceKind) -> &'static [&'static str] {
         match kind {
-            DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Layer"],
+            DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Script", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Script", "Strum", "Transpose", "Velocity"],
             DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder", "Audio Script"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask", "Displace", "Visualizer"],
@@ -2250,6 +2251,7 @@ impl Device {
             "Humanize" => (DeviceKind::NoteFx, super::humanize::params()),
             "Script" => (DeviceKind::NoteFx, Vec::new()),
             "Audio Script" => (DeviceKind::AudioFx, Vec::new()),
+            "Instrument Script" => (DeviceKind::Instrument, Vec::new()),
             "Quantize" => (
                 DeviceKind::NoteFx,
                 vec![

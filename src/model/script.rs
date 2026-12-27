@@ -4,24 +4,29 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use super::{Device, Param, ParamTarget, Track, Uid};
-use crate::script::{self, Made};
+use crate::script::{Language, Made};
 
-/// A Script device's script.
+/// A Script's or an Audio Script's script.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Script {
+    pub language: Language,
     /// As it is written now, whatever is wrong in it.
     pub text: Arc<str>,
     /// As it was when nothing was, which is what plays.
     pub plays: Arc<str>,
 }
 
-impl Default for Script {
-    fn default() -> Self {
-        Self { text: script::STARTER.into(), plays: script::STARTER.into() }
-    }
-}
-
 impl Script {
+    /// What a device written in `language` is new.
+    pub fn new(language: Language) -> Self {
+        Self { language, text: language.starter().into(), plays: language.starter().into() }
+    }
+
+    /// What came of what plays.
+    pub fn said(&self) -> Arc<Made> {
+        self.language.make(&self.plays)
+    }
+
     /// A number that is another one for another script that plays.
     pub fn version(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
@@ -31,7 +36,7 @@ impl Script {
 
     /// The parameters its knobs are.
     pub fn params(&self) -> Vec<Param> {
-        script::make(&self.plays).as_ref().as_ref().map_or(Vec::new(), |plan| plan.knobs.iter().map(|k| k.param()).collect())
+        self.said().as_ref().as_ref().map_or(Vec::new(), |said| said.knobs().iter().map(|k| k.param()).collect())
     }
 }
 
@@ -53,7 +58,7 @@ impl Track {
         if *script.text != *text {
             script.text = text.into();
         }
-        let made = script::make(&script.text);
+        let made = script.language.make(&script.text);
         if made.is_err() || script.plays == script.text {
             return Some(made);
         }

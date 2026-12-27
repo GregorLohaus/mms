@@ -594,7 +594,10 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
             } else if d.plugin.as_ref().is_some_and(|p| p.format != crate::model::PluginFormat::Ofx) {
                 b.plugins.as_mut().and_then(|p| p.processor(d, b.sample_rate)).map(Processor::Plugin)
             } else if let Some(script) = &d.script {
-                Some(super::script::processor(&script.plays))
+                Some(match script.language {
+                    crate::script::Language::Notes => super::script::processor(&script.plays),
+                    crate::script::Language::Sound => super::audio_script::processor(&script.plays, b.sample_rate),
+                })
             } else {
                 dsp::create(&d.name, b.sample_rate)
             };

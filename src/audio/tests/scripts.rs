@@ -127,11 +127,11 @@ fn a_generator_that_always_runs_does_with_the_song_stopped() {
 #[test]
 fn another_script_ends_what_the_one_before_it_held() {
     let (mut rig, mut project, _, heard) = live("return input:transpose(Interval.Octave)");
-    let mut fx = super::super::script::Script::new(crate::script::make(&project.tracks.iter().flat_map(|t| &t.devices).find_map(|d| d.script.as_ref()).unwrap().plays).as_ref().as_ref().unwrap());
+    let mut fx = super::super::script::Script::new(crate::script::Language::Notes.make(&project.tracks.iter().flat_map(|t| &t.devices).find_map(|d| d.script.as_ref()).unwrap().plays).as_ref().as_ref().unwrap().notes().unwrap());
     use super::super::note_fx::rig::*;
     let out = super::super::note_fx::rig::run(&mut fx, |_| Vec::new(), &[down(0.0, 60)], 0, 0.5, 64);
     assert_eq!(out.iter().map(|n| (n.pitch, n.is_off())).collect::<Vec<_>>(), [(72, false)]);
-    let mut next = super::super::script::Script::new(crate::script::make(&"return input:transpose(Interval.Fifth)".into()).as_ref().as_ref().unwrap());
+    let mut next = super::super::script::Script::new(crate::script::Language::Notes.make(&"return input:transpose(Interval.Fifth)".into()).as_ref().as_ref().unwrap().notes().unwrap());
     use super::super::dsp::NoteEffect;
     next.take_over(&mut fx);
     let out = super::super::note_fx::rig::run(&mut next, |_| Vec::new(), &[down(0.1, 60), up(0.2, 60)], 0, 0.5, 64);
@@ -149,8 +149,8 @@ fn another_script_ends_what_the_one_before_it_held() {
 fn keys_held_run_a_pattern_from_when_they_are_pressed() {
     use super::super::note_fx::rig::*;
     let fx = |script: &str, notes: &[super::super::dsp::NoteOn]| {
-        let made = crate::script::make(&script.into());
-        let mut fx = super::super::script::Script::new(made.as_ref().as_ref().unwrap());
+        let made = crate::script::Language::Notes.make(&script.into());
+        let mut fx = super::super::script::Script::new(made.as_ref().as_ref().unwrap().notes().unwrap());
         super::super::note_fx::rig::run(&mut fx, |_| Vec::new(), notes, 0, 2.0, 64).iter().filter(|n| !n.is_off()).map(|n| ((n.beat * 48.0).round() as i64, n.pitch)).collect::<Vec<_>>()
     };
     let rooted = "return pattern { step = Length.Eighth, runs = Run.WhileHeld, root = Note.C3, steps = { play(Note.C2), play(Note.G2) } }";
@@ -219,7 +219,7 @@ fn every_built_in_script_plays() {
     assert!(presets.len() >= 10);
     for preset in presets {
         let script = preset.script.as_ref().unwrap();
-        let made = crate::script::make(&script.text);
+        let made = crate::script::Language::Notes.make(&script.text);
         assert!(made.is_ok(), "{}: {made:?}", preset.name);
         let load = |p: &mut Project| p.tracks.iter_mut().flat_map(|t| &mut t.devices).filter(|d| d.name == "Script").for_each(|d| assert!(preset.apply(d).is_empty()));
         let starts: Vec<f64> = (0..8).map(f64::from).collect();
@@ -244,5 +244,36 @@ fn every_built_in_script_plays() {
             let (whole, later) = (all.iter().filter(|n| n.0 >= 192).map(|n| (n.0 - 192, n.1, n.2)).filter(|n| n.0 < 192).collect::<Vec<_>>(), at(4.0));
             assert_eq!(later.iter().filter(|n| n.0 < 192 && n.0 > 0).collect::<Vec<_>>(), whole.iter().filter(|n| n.0 > 0).collect::<Vec<_>>(), "{}", preset.name);
         }
+    }
+}
+
+/// Two tracks of the same notes, one through an Audio Script that takes its time and one through none
+/// but turned over: nothing is left, live as in a render, as the mixer knows how late the script is.
+#[test]
+fn an_audio_script_is_in_step_with_the_other_tracks() {
+    let mix = |script: Option<&str>| {
+        let (mut project, keys, other) = synth_project();
+        for track in [keys, other] {
+            let mut clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 8.0);
+            if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+                m.add(crate::model::Note::new(60, 0.5, 1.0, 0.3));
+            }
+            let id = project.new_id();
+            let t = project.track_mut(track).unwrap();
+            t.clips.push(clip);
+            t.devices.push(Device::create("Audio Script", id).unwrap());
+            let own = script.filter(|_| track == keys).unwrap_or("return input:invert()");
+            assert!(t.write_script(id, own).unwrap().is_ok());
+        }
+        let snapshot = snapshot::build(&project, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new());
+        let latency = snapshot.latency;
+        let mut out = vec![0f32; SR as usize * 2];
+        super::super::offline::Offline::new(snapshot, SR, 0.0).render(&mut out);
+        (latency, out.iter().map(|x| (*x as f64).powi(2)).sum::<f64>())
+    };
+    let (none, whole) = mix(None);
+    for script in ["return input:limit { gain = 0 }", "return mix { input:limit { gain = 0 }:limit { gain = 0 }, input:limit {}:level(0) }"] {
+        let (latency, left) = mix(Some(script));
+        assert!(latency > none && left < whole * 1e-4, "{script}: {latency} late, {:.1} dB left", 10.0 * (left / whole).log10());
     }
 }

@@ -159,7 +159,7 @@ fn from_element(root: &Element) -> Result<Preset, String> {
         cycle: el.find("cycle").map(super::read_cycle).transpose()?,
         tuning: el.find("tuning").and_then(super::read_tuning),
         pattern: el.find("pattern").map(super::read_pattern).transpose()?,
-        script: el.find("script").map(super::read_script).transpose()?,
+        script: el.find("script").zip(crate::script::Language::of(el.req("device")?)).map(|(s, language)| super::read_script(s, language)).transpose()?,
         kit: el.find("kit").map(read_kit).transpose()?,
         sampler: el.find("sampler").map(|s| super::sampler::read(s, |_| None)).transpose()?,
         expressions: el.find("expressions").map(|all| all.all("target").map(read_expression).collect::<Result<Vec<_>, _>>()).transpose()?.map(crate::presets::in_order),

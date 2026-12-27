@@ -352,6 +352,12 @@ pub trait Effect: Send {
     fn hear(&mut self, _ctx: &Context, _notes: &[NoteOn]) {}
     /// Where the song's bars are, for an effect that counts from them; given before each block.
     fn follow_bars(&mut self, _bars: &crate::model::Bars) {}
+    /// Goes on from the one there was, before it plays: the device was made anew of another script. What
+    /// it takes of it, it leaves something in place of, as nothing may be freed here.
+    fn take_over(&mut self, _before: &mut dyn Effect) {}
+    fn audio_script(&mut self) -> Option<&mut super::audio_script::AudioScript> {
+        None
+    }
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, _key: Option<&Block>) {
         self.process(ctx, params, buf);
     }

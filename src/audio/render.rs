@@ -222,6 +222,12 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
                     put_back(old, slot.id, Processor::NoteEffect(before));
                 }
             }
+            Some(Processor::Effect(fx)) => {
+                if let Some(Processor::Effect(mut before)) = take_processor(old, slot.id) {
+                    fx.take_over(before.as_mut());
+                    put_back(old, slot.id, Processor::Effect(before));
+                }
+            }
             Some(_) => {}
         }
         if let Some(previous) = old.tracks.iter_mut().chain(std::iter::once(&mut old.master)).flat_map(|t| t.devices.iter_mut()).find(|s| s.id == slot.id) {

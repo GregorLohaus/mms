@@ -129,9 +129,9 @@ impl Listening {
 /// there by what listens to them, for a thread to work out. Plugins are left out: an instrument's track is silent, an effect
 /// passes on what goes in.
 fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, silent: &snapshot::Silent, media: &mut MediaCache) -> impl FnOnce() -> Heard + Send + 'static {
-    // A film played an octave down lasts twice as long.
+    // A film played an octave down lasts twice as long; one that hasn't been looked at yet may be any length.
     let films = project.tracks.iter().filter(|t| needed.contains(&t.id)).flat_map(|t| &t.devices).filter(|d| d.on()).flat_map(|d| d.films());
-    let longest = films.filter_map(|film| Some(media.info(film.path.as_deref()?)?.duration * 2.0)).fold(0.0, f64::max);
+    let longest = films.filter_map(|film| film.path.as_deref()).map(|path| media.info(path).map_or(FILM_LEAD, |i| i.duration * 2.0)).fold(0.0, f64::max);
     let from = (beat - project.seconds_to_beats(longest.clamp(LEAD, FILM_LEAD))).max(0.0);
     let mut part = project.clone();
     for track in &mut part.tracks {

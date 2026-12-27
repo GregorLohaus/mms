@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, FontId, Key, Modifiers, Stroke, TextFormat, po
 
 use super::theme;
 use super::widgets::{List, ListRow, Table};
-use crate::script::{self, Form, Kind, Problem, Suggestion, Suggestions};
+use crate::script::{self, Form, Kind, Language, Problem, Suggestion, Suggestions};
 
 const HEIGHT: f32 = 330.0;
 /// The room left of the lines for their numbers.
@@ -54,7 +54,7 @@ fn in_word(c: char) -> bool {
 }
 
 /// The parts of `text`, which are all of it, one after another.
-fn tokens(text: &str) -> Vec<(Range<usize>, Token)> {
+fn tokens(language: Language, text: &str) -> Vec<(Range<usize>, Token)> {
     let mut found: Vec<(Range<usize>, Token)> = Vec::new();
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
@@ -86,7 +86,7 @@ fn tokens(text: &str) -> Vec<(Range<usize>, Token)> {
                 Token::Keyword
             } else if member {
                 Token::Member
-            } else if script::about("", word).is_some() {
+            } else if language.about("", word).is_some() {
                 Token::Given
             } else {
                 Token::Plain
@@ -105,11 +105,11 @@ fn tokens(text: &str) -> Vec<(Range<usize>, Token)> {
 }
 
 /// `text` as it is shown, with `problems` underlined.
-fn colored(text: &str, problems: &[Problem]) -> LayoutJob {
+fn colored(language: Language, text: &str, problems: &[Problem]) -> LayoutJob {
     let font = FontId::monospace(TEXT);
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
-    for (part, token) in tokens(text) {
+    for (part, token) in tokens(language, text) {
         // Cut where a problem starts or ends.
         let mut cuts: Vec<usize> = problems.iter().flat_map(|p| [p.at.start, p.at.end]).filter(|c| part.contains(c) && *c > part.start && text.is_char_boundary(*c)).collect();
         cuts.extend([part.start, part.end]);
@@ -188,14 +188,14 @@ fn indented(text: &str, at: Range<usize>, out: bool) -> Change {
 
 /// `chosen` in place of the word written so far, with the brackets it is called with, the caret
 /// where what it takes goes.
-fn accepted(text: &str, word: &Range<usize>, chosen: &Suggestion) -> Change {
+fn accepted(language: Language, text: &str, word: &Range<usize>, chosen: &Suggestion) -> Change {
     let rest = text[word.end..].trim_start_matches(' ');
     let (after, back) = if chosen.kind == Kind::Option {
         if rest.starts_with('=') { ("", 0) } else { (" = ", 0) }
     } else if rest.starts_with(['(', '{']) {
         ("", 0)
     } else {
-        match script::form(chosen) {
+        match language.form(chosen) {
             Form::Value => ("", 0),
             Form::Called => ("()", 0),
             Form::Taking => ("()", 1),
@@ -213,8 +213,9 @@ struct State {
     /// The one of what is suggested that Enter takes; none where a new line is as likely.
     lit: Option<usize>,
     found: Suggestions,
-    /// Where the caret was.
+    /// Where the caret was, and the text as this field left it.
     caret: usize,
+    left: String,
     /// The place pointed at last, in a text this long, and what is told of it.
     told: Option<(usize, usize, Option<(String, String)>)>,
 }
@@ -222,8 +223,8 @@ struct State {
 impl State {
     /// Looks up what goes at `caret` and opens the list where something does. `asked`: it was asked
     /// for, rather than a letter typed.
-    fn look(&mut self, text: &str, caret: usize, asked: bool) {
-        self.found = script::suggest(text, caret);
+    fn look(&mut self, language: Language, text: &str, caret: usize, asked: bool) {
+        self.found = language.suggest(text, caret);
         let typed = &text[self.found.word.clone()];
         let after = text[..self.found.word.start].ends_with(['.', ':']);
         self.open = !self.found.list.is_empty();
@@ -258,7 +259,7 @@ fn make(ctx: &egui::Context, id: egui::Id, text: &mut String, change: Change) {
 
 /// What the keys pressed do that a field for text of any kind doesn't. Says whether they changed
 /// `text`, and whether what may follow is to be suggested.
-fn keys(ctx: &egui::Context, id: egui::Id, text: &mut String, state: &mut State) -> (bool, bool) {
+fn keys(language: Language, ctx: &egui::Context, id: egui::Id, text: &mut String, state: &mut State) -> (bool, bool) {
     let Some(at) = picked(ctx, id, text) else { return (false, false) };
     let pressed = |mods: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(mods, key));
     if state.open {
@@ -274,7 +275,7 @@ fn keys(ctx: &egui::Context, id: egui::Id, text: &mut String, state: &mut State)
         }
         let taken = if pressed(Modifiers::NONE, Key::Tab) { Some(state.lit.unwrap_or(0)) } else { state.lit.filter(|_| pressed(Modifiers::NONE, Key::Enter)) };
         if let Some(chosen) = taken.and_then(|i| state.found.list.get(i)) {
-            let change = accepted(text, &state.found.word, chosen);
+            let change = accepted(language, text, &state.found.word, chosen);
             // What it takes is suggested next.
             let more = change.caret < change.at.start + change.put.len() || change.put.ends_with("= ");
             make(ctx, id, text, change);
@@ -308,18 +309,22 @@ fn keys(ctx: &egui::Context, id: egui::Id, text: &mut String, state: &mut State)
     (true, false)
 }
 
-/// The field `id` for the script `text`, in which `problems` are wrong. Says whether it was changed.
-pub fn show(table: &mut Table<'_>, id: egui::Id, text: &mut String, problems: &[Problem]) -> bool {
+/// The field `id` for the script `text` in `language`, in which `problems` are wrong. Says whether it was changed.
+pub fn show(table: &mut Table<'_>, id: egui::Id, language: Language, text: &mut String, problems: &[Problem]) -> bool {
     let ctx = table.ui().ctx().clone();
     let mut state: State = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
     let focused = ctx.memory(|m| m.has_focus(id));
     let (mut changed, mut ask) = (false, false);
+    // Written by something else (undone, a preset, an agent), it has other places than were looked up.
+    if state.left != *text {
+        state.open = false;
+    }
     if focused {
-        (changed, ask) = keys(&ctx, id, text, &mut state);
+        (changed, ask) = keys(language, &ctx, id, text, &mut state);
     }
     let typed = focused && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))));
     let deleted = focused && ctx.input(|i| i.key_pressed(Key::Backspace));
-    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| ui.fonts_mut(|f| f.layout_job(colored(text.as_str(), problems)));
+    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| ui.fonts_mut(|f| f.layout_job(colored(language, text.as_str(), problems)));
     let output = table.area(|ui| {
         ui.painter().rect_filled(egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HEIGHT)), 0.0, theme::bg());
         egui::ScrollArea::both().id_salt(id).max_height(HEIGHT).min_scrolled_height(HEIGHT).auto_shrink(false).show(ui, |ui| {
@@ -340,10 +345,10 @@ pub fn show(table: &mut Table<'_>, id: egui::Id, text: &mut String, problems: &[
     let focused = ctx.memory(|m| m.has_focus(id));
     let caret = picked(&ctx, id, text).map_or(0, |at| at.end);
     if ask {
-        state.look(text, caret, true);
+        state.look(language, text, caret, true);
     } else if focused && changed && (typed || deleted && state.open) {
         let last = text[..caret].chars().next_back().unwrap_or(' ');
-        state.look(text, caret, false);
+        state.look(language, text, caret, false);
         // Between words only what is wanted there is worth the room.
         state.open &= !state.found.word.is_empty() || matches!(last, '.' | ':') || typed && (state.found.wanted.is_some() || state.found.list.iter().all(|s| s.kind == Kind::Option));
         state.open &= !last.is_ascii_digit() || !text[state.found.word.clone()].starts_with(|c: char| c.is_ascii_digit());
@@ -353,9 +358,9 @@ pub fn show(table: &mut Table<'_>, id: egui::Id, text: &mut String, problems: &[
     state.caret = caret;
     if state.open {
         let place = output.galley.pos_from_cursor(CCursor::new(text[..state.found.word.start.min(text.len())].chars().count())).translate(output.galley_pos.to_vec2());
-        let (clicked, over) = suggestions(&ctx, id, place, output.response.layer_id, &state);
+        let (clicked, over) = suggestions(language, &ctx, id, place, output.response.layer_id, &state);
         if let Some(chosen) = clicked.and_then(|i| state.found.list.get(i)) {
-            let change = accepted(text, &state.found.word, chosen);
+            let change = accepted(language, text, &state.found.word, chosen);
             make(&ctx, id, text, change);
             ctx.memory_mut(|m| m.request_focus(id));
             (changed, state.open) = (true, false);
@@ -364,19 +369,20 @@ pub fn show(table: &mut Table<'_>, id: egui::Id, text: &mut String, problems: &[
             state.open = false;
         }
     } else if let Some(pointer) = output.response.hover_pos().filter(|_| !typed) {
-        tell(&output, pointer, text, problems, &mut state);
+        tell(language, &output, pointer, text, problems, &mut state);
     }
     if focused {
         // Escape closes the list before it leaves the field, and Tab stays in it.
         let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: state.open };
         ctx.memory_mut(|m| m.set_focus_lock_filter(id, filter));
     }
+    state.left.clone_from(text);
     ctx.data_mut(|d| d.insert_temp(id, state));
     changed
 }
 
 /// Tells what is wrong where the pointer is, or what the word there does.
-fn tell(output: &egui::text_edit::TextEditOutput, pointer: egui::Pos2, text: &str, problems: &[Problem], state: &mut State) {
+fn tell(language: Language, output: &egui::text_edit::TextEditOutput, pointer: egui::Pos2, text: &str, problems: &[Problem], state: &mut State) {
     let on = output.galley.cursor_from_pos(pointer - output.galley_pos);
     let drawn = output.galley.pos_from_cursor(on).translate(output.galley_pos.to_vec2());
     if drawn.distance_to_pos(pointer) > 2.0 * TEXT {
@@ -385,7 +391,7 @@ fn tell(output: &egui::text_edit::TextEditOutput, pointer: egui::Pos2, text: &st
     let at = byte(text, on.index);
     if state.told.as_ref().is_none_or(|(was, long, _)| (*was, *long) != (at, text.len())) {
         let wrong = problems.iter().find(|p| p.at.start <= at && at <= p.at.end && !p.at.is_empty()).map(|p| (p.text.clone(), String::new()));
-        let word = || script::word_at(text, at).map(|(_, said, declared)| (declared.to_string(), said.to_string()));
+        let word = || language.word_at(text, at).map(|(_, said, declared)| (declared.to_string(), said.to_string()));
         state.told = Some((at, text.len(), wrong.or_else(word)));
     }
     if let Some((_, _, Some((first, then)))) = &state.told {
@@ -400,7 +406,7 @@ fn tell(output: &egui::text_edit::TextEditOutput, pointer: egui::Pos2, text: &st
 
 /// The list of what is suggested at `place`, and what the one lit does. Says which was clicked, and
 /// whether the pointer is over it.
-fn suggestions(ctx: &egui::Context, id: egui::Id, place: egui::Rect, layer: egui::LayerId, state: &State) -> (Option<usize>, bool) {
+fn suggestions(language: Language, ctx: &egui::Context, id: egui::Id, place: egui::Rect, layer: egui::LayerId, state: &State) -> (Option<usize>, bool) {
     let mut clicked = None;
     let shown = egui::Popup::new(id.with("suggested"), ctx.clone(), egui::PopupAnchor::ParentRect(place), layer).open(true).close_behavior(egui::PopupCloseBehavior::IgnoreClicks).width(LIST_W).gap(3.0).show(|ui| {
         super::widgets::table(ui, |table| {
@@ -409,7 +415,7 @@ fn suggestions(ctx: &egui::Context, id: egui::Id, place: egui::Rect, layer: egui
             ctx.data_mut(|d| d.insert_temp(id.with("lit"), state.lit));
             List::new(id.with("list")).up_to(LIST_H).show(table, |table| {
                 for (i, s) in state.found.list.iter().enumerate() {
-                    let row = ListRow::new(&s.name).selected(state.lit == Some(i)).detail(script::gives(s)).show(table);
+                    let row = ListRow::new(&s.name).selected(state.lit == Some(i)).detail(language.gives(s)).show(table);
                     if row.clicked() {
                         clicked = Some(i);
                     }
@@ -419,7 +425,7 @@ fn suggestions(ctx: &egui::Context, id: egui::Id, place: egui::Rect, layer: egui
                 }
             });
             if let Some(s) = state.found.list.get(state.lit.unwrap_or(0)) {
-                match script::about(&s.owner, &s.name) {
+                match language.about(&s.owner, &s.name) {
                     Some((said, declared)) => {
                         table.paragraph(declared);
                         if !said.is_empty() {
@@ -454,7 +460,7 @@ mod tests {
     #[test]
     fn words_are_coloured_by_what_they_are() {
         let text = "-- Ä note\nlocal keys = input:arp { rate = Length.Eighth } .. 'it\\'s' .. 1.5";
-        let found = tokens(text);
+        let found = tokens(Language::Notes, text);
         assert!(found.iter().map(|(at, _)| at.len()).sum::<usize>() == text.len() && found.windows(2).all(|w| w[0].0.end == w[1].0.start));
         let of = |word: &str| found.iter().find(|(at, _)| text[at.clone()] == *word).map(|(_, t)| *t);
         assert_eq!(
@@ -462,10 +468,10 @@ mod tests {
             [Token::Comment, Token::Keyword, Token::Given, Token::Member, Token::Given, Token::Member, Token::Text, Token::Number].map(Some)
         );
         for open in ["'", "[[", "--[[", "\"\\", ""] {
-            tokens(open);
+            tokens(Language::Notes, open);
         }
         let wrong = [Problem { at: 11..16, line: 2, text: String::new() }];
-        let job = colored(text, &wrong);
+        let job = colored(Language::Notes, text, &wrong);
         assert_eq!(job.sections.iter().filter(|s| s.format.underline.width > 0.0).map(|s| &text[s.byte_range.clone()]).collect::<Vec<_>>(), ["local"]);
     }
 
@@ -491,8 +497,8 @@ mod tests {
         let first = |text: &str| {
             let at = text.find('|').unwrap();
             let plain = text.replacen('|', "", 1);
-            let found = script::suggest(&plain, at);
-            with(text, |t, _| Some(accepted(t, &found.word, &found.list[0])))
+            let found = Language::Notes.suggest(&plain, at);
+            with(text, |t, _| Some(accepted(Language::Notes, t, &found.word, &found.list[0])))
         };
         assert_eq!(first("return input:tr|"), "return input:transpose(|)");
         assert_eq!(first("return input:snap|"), "return input:snapToScale()|");
@@ -509,7 +515,7 @@ mod tests {
     fn nothing_is_suggested_where_words_are_free() {
         for text in ["-- tr|\nreturn input", "local de| = 1 return input", "return input:chance(knob('Le|'))"] {
             let at = text.find('|').unwrap();
-            assert_eq!(script::suggest(&text.replacen('|', "", 1), at).list, [], "{text}");
+            assert_eq!(Language::Notes.suggest(&text.replacen('|', "", 1), at).list, [], "{text}");
         }
     }
 
@@ -537,8 +543,8 @@ mod tests {
             let _ = self.ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     super::super::widgets::table(ui, |table| {
-                        let problems = script::make(&text.as_str().into());
-                        show(table, egui::Id::new("field"), text, problems.as_ref().as_ref().err().map_or(&[][..], Vec::as_slice));
+                        let problems = Language::Notes.make(&text.as_str().into());
+                        show(table, egui::Id::new("field"), Language::Notes, text, problems.as_ref().as_ref().err().map_or(&[][..], Vec::as_slice));
                     });
                 });
             });
@@ -587,5 +593,11 @@ mod tests {
         assert!(typing.suggested().is_empty() && typing.ctx.memory(|m| m.has_focus(egui::Id::new("field"))));
         typing.key(Key::Enter);
         assert_eq!(typing.text, "return input:arp { rate = Length.Eighth, \n }");
+        // Another text put there while the list is open has nothing of it.
+        typing.write("ga");
+        assert!(!typing.suggested().is_empty());
+        typing.text = "x".into();
+        typing.key(Key::Enter);
+        assert!(typing.suggested().is_empty() && !typing.text.contains("gate"), "{}", typing.text);
     }
 }

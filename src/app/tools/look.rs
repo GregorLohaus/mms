@@ -11,6 +11,7 @@ use crate::mcp::tool::{Answer, Args, Kind, Param, Tool};
 use crate::model::pattern::note_name;
 use crate::model::{AutomationPoint, AutomationShape, Clip, ClipContent, Device, DeviceKind, ExpressionKind, ModSource, Note, Outlet, PluginFormat, Track, Uid, WarpMarker};
 use crate::model::sampler::Zone;
+use crate::script::Language;
 
 pub static STATE: Tool<Run> = Tool {
     name: "get_state",
@@ -100,8 +101,11 @@ pub static LIBRARY: Tool<Run> = Tool {
         reads("dx7_voices", "the voices in a DX7's file (.syx), for device_content fm_voice", &[super::PATH], |_, _, args| {
             Ok(json!({ "voices": voices(args)?.iter().map(|v| v.name.trim()).collect::<Vec<_>>() }).into())
         }),
-        reads("script_language", "how a Script is written, and all that may be used in one, declared and told of", &[], |_, _, _| Ok(json!({ "language": "Luau", "guide": crate::script::GUIDE, "definitions": *crate::script::DEFINITIONS }).into())),
-        reads("script_examples", "whole Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums, and what is played on keys", &[FIND], script_examples),
+        reads("script_language", "how a Script (notes) or an Audio Script (an effect on a sound) is written, and all that may be used in one, declared and told of", &[SCRIPT_OF], |_, _, args| {
+            let language = written_in(args)?;
+            Ok(json!({ "language": "Luau", "device": language.device(), "guide": language.guide(), "definitions": language.definitions() }).into())
+        }),
+        reads("script_examples", "whole Scripts or Audio Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound", &[SCRIPT_OF, FIND], script_examples),
         reads("projects", "the projects that are open, a tab each", &[], projects),
         reads("audio_inputs", "the device mms records from and what a track's input can be", &[], audio_inputs),
         reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those", &[INPUT_OF], audio_sources),
@@ -443,9 +447,17 @@ fn presets(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     Ok(told(json!({ "on": d.preset, "changed_since": d.preset.is_some() && crate::presets::edited(d), "presets": list })).into())
 }
 
+/// Which kind of script is asked about.
+const SCRIPT_OF: Param = Param::new("of", Kind::Choice(|| vec![Language::Notes.device(), Language::Sound.device()]), "The device it is for; a Script without it");
+
+fn written_in(args: &Args) -> Result<Language, String> {
+    Ok(args.get::<String>("of").and_then(|of| Language::of(&of)).unwrap_or(Language::Notes))
+}
+
 fn script_examples(_: &mut App, _: &egui::Context, args: &Args) -> Did {
     let find = args.get::<String>("find").unwrap_or_default().to_lowercase();
-    let all = crate::presets::list("Script", crate::model::DeviceKind::NoteFx);
+    let device = written_in(args)?.device();
+    let all = crate::presets::list(device, crate::model::Device::create(device, crate::model::Uid(0)).ok_or("there is no such device")?.kind);
     let found = all.iter().filter(|p| p.name.to_lowercase().contains(&find));
     Ok(json!({ "examples": found.map(|p| told(json!({ "name": p.name, "about": p.description, "script": p.script.as_ref().map(|s| &*s.text) }))).collect::<Vec<_>>() }).into())
 }
@@ -490,10 +502,10 @@ fn pattern(app: &mut App, _: &egui::Context, args: &Args) -> Did {
 pub(super) fn script(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let (_, d) = app.device_at(args)?;
     let script = d.script.as_ref().ok_or("this device has no script")?;
-    let made = crate::script::make(&script.text);
+    let made = script.language.make(&script.text);
     let wrong = made.as_ref().as_ref().err().into_iter().flatten().map(|p| json!({ "line": p.line, "at": script.text.get(p.at.clone()), "problem": p.text }));
     let knobs: Vec<&str> = d.params.iter().map(|p| p.name.as_str()).collect();
-    Ok(told(json!({ "script": &*script.text, "problems": wrong.collect::<Vec<_>>(), "plays_meanwhile": (script.plays != script.text).then_some(&*script.plays), "knobs": knobs })).into())
+    Ok(told(json!({ "script": &*script.text, "problems": wrong.collect::<Vec<_>>(), "plays_meanwhile": (script.plays != script.text).then_some(&*script.plays), "knobs": knobs, "milliseconds_late": (script.language == Language::Sound).then(|| round(d.late())) })).into())
 }
 
 fn kit(app: &mut App, _: &egui::Context, args: &Args) -> Did {

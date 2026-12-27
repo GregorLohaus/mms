@@ -142,8 +142,8 @@ Tells what there is on this computer to make music with, and how mms is set up.
 | `missing_plugins` | the plugins the project has that aren't here, and what plays in their place |
 | `files [path]` | the folders and media files in a folder |
 | `dx7_voices path` | the voices in a DX7's file (.syx), for device_content fm_voice |
-| `script_language` | how a Script is written, and all that may be used in one, declared and told of |
-| `script_examples [find]` | whole Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums, and what is played on keys |
+| `script_language [of]` | how a Script (notes) or an Audio Script (an effect on a sound) is written, and all that may be used in one, declared and told of |
+| `script_examples [of] [find]` | whole Scripts or Audio Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound |
 | `projects` | the projects that are open, a tab each |
 | `audio_inputs` | the device mms records from and what a track's input can be |
 | `audio_sources [track]` | what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those |
@@ -155,6 +155,7 @@ Tells what there is on this computer to make music with, and how mms is set up.
 
 - `find`: Only those with this in their name
 - `path`: For files: A folder's whole path; without it, the browser's folders. For dx7_voices: A file's whole path
+- `of`: The device it is for; a Script without it
 - `track`: Only what the track with this id can have for its input
 
 ### `screenshot`
@@ -625,7 +626,7 @@ Writes the steps an Acid Synth plays, or those an Arpeggiator plays its keys by.
 
 ### `script`
 
-Writes what a Script device plays: patterns, generators that need no notes coming in, and what is done to notes that do. A script is Luau with types, and returns its notes: return input:transpose(Interval.Octave). Read get_library script_language first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what it plays, and get_device script what is written. Its knobs are the device's parameters.
+Writes what a Script or an Audio Script does. A Script is a note effect: patterns, generators that need no notes coming in, and what is done to notes that do. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them, put together as you like. A script is Luau with types, and returns its notes or its sound: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters. How late a sound comes out of an Audio Script is worked out and made up for by itself.
 
 | Action | What it does |
 | --- | --- |
@@ -1190,7 +1191,7 @@ The input's menu lists the tracks under **From a Track**. One picks a track with
 - A track can't take what its own sound gets to: itself, its group, a return it sends to, a track that takes from it. Those aren't offered. A track put in a group it takes from lets go of it, and a return whose sound a track takes isn't there to send to from it.
 - Rendered files have it as it is heard. Notes, pictures and the master are no sources.
 
-A sidechain keys the Compressor, the De-esser, the Ducker, the Gate, the Dynamic EQ, the Auto Filter, the Frequency Shifter (in Ring), the Vocoder and audio plugins.
+A sidechain keys the Compressor, the De-esser, the Ducker, the Gate, the Dynamic EQ, the Auto Filter, the Frequency Shifter (in Ring), the Vocoder, the Audio Script and audio plugins.
 
 An agent finds the sources with `get_library` `audio_sources`, each track with what is in it. It names one by its key, which stays the same wherever the source is moved: `track:1`, `fader:1`, `device:4`, or `output:4:1` for the first output of device 4.
 
@@ -1272,6 +1273,7 @@ Each numbered parameter below is the index that agents set it by (`devices` `set
 | `Note Echo` | 0: Time, 10–2000 ms (**log**, used with Sync off); 1: Sync (Off, On to start: the time is Division at the song's tempo); 2: Division (note values, 1/8 to start); 3: Feel (Straight, Dotted, Triplet); 4: Repeats, 1–32 (4 to start); 5: Until (Counted: as many as Repeats says; Too Quiet: until they are softer than 2 of MIDI's 127, 128 at most); 6: Velocity, 10–150%; 7: Length, 25–400% (**log**); 8: Spacing, 50–200% (**log**): how hard, how long and how long after it each echo is, of the one before it; 9: Transpose, −24–24 steps from each to the next; 10: Scale those are steps of (Song: the song's; Chromatic, to start: semitones; or one of its own, as Pitch Correct has them); 11: Root of its own; 12: Range, 1–8 octaves from the note played, past which echoes start over; 13: Let Through (Off, On to start): whether the note played is heard too; 14: Most Echoes sounding at once, 1–64 (16 to start) |
 | `Quantize` | 0: Grid (note values, 1/16 to start); 1: Amount, 0–100%; 2: Length, 0–100% (how far note lengths snap to the grid); 3: Feel (Straight, Dotted, Triplet); 4: Forgiveness, 0–50% (10 to start). Clip notes go to the nearest line, heard ahead so early ones can be moved back. A note played live is judged where it was heard (the output's delay and the mix's latency before what is being played): within the Forgiveness after a line it was meant for that line, only late, and plays at once; later than that it waits for the next. At 50% it goes to the nearest. Recording bakes in the same lines. |
 | `Script` | One for each `knob` and `switch` in its script, in their order; new, it has none |
+| `Audio Script` | One for each `knob` and `switch` in its script, in their order; new, it has none. See [Audio Script](#audio-script) |
 | `Velocity` | 0: Mode (Curve, Fixed); 1: In Low and 2: In High, 1–127; 3: Outside (Clamp, Drop: what becomes of a note softer or harder than those); 4: Out Low and 5: Out High, 1–127; 6: Drive, −100–100%; 7: Compand, −100–100%; 8: Velocity, 1–127 (100 to start: the one velocity of Fixed); 9: Random, 0–64 (how many steps harder or softer at the most); 10: Key Tilt, −24–24 steps an octave; 11: Key Center (C-2 to G8, C3 to start); 12: Amount, 0–100% (how far each note goes from the velocity it came with). See [Velocity](#velocity). |
 | `EQ` | Eight band slots, each's seven from 7 × (band − 1): On (Off, On); Type (Bell, Low Shelf, High Shelf, Low Cut, High Cut, Band-pass, Notch); Freq, 20–20000 Hz (**log**); Gain, −24–24 dB (a bell's and a shelf's); Q, 0.1–18 (**log**); Slope (6, 12, 18, 24, 36, 48 dB an octave: how steeply a cut or a band-pass falls, a shelf steps and a notch deepens, each at 12 the textbook analog filter and steeper Butterworth ones of that order; a bell is the bell it is at 12, has sides half as steep at 6, and past 12 lifts or cuts its band flat across with sides that steep; at every slope it has its whole Gain at Freq and half of it a Q's width apart); Place (Stereo, Mid, Side, Left, Right: where the band works, the middle ((L+R)/2) and the sides ((L−R)/2) taken apart, one filtered, and put back, a Stereo band taking nothing apart; also in a band's right-click menu); then 48: Output, −24–24 dB. Each band sounds as its analog filter does up to Nyquist, rather than squeezed below it as the bilinear transform squeezes it: its poles, and its zeros where they are sharp, where the analog's are, and other zeros fitted to the analog at 0 Hz, Nyquist and its frequency (at 44.1 kHz a +12 dB bell at 15 kHz is within 0.8 dB of the analog everywhere, where it was 7.9 dB under it at 20 kHz). The curve drawn is the one played, at the rate the engine runs at: while every band is Stereo one curve; with a band on the middle or the sides, the middle's (solid) and the sides' (dashed), with one on a side the left's and the right's, each named at its right end, and a band not on both sides has its place's letter beside its handle and in its heading. A band moving steps its filter towards where it is going every sample; dragged, typed or loaded, it glides there over up to 20 ms, so a drag's steps, one a frame of the screen, don't zip. A band switched on or off, or to another Type, Slope or Place, fades from what it was over 10 ms rather than clicking. |
 | `Dynamic EQ` | An EQ whose bands' gains move with how loud their own part of the sound is. Six bands, each's thirteen from 13 × (band − 1): On (Off, On); Type (Bell, Low Shelf, High Shelf); Freq, 20–20000 Hz (**log**); Gain, −24–24 dB (where it rests); Q, 0.1–18 (**log**); Slope and Place, all as the `EQ`'s; then Range, −24–24 dB (how far its gain moves from there at most, down or up); Threshold, −80–0 dB (of its part's peaks); When (Above, Below: whether it moves where its part is louder than the threshold, or quieter); Attack, 0.5–200 ms (**log**), and Release, 10–2000 ms (**log**): the time to 1 − 1/e (63%) of the way, in dB, out to where the level puts it and back to rest, whichever way that is; Hears (Key, Itself: what it hears its part of where a sidechain is picked on the device; without one, always itself); then 78: Output, −24–24 dB; 79: Listen (Off, Band 1–6: lets out what that band hears, and only that). The first four are on to start. |
@@ -1499,7 +1501,7 @@ return merge { input:transpose(Interval.Octave), bass, melody }
 
 The language is [Luau](https://luau.org), Lua with types. Notes, note values, intervals, scales and orders are values with names (`Note.C2`, `Length.Eighth`, `Interval.Fifth`), so what can be written is suggested as it is typed and a mistake is underlined where it is. Text is only for what the knobs are called.
 
-**What there is**: `input` is the notes that come in. `pattern` plays steps, `generate` makes notes up, `merge` plays several together. All three give notes, and notes have what is done to them after a colon: `where`, `from`, `below`, `chance`, `transpose`, `scaleSteps`, `snapToScale`, `inSongKey`, `harmonize`, `velocity`, `length`, `delay`, `rhythm`, `arp`, `quantize`, `echo`, `strum` and `humanize`, the last five as the devices of those names do it. Numbers can move: a `knob`, a `ramp`, a `wave`, a `sequence`, one drawn for each note with `between`, or what `Each` note is. `src/script/definitions.luau` has all of it with what it does, as the editor tells it.
+**What there is**: `input` is the notes that come in. `pattern` plays steps, `generate` makes notes up, `merge` plays several together. All three give notes, and notes have what is done to them after a colon: `where`, `from`, `below`, `chance`, `transpose`, `scaleSteps`, `snapToScale`, `inSongKey`, `harmonize`, `velocity`, `length`, `delay`, `rhythm`, `arp`, `quantize`, `echo`, `strum` and `humanize`, the last five as the devices of those names do it. Numbers can move: a `knob`, a `ramp`, a `wave`, a `sequence`, one drawn for each note with `between`, or what `Each` note is. `src/script/common.d.luau` and `notes.d.luau` have all of it with what it does, as the editor tells it.
 
 **When a pattern or a generator plays**: with `Run.WithSong`, as without anything said, while the song plays and by where it is, so the same bar has the same notes wherever playback starts; with `Run.WhileHeld` from when a key is pressed until it is let go, moved with the key where a `root` says which plays it as written; with `Run.Always` also while the song is stopped.
 
@@ -1508,6 +1510,32 @@ The language is [Luau](https://luau.org), Lua with types. Notes, note values, in
 A script runs once, when it is changed, and only describes what is to play; notes never wait for it. What is random is drawn from the place in the song and the `seed`, so a render has the notes that were heard. Where something is wrong in a script, the last one that was right plays on. Each `knob` is a parameter of the device, automated and modulated like any other, and keeps its value and its automation while the script is changed around it. A knob in percent is 0 to 1 in the script. A script has 64 parts at most, and one that runs for over a quarter of a second is stopped.
 
 **In the editor** the list of what goes at the caret opens as letters, dots and colons are typed, or with Ctrl+Space; the arrow keys go through it, Enter or Tab takes one with the brackets it needs, and Escape closes it. The pointer over a word tells what it does. Under the script are its knobs and the notes going in and coming out. **Notes to Clip** writes what it plays over the time selected, the loop while it is on, or else the four bars at the playhead, into a clip on the track, over what is there, and turns the device off with the note effects before it. Its presets are examples to change: Four Chords, Bass Under the Chords, Arp Over the Chords and Hook, which play together on a track each; Acid Line, Endless Melody and Ambient Drift; House Beat, Dusty Break and Trap Beat for a Drum Machine; and for what is played on keys One-Finger Chords, Strummed Rhythm, Pumping Chords, Riff on a Key, Climbing Echoes and Bass Left, Arp Right.
+
+### Audio Script
+
+The same for sound: an effect put together in a few lines out of mms's own effects, filters, echoes and what moves them.
+
+```lua
+local amount = knob("Echo", { default = 40, max = 100, unit = Unit.Percent })
+local tone = knob("Tone", { min = 600, max = 9000, default = 2600, unit = Unit.Hertz })
+
+local echoes = input:feedback {
+    time = Length.Eighth:dotted(),
+    amount = 0.6,
+    through = function(loop)
+        return loop:lowpass { cutoff = tone }:saturate { drive = 9 }
+    end,
+}
+return mix { input, echoes:level(amount) }
+```
+
+It is written, suggested, underlined and kept playing as a [Script](#script) is, and its knobs are parameters in the same way. The script never touches a sample: it runs once and says which parts there are and how they are joined, and those run as fast as the devices they are.
+
+**How late it is** is never the script's concern. Each part knows how many samples it takes, for mms's own effects what that device tells the mixer. Where sounds meet, in a `mix`, a `blend`, a compressor's `key`, those that are there sooner wait for the latest, so a copy crushed through a limiter is in step with the drums beside it. In a `feedback` the time spent on the way round is taken off the echo's, so echoes with a pitch shifter in the loop still fall on their eighths. An `envelope` moves the moment of the sound it heard, and what goes with the song is where the song was when that sound was played. What is left, the slowest way through, is what the device tells the mixer, which has the other tracks wait; the editor says how much it is. The tests measure all of it with clicks and noise, and by taking a sound away from itself.
+
+**What there is**: `input`, `sidechain` (another track, picked under the script), `tone` and `noise`; `gain`, `level`, `when`, `pan`, `width`, `mid`, `side`, `left`, `right`, `invert`, `ring`; `lowpass`, `highpass`, `bandpass`, `ladder`, `comb`, `vowel`, `bell`, `lowShelf`, `highShelf`, `split`; `delay` and `feedback`; `saturate`, `distort`, `compress`, `limit`, `gate`, `punch`, `chorus`, `phaser`, `rotary`, `reverb`, `pitch` and `shift` as the devices of those names do it; `mix`, `blend` and `stereo` to put sounds together. Beside what moves the numbers of a Script there are `lfo`, at a speed in Hz, and `:envelope`, how loud a sound is.
+
+Changed by its numbers a script goes on as it was, echoes and all; one put together otherwise fades in over 30 ms while the one before rings out for up to three seconds. What goes round a loop is bent back where it passes full scale, so none runs away. A round takes at least about 2 ms and what is done on the way. There are at most 64 parts, 16 effects of mms's own among them, 4 reverbs, and 12 delays and feedbacks; what isn't in the sound returned is not played. Its presets: Dub Echo, Shimmer, Pump, Duck to Sidechain, Talking Filter, Gate Pattern, Lo-Fi Tape, Parallel Crush, Reese Widener, Ghost Choir, Robot Radio and Build-Up.
 
 ### Phaser
 

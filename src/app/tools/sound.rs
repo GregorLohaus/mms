@@ -562,7 +562,7 @@ pub(super) fn stretch(args: &Args) -> Result<Option<(f64, f64)>, String> {
 pub static SCRIPT: Tool<Run> = Tool {
     name: "script",
     title: "Scripts",
-    about: "Writes what a Script device plays: patterns, generators that need no notes coming in, and what is done to notes that do. A script is Luau with types, and returns its notes: return input:transpose(Interval.Octave). Read get_library script_language first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what it plays, and get_device script what is written. Its knobs are the device's parameters.",
+    about: "Writes what a Script or an Audio Script does. A Script is a note effect: patterns, generators that need no notes coming in, and what is done to notes that do. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them, put together as you like. A script is Luau with types, and returns its notes or its sound: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters. How late a sound comes out of an Audio Script is worked out and made up for by itself.",
     open: false,
     actions: &[
         changes("write", "writes the whole script; tells what is wrong in it, where what was right before plays on, and its knobs", &[DEVICE, SCRIPT_TEXT], |app, ctx, args| {

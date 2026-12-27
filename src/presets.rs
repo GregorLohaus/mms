@@ -262,8 +262,8 @@ impl Preset {
     fn set(&self, device: &mut Device) -> Vec<String> {
         device.preset = Some(self.name.clone());
         // A script has its knobs with it.
-        if device.script.is_some() {
-            let script = self.script.clone().unwrap_or_default();
+        if let Some(was) = &device.script {
+            let script = self.script.clone().unwrap_or_else(|| crate::model::Script::new(was.language));
             device.params = script.params();
             device.script = Some(script);
         }

@@ -1,58 +1,9 @@
---- A length of time: a note value, or a number of bars or beats.
-declare extern type Span with
-    --- So many of it one after the other: Length.Eighth:times(3).
-    function times(self, count: number): Span
-end
-
---- A note value: Length.Sixteenth.
-declare extern type Length extends Span with
-    --- Half as long again.
-    function dotted(self): Length
-    --- Three in the time of two.
-    function triplet(self): Length
-end
-
---- How far one pitch is from another: Interval.Fifth.
-declare extern type Interval with
-    --- The same way in the other direction: Interval.Fifth:down().
-    function down(self): Interval
-    --- This and another one on top.
-    function plus(self, other: Interval): Interval
-end
-
 --- A key of the keyboard: Note.C3.
 declare extern type Pitch with
     --- The pitch this far above it.
     function up(self, by: Interval): Pitch
     --- The pitch this far below it.
     function down(self, by: Interval): Pitch
-end
-
---- A number that moves: a knob, a ramp, something drawn for each note.
-declare extern type Varying with
-    --- Multiplied by a number, or by another that moves.
-    function times(self, by: Value): Varying
-    --- With this added.
-    function plus(self, other: Value): Varying
-    --- With this taken away.
-    function minus(self, other: Value): Varying
-    --- True while it is more than this.
-    function above(self, other: Value): Condition
-    --- True while it is less than this.
-    function below(self, other: Value): Condition
-end
-
---- A number, or one that moves.
-type Value = number | Varying
-
---- Something that is so for a note or isn't.
-declare extern type Condition with
-    --- True where both are.
-    function both(self, other: Condition): Condition
-    --- True where one of the two is, or both.
-    function either(self, other: Condition): Condition
-    --- True where it isn't.
-    function opposite(self): Condition
 end
 
 --- What a step of a pattern plays.
@@ -85,14 +36,6 @@ end
 
 --- When a generator plays.
 declare extern type Running with
-end
-
---- The shape of a wave.
-declare extern type WaveShape with
-end
-
---- What a knob's number is of.
-declare extern type KnobUnit with
 end
 
 --- How an arpeggio plays the keys held.
@@ -223,54 +166,6 @@ type SongScaleOptions = {
     octaves: number?,
 }
 
---- A way from one number to another.
-type RampOptions = {
-    from: Value,
-    to: Value,
-    --- How long it takes; then it starts over.
-    over: Span,
-}
-
---- A wave between two numbers.
-type WaveOptions = {
-    --- Its shape: a sine, without it.
-    shape: WaveShape?,
-    from: Value,
-    to: Value,
-    --- How long one wave takes.
-    over: Span,
-}
-
---- Numbers one after the other.
-type SequenceOptions = {
-    --- The numbers, one a step and over again.
-    values: { number },
-    --- How long each lasts.
-    step: Span,
-}
-
---- Bars out of several.
-type InBarOptions = {
-    --- Which bar, from 1.
-    number: number,
-    --- Out of how many.
-    of: number,
-}
-
---- How a knob turns.
-type KnobOptions = {
-    --- The lowest it goes: 0 without it.
-    min: number?,
-    --- The highest it goes: 1 without it, 100 in percent.
-    max: number?,
-    --- Where it starts.
-    default: number,
-    --- What its number is of. A knob in percent gives 0 to 1.
-    unit: KnobUnit?,
-    --- Goes in whole numbers.
-    whole: boolean?,
-}
-
 --- Notes on their way through: those that come in, or those a generator makes.
 declare extern type Notes with
     --- Those for which this is so.
@@ -326,46 +221,6 @@ declare Each: {
     bar: Varying,
 }
 
---- Note values.
-declare Length: {
-    Whole: Length,
-    Half: Length,
-    Quarter: Length,
-    Eighth: Length,
-    Sixteenth: Length,
-    ThirtySecond: Length,
-}
-
---- Distances between pitches.
-declare Interval: {
-    --- 1 semitone.
-    Semitone: Interval,
-    --- 2 semitones.
-    Tone: Interval,
-    --- 3 semitones.
-    MinorThird: Interval,
-    --- 4 semitones.
-    MajorThird: Interval,
-    --- 5 semitones.
-    Fourth: Interval,
-    --- 6 semitones.
-    Tritone: Interval,
-    --- 7 semitones.
-    Fifth: Interval,
-    --- 8 semitones.
-    MinorSixth: Interval,
-    --- 9 semitones.
-    MajorSixth: Interval,
-    --- 10 semitones.
-    MinorSeventh: Interval,
-    --- 11 semitones.
-    MajorSeventh: Interval,
-    --- 12 semitones.
-    Octave: Interval,
-    --- 12 semitones down.
-    OctaveDown: Interval,
-}
-
 --- The orders an arpeggio can go in.
 declare Order: {
     --- From the lowest up.
@@ -414,25 +269,6 @@ declare Run: {
     Always: Running,
 }
 
---- Shapes of waves.
-declare Shape: {
-    Sine: WaveShape,
-    Triangle: WaveShape,
-    Square: WaveShape,
-}
-
---- What a knob's number is of.
-declare Unit: {
-    --- Nothing: a number.
-    None: KnobUnit,
-    --- Percent. In the script it is from 0 to 1.
-    Percent: KnobUnit,
-    --- Milliseconds.
-    Milliseconds: KnobUnit,
-    --- Semitones.
-    Semitones: KnobUnit,
-}
-
 --- Nothing on this step.
 declare rest: Gap
 --- Holds the note before on through this step.
@@ -441,47 +277,21 @@ declare hold: Step
 declare hit: Beat
 --- One struck harder.
 declare accent: Beat
-
 --- A step that plays a note.
 declare function play(pitch: Pitch, options: StepOptions?): Step
 --- A step that plays several notes at once.
 declare function chord(pitches: { Pitch }, options: StepOptions?): Step
 --- Hits spread as evenly as they go over a number of steps. Turned starts it that many steps later.
 declare function euclid(hits: number, steps: number, turned: number?): { Beat | Gap }
-
 --- Plays steps, by itself or while keys are held.
 declare function pattern(options: PatternOptions): Notes
 --- Makes notes up, the same each time for the same seed.
 declare function generate(options: GenerateOptions): Notes
 --- Plays all of these together.
 declare function merge(notes: { Notes }): Notes
-
 --- The notes of a scale, for generate.
 declare function scale(options: ScaleOptions): { Pitch }
 --- The notes of the scale the song has where it is, for generate: the white keys where it has none.
 declare function songScale(options: SongScaleOptions): SongScale
-
---- So many bars.
-declare function bars(count: number): Span
---- So many beats.
-declare function beats(count: number): Span
---- So many semitones, less than 0 down.
-declare function semitones(count: number): Interval
-
---- A knob on the device, to turn, automate and modulate.
-declare function knob(name: string, options: KnobOptions): Varying
---- A switch on the device.
-declare function switch(name: string, on: boolean): Condition
---- Goes from one number to another, over and over with the song.
-declare function ramp(options: RampOptions): Varying
---- Goes up and down between two numbers with the song.
-declare function wave(options: WaveOptions): Varying
---- One number after the other with the song.
-declare function sequence(options: SequenceOptions): Varying
 --- Drawn for each note, between these two.
 declare function between(low: Value, high: Value): Varying
-
---- So in one bar out of several: inBar { number = 4, of = 4 } is every fourth.
-declare function inBar(options: InBarOptions): Condition
---- So for notes that fall on this grid.
-declare function onGrid(grid: Span): Condition

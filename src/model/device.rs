@@ -1950,7 +1950,7 @@ impl Device {
     pub fn takes_key(&self) -> bool {
         match self.plugin {
             Some(_) => matches!(self.kind, DeviceKind::AudioFx | DeviceKind::Instrument),
-            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Frequency Shifter" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter" | "Freeze"),
+            None => matches!(self.name.as_str(), "Compressor" | "De-esser" | "Ducker" | "Frequency Shifter" | "Gate" | "Dynamic EQ" | "Vocoder" | "Auto Filter" | "Freeze" | "Audio Script"),
         }
     }
 
@@ -2019,6 +2019,8 @@ impl Device {
                 "Acid Synth" => return crate::audio::oversample::DELAY as u32,
                 // It shapes a frame at a time.
                 "Transient Shaper" => return crate::audio::transient::latency(sample_rate) as u32,
+                // As late as the slowest way through what its script makes.
+                "Audio Script" => return self.script.as_ref().map_or(0, |s| s.said().as_ref().as_ref().ok().and_then(|said| said.sound()).map_or(0, |plan| plan.latency(sample_rate))),
                 "Time" => return crate::audio::time::LATENCY as u32,
                 "Rotary" => return crate::audio::rotary::EFFECT_LATENCY as u32,
                 "Organ" => return crate::audio::organ::LATENCY as u32,
@@ -2034,6 +2036,12 @@ impl Device {
         // The Limiter finds its peaks between samples on a copy at a higher rate, which takes this long.
         let between = if self.name == "Limiter" && self.plugin.is_none() { crate::audio::oversample::DELAY as u32 } else { 0 };
         lookahead + between
+    }
+
+    /// The same in milliseconds, for one to read: it hardly depends on the rate.
+    pub fn late(&self) -> f64 {
+        const RATE: f32 = 48000.0;
+        (self.builtin_latency(RATE) as f64 * 1000.0 / RATE as f64 * 10.0).round() / 10.0
     }
 
     /// What its outputs are called: a layer device's layers, others' outputs.
@@ -2158,7 +2166,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Script", "Strum", "Transpose", "Velocity"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder", "Audio Script"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask", "Displace", "Visualizer"],
         }
     }
@@ -2240,7 +2248,8 @@ impl Device {
             "Note Echo" => (DeviceKind::NoteFx, super::note_echo::params()),
             "Chord" => (DeviceKind::NoteFx, super::chord::params()),
             "Humanize" => (DeviceKind::NoteFx, super::humanize::params()),
-            "Script" => (DeviceKind::NoteFx, super::Script::default().params()),
+            "Script" => (DeviceKind::NoteFx, Vec::new()),
+            "Audio Script" => (DeviceKind::AudioFx, Vec::new()),
             "Quantize" => (
                 DeviceKind::NoteFx,
                 vec![
@@ -2502,7 +2511,7 @@ impl Device {
             },
             kit: (name == "Drum Machine").then(super::drum_machine::Kit::starter),
             sampler: (name == "Sampler").then(super::sampler::Sampler::default),
-            script: (name == "Script").then(super::Script::default),
+            script: crate::script::Language::of(name).map(super::Script::new),
             branch: None,
             stands_in_for: None,
             spare: Spare::default(),

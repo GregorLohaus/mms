@@ -284,6 +284,22 @@ fn all_that_is_told_can_be_asked_for() {
 }
 
 #[test]
+fn an_agent_writes_an_audio_script() {
+    let mut mms = Quiet::new();
+    let track = mms.get("tracks", json!({ "action": "add", "name": "Keys" }))["track"].clone();
+    let device = mms.get("devices", json!({ "action": "add", "track": track, "name": "Audio Script" }))["device"].clone();
+    let told = mms.get("get_library", json!({ "action": "script_language", "of": "Audio Script" }));
+    assert!(told["definitions"].as_str().unwrap().contains("reverb") && !told["definitions"].as_str().unwrap().contains("function arp") && told["guide"].as_str().unwrap().contains("How late"));
+    let written = "return mix { input, input:pitch { by = knob('By', { max = 12, default = 7, unit = Unit.Semitones }) }:gain(-9) }";
+    mms.step("script", json!({ "action": "write", "device": device, "text": written }), "Edit Script");
+    let told = mms.get("get_device", json!({ "action": "script", "device": device }));
+    assert!(told["knobs"] == json!(["By"]) && told["milliseconds_late"].as_f64().unwrap() > 10.0, "{told}");
+    let examples = mms.get("get_library", json!({ "action": "script_examples", "of": "Audio Script", "find": "shimmer" }))["examples"].clone();
+    assert!(examples.as_array().unwrap().len() == 1 && examples[0]["script"].as_str().unwrap().contains("feedback"));
+    assert!(mms.call("script", json!({ "action": "to_clip", "device": device, "start": 0, "end": 4 })).is_err());
+}
+
+#[test]
 fn an_agent_writes_a_script() {
     let mut mms = Quiet::new();
     let track = mms.get("tracks", json!({ "action": "add", "name": "Keys" }))["track"].clone();

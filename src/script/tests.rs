@@ -2,15 +2,15 @@ use super::plan::Node;
 use super::*;
 
 fn made(script: &str) -> Plan {
-    work_out(script).unwrap_or_else(|wrong| panic!("{script}: {wrong:#?}"))
+    Language::Notes.work_out(script).unwrap_or_else(|wrong| panic!("{script}: {wrong:#?}")).notes().unwrap().clone()
 }
 
 fn wrong(script: &str) -> Vec<Problem> {
-    work_out(script).expect_err(script)
+    Language::Notes.work_out(script).expect_err(script)
 }
 
 fn at(script: &str) -> Suggestions {
-    suggest(&script.replacen('|', "", 1), script.find('|').unwrap())
+    Language::Notes.suggest(&script.replacen('|', "", 1), script.find('|').unwrap())
 }
 
 fn names(found: &Suggestions) -> Vec<&str> {
@@ -78,29 +78,37 @@ fn all_that_is_declared_is_there_and_plays() {
     assert_eq!((params[0].name.as_str(), params[0].unit, params[0].denormalize(params[0].value).round()), ("Density", "%", 60.0));
     assert_eq!(params[3].labels.len(), 2);
     assert!(matches!(&plan.nodes[plan.plays], Node::Merge { of } if of.len() == 5));
-    // Everything declared by itself is made by the prelude: a name with nothing behind it is nil.
-    for ((owner, name), (_, declared)) in &DOCS.of {
-        // An interval's or a length's own, not of the table of them.
-        if declared.starts_with(&format!("{name}(")) && !owner.is_empty() {
-            continue;
+}
+
+#[test]
+fn all_that_is_declared_is_made() {
+    for (language, first) in [(Language::Notes, "Notes"), (Language::Sound, "Sound")] {
+        let tongue = language.tongue();
+        assert!(tongue.docs.of.keys().any(|(owner, _)| owner == first));
+        // Everything declared by itself is made by the prelude: a name with nothing behind it is nil.
+        for ((owner, name), (_, declared)) in &tongue.docs.of {
+            // An interval's or a length's own, not of the table of them.
+            if declared.starts_with(&format!("{name}(")) && !owner.is_empty() {
+                continue;
+            }
+            let path = match owner.as_str() {
+                "" => name.clone(),
+                _ if tongue.docs.of.contains_key(&(String::new(), owner.clone())) => format!("{owner}.{name}"),
+                _ => continue,
+            };
+            assert!(luau::run(&tongue.prelude, &format!("assert({path} ~= nil) return input")).is_ok(), "{path}");
         }
-        let path = match owner.as_str() {
-            "" => name.clone(),
-            _ if DOCS.of.contains_key(&(String::new(), owner.clone())) => format!("{owner}.{name}"),
-            _ => continue,
-        };
-        assert!(luau::run(&PRELUDE, &format!("assert({path} ~= nil) return input")).is_ok(), "{path}");
     }
 }
 
 #[test]
 fn everything_declared_says_what_it_is() {
-    for ((owner, name), (said, _)) in &DOCS.of {
+    for ((owner, name), (said, _)) in NOTES.docs.of.iter().chain(&SOUND.docs.of) {
         let plain = ["Length", "Shape", "Note", "Scale", "RampOptions", "WaveOptions"].contains(&owner.as_str());
         assert!(!said.is_empty() || plain, "{owner} {name}");
     }
-    assert_eq!(about("Notes", "transpose").unwrap(), ("Moves them up, or down with an interval that goes down.", "transpose(by: Interval): Notes"));
-    assert_eq!(about("", "bars").unwrap().1, "bars(count: number): Span");
+    assert_eq!(Language::Notes.about("Notes", "transpose").unwrap(), ("Moves them up, or down with an interval that goes down.", "transpose(by: Interval): Notes"));
+    assert_eq!(Language::Notes.about("", "bars").unwrap().1, "bars(count: number): Span");
 }
 
 #[test]
@@ -144,23 +152,80 @@ fn what_goes_there_is_suggested_first() {
     assert_eq!(names(&steps), ["chord", "hold", "play", "rest"]);
     assert_eq!(names(&at("return input:rhythm { hit, | }")), ["accent", "hit", "rest"]);
     let spans = at("return input:delay(|)");
-    assert_eq!(names(&spans), ["Length", "bars", "beats"]);
+    assert_eq!(names(&spans), ["Length", "bars", "beats", "milliseconds", "seconds"]);
     assert_eq!(names(&at("return input:tr|"))[0], "transpose");
     assert!(names(&at("return |")).contains(&"input"));
     let melody = at("local melody = input\nreturn mel|");
     assert_eq!(names(&melody)[0], "melody");
     for script in ["return input:|", "return input:arp { rate = Length.Eighth }:|"] {
         let found = at(script);
-        assert!(names(&found).contains(&"velocity") && found.list.iter().all(|s| about(&s.owner, &s.name).is_some()), "{script}: {found:?}");
+        assert!(names(&found).contains(&"velocity") && found.list.iter().all(|s| Language::Notes.about(&s.owner, &s.name).is_some()), "{script}: {found:?}");
     }
-    let (place, said, _) = word_at("return input:transpose(Interval.Octave)", 15).unwrap();
+    let (place, said, _) = Language::Notes.word_at("return input:transpose(Interval.Octave)", 15).unwrap();
     assert_eq!((place, said), (13..22, "Moves them up, or down with an interval that goes down."));
-    assert!(word_at("return Length.Eighth", 9).is_some());
+    assert!(Language::Notes.word_at("return Length.Eighth", 9).is_some());
 }
 
 #[test]
 fn what_the_guide_shows_plays() {
-    let shown: Vec<_> = GUIDE.split("```lua\n").skip(1).map(|code| code.split("```").next().unwrap()).collect();
+    let shown: Vec<_> = Language::Notes.guide().split("```lua\n").skip(1).map(|code| code.split("```").next().unwrap()).collect();
     assert!(shown.len() >= 2);
     shown.into_iter().for_each(|script| drop(made(script)));
+    let shown: Vec<_> = Language::Sound.guide().split("```lua\n").skip(1).map(|code| code.split("```").next().unwrap()).collect();
+    assert!(shown.len() >= 3);
+    shown.into_iter().for_each(|script| drop(sound(script)));
+}
+
+fn sound(script: &str) -> sound::Plan {
+    Language::Sound.work_out(script).unwrap_or_else(|wrong| panic!("{script}: {wrong:#?}")).sound().unwrap().clone()
+}
+
+/// Every effect with all that may be said of it, so each names parameters its device has.
+#[test]
+fn every_effect_takes_all_it_says_it_does() {
+    let all = "
+local k = knob('K', { default = 0.5 })
+return input:saturate { drive = k, colour = Colour.Tube, bias = k, tone = k }
+    :distort { drive = k, shape = Distortion.Crush, bias = k, tone = k:sweep(200, 9000) }
+    :compress { threshold = k:times(-20), ratio = 3, attack = k, release = k, knee = k, makeup = true, key = sidechain }
+    :limit { ceiling = -1, gain = k, release = k }
+    :gate { threshold = -50, attack = k, hold = k, release = k, range = k, key = input }
+    :punch { attack = k, sustain = k }
+    :chorus { rate = k, depth = k, delay = k, voices = 4, feedback = k }
+    :phaser { rate = k, depth = k, centre = k, feedback = k, stages = 12 }
+    :rotary { fast = switch('Fast', false), drive = k }
+    :reverb { decay = k, size = k, damping = k, predelay = k, lowCut = k, highCut = k }
+    :pitch { by = k, mode = Pitching.Voice, keepFormants = k }
+    :shift(k)
+    :ladder { cutoff = 500, resonance = k }";
+    let plan = sound(all);
+    let effects: Vec<_> = plan.nodes.iter().filter_map(|n| if let sound::Node::Effect(e) = n { Some(e) } else { None }).collect();
+    assert_eq!(effects.len(), 12);
+    // As late as all of them, one after the other, as each device says by itself.
+    assert_eq!(plan.latency(44100.0), effects.iter().map(|e| e.device.builtin_latency(44100.0)).sum::<u32>());
+    let chosen = |name: &str, param: &str| {
+        let d = &effects.iter().find(|e| e.device.name == name).unwrap().device;
+        d.params.iter().find(|p| p.name == param).unwrap().written()
+    };
+    assert_eq!([chosen("Saturator", "Mode"), chosen("Chorus", "Voices"), chosen("Phaser", "Stages"), chosen("Pitch Shifter", "Mode")], ["Tube", "4", "12", "Voice"]);
+}
+
+#[test]
+fn what_is_wrong_in_an_audio_script_is_said_too() {
+    for (script, there, said) in [
+        ("return input:lowpass { cutof = 200 }", "cutof", "cutof"),
+        ("return input:transpose(Interval.Octave)", "transpose", "transpose"),
+        ("return input:reverb { decay = '3 s' }", "'3 s'", "number"),
+        ("return input:phaser { stages = 5 }", "", "even number"),
+        ("return input:chorus { voices = 9 }", "", "1 to 4"),
+        ("return input:feedback { time = beats(1), amount = 1, through = function(loop) return 3 end }", "3", "Sound"),
+        ("return 3", "", "returning its sound"),
+        ("local s = input for i = 1, 5 do s = s:reverb {} end return s", "", "4 at the most"),
+        ("local s = input for i = 1, 100 do s = s:gain(1) end return s", "", "64 at the most"),
+    ] {
+        let found = Language::Sound.work_out(script).expect_err(script);
+        assert!(found.iter().any(|p| script[p.at.clone()].contains(there) && p.text.contains(said)), "{script}: {found:#?}");
+    }
+    let found = Language::Sound.suggest("return input:", 13);
+    assert!(names(&found).contains(&"reverb") && !names(&found).contains(&"arp"), "{found:?}");
 }

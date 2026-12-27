@@ -877,12 +877,13 @@ pub(super) fn before_after(table: &mut Table<'_>, device: Uid, session: &Session
 }
 
 /// The effects with an editor of theirs here.
-pub const EFFECTS: [&str; 20] = ["EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Pitch Shifter"];
+pub const EFFECTS: [&str; 21] = ["Audio Script", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Pitch Shifter"];
 
 #[allow(clippy::too_many_arguments)]
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, tempo: f64, media: &mut MediaCache, keys: &[Outlet]) {
     table.set_width(WIDTH);
     match name {
+        "Audio Script" => super::script_editor::body(table, track, device, session, keys),
         "EQ" => super::eq_editor::eq(table, track, device, session),
         "Dynamic EQ" => super::eq_editor::dynamic_eq(table, track, device, session, keys),
         "Compressor" => compressor(table, track, device, session, keys),

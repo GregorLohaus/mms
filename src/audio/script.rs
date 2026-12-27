@@ -11,7 +11,8 @@ use super::dsp::{Context, ExpressionBuffer, NoteBuffer, NoteEffect, NoteOn, Proc
 use super::note_fx::{Played, SAME, scale_step, snap_to_scale};
 use super::render::known_after;
 use crate::model::{Device, Param, Uid, arp, humanize, note_echo, strum};
-use crate::script::plan::{Act, At, Generate, Line, MOST_PARTS, Node, PLAIN, Pattern, Plan, Run, Value, order};
+use crate::script::plan::{Act, Generate, Line, MOST_PARTS, Node, PLAIN, Pattern, Plan, Run, order};
+use crate::script::value::{At, Song, Value};
 
 /// The most keys a generator is held by at once.
 const KEYS: usize = 16;
@@ -34,8 +35,12 @@ impl<'a> Here<'a> {
         if self.ctx.playing { self.ctx.swing.written(self.score.place(beat)) } else { beat }
     }
 
+    fn song(&self) -> Song<'a> {
+        Song { bars: self.score.bars, tempo: self.ctx.tempo }
+    }
+
     fn at(&self, place: f64, note: &NoteOn, draw: Draw) -> At<'a> {
-        At { knobs: self.knobs, bars: self.score.bars, place, drawn: place, pitch: note.pitch, velocity: note.velocity as f64, draw }
+        At { knobs: self.knobs, song: self.song(), place, drawn: place, pitch: note.pitch, velocity: note.velocity as f64, draw, heard: &[], turns: &[] }
     }
 
     fn of(&self, note: &NoteOn, draw: Draw) -> At<'a> {
@@ -138,15 +143,15 @@ fn made(act: &Act, draw: Draw, here: &Here, scale: u16, n: &NoteOn, mut give: im
         Act::Velocity(to) => give(NoteOn { velocity: loud(to.at(&at)), ..*n }),
         Act::Length(to) => {
             let beat = if n.beat.is_finite() { n.beat } else { here.ctx.beat };
-            give(NoteOn { beat, end: beat + to.beats(here.score.bars, at.place), ..*n });
+            give(NoteOn { beat, end: beat + to.beats(&at.song, at.place), ..*n });
         }
         Act::Delay(by) => {
-            let (beat, by) = (if n.beat.is_finite() { n.beat } else { here.ctx.beat }, by.beats(here.score.bars, at.place));
+            let (beat, by) = (if n.beat.is_finite() { n.beat } else { here.ctx.beat }, by.beats(&at.song, at.place));
             give(NoteOn { beat: beat + by, end: n.end + by, ..*n });
         }
         Act::Rhythm(rhythm) => {
             // Played live, a little late still falls on its step.
-            let k = (at.place / rhythm.step.beats(here.score.bars, at.place) + 0.25).floor() as i64;
+            let k = (at.place / rhythm.step.beats(&at.song, at.place) + 0.25).floor() as i64;
             if let Some(louder) = rhythm.steps.on(k) {
                 give(NoteOn { velocity: loud(n.velocity as f64 * louder), ..*n });
             }
@@ -297,10 +302,10 @@ impl Generator {
     /// Plays the steps that fall from `span.0` up to `span.1`, `later` than that where those are of
     /// the loop's next pass; with `back`, those before that sound on into it too.
     fn steps(&self, here: &Here, count: &Count, span: (f64, f64), back: bool, later: f64, output: &mut NoteBuffer) {
-        let (ctx, bars) = (here.ctx, here.score.bars);
+        let (ctx, song) = (here.ctx, here.song());
         let swing = |written: f64| if ctx.playing { ctx.swing.heard(written) } else { written };
         let written = |heard: f64| if ctx.playing { ctx.swing.written(heard) } else { heard };
-        let step = self.line().step.beats(bars, written(span.0));
+        let step = self.line().step.beats(&song, written(span.0));
         let k = ((written(span.0) - count.start) / step).floor() as i64 - 1;
         let mut k = if back { k - BACK } else { k }.max(0);
         while output.room() > 0 {
@@ -325,7 +330,7 @@ impl Generator {
 
     /// Gives `give` the notes of step `k`, which is at `place`, as they are written.
     fn step(&self, here: &Here, count: &Count, k: i64, place: f64, step: f64, give: &mut dyn FnMut(NoteOn)) {
-        let (bars, line) = (here.score.bars, self.line());
+        let (song, line) = (here.song(), self.line());
         let by = count.key.zip(line.root).map_or(0, |(key, root)| key.pitch as i32 - root as i32);
         let base = count.key.map_or(PLAIN, |k| k.velocity as f64);
         let plain = NoteOn { pitch: 60, velocity: base as f32, beat: place, end: place + step, channel: count.key.map_or(0, |k| k.channel) };
@@ -348,7 +353,7 @@ impl Generator {
                     for strike in 0..strikes {
                         let (beat, last) = (place + step / strikes as f64 * strike as f64, strike + 1 == strikes);
                         let long = match s.length {
-                            Some(span) if last => span.beats(bars, place),
+                            Some(span) if last => span.beats(&song, place),
                             _ if last && s.slide => step / strikes as f64 + held + SLIDE,
                             _ if last => sounds(&at) / strikes as f64 + held,
                             _ => sounds(&at) / strikes as f64,
@@ -361,8 +366,8 @@ impl Generator {
                 // What repeats is what its first pass was, at the same step of it.
                 let k = match &g.repeats {
                     Some(span) => {
-                        let long = span.beats(bars, place);
-                        let start = if count.held { count.start + ((place - count.start) / long + 1e-6).floor() * long } else { span.around(bars, place).0 };
+                        let long = span.beats(&song, place);
+                        let start = if count.held { count.start + ((place - count.start) / long + 1e-6).floor() * long } else { span.around(&song, place).0 };
                         ((place - start) / step).round() as i64
                     }
                     None => k,
@@ -681,7 +686,7 @@ impl NoteEffect for Script {
 
 /// The processor of a Script device that plays `script`.
 pub fn processor(script: &Arc<str>) -> Processor {
-    let made = crate::script::make(script);
+    let made = crate::script::Language::Notes.make(script);
     let nothing = Plan::nothing();
-    Processor::NoteEffect(Box::new(Script::new(made.as_ref().as_ref().unwrap_or(&nothing))))
+    Processor::NoteEffect(Box::new(Script::new(made.as_ref().as_ref().ok().and_then(|said| said.notes()).unwrap_or(&nothing))))
 }

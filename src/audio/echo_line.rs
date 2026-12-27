@@ -215,6 +215,13 @@ impl EchoLine {
         self.line[write] = x;
         self.written += 1;
     }
+
+    /// Puts `x` where the sample written `back` samples ago is: what goes round a block at a time is
+    /// known only once the block has been read, and nothing nearer than that may be read before.
+    pub fn amend(&mut self, back: usize, x: [f64; 2]) {
+        let at = ((self.written - back as u64) % self.line.len() as u64) as usize;
+        self.line[at] = x;
+    }
 }
 
 /// A low and a high cut on what goes round, a little more each time.

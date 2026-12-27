@@ -188,9 +188,9 @@ fn script_element(s: &crate::model::Script) -> Element {
     Element::new("script").attr("text", &*s.text).attr_opt("plays", (s.plays != s.text).then_some(&*s.plays))
 }
 
-fn read_script(el: &Element) -> Result<crate::model::Script, String> {
+fn read_script(el: &Element, language: crate::script::Language) -> Result<crate::model::Script, String> {
     let text: std::sync::Arc<str> = el.req("text")?.into();
-    Ok(crate::model::Script { plays: el.get("plays").map_or_else(|| text.clone(), |plays| plays.into()), text })
+    Ok(crate::model::Script { language, plays: el.get("plays").map_or_else(|| text.clone(), |plays| plays.into()), text })
 }
 
 fn device_element(d: &Device, with_state: bool) -> Element {
@@ -362,7 +362,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             *pattern = read_pattern(p)?;
         }
         if let (Some(script), Some(s)) = (device.script.as_mut(), d.find("script")) {
-            *script = read_script(s)?;
+            *script = read_script(s, script.language)?;
             device.params = script.params();
         }
         for p in d.all("param") {

@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Frame, Key, Margin, ViewportCommand};
 
+#[cfg(test)]
+mod click_tests;
 mod multiplayer;
 mod preview;
 mod projects;
@@ -1636,14 +1638,17 @@ impl Panels<'_> {
                 (open, def.tabs.clone())
             }
         };
-        if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.primary_clicked()) {
-            self.clicked = Some(panel.clone());
-        }
-        // A click anywhere in a panel makes it the one that shows its view, from the next frame on.
         let key = panel.key();
-        if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) {
-            self.session.view_owners.insert(view, key.clone());
-            if let Panel::Tabs(name) = panel {
+        if ui.rect_contains_pointer(rect) {
+            let (pressed, clicked, primary) = ui.input(|i| (i.pointer.any_pressed(), i.pointer.any_click(), i.pointer.primary_clicked()));
+            if primary {
+                self.clicked = Some(panel.clone());
+            }
+            // A click anywhere in a panel makes it the one that shows its view, from the next frame on.
+            if clicked {
+                self.session.view_owners.insert(view, key.clone());
+            }
+            if pressed && let Panel::Tabs(name) = panel {
                 self.session.recent_tabbed = Some(name.clone());
             }
         }

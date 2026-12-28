@@ -815,6 +815,18 @@ mod tests {
     }
 
     #[test]
+    fn no_preset_makes_a_wide_sound_mono() {
+        // Small Radio had its Input on Mono: after a Reverb nothing was left of its width.
+        for preset in crate::presets::built_in("Amp") {
+            let mut device = crate::model::Device::create("Amp", crate::model::Uid(1)).unwrap();
+            preset.apply(&mut device);
+            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+            let out = USUAL.run(0.5, |_| params.clone(), |t| [chord(0.8)(t)[0], 0.0]);
+            assert!(rms_db(&out[0]) > rms_db(&out[1]) + 40.0, "{}: the left at {:.1} dB, the right at {:.1}", preset.name, rms_db(&out[0]), rms_db(&out[1]));
+        }
+    }
+
+    #[test]
     fn both_sides_have_an_amp_of_their_own_or_one_plays_both() {
         // The left alone: nothing of it on the right.
         let left = |t: f64| [chord(0.8)(t)[0], 0.0];

@@ -23,6 +23,9 @@ const SPREAD_H: f32 = 110.0;
 /// How far out in the picture the Pan's and the Width's handles are, its edge at 1.
 const PAN_AT: f64 = 0.86;
 const WIDTH_AT: f64 = 0.7;
+/// How loud the quieter side has to be for the Width to be dragged in the picture. Panned further (past
+/// some 54 %) every width is drawn on nearly the same line: at 99 % a step upwards went from 200 % to 0.
+const TELLS_WIDTH: f64 = 0.5;
 
 /// Where in the picture the line a sound at `frame` (its level on each side) makes is `out` of the way
 /// from its middle to its edge; none for silence.
@@ -31,6 +34,18 @@ fn along(frame: [f64; 2], out: f64) -> Option<[f32; 2]> {
     // Turned upside down it makes the same line: its upper half is drawn.
     let sign = if frame[0] + frame[1] < -1e-9 { -1.0 } else { 1.0 };
     (size > 1e-6).then(|| frame.map(|x| (x / size * sign * out) as f32))
+}
+
+/// The Width, as a factor, that has a sound on the right alone come out `side` across and `mid` up from
+/// the middle, with `gains` for the pan; none where the picture can't tell one from another.
+fn width_at(side: f64, mid: f64, gains: [f64; 2]) -> Option<f64> {
+    let (left, right) = ((mid - side) / gains[0], (mid + side) / gains[1]);
+    let width = if left + right > 1e-6 { (right - left) / (right + left) } else { 2.0 };
+    tells_width(gains).then_some(width.clamp(0.0, 2.0))
+}
+
+fn tells_width(gains: [f64; 2]) -> bool {
+    gains.iter().all(|gain| *gain >= TELLS_WIDTH)
 }
 
 /// The goniometer, with a line where the middle comes out and one where each side alone does.
@@ -54,6 +69,7 @@ fn picture(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut 
     let mut held: Vec<Handle<'_, usize>> = along(gains, PAN_AT).map(|at| Handle::new(u::PAN, "Pan", field.at(at), theme::text())).into_iter().collect();
     // Only what keeps both sides has a width: the line of what comes out on the right shows it.
     let right = match mode {
+        _ if !tells_width(gains) => None,
         0 => Some(placed[1]),
         u::SWAP => Some(placed[0]),
         _ => None,
@@ -68,11 +84,8 @@ fn picture(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut 
             let pan = side.atan2(mid.max(0.0)) / std::f64::consts::FRAC_PI_4;
             // Close to the middle it is in the middle.
             set(track, device, u::PAN, if pan.abs() < 0.03 { 0.0 } else { pan.clamp(-1.0, 1.0) as f32 * 100.0 });
-        } else if gains[0] > 1e-3 && gains[1] > 1e-3 {
-            // With the Pan taken off, a sound on the right alone is as far across as the Width is, for one up.
-            let (left, right) = ((mid - side) / gains[0], (mid + side) / gains[1]);
-            let width = if left + right > 1e-6 { (right - left) / (right + left) } else { 2.0 };
-            set(track, device, u::WIDTH, if (width - 1.0).abs() < 0.03 { 100.0 } else { width.clamp(0.0, 2.0) as f32 * 100.0 });
+        } else if let Some(width) = width_at(side, mid, gains) {
+            set(track, device, u::WIDTH, if (width - 1.0).abs() < 0.03 { 100.0 } else { width as f32 * 100.0 });
         }
         session.action_label = Some("Utility".into());
     }
@@ -158,4 +171,41 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         });
     });
     spread(table, track, device, session, &params);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_drag_of_the_width_in_the_picture_stays_a_small_step() {
+        let params = |pan: f32, width: f32| {
+            let mut params = vec![0.0; u::DC_FILTER + 1];
+            (params[u::PAN], params[u::WIDTH]) = (pan, width);
+            params
+        };
+        // The picture's radius, in points.
+        let radius = 125.0;
+        for pan in (-100..=100).map(|pan| pan as f32) {
+            let gains = stereo::pan(pan as f64 / 100.0);
+            for width in [0.0, 50.0, 100.0, 150.0, 200.0] {
+                // Panned all the way over, one side is silent.
+                let Some(out) = along(utility::placed(&params(pan, width))[1], WIDTH_AT * radius) else { continue };
+                let [left, right] = out.map(|x| x as f64);
+                let (side, mid) = ((right - left) / 2f64.sqrt(), (right + left) / 2f64.sqrt());
+                let Some(at) = width_at(side, mid, gains) else {
+                    assert!(pan.abs() > 50.0, "Pan {pan}: it can't be dragged");
+                    continue;
+                };
+                // The handle is at the width it stands for, and two points off it is near that.
+                assert!((at * 100.0 - width as f64).abs() < 0.1, "Pan {pan}, Width {width}: {at:.3}");
+                for (across, up) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0)] {
+                    let near = width_at(side + across, mid + up, gains).unwrap();
+                    assert!((near - at).abs() < 0.3, "Pan {pan}, Width {width}: two points off it is {near:.2}");
+                }
+            }
+        }
+        // Dragged 6 points left and 17 up at Pan 99 %, a Width of 200 % came out at 0: all in mono.
+        assert!(width_at(56.0, 78.0, stereo::pan(0.992)).is_none());
+    }
 }

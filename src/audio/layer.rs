@@ -5,12 +5,11 @@
 use super::dsp::{Block, Context, Effect, Instrument, NoteOn};
 use super::outputs::{self, Gains};
 use crate::audio_data::AudioBuffer;
-use crate::model::OutputMix;
 use crate::model::layer::MIX;
 
-/// Layer `k`'s gain on each side as `by` has it; nothing past the count, whatever its chain plays.
-fn gain(by: impl Fn(OutputMix, &[f32], usize) -> [f64; 2], params: &[f32], k: usize) -> [f64; 2] {
-    if k < MIX.count(params) { by(MIX, params, k) } else { [0.0; 2] }
+/// Layer `k`'s level on each side; nothing past the count, whatever its chain plays.
+fn level(params: &[f32], k: usize) -> [f64; 2] {
+    if k < MIX.count(params) { outputs::level(MIX, params, k) } else { [0.0; 2] }
 }
 
 #[derive(Default)]
@@ -24,7 +23,7 @@ impl Effect for AudioLayer {
         let input = buf.clone();
         buf.clear();
         for k in 0..MIX.most {
-            self.gains.add(ctx.len, k, gain(outputs::gain, params, k), &input, buf);
+            self.gains.add(ctx, k, level(params, k), MIX.heard(params, k), &input, buf);
         }
     }
 
@@ -41,7 +40,7 @@ impl Effect for AudioLayer {
     }
 
     fn mix_output(&mut self, ctx: &Context, params: &[f32], output: usize, block: &mut Block) {
-        self.gains.weigh(ctx.len, output, gain(outputs::level, params, output), block);
+        self.gains.weigh(ctx, output, level(params, output), true, block);
     }
 }
 
@@ -61,6 +60,6 @@ impl Instrument for InstrumentLayer {
     fn render(&mut self, _ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<AudioBuffer>>], _out: &mut Block) {}
 
     fn mix_output(&mut self, ctx: &Context, params: &[f32], output: usize, block: &mut Block) {
-        self.gains.weigh(ctx.len, output, gain(outputs::level, params, output), block);
+        self.gains.weigh(ctx, output, level(params, output), true, block);
     }
 }

@@ -269,7 +269,7 @@ impl Effect for BandSplit {
         self.bands(ctx, params, buf, &mut scratch);
         buf.clear();
         for (k, band) in scratch.iter().enumerate() {
-            self.gains.add(ctx.len, k, outputs::gain(MIX, params, k), band, buf);
+            self.gains.add(ctx, k, outputs::level(MIX, params, k), MIX.heard(params, k), band, buf);
         }
         self.scratch = scratch;
     }
@@ -279,7 +279,7 @@ impl Effect for BandSplit {
     }
 
     fn mix_output(&mut self, ctx: &Context, params: &[f32], output: usize, block: &mut Block) {
-        self.gains.weigh(ctx.len, output, outputs::level(MIX, params, output), block);
+        self.gains.weigh(ctx, output, outputs::level(MIX, params, output), true, block);
     }
 }
 

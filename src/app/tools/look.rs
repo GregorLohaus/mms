@@ -523,10 +523,14 @@ fn plays(app: &mut App, _: &egui::Context, args: &Args) -> Did {
 fn outputs(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let (track, d) = app.device_at(args)?;
     let index = track.devices.iter().position(|x| x.id == d.id).unwrap_or_default();
+    let mix = d.output_mix();
+    let heard = track.heard_outputs(index, app.session.transport.playhead);
     let list = track.listed_outputs(index).into_iter().map(|(output, name, on)| {
+        let switch = |param: usize| d.params[param].value >= 0.5;
         let branch = crate::model::Branch { source: d.id, output };
         let chain: Vec<Value> = track.chain(Some(branch)).iter().map(|i| json!({ "id": track.devices[*i].id.0, "name": track.devices[*i].name })).collect();
-        told(json!({ "output": output + 1, "name": name, "off": !on, "shown": app.session.open_outputs.contains(&branch), "devices": chain }))
+        told(json!({ "output": output + 1, "name": name, "off": !on, "shown": app.session.open_outputs.contains(&branch), "devices": chain,
+            "muted": mix.map(|m| switch(m.mute(output))), "soloed": mix.map(|m| switch(m.solo(output))), "unheard": heard.as_ref().map(|h| on && !h[output]) }))
     });
     Ok(json!({ "outputs": list.collect::<Vec<_>>() }).into())
 }

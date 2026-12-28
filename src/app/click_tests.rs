@@ -498,6 +498,41 @@ fn a_devices_outputs_are_mixed_on_their_card_whose_question_mark_answers() {
 }
 
 #[test]
+fn a_chain_is_muted_and_soloed_at_its_row_and_a_pad_on_it_in_one_step_each() {
+    for (name, output) in [("Audio Layer", "Layer 1"), ("Instrument Layer", "Layer 1"), ("Band Split", "Band 1"), ("Drum Machine", "Pad 1")] {
+        let mut desk = with_devices(&[name]);
+        let device = desk.app.project.tracks[0].devices[0].id;
+        let mix = desk.app.project.tracks[0].devices[0].output_mix().unwrap();
+        if name == "Drum Machine" {
+            desk.app.session.open_editor(device, None);
+            desk.rest();
+        }
+        for (what, param, unheard) in [("Mute", mix.mute(0), 0), ("Solo", mix.solo(0), 1)] {
+            let switch = format!("{output} {what}");
+            desk.find(&switch);
+            // At its row, on the card of the mix, and on the pad in the editor.
+            let places: Vec<Rect> = desk.named.iter().filter(|(n, _)| *n == switch).map(|(_, r)| *r).collect();
+            assert_eq!(places.len(), if name == "Drum Machine" { 3 } else { 2 }, "{switch} of {name}");
+            for at in places {
+                let before = desk.app.project.clone();
+                let steps = desk.app.history.entries().len();
+                desk.click(at.center());
+                desk.rest();
+                let heard = |desk: &Desk| desk.app.project.tracks[0].heard_outputs(0, 0.0).unwrap();
+                assert!(desk.app.project != before, "{switch} of {name} at {at:?}");
+                assert!(desk.app.project.tracks[0].devices[0].params[param].value >= 0.5 && !heard(&desk)[unheard]);
+                assert_eq!(desk.app.history.entries().len(), steps + 1);
+                assert_eq!(desk.app.history.entries().last().unwrap().label, format!("Set {switch}"));
+                assert!(desk.app.session.open_outputs.is_empty(), "the row itself wasn't clicked");
+                desk.app.undo();
+                desk.rest();
+                assert!(desk.app.project == before && heard(&desk)[unheard], "undone");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_view_moves_to_another_panel_that_has_it_when_that_is_clicked() {
     let mut desk = Desk::new(View::Arranger);
     let (tabs, alone) = (Panel::Tabs("Detail".into()), Panel::View(View::Mixer));

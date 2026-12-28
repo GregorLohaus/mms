@@ -7,6 +7,7 @@ use super::drum::DrumSynth;
 use super::dsp::{Block, Context, Instrument, NoteOn, db_to_gain, param};
 use super::heard::Film;
 use super::kick::KickSynth;
+use super::outputs::Gains;
 use super::stereo;
 use crate::audio_data::AudioBuffer;
 use crate::model::drum_machine::{self as dm, Kit, LEVELS, MAX_STEPS, PADS, PATTERNS, Source};
@@ -211,9 +212,8 @@ pub struct DrumMachine {
     /// Pads struck since the last block, played when it starts with the samples it is given.
     pending: [Option<NoteOn>; PADS],
     scratch: Block,
-    /// Each pad's gain on each side at the last block's end, which the next glides from; NaN
-    /// before there was one.
-    gains: [[f64; 2]; PADS],
+    /// What each pad is weighed by: its level and the volume, and whether it is heard.
+    gains: Gains,
     /// The output frame it plays from, for the hits struck there.
     now: u64,
 }
@@ -228,7 +228,7 @@ impl DrumMachine {
             running: [None; PATTERNS],
             pending: [None; PADS],
             scratch: Block::default(),
-            gains: [[f64::NAN; 2]; PADS],
+            gains: Gains::default(),
             now: 0,
         }
     }
@@ -363,7 +363,7 @@ impl Instrument for DrumMachine {
 
 /// Pad `pad`'s gain on each side: its level and the volume, panned as a track is, as loud all told
 /// wherever it is.
-fn gains(params: &[f32], pad: usize) -> [f64; 2] {
+fn level(params: &[f32], pad: usize) -> [f64; 2] {
     let level = param(params, dm::MIX.level(pad), 80.0) / 100.0 * db_to_gain(param(params, dm::VOLUME, 0.0));
     stereo::pan(param(params, dm::MIX.pan(pad), 0.0) / 100.0).map(|side| side * level)
 }
@@ -432,12 +432,11 @@ impl DrumMachine {
             }
         }
         let step_beats = crate::model::note_value(param(params, dm::RATE, 4.0) as f32, param(params, dm::FEEL, 0.0) as f32).max(1e-3);
-        // The volume and each pad's level and pan glide from where they were.
         // Each in its own output, whether it is heard is up to who mixes them.
         let split = outs.len() >= PADS;
-        let to: [[f64; 2]; PADS] = std::array::from_fn(|pad| if split || dm::MIX.heard(params, pad) { gains(params, pad) } else { [0.0; 2] });
-        let from = if self.gains[0][0].is_nan() { to } else { self.gains };
-        self.gains = to;
+        for (pad, gain) in self.gains.0.iter_mut().enumerate() {
+            gain.ask(ctx, level(params, pad), split || dm::MIX.heard(params, pad));
+        }
         // Up to each step that falls in the block and on from it, so it sounds on its sample.
         let mut pos = 0;
         while pos < ctx.len {
@@ -460,10 +459,9 @@ impl DrumMachine {
                 }
                 let Some(out) = outs.get_mut(if split { pad } else { 0 }) else { return };
                 for i in 0..part.len {
-                    let share = (pos + i + 1) as f64 / ctx.len as f64;
-                    let gain = |side: usize| from[pad][side] + (to[pad][side] - from[pad][side]) * share;
-                    out.l[pos + i] += (self.scratch.l[i] as f64 * gain(0)) as f32;
-                    out.r[pos + i] += (self.scratch.r[i] as f64 * gain(1)) as f32;
+                    let [l, r] = self.gains.0[pad].step(pos + i, ctx.len);
+                    out.l[pos + i] += (self.scratch.l[i] as f64 * l) as f32;
+                    out.r[pos + i] += (self.scratch.r[i] as f64 * r) as f32;
                 }
             }
             pos = next;

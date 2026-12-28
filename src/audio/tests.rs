@@ -595,6 +595,119 @@ fn a_devices_outputs_are_muted_and_soloed_with_chains_on_them_or_none() {
     }
 }
 
+/// How loud what is above 1 kHz in `out` is at most, which a tick is and a bass isn't.
+fn tick(out: &[f32]) -> f32 {
+    // Four one-pole highpasses in a row.
+    let keep = (-std::f64::consts::TAU * 1000.0 / SR as f64).exp();
+    let mut held = [[0.0f64; 2]; 4];
+    let left = out.iter().map(|x| {
+        held.iter_mut().fold(*x as f64, |x, [was, y]| {
+            *y = keep * (*y + x - *was);
+            *was = x;
+            *y
+        })
+    });
+    left.skip(SR as usize / 10).fold(0.0f64, |most, y| most.max(y.abs())) as f32
+}
+
+/// A tone of 55 Hz through `name`, with chains on its outputs or none, `late` devices in the first's.
+fn bass_through(name: &str, chained: bool, late_by: u32) -> (Project, Rig) {
+    let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let tone: Vec<f32> = (0..(SR * 6.0) as usize).map(|i| (std::f32::consts::TAU * 55.0 * i as f32 / SR).sin() * 0.2).collect();
+    rig.media.as_mut().unwrap().insert_audio(std::path::Path::new("/virtual/bass.wav"), crate::audio_data::AudioBuffer::new(SR as u32, tone.clone(), tone));
+    let track = project.tracks[0].id;
+    let clip = &mut project.tracks[0].clips[0];
+    (clip.start, clip.length) = (0.0, 12.0);
+    if let crate::model::ClipContent::Audio(m) = &mut clip.content {
+        m.path = Some("/virtual/bass.wav".into());
+    }
+    let id = project.new_id();
+    project.tracks[0].devices.push(Device::create(name, id).unwrap());
+    let first = |project: &mut Project| project.tracks[0].devices.last_mut().unwrap().branch = Some(crate::model::Branch { source: id, output: 0 });
+    if chained {
+        let eq = project.new_id();
+        project.tracks[0].devices.push(Device::create("EQ", eq).unwrap());
+        first(&mut project);
+    }
+    if late_by > 0 {
+        late(&mut project, track, late_by);
+        first(&mut project);
+    }
+    rig.sync(&project, false);
+    (project, rig)
+}
+
+#[test]
+fn an_output_muted_or_soloed_while_it_plays_doesnt_tick() {
+    for name in ["Audio Layer", "Band Split"] {
+        for chained in [false, true] {
+            let (mut project, mut rig) = bass_through(name, chained, 0);
+            let mix = project.tracks[0].devices[0].output_mix().unwrap();
+            let still = capture(&mut rig, 0.5);
+            // Each at another place in the wave.
+            let mut out = still.clone();
+            for param in [mix.mute(0), mix.solo(1)] {
+                for on in [1.0, 0.0] {
+                    project.tracks[0].devices[0].params[param].value = on;
+                    rig.sync(&project, false);
+                    let part = capture(&mut rig, 0.2);
+                    let (now, all) = (rms(&part[part.len() / 2..]), rms(&still[still.len() / 2..]));
+                    assert!(if on > 0.5 { now < all * 0.55 } else { (now / all - 1.0).abs() < 0.05 }, "{name}, chained {chained}, {param} at {on}: {now} of {all}");
+                    out.extend(part);
+                }
+            }
+            let (left, most) = (20.0 * tick(&out).log10(), 20.0 * tick(&still).log10());
+            assert!(left < -65.0, "{name}, chained {chained}: {left:.1} dB of a tick, {most:.1} without");
+        }
+    }
+}
+
+#[test]
+fn muting_an_output_leaves_everything_as_late_as_it_was() {
+    let (mut project, mut rig) = bass_through("Audio Layer", true, 10);
+    let mix = crate::model::layer::MIX;
+    let late = |project: &Project| snapshot::build(project, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new()).latency;
+    let before = late(&project);
+    assert!(before > 0);
+    capture(&mut rig, 0.5);
+    let (mut other, mut muted) = bass_through("Audio Layer", true, 10);
+    capture(&mut muted, 0.5);
+    other.tracks[0].devices[0].params[mix.mute(0)].value = 1.0;
+    muted.sync(&other, false);
+    assert_eq!(late(&other), before);
+    // Silence in place of the one that is late, the other as it was with it: half of both, sample by sample.
+    let (both, left) = (capture(&mut rig, 0.5), capture(&mut muted, 0.5));
+    let off = both.iter().zip(&left).skip(4800).map(|(a, b)| (a / 2.0 - b).abs()).fold(0.0, f32::max);
+    assert!(off < 2e-3, "{off}");
+    project.tracks[0].devices[0].params[mix.solo(1)].value = 1.0;
+    assert_eq!(late(&project), before);
+}
+
+#[test]
+fn a_layer_muted_as_a_note_is_held_has_none_hanging_when_it_is_back() {
+    let mix = crate::model::layer::MIX;
+    let (mut project, keys) = instrument_layers([(0.0, 0.0), (-60.0, 0.0)], &[0]);
+    let mut live = LiveRig::new(&project, Some(keys), false);
+    live.note(60, 1.0);
+    assert!(live.rig.run(0.3).0 > 0.01);
+    let set = |project: &mut Project, live: &mut LiveRig, on: f32| {
+        project.tracks[0].devices.iter_mut().find(|d| d.is_layer()).unwrap().params[mix.mute(0)].value = on;
+        live.rig.sync(project, false);
+    };
+    set(&mut project, &mut live, 1.0);
+    live.rig.run(0.1);
+    assert!(live.rig.run(0.2).0 < 1e-6, "muted");
+    set(&mut project, &mut live, 0.0);
+    live.rig.run(0.1);
+    assert!(live.rig.run(0.2).0 > 0.01, "the note is still held");
+    set(&mut project, &mut live, 1.0);
+    live.note(60, 0.0);
+    live.rig.run(2.0);
+    set(&mut project, &mut live, 0.0);
+    live.rig.run(0.1);
+    assert!(live.rig.run(0.3).0 < 1e-3, "let go of while it was muted");
+}
+
 #[test]
 fn video_clip_audio_plays() {
     let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Video);
@@ -2480,7 +2593,7 @@ fn capture_stereo(rig: &mut Rig, seconds: f32) -> (Vec<f32>, Vec<f32>) {
 
 /// A track with an Instrument Layer of two layers, set as `layers` gives them (level in dB, pan),
 /// with a Polysynth in the chains of those `played`.
-fn instrument_layer_rig(layers: [(f32, f32); 2], played: &[usize]) -> LiveRig {
+fn instrument_layers(layers: [(f32, f32); 2], played: &[usize]) -> (Project, Uid) {
     use crate::model::{Branch, layer};
     let mut project = Project::empty();
     project.tempo = 120.0;
@@ -2498,13 +2611,14 @@ fn instrument_layer_rig(layers: [(f32, f32); 2], played: &[usize]) -> LiveRig {
         let synth = Device::create("Polysynth", project.new_id()).unwrap();
         project.tracks[index].insert_in_chain(synth, Some(Branch { source: id, output: *k }), 0);
     }
-    LiveRig::new(&project, Some(keys), false)
+    (project, keys)
 }
 
 #[test]
 fn an_instrument_layer_plays_the_notes_into_each_layers_instrument_at_its_level_and_pan() {
     let play = |layers, played: &[usize]| {
-        let mut live = instrument_layer_rig(layers, played);
+        let (project, keys) = instrument_layers(layers, played);
+        let mut live = LiveRig::new(&project, Some(keys), false);
         live.note(60, 0.9);
         let (l, r) = capture_stereo(&mut live.rig, 0.3);
         (rms(&l), rms(&r))

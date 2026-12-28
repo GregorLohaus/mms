@@ -2588,6 +2588,16 @@ pub fn at_end<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     inner
 }
 
+/// How much is left of the look of what isn't heard.
+pub const UNHEARD: f32 = 0.55;
+
+/// Fades what follows in `ui`, the row of what is muted or not soloed, while it is `off`.
+pub fn unheard(ui: &mut Ui, off: bool) {
+    if off {
+        ui.multiply_opacity(UNHEARD);
+    }
+}
+
 /// A title (a window's, a card's) in the rest of its row, dim when what it names is off.
 pub fn title_cell(ui: &mut Ui, title: &str, on: bool) -> Response {
     let color = if on { theme::text() } else { theme::text_dim() };

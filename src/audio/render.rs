@@ -1305,7 +1305,7 @@ fn play_track(ti: usize, track: &mut TrackSnapshot, tracks: &Others, slice: &Sli
                     }
                     tap::give(taps, At::Output(j, k), block);
                     if let Some(mix) = slot.mix {
-                        slot.switches.weigh(len, k, super::outputs::switch(mix, &slot.values, k), block);
+                        slot.switches.weigh(&ctx, k, [1.0; 2], mix.heard(&slot.values, k), block);
                     }
                     delay.process(block, len);
                     mix(if slot.apart { &mut own } else { &mut state.block }, block, len);

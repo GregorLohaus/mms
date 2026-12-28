@@ -67,6 +67,24 @@ impl Quiet {
 }
 
 #[test]
+fn an_output_is_muted_by_its_parameter_and_told_so() {
+    let mut mms = Quiet::new();
+    let track = mms.app.project.tracks[0].id.0;
+    let layer = mms.get("devices", json!({ "action": "add", "track": track, "name": "Audio Layer" }))["device"].clone();
+    let index = |mms: &mut Quiet, name: &str| mms.get("get_device", json!({ "action": "params", "device": layer, "find": name }))["params"][0]["index"].clone();
+    let told = |mms: &mut Quiet| {
+        let outputs = mms.get("get_device", json!({ "action": "outputs", "device": layer }))["outputs"].clone();
+        ["muted", "soloed", "unheard"].map(|what| [0, 1].map(|k| outputs[k][what] == true))
+    };
+    let (mute, solo) = (index(&mut mms, "Layer 1 Mute"), index(&mut mms, "Layer 1 Solo"));
+    assert_eq!(told(&mut mms), [[false; 2]; 3]);
+    mms.step("devices", json!({ "action": "set_param", "device": layer, "param": mute, "value": 1 }), "Set Layer 1 Mute");
+    assert_eq!(told(&mut mms), [[true, false], [false; 2], [true, false]]);
+    mms.step("devices", json!({ "action": "set_param", "device": layer, "param": solo, "value": 1 }), "Set Layer 1 Solo");
+    assert_eq!(told(&mut mms), [[true, false], [true, false], [true, true]]);
+}
+
+#[test]
 fn a_device_is_replaced_by_another_of_its_kind() {
     let mut mms = Quiet::new();
     let track = mms.app.project.tracks[0].id.0;

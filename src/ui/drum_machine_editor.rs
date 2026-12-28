@@ -58,6 +58,7 @@ fn load_sample(track: &mut Track, device: Uid, pad: usize, path: std::path::Path
 fn pads(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, selected: &mut usize, session: &mut Session) {
     let mut order: Vec<usize> = (0..dm::PADS).collect();
     order.sort_by_key(|i| kit.pads[*i].note);
+    let heard = track.devices.iter().position(|d| d.id == device).and_then(|i| track.heard_outputs(i, session.transport.playhead)).unwrap_or_default();
     let (area, _) = ui.allocate_exact_size(vec2(PADS_W, PAD_H * 4.0 - 3.0), Sense::hover());
     for (place, i) in order.into_iter().enumerate() {
         let (col, row) = (place % 4, 3 - place / 4);
@@ -67,11 +68,14 @@ fn pads(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, selected: &m
         let color = source_color(pad.source);
         let on = *selected == i;
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, &pad.name));
-        let painter = ui.painter_at(rect);
+        let mut painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, if on { color.gamma_multiply(0.35) } else { theme::bg() });
         widgets::outline(&painter, rect);
         if on {
             widgets::edge(&painter, rect, widgets::Edge::Bottom, color);
+        }
+        if !heard.get(i).copied().unwrap_or(true) {
+            painter.multiply_opacity(widgets::UNHEARD);
         }
         painter.text(rect.left_top() + vec2(5.0, 4.0), Align2::LEFT_TOP, &pad.name, FontId::proportional(10.5), theme::text());
         painter.text(rect.left_bottom() + vec2(5.0, -4.0), Align2::LEFT_BOTTOM, note_name(pad.note), FontId::monospace(9.0), theme::text_dim());
@@ -80,9 +84,9 @@ fn pads(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, selected: &m
             Source::Kick => "KICK",
             Source::Sample => "SMP",
         };
-        painter.text(rect.right_bottom() + vec2(-5.0, -4.0), Align2::RIGHT_BOTTOM, tag, FontId::proportional(8.5), color);
+        painter.text(rect.left_top() + vec2(5.0, 16.0), Align2::LEFT_TOP, tag, FontId::proportional(8.5), color);
         if pad.choke > 0 {
-            painter.text(rect.center_bottom() + vec2(0.0, -4.0), Align2::CENTER_BOTTOM, format!("ch {}", pad.choke), FontId::proportional(8.5), theme::text_dim());
+            painter.text(rect.right_top() + vec2(-5.0, 16.0), Align2::RIGHT_TOP, format!("ch {}", pad.choke), FontId::proportional(8.5), theme::text_dim());
         }
         if response.clicked() {
             *selected = i;
@@ -96,6 +100,9 @@ fn pads(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, selected: &m
             *selected = i;
             session.action_label = Some("Load Sample".into());
         }
+        let foot = rect.with_min_y(rect.bottom() - 19.0).with_max_y(rect.bottom() - 1.0);
+        let mut foot = ui.new_child(egui::UiBuilder::new().id_salt(("pad_switches", i)).max_rect(foot).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        super::devices::output_switches(&mut foot, track, device, dm::MIX, i, session);
     }
 }
 

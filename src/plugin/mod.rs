@@ -12,7 +12,7 @@ mod window;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,12 +55,15 @@ pub struct ParamInfo {
     pub value: f64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum PluginEvent {
     Value { id: u32, plain: f64 },
     Rescan,
     /// The plugin asked to be restarted, as it must be when its latency changes.
     Restart,
+    /// It went to one of the presets it offers, or away from any one can tell: so many of its
+    /// parameters moved at once that it isn't one being turned.
+    Preset(Option<Origin>),
 }
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -409,6 +412,10 @@ struct Slot {
     pushed: HashMap<u32, f64>,
     /// Until when what it says of its parameters is only about the state it was just put into.
     settling: Option<Instant>,
+    /// Until when what it is on is mms's doing, and not picked in its own window.
+    told_until: Instant,
+    /// The parameters it moved lately by itself, since when.
+    moved: (Instant, HashSet<u32>),
     /// Held by each processor made from it as well, so it is counted more than once while the
     /// engine still has one.
     alive: Arc<()>,
@@ -416,6 +423,51 @@ struct Slot {
 
 /// How long a plugin may take to say how its parameters are after it was put into a state.
 pub const SETTLES: Duration = Duration::from_millis(500);
+
+/// How long one just loaded may take to be as its state has it.
+const STARTS: Duration = Duration::from_secs(3);
+
+/// How close together parameters move that were moved at once.
+const AT_ONCE: Duration = Duration::from_millis(300);
+
+/// The most parameters one turns at once in a plugin's window: a pad or a knob for several moves a few.
+const BY_HAND: usize = 4;
+
+impl Slot {
+    /// Has what it is on from now stay as mms tells it for `time`.
+    fn told(&mut self, time: Duration) {
+        self.told_until = self.told_until.max(Instant::now() + time);
+        self.moved.1.clear();
+    }
+
+    /// Whether `events` make it that another preset was picked in its window, so far as its
+    /// parameters show that.
+    fn left_preset(&mut self, events: &[PluginEvent], now: Instant) -> bool {
+        // Its parameters as they are written down needn't be to the last digit what they were.
+        let differs = |a: f64, b: f64| (a - b).abs() > 1e-3 * a.abs().max(b.abs()).max(0.01);
+        if now.duration_since(self.moved.0) > AT_ONCE {
+            self.moved = (now, HashSet::new());
+        }
+        for event in events {
+            if let PluginEvent::Value { id, plain } = event
+                && self.pushed.get(id).is_some_and(|p| differs(*p, *plain))
+            {
+                self.moved.1.insert(*id);
+            }
+        }
+        // One that has mms read them all again says that several changed.
+        let read = events.iter().any(|e| matches!(e, PluginEvent::Rescan)) && {
+            let pushed = &self.pushed;
+            self.moved.1.extend(self.instance.params().iter().filter(|p| pushed.get(&p.id).is_some_and(|was| differs(*was, p.value))).map(|p| p.id));
+            self.moved.1.len() > 1
+        };
+        let left = read || self.moved.1.len() > BY_HAND;
+        if left {
+            self.moved.1.clear();
+        }
+        left
+    }
+}
 
 /// How soon to look again while a plugin waits to restart.
 const RESTART_POLL: Duration = Duration::from_millis(10);
@@ -515,7 +567,7 @@ pub struct PluginHost {
     deferred: HashMap<Uid, Instant>,
     /// Plugins to be activated again where they are, for a latency change, once the engine has
     /// let go of the processors they had (see `processor`).
-    restarting: std::collections::HashSet<Uid>,
+    restarting: HashSet<Uid>,
     /// The plugin processes running, by what they are for.
     #[cfg(unix)]
     hosts: HashMap<Process, std::sync::Weak<remote::Host>>,
@@ -630,6 +682,8 @@ impl PluginHost {
                 next_idle: Instant::now(),
                 pushed: HashMap::new(),
                 settling: None,
+                told_until: Instant::now() + STARTS,
+                moved: (Instant::now(), HashSet::new()),
                 alive: Arc::new(()),
             },
         );
@@ -745,6 +799,7 @@ impl PluginHost {
         }
         let ids = device.params.iter().map(|p| p.id).collect();
         let processor = slot.instance.processor(sample_rate, ids, send_initial);
+        slot.told(SETTLES);
         match processor {
             Some(processor) => {
                 let latency = slot.instance.latency();
@@ -771,7 +826,7 @@ impl PluginHost {
         for id in &moved {
             self.unload(*id);
         }
-        let live: std::collections::HashSet<Uid> = project
+        let live: HashSet<Uid> = project
             .tracks
             .iter()
             .chain(std::iter::once(&project.master))
@@ -881,6 +936,14 @@ impl PluginHost {
                 if slot.settling.take_if(|until| now > *until).is_none() && slot.settling.is_some() {
                     events.retain(|e| matches!(e, PluginEvent::Restart));
                 }
+                if now < slot.told_until {
+                    events.retain(|e| !matches!(e, PluginEvent::Preset(_)));
+                } else if events.iter().any(|e| matches!(e, PluginEvent::Preset(_))) {
+                    // How it sets its parameters for that may yet be to come.
+                    slot.told(SETTLES);
+                } else if slot.left_preset(&events, now) {
+                    events.push(PluginEvent::Preset(None));
+                }
                 for event in &events {
                     match event {
                         PluginEvent::Value { id: pid, plain } => {
@@ -891,9 +954,9 @@ impl PluginHost {
                                 restarts.push(*id);
                             }
                         }
-                        PluginEvent::Rescan => {}
+                        PluginEvent::Rescan | PluginEvent::Preset(_) => {}
                     }
-                    out.push((*id, *event));
+                    out.push((*id, event.clone()));
                 }
                 let wait = wait.unwrap_or(Duration::from_millis(250));
                 slot.next_idle = now + wait;
@@ -958,6 +1021,8 @@ impl PluginHost {
                     let previous = slot.pushed.insert(param.id, plain);
                     if previous.is_some_and(|p| (p - plain).abs() > 1e-9) {
                         slot.instance.set_param(param.id, plain);
+                        // It may move others along.
+                        slot.told(SETTLES);
                     }
                 }
             }
@@ -998,6 +1063,7 @@ impl PluginHost {
         if slot.instance.load_state(state) {
             slot.pushed = slot.instance.params().into_iter().map(|p| (p.id, p.value)).collect();
             slot.settling = Some(Instant::now() + SETTLES);
+            slot.told(SETTLES);
         }
     }
 
@@ -1016,6 +1082,7 @@ impl PluginHost {
         }
         slot.pushed = slot.instance.params().into_iter().map(|p| (p.id, p.value)).collect();
         slot.settling = None;
+        slot.told(SETTLES);
         done.map(|()| before)
     }
 
@@ -1053,6 +1120,13 @@ impl PluginHost {
     /// them as they are needed again.
     pub fn restore(&mut self, states: HashMap<Uid, Arc<[u8]>>) {
         self.graveyard = states;
+    }
+
+    /// Has whatever a plugin says from now on be of its own doing.
+    #[cfg(test)]
+    pub fn stand_still(&mut self, id: Uid) {
+        let slot = self.slots.get_mut(&id).unwrap();
+        (slot.told_until, slot.settling, slot.next_idle) = (Instant::now(), None, Instant::now());
     }
 
     pub fn rescan_params(&mut self, id: Uid) -> Option<Vec<ParamInfo>> {

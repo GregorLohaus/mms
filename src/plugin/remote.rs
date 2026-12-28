@@ -116,7 +116,7 @@ enum Reply {
     Latency(u32),
     /// Parameter changes; whether it asked for its parameters to be read again, and to be
     /// restarted; and whether the user closed its editor window.
-    Events { values: Vec<(u32, f64)>, rescan: bool, restart: bool, closed: bool },
+    Events { values: Vec<(u32, f64)>, rescan: bool, restart: bool, preset: Option<Origin>, closed: bool },
     /// The editor opened, and whether it can be resized.
     Editor(Result<bool, String>),
 }
@@ -295,6 +295,7 @@ impl Hosting {
                     values,
                     rescan: events.iter().any(|e| matches!(e, PluginEvent::Rescan)),
                     restart: events.iter().any(|e| matches!(e, PluginEvent::Restart)),
+                    preset: events.into_iter().rev().find_map(|e| if let PluginEvent::Preset(preset) = e { preset } else { None }),
                     closed,
                 }
             }
@@ -719,7 +720,7 @@ impl Instance for RemoteInstance {
     }
 
     fn idle(&mut self, events: &mut Vec<PluginEvent>) -> Option<Duration> {
-        if let Ok(Reply::Events { values, rescan, restart, closed }) = self.host.call(&Request::Idle(self.slot), CALL_TIMEOUT) {
+        if let Ok(Reply::Events { values, rescan, restart, preset, closed }) = self.host.call(&Request::Idle(self.slot), CALL_TIMEOUT) {
             self.editor_closed |= closed;
             events.extend(values.into_iter().map(|(id, plain)| PluginEvent::Value { id, plain }));
             if rescan {
@@ -728,6 +729,7 @@ impl Instance for RemoteInstance {
             if restart {
                 events.push(PluginEvent::Restart);
             }
+            events.extend(preset.map(|preset| PluginEvent::Preset(Some(preset))));
         }
         Some(Duration::from_millis(100))
     }

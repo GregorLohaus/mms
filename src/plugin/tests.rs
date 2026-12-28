@@ -593,6 +593,45 @@ mod audio_units {
         assert_ne!(now(&mut host), was, "one that isn't there leaves it as it is");
     }
 
+    /// What is picked in its own window, which goes past the host, is told: by the unit, or by how much
+    /// of it moves.
+    #[test]
+    fn a_preset_it_goes_to_by_itself_is_told() {
+        let (mut host, device) = loaded(71, "aufx dist appl");
+        let id = device.id;
+        let mut project = Project::empty();
+        project.add_track("Fx");
+        project.tracks[0].devices.push(device);
+        host.push_params(&project, 0.0);
+        let start = host.state(id).unwrap();
+        // What it says within a while of `act`, in whichever turns it does.
+        let told = |host: &mut PluginHost, project: &mut Project, act: &mut dyn FnMut(&mut dyn super::super::Instance)| {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            host.idle();
+            host.stand_still(id);
+            act(&mut *host.slots.get_mut(&id).unwrap().instance);
+            let mut said = Vec::new();
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                host.slots.get_mut(&id).unwrap().next_idle = std::time::Instant::now();
+                said.extend(host.idle().0.into_iter().filter_map(|(_, e)| if let PluginEvent::Preset(p) = e { Some(p) } else { None }));
+            }
+            // The project goes along, as mms has it do.
+            crate::plugin::follow(&mut project.tracks[0].devices[0], &host.rescan_params(id).unwrap());
+            host.push_params(project, 0.0);
+            said
+        };
+        assert_eq!(told(&mut host, &mut project, &mut |unit| unit.load_offered(&offered::Origin::Factory(3)).unwrap()), [Some(offered::Origin::Factory(3))]);
+        assert_eq!(told(&mut host, &mut project, &mut |unit| assert!(unit.load_state(&start))), [None]);
+        let one = project.tracks[0].devices[0].params[2].clone();
+        assert_eq!(told(&mut host, &mut project, &mut |unit| unit.set_param(one.id, one.max as f64)), []);
+        // Its state set by mms, nothing is.
+        host.push_params(&project, 0.0);
+        host.load_offered(id, &offered::Origin::Factory(5)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!host.idle().0.iter().any(|(_, e)| matches!(e, PluginEvent::Preset(_))));
+    }
+
     /// An `.aupreset` is a unit's state in a file, which says whose it is.
     #[test]
     fn preset_files_are_found_and_are_states() {

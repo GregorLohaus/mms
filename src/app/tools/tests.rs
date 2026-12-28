@@ -11,6 +11,7 @@ use crate::history::History;
 use crate::mcp::server::{Address, listed};
 use crate::mcp::tests::{ask, call, found};
 use crate::mcp::tool::readme;
+use crate::plugin::PluginEvent;
 
 /// An app with a new project, which makes no sound and shows nothing.
 struct Quiet {
@@ -654,7 +655,7 @@ fn a_plugins_state_is_kept_as_a_preset_and_loading_it_is_a_step_that_goes_back_a
     let steps = mms.app.history.entries().len();
     mms.get("presets", json!({ "action": "load", "device": device, "name": "Growl" }));
     fake.sound.lock().unwrap().cutoff = 0.4;
-    fake.says.lock().unwrap().push(crate::plugin::PluginEvent::Value { id: 7, plain: 0.4 });
+    fake.says.lock().unwrap().push(PluginEvent::Value { id: 7, plain: 0.4 });
     assert!(mms.app.preset_settles().is_some());
     mms.app.sync_plugins(&mms.ctx.clone());
     mms.end_frame();
@@ -800,4 +801,36 @@ fn the_presets_a_plugin_offers_are_loaded_as_steps() {
     assert_eq!(patch(), "Glass Bell");
     mms.get("presets", json!({ "action": "previous", "device": device }));
     assert_eq!(patch(), "mine");
+}
+
+/// What a plugin is on is said by what goes on in its own window too, but a knob turned there leaves
+/// it on the preset it was set from.
+#[test]
+fn a_preset_picked_in_a_plugins_window_is_the_one_shown() {
+    use crate::plugin::offered::Origin;
+    let _home = PresetHome::new("plugin-presets-window");
+    let mut mms = Quiet::new();
+    let (id, fake) = with_plugin(&mut mms, crate::model::PluginFormat::Au, "com.example.window");
+    let on = |mms: &Quiet| mms.app.project.tracks.iter().flat_map(|t| &t.devices).find(|d| d.id == id).unwrap().preset.clone();
+    let say = |mms: &mut Quiet, event: PluginEvent| {
+        mms.app.audio.plugins.stand_still(id);
+        fake.says.lock().unwrap().push(event);
+        mms.app.sync_plugins(&mms.ctx.clone());
+        mms.end_frame();
+    };
+    mms.get("presets", json!({ "action": "load", "device": id.0, "name": "Glass Bell" }));
+    // Said while mms loads one, it is what mms loads.
+    fake.says.lock().unwrap().push(PluginEvent::Preset(Some(Origin::Factory(0))));
+    mms.app.sync_plugins(&mms.ctx.clone());
+    assert_eq!(on(&mms).as_deref(), Some("Glass Bell"));
+    say(&mut mms, PluginEvent::Value { id: 7, plain: 0.7 });
+    assert_eq!((on(&mms).as_deref(), cutoff(&mms)), (Some("Glass Bell"), 0.7));
+    say(&mut mms, PluginEvent::Preset(Some(Origin::Factory(2))));
+    assert_eq!(on(&mms).as_deref(), Some("Sub Bass"));
+    say(&mut mms, PluginEvent::Preset(Some(Origin::Factory(99))));
+    assert_eq!(on(&mms).as_deref(), Some("Sub Bass"), "one it doesn't offer says nothing");
+    mms.get("edit", json!({ "action": "undo" }));
+    assert_eq!(on(&mms).as_deref(), Some("Glass Bell"));
+    say(&mut mms, PluginEvent::Preset(None));
+    assert_eq!(on(&mms), None);
 }

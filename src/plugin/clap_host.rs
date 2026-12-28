@@ -365,6 +365,8 @@ struct HostData {
     next_timer: AtomicU32,
     /// Why the last preset didn't load.
     refused: Mutex<Option<String>>,
+    /// The preset it says it has loaded.
+    preset: Mutex<Option<Origin>>,
     waker: Waker,
 }
 
@@ -422,8 +424,13 @@ unsafe extern "C" fn preset_refused(host: *const clap_host, _kind: clap_preset_d
     *unsafe { host_data(host) }.refused.lock().unwrap() = Some(cstr(message));
 }
 
-/// mms goes by what the plugin's state and parameters are after.
-unsafe extern "C" fn preset_loaded(_host: *const clap_host, _kind: clap_preset_discovery_location_kind, _location: *const c_char, _key: *const c_char) {}
+unsafe extern "C" fn preset_loaded(host: *const clap_host, kind: clap_preset_discovery_location_kind, location: *const c_char, key: *const c_char) {
+    let data = unsafe { host_data(host) };
+    let text = |s: *const c_char| Some(cstr(s)).filter(|s| !s.is_empty());
+    let file = text(location).filter(|_| kind == CLAP_PRESET_DISCOVERY_LOCATION_FILE);
+    *data.preset.lock().unwrap() = Some(Origin::Clap { file, key: text(key) });
+    (data.waker)();
+}
 
 static HOST_PRESET_LOAD: clap_host_preset_load = clap_host_preset_load { on_error: Some(preset_refused), loaded: Some(preset_loaded) };
 
@@ -671,6 +678,7 @@ impl Loader {
                 timers: Mutex::new(Vec::new()),
                 next_timer: AtomicU32::new(1),
                 refused: Mutex::new(None),
+                preset: Mutex::new(None),
                 waker,
             },
         });
@@ -1015,6 +1023,7 @@ impl Instance for ClapInstance {
         if data.restart.swap(false, Ordering::AcqRel) {
             events.push(PluginEvent::Restart);
         }
+        events.extend(data.preset.lock().unwrap().take().map(|preset| PluginEvent::Preset(Some(preset))));
         if data.flush.swap(false, Ordering::AcqRel) && !self.inner.active.load(Ordering::Acquire) {
             self.flush(events);
         }

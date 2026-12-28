@@ -442,8 +442,8 @@ const LIST_MAX_H: f32 = 360.0;
 /// A knob's cell, less the line it shares with the next.
 const KNOB_W: f32 = widgets::KNOB_CELL.x - 1.0;
 const KNOB_H: f32 = widgets::KNOB_CELL.y - 1.0;
-/// A card's two rows above its parameters: its name, and its kind with its buttons.
-const HEAD_H: f32 = theme::ROW_H * 2.0 - 1.0;
+/// A device's three rows above its parameters: its name, its kind with its buttons, and its preset.
+const HEAD_H: f32 = theme::ROW_H * 3.0 - 1.0;
 const TRACK_W: f32 = 150.0;
 /// The most knobs side by side on a card; more scroll. And the fewest, for its heading's room.
 const KNOB_COLS: usize = 5;
@@ -600,7 +600,7 @@ fn place(list: &[(Item, f32)], flow: Flow, origin: egui::Pos2, size: egui::Vec2,
 /// A card's height down a tall panel before it has been measured.
 fn first_height(item: Item) -> f32 {
     match item {
-        Item::Track => HEAD_H + KNOB_H + 1.0,
+        Item::Track => theme::ROW_H * 2.0 + KNOB_H,
         Item::Mix(_) => theme::ROW_H * 2.0,
         _ => CARD_MIN_H,
     }
@@ -890,8 +890,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                     }
                                                 }
                                             }
-                                            super::presets::menu(ui, track, id, session);
                                         });
+                                        super::presets::line(table, track, id, session);
                                         output_rows(table, track, index, accent, session);
                                         if track.devices[index].takes_key() {
                                             sidechain_row(table, track, id, &keys, |_| {});
@@ -953,8 +953,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         if name == "Visualizer" {
                                             super::visualizer_editor::source(ui, &mut track.devices[index], &sounds);
                                         }
-                                        super::presets::menu(ui, track, id, session);
                                     });
+                                    super::presets::line(table, track, id, session);
                                     output_rows(table, track, index, accent, session);
                                     if name == "Scope" {
                                         table.explain("Draws what it hears in the Scope panel, and passes it on as it came");

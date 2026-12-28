@@ -47,6 +47,16 @@ pub enum Origin {
     File(PathBuf),
 }
 
+impl Origin {
+    /// Whether it is the same preset, a program's value being close enough.
+    pub fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Program { param: a, value: x }, Self::Program { param: b, value: y }) => a == b && (x - y).abs() < 1e-5,
+            _ => self == other,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Offered {
     pub name: String,

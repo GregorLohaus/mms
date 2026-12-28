@@ -789,6 +789,14 @@ impl App {
                     }
                 }
                 PluginEvent::Restart => {}
+                // Which one it says it went to isn't always among those it offers.
+                PluginEvent::Preset(Some(origin)) => {
+                    let all = crate::presets::listed(&crate::presets::Owner::of(device));
+                    if let Some(preset) = all.iter().find(|p| p.origin.as_ref().is_some_and(|o| o.is(&origin))) {
+                        device.preset = Some(preset.name.clone());
+                    }
+                }
+                PluginEvent::Preset(None) => device.preset = None,
                 PluginEvent::Rescan => {
                     if let Some(infos) = self.audio.plugins.rescan_params(device_id) {
                         crate::plugin::follow(device, &infos);

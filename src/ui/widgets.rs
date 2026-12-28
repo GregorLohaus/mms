@@ -1624,6 +1624,20 @@ fn text_width(ui: &Ui, text: &str) -> f32 {
     width_in(ui, text, egui::TextStyle::Button.resolve(ui.style()))
 }
 
+/// `text` and then `end`, `text` cut short with "…" where a `fill_segment` as wide as `width` hasn't
+/// room for both.
+pub fn shortened(ui: &Ui, text: &str, end: &str, width: f32) -> String {
+    let room = width - BUTTON_PAD;
+    let whole = format!("{text}{end}");
+    if text_width(ui, &whole) <= room {
+        return whole;
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let cut = |chars: usize| format!("{}…{end}", text[..ends[chars]].trim_end());
+    let fits = ends.partition_point(|at| text_width(ui, &format!("{}…{end}", text[..*at].trim_end())) <= room);
+    cut(fits.saturating_sub(1))
+}
+
 fn width_in(ui: &Ui, text: &str, font: FontId) -> f32 {
     ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x
 }

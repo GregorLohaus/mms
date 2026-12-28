@@ -924,6 +924,7 @@ impl Loader {
                 inputs,
                 outputs,
                 event_inputs,
+                pickers: Vec::new(),
             }))
         }
     }
@@ -939,6 +940,8 @@ struct Vst3Instance {
     inputs: Vec<u32>,
     outputs: Vec<u32>,
     event_inputs: int32,
+    /// The parameters that pick a program.
+    pickers: Vec<ParamID>,
 }
 
 /// How long the processor has to take a program that was picked, a few slices at most when it runs.
@@ -1006,6 +1009,7 @@ impl Instance for Vst3Instance {
     fn offers(&mut self) -> Vec<Offered> {
         let mut presets = Vec::new();
         let pickers: Vec<ParameterInfo> = self.infos().filter(|info| info.flags & kIsProgramChange as int32 != 0).collect();
+        self.pickers = pickers.iter().map(|p| p.id).collect();
         for info in &pickers {
             unsafe { self.programs(info, &mut presets) };
         }
@@ -1214,6 +1218,15 @@ impl Instance for Vst3Instance {
 
     fn idle(&mut self, events: &mut Vec<PluginEvent>) -> Option<Duration> {
         events.append(&mut self.events.lock().unwrap());
+        // A program picked in its window: its processor is told by mms, as of any other value.
+        for event in events.iter_mut() {
+            if let PluginEvent::Value { id, plain } = *event
+                && self.pickers.contains(&id)
+            {
+                *self.inner.program.lock().unwrap() = Some((id, plain));
+                *event = PluginEvent::Preset(Some(Origin::Program { param: id, value: plain }));
+            }
+        }
         let fds: Vec<(ComPtr<IEventHandler>, i32)> = self.frame.fds.lock().unwrap().clone();
         if !fds.is_empty() {
             let wanted: Vec<(i32, u32)> = fds.iter().map(|(_, fd)| (*fd, crate::platform::FD_READ)).collect();
@@ -1779,6 +1792,7 @@ pub mod tests {
             inputs: Vec::new(),
             outputs: Vec::new(),
             event_inputs: 0,
+            pickers: Vec::new(),
         };
         // What picks a program isn't a parameter to automate.
         assert_eq!(instance.params().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Cutoff"]);
@@ -1790,6 +1804,13 @@ pub mod tests {
         instance.load_offered(&offers[1].origin).unwrap();
         assert_eq!((plugin.shown.get(), plugin.took.lock().unwrap().drain(..).collect::<Vec<_>>()), (0.5, vec![(PICKER, 0.5)]));
         assert!(!instance.inner.active.load(Ordering::Acquire));
+
+        // One picked in its window is told of, and passed on to what plays it.
+        instance._handler.as_com_ref::<IComponentHandler>().map(|h| unsafe { h.performEdit(PICKER, 1.0) });
+        let mut events = Vec::new();
+        instance.idle(&mut events);
+        assert!(matches!(&events[..], [PluginEvent::Preset(Some(preset))] if preset.is(&offers[2].origin)), "{events:?}");
+        assert_eq!(instance.inner.program.lock().unwrap().take(), Some((PICKER, 1.0)));
 
         // While it plays, whoever plays it passes it on, once.
         let mut processor = instance.processor(48000.0, vec![7], false).unwrap();

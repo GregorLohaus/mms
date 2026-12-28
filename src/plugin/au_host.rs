@@ -463,6 +463,8 @@ struct AuInstance {
     apart: bool,
     sample_rate: f64,
     view: Option<View>,
+    /// The preset it said last it is on.
+    present: Option<i32>,
 }
 
 impl AuInstance {
@@ -503,6 +505,7 @@ impl AuInstance {
             apart: unsafe { get::<u32>(unit, kAudioUnitProperty_LoadedOutOfProcess, kAudioUnitScope_Global, 0) } == Some(1),
             sample_rate: 0.0,
             view: None,
+            present: unsafe { present_preset(unit) },
         })
     }
 
@@ -626,6 +629,14 @@ impl AuInstance {
         let block: &DynBlock<dyn Fn(*mut NSViewController)> = &block;
         unsafe { set(self.inner.unit, kAudioUnitProperty_RequestViewController, kAudioUnitScope_Global, 0, &block) }.then_some(rx)
     }
+}
+
+/// The number of the preset the unit says it is on: a factory one's, or below zero for another.
+unsafe fn present_preset(unit: AudioUnit) -> Option<i32> {
+    let preset = unsafe { get::<AUPreset>(unit, kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0) }?;
+    // Its name is to be let go of.
+    drop(NonNull::new(preset.presetName.cast_mut()).map(|name| unsafe { CFRetained::from_raw(name) }));
+    Some(preset.presetNumber)
 }
 
 /// The unit's parameters for everything it does, in its order.
@@ -818,6 +829,14 @@ impl Instance for AuInstance {
 
     fn idle(&mut self, events: &mut Vec<PluginEvent>) -> Option<Duration> {
         events.append(&mut self.heard.lock().unwrap().events);
+        // Some say so with every change of theirs, so only another is one picked.
+        if events.iter().any(|e| matches!(e, PluginEvent::Rescan)) {
+            let present = unsafe { present_preset(self.inner.unit) };
+            if present != self.present {
+                self.present = present;
+                events.extend(present.filter(|number| *number >= 0).map(|number| PluginEvent::Preset(Some(Origin::Factory(number)))));
+            }
+        }
         let shown = self.view.as_mut()?;
         if let Some(Ok(Arrived(controller))) = shown.coming.as_ref().map(|c| c.try_recv()) {
             shown.coming = None;

@@ -90,7 +90,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             for three in own.chunks(3) {
                 knobs(table, track, device, session, color, three);
             }
-            table.note(about(&track.devices[at]));
+            table.explain(about(&track.devices[at]));
         });
     });
     table.heading_with("Colors", |ui| {

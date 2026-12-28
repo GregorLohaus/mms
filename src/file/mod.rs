@@ -437,6 +437,38 @@ fn note_element(n: &Note) -> Element {
     el.children(crate::model::ExpressionKind::ALL.into_iter().filter(|k| !n.curve(*k).is_empty()).map(|k| Element::new(k.key()).children(n.curve(k).iter().map(point_element))))
 }
 
+/// A note of an audio clip's file that is changed. What was found of it is saved with it: where it
+/// is, and the pitch it is moved from.
+fn pitch_element(n: &crate::model::PitchNote) -> Element {
+    let plain = crate::model::PitchEdit::default();
+    let set = |v: f64, plain: f64| (v != plain).then_some(v);
+    Element::new("pitch")
+        .attr("id", n.id)
+        .attr("start", n.start)
+        .attr("end", n.end)
+        .attr("from", n.pitch)
+        .attr_opt("shift", set(n.edit.shift, plain.shift))
+        .attr_opt("drift", set(n.edit.drift, plain.drift))
+        .attr_opt("vibrato", set(n.edit.vibrato, plain.vibrato))
+        .attr_opt("formant", set(n.edit.formant, plain.formant))
+        .attr_opt("gain", set(n.edit.gain, plain.gain))
+}
+
+fn read_pitch(el: &Element) -> Result<crate::model::PitchEdits, String> {
+    let plain = crate::model::PitchEdit::default();
+    let read = |n: &Element| {
+        let edit = crate::model::PitchEdit {
+            shift: n.parse_or("shift", plain.shift)?,
+            drift: n.parse_or("drift", plain.drift)?,
+            vibrato: n.parse_or("vibrato", plain.vibrato)?,
+            formant: n.parse_or("formant", plain.formant)?,
+            gain: n.parse_or("gain", plain.gain)?,
+        };
+        Ok(crate::model::PitchNote { id: n.parse("id")?, start: n.parse("start")?, end: n.parse("end")?, pitch: n.parse("from")?, edit })
+    };
+    Ok(crate::model::PitchEdits::from_saved(el.all("pitch").map(read).collect::<Result<_, String>>()?))
+}
+
 fn read_notes(el: &Element) -> Result<Vec<Note>, String> {
     let mut notes = Vec::new();
     for n in el.all("note") {
@@ -509,7 +541,9 @@ fn clip_element(clip: &Clip) -> Element {
                     .attr_opt("media", t.media.clone().or_else(|| t.path.as_deref().map(crate::media_store::id_for)))
                     .attr_opt("file", t.path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()))
                     .attr("shift", t.shift)
+                    .children(t.pitch.iter().map(pitch_element))
             }))
+            .children(media.pitch.iter().map(pitch_element))
             .children(media.comp.iter().map(|c| Element::new("comp").attr("start", c.start).attr("end", c.end).attr("take", c.take))),
     };
     let slices = clip.content.slices();
@@ -873,6 +907,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
             media.tempo = el.get("tempo").map(|_| el.parse("tempo")).transpose()?;
             media.picture = el.get("picture").and_then(crate::model::PictureMode::from_key).unwrap_or(crate::model::PictureMode::Hold);
             media.markers = read_warp(el)?;
+            media.pitch = read_pitch(el)?;
             for t in el.all("take") {
                 let file = t.get("media").map(|id| media_ref(id, t.get("file")));
                 media.takes.push(crate::model::AudioTake {
@@ -880,6 +915,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
                     path: file.as_ref().and_then(|f| f.path.clone()),
                     media: file.and_then(|f| f.id),
                     shift: t.parse_or("shift", 0.0)?,
+                    pitch: read_pitch(t)?,
                 });
             }
             media.set_comp(el.all("comp").map(|c| Ok(crate::model::CompSegment { start: c.parse("start")?, end: c.parse("end")?, take: c.parse("take")? })).collect::<Result<_, String>>()?);
@@ -1492,6 +1528,22 @@ mod tests {
     }
 
     #[test]
+    fn the_notes_of_a_clips_files_round_trip() {
+        use crate::model::{PitchEdit, PitchEdits, PitchNote};
+        let mut project = Project::demo();
+        let clip = project.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).find(|c| matches!(c.content, ClipContent::Audio(_))).unwrap();
+        let ClipContent::Audio(m) = &mut clip.content else { unreachable!() };
+        let note = |id, start, edit| PitchNote { id, start, end: start + 0.5, pitch: 57.25, edit };
+        m.pitch = PitchEdits::from_saved(vec![note(1, 0.102, PitchEdit { shift: 1.75, ..Default::default() }), note(4, 0.75, PitchEdit { drift: 0.0, vibrato: 0.25, formant: -2.0, gain: 3.5, ..Default::default() })]);
+        let take = std::path::PathBuf::from("/takes/two.wav");
+        m.takes.push(crate::model::AudioTake { id: 3, path: Some(take.clone()), media: Some(crate::media_store::id_for(&take)), shift: 0.0, pitch: PitchEdits::from_saved(vec![note(1, 2.0, PitchEdit::default())]) });
+        let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;
+        let of = |p: &Project| -> Vec<_> { p.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| if let ClipContent::Audio(m) = &c.content { Some((m.pitch.clone(), m.takes.iter().map(|t| t.pitch.clone()).collect::<Vec<_>>())) } else { None }).collect() };
+        assert_eq!(of(&loaded), of(&project));
+        assert_eq!(of(&loaded).iter().map(|c| c.0.len() + c.1.iter().map(|t| t.len()).sum::<usize>()).sum::<usize>(), 3);
+    }
+
+    #[test]
     fn track_inputs_and_audio_takes_round_trip() {
         let mut project = Project::demo();
         project.tracks[0].input = crate::model::TrackInput::Stereo(2);
@@ -1518,7 +1570,7 @@ mod tests {
         let mut clip = project.new_clip(crate::model::ClipKind::Audio, 8.0, 4.0);
         let ClipContent::Audio(m) = &mut clip.content else { unreachable!() };
         m.set_path(own);
-        m.takes.push(crate::model::AudioTake { id: 3, path: Some(take.clone()), media: Some(crate::media_store::id_for(&take)), shift: 1.75 });
+        m.takes.push(crate::model::AudioTake { id: 3, path: Some(take.clone()), media: Some(crate::media_store::id_for(&take)), shift: 1.75, pitch: Default::default() });
         m.comp_range(3, 0.5, 2.5);
         project.tracks[3].clips.push(clip);
         let loaded = from_bytes(&to_bytes(&project, &Selection::default(), None).unwrap()).unwrap().project;

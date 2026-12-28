@@ -9,6 +9,7 @@ use eframe::egui::{self, CursorIcon, Id, Rect, Sense, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 use super::theme;
+use super::window::Standing;
 use crate::session::Session;
 
 /// What a panel shows: one of the app's views. A panel is one view on its own, or several as tabs.
@@ -293,9 +294,15 @@ pub struct Floating {
     /// Out of sight, keeping its place, until something in it is asked for.
     #[serde(default)]
     pub hidden: bool,
-    /// Stays when another panel is clicked, which hides those that aren't.
-    #[serde(default)]
-    pub pinned: bool,
+    #[serde(flatten)]
+    pub standing: Standing,
+}
+
+impl Floating {
+    /// Whether what is in it is in sight.
+    pub fn open(&self) -> bool {
+        !self.hidden && !self.standing.collapsed
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -395,9 +402,9 @@ impl Layout {
         self.slots().map(|s| &s.panel).chain(self.windows.iter().map(|w| &w.panel))
     }
 
-    /// Those that aren't in a hidden window.
+    /// Those that aren't in a window hidden or collapsed.
     pub fn visible(&self) -> impl Iterator<Item = &Panel> {
-        self.slots().map(|s| &s.panel).chain(self.windows.iter().filter(|w| !w.hidden).map(|w| &w.panel))
+        self.slots().map(|s| &s.panel).chain(self.windows.iter().filter(|w| w.open()).map(|w| &w.panel))
     }
 
     /// The window `panel` is in, if it is in one.
@@ -409,9 +416,9 @@ impl Layout {
         self.windows.iter_mut().find(|w| w.panel == *panel)
     }
 
-    /// Hides the windows that aren't pinned, but for those of `stay`.
+    /// Hides the windows that are neither pinned nor collapsed, but for those of `stay`.
     pub fn hide_unpinned(&mut self, stay: &[Panel]) {
-        for window in self.windows.iter_mut().filter(|w| !w.pinned && !stay.contains(&w.panel)) {
+        for window in self.windows.iter_mut().filter(|w| !w.standing.stays() && !stay.contains(&w.panel)) {
             window.hidden = true;
         }
     }
@@ -477,7 +484,7 @@ impl Layout {
             }
             None => {
                 let size = if panel.big() { vec2(820.0, 420.0) } else { vec2(360.0, 420.0) };
-                self.windows.push(Floating { panel, rect: [at.x, at.y, size.x, size.y], hidden: false, pinned: false });
+                self.windows.push(Floating { panel, rect: [at.x, at.y, size.x, size.y], hidden: false, standing: Standing::default() });
             }
         }
     }
@@ -635,11 +642,12 @@ impl Layouts {
         }
     }
 
-    /// Shows the window `panel` is in, in front, or hides it.
+    /// Shows the window `panel` is in, whole and in front, or hides it.
     pub fn show_window(&mut self, panel: &Panel, shown: bool) {
         if let Some(window) = self.current_mut().window_mut(panel) {
             window.hidden = !shown;
             if shown {
+                window.standing.collapsed = false;
                 self.asked.push(panel.clone());
             }
         }
@@ -740,8 +748,8 @@ pub enum Request {
     Remove(Panel),
     /// Shows its window, or hides it.
     Show(Panel, bool),
-    /// Has its window stay when another panel is clicked, or not.
-    Pin(Panel, bool),
+    /// Pins its window or collapses it, or not.
+    Stand(Panel, Standing),
 }
 
 /// The layout menu: every panel against every place it can go.
@@ -783,24 +791,18 @@ pub fn menu(ui: &mut Ui, layout: &Layout, tabbed: &[TabbedPanel]) -> Option<Requ
                     if widgets::toggle_segment(ui, !window.hidden, "Shown", "Hidden").on_hover_text("Show its window, or hide it").clicked() {
                         request = Some(Request::Show(panel.clone(), window.hidden));
                     }
-                    if pin(ui, window.pinned) {
-                        request = Some(Request::Pin(panel.clone(), !window.pinned));
+                    if super::window::pin(ui, window.standing.pinned) {
+                        request = Some(Request::Stand(panel.clone(), Standing { pinned: !window.standing.pinned, ..window.standing }));
                     }
                     if let Some(action) = shortcut(panel, tabbed) {
                         super::hints::keycap(ui, action);
                     }
                 });
             }
-            table.note("A click in another panel hides a window that isn't pinned. Its shortcut shows and hides it, and it comes back when something in it is asked for, such as a clip for the Editor.");
+            table.note("A click in another panel hides a window that isn't pinned; collapsed to its title bar, it stays. Its shortcut shows and hides it, and it comes back when something in it is asked for, such as a clip for the Editor.");
         });
     }
     request
-}
-
-/// The button that keeps a window in sight: whether it was clicked.
-fn pin(ui: &mut Ui, pinned: bool) -> bool {
-    let tip = if pinned { "Stays when another panel is clicked" } else { "Keep it in sight: a click in another panel hides it" };
-    super::widgets::segment(ui, pinned, "📌").on_hover_text(tip).clicked()
 }
 
 /// The shortcut that shows and hides the window of `panel`; only the first few tabbed ones have one.
@@ -902,18 +904,19 @@ pub fn tabbed_editor(ui: &mut Ui, session: &mut Session) {
     }
 }
 
-/// The header of an undocked panel's window: its name, buttons to pin it and to dock it back, and
-/// the cross, which hides it. Returns what was asked for.
-pub fn window_header(ui: &mut Ui, panel: &Panel, pinned: bool, home: Dock) -> Option<Request> {
+/// The header of an undocked panel's window: its name, a button to dock it back, those that collapse
+/// and pin it, and the cross, which hides it. Returns what was asked for.
+pub fn window_header(ui: &mut Ui, panel: &Panel, standing: Standing, home: Dock) -> Option<Request> {
     let mut request = None;
-    let close = super::widgets::table(ui, |table| super::window::header(table, &panel.label(), None, |ui| {
+    let mut stands = standing;
+    let close = super::widgets::table(ui, |table| super::window::header(table, &panel.label(), Some(&mut stands), |ui| {
         if super::widgets::segment(ui, false, "Dock").on_hover_text("Put it back in its dock").clicked() {
             request = Some(Request::Place(panel.clone(), home));
         }
-        if pin(ui, pinned) {
-            request = Some(Request::Pin(panel.clone(), !pinned));
-        }
     }));
+    if stands != standing {
+        request = Some(Request::Stand(panel.clone(), stands));
+    }
     if close {
         request = Some(Request::Show(panel.clone(), false));
     }
@@ -946,7 +949,7 @@ mod tests {
         for panel in [&browser, &mixer, &scope] {
             layouts.current_mut().place(panel.clone(), Dock::Window, pos2(50.0, 60.0));
         }
-        layouts.current_mut().window_mut(&mixer).unwrap().pinned = true;
+        layouts.current_mut().window_mut(&mixer).unwrap().standing.pinned = true;
         layouts.current_mut().hide_unpinned(std::slice::from_ref(&scope));
         let hidden = |l: &Layouts, p: &Panel| l.current().window(p).unwrap().hidden;
         assert!(hidden(&layouts, &browser) && !hidden(&layouts, &mixer) && !hidden(&layouts, &scope), "but the pinned one and the one clicked");

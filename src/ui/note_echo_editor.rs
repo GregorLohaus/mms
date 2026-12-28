@@ -88,7 +88,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         row.block(|table| {
             table.heading_with("Sync", |ui| {
                 choice(ui, track, device, echo::SYNC, &["Off", "On"], color);
-                widgets::note_cell(ui, if synced { "swings with the song" } else { "by the clock" });
+                widgets::explain_cell(ui, if synced { "swings with the song" } else { "by the clock" });
             });
             let list: Vec<(usize, &str)> = echo::TIMING.knobs(synced).into_iter().chain([(echo::SPACING, "Spacing")]).collect();
             knobs(table, track, device, session, color, &list);
@@ -120,5 +120,5 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             knobs(table, track, device, session, second, &[(echo::MOST, "Most Echoes")]);
         });
     });
-    table.note("Velocity, Length, Spacing and Transpose are each echo's of the one before it. Steps of Chromatic are semitones; past its Range an echo starts over, octaves back on the same note. With more than Most Echoes to sound, those gone round most give way");
+    table.explain("Velocity, Length, Spacing and Transpose are each echo's of the one before it. Steps of Chromatic are semitones; past its Range an echo starts over, octaves back on the same note. With more than Most Echoes to sound, those gone round most give way");
 }

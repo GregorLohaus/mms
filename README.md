@@ -77,12 +77,14 @@ Tells of the clips in the arrangement: all of them, or all there is in one.
 | `takes clip` | the takes recorded in a clip, and which plays when |
 | `markers clip` | how a clip is stretched, and its stretch markers |
 | `transients clip` | where the hits in its file are, in seconds |
+| `sung clip [take]` | the notes sung in its file, one voice at a time: each one's start and end in seconds of the file, where it is heard, the pitch it was sung at and is moved to, and what else clip_pitch made of it |
 | `beat_grid clip` | the tempo and beats found in its file, in seconds |
 | `flow clip` | how far a video clip's frames made for slow motion are |
 | `frames clip` | the drawn frames of an animation clip |
 
 - `track`: Only the clips of the track with this id
 - `clip`: A clip's id
+- `take`: The take whose file it is (get_clips takes); the clip's own file without it
 
 ### `get_device`
 
@@ -214,7 +216,7 @@ Makes, groups and sets up tracks, and what they send to returns: tracks that pla
 
 | Action | What it does |
 | --- | --- |
-| `add [name]` | adds an empty track after the others, and selects it; gives its id |
+| `add [name] [above] [below]` | adds an empty track, after the others or beside one, and selects it; gives its id |
 | `add_return [name]` | adds a return, and selects it; gives its id |
 | `set track [volume] [pan] [name] [mute] [solo] [inverted] [armed] [input] [monitor] [collapsed] [own_process]` | changes what is given of a track; the master track has only a volume and a pan |
 | `remove track` | removes a track, a group with the tracks in it, or a return with all that is sent to it |
@@ -226,6 +228,8 @@ Makes, groups and sets up tracks, and what they send to returns: tracks that pla
 | `move_to_group track [group]` | moves a track into a group or out of it |
 
 - `name`: What the track is called
+- `above`: The track it goes above, in the same group
+- `below`: The track it goes below, in the same group
 - `track`: For set: A track's id, or the master track's. For remove, send, select, ungroup, move_to_group: A track's id
 - `volume`: How loud it is: -60 is silence (in dB)
 - `pan`: From left (-100) to right (100)
@@ -358,6 +362,32 @@ Stretches audio, video and animation clips and puts their beats where they belon
 - `strength`: How far the hits go to the grid; all the way without it
 - `at`: Where in the clip (in beats of the content)
 - `marker`: A stretch marker's id (get_clips markers)
+
+### `clip_pitch`
+
+Edits the pitch of the notes sung or played, one at a time, in an audio clip's file. The file stays as it is.
+
+| Action | What it does |
+| --- | --- |
+| `set clip notes [take] [pitch] [shift] [drift] [vibrato] [formant] [gain]` | sets the notes' pitch and how they are sung, what is given of it |
+| `correct clip [notes] [take] [amount] [even] [nearest]` | pulls the notes to the nearest ones |
+| `split clip second [take]` | cuts a note in two there |
+| `join clip notes [take]` | makes one note of those given and all between them |
+| `reset clip [notes] [take]` | has notes be as they were sung and found again |
+
+- `clip`: A clip's id
+- `notes`: For set, join: Which notes, each by a moment in it in seconds of the file, as its start (get_clips sung) (in seconds). For correct, reset: Which notes, each by a moment in it in seconds of the file, as its start (get_clips sung); all without it (in seconds)
+- `take`: The take whose file it is (get_clips takes); the clip's own file without it
+- `pitch`: The MIDI note number to sing it at, between notes too: 60.5 is a quarter tone over middle C
+- `shift`: Instead of pitch: how far from where it was sung (in semitones)
+- `drift`: How much is left of how it wanders off its pitch slowly: 1 as sung, 0 none
+- `vibrato`: How much is left of its vibrato: 1 as sung, 0 none
+- `formant`: How far its formants, which stay when it is moved, are moved (in semitones)
+- `gain`: How much louder it is (in dB)
+- `amount`: How much of the way each goes; all of it without
+- `even`: How much of its drift goes; none without
+- `nearest`: The nearest of what: the song's scale, as without it, or all semitones
+- `second`: Where in the file (in seconds)
 
 ### `edit`
 
@@ -512,6 +542,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 | `paste track [after]` | adds the copied devices to a track; gives the new ones' ids |
 | `open_editor device` | opens a device's editor, a plugin's in a window of its own |
 | `close_editor device` | closes it |
+| `editor_window device [pinned] [collapsed]` | pins the window of a device's editor, so that it stays when the user clicks a panel, or collapses it to its title bar, which stays too; not a plugin's own |
 | `show_output device output on` | shows the parallel chain on an output in the device panel, or folds it |
 | `fold device what on` | folds a device in the device panel to its name, or hides its modulators |
 | `reload_plugin device` | starts a plugin that has crashed again |
@@ -534,6 +565,8 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 - `from_track`: The track whose picture it is, by its id
 - `devices`: The ids of devices of one track
 - `after`: The device they go after, by its id; without it, the last places they fit
+- `pinned`: It stays when the user clicks a panel, or not
+- `collapsed`: It shows only its title bar, or all of it
 - `what`: The device, or only its modulators
 
 ### `presets`
@@ -948,7 +981,7 @@ Shows parts of mms to the user. get_library layouts tells what layouts and panel
 
 - `view`: Which view
 - `layout`: A layout's name (get_library layouts)
-- `as`: The clip on its own, or where it is in the song
+- `as`: The clip on its own, the notes sung in it, or where it is in the song
 - `dialog`: Which
 - `message`: What to write in it, for the user to send or not
 - `width`: How wide (in points)
@@ -964,6 +997,7 @@ Arranges the panels of the window. What changes is the layout that is on.
 | `remove panel` | takes a panel out of the layout |
 | `show_window panel on` | shows a panel that is in a window of its own, or hides it, its window kept |
 | `pin_window panel on` | keeps a panel's window in sight when the user clicks another panel, which hides those not pinned |
+| `collapse_window panel on` | collapses a panel's window to its title bar, which stays when the user clicks another panel, or opens it again |
 | `side_size side size` | sets how wide or high a side is |
 | `share panel share` | sets how much of its side a panel has |
 | `add_layout [name]` | copies the layout as a new one, and goes to it |
@@ -1394,7 +1428,7 @@ A tonewheel organ. One motor turns 91 wheels, each singing one pitch near a sine
 
 What makes the original what it is comes of how it is built, and is here as it is there. The wheels are tuned by its gears, within a cent of the scale, the highest seven within two. Where a drawbar would ask for a wheel below the lowest or above the highest, it sounds an octave nearer: the lowest octave's 16' is its 8', and the highest keys' 1', 1 1/3' and so on come round again. **Leakage** is what a coil hears of the wheel that shares its axle, four octaves off, and of those beside it, and what the wiring picks up of all of them while a key is down. **Key Click** is how suddenly the nine contacts close and how they bounce, each at its own moment and wherever its wave is: at none they close in 8 ms, without a sound. The **Percussion** strikes the second or the third harmonic with a note played while every other key is up, once until all have been let go again; notes that end where the next starts count as let go. While it is on the 1' drawbar is silent, as the percussion has its contacts, and at Normal the others are 3 dB down. The **Vibrato** is the scanner's: the sound goes down a line of 18 coils and capacitors, and a pickup goes along a third, a half or all of it and back 6.9 times a second (V1 to V3); C1 to C3 mix it with the sound itself. The percussion goes round it.
 
-Then come the **Swell** pedal, which takes less of the lows, a tube amplifier (**Drive**; the shaping it has in common with the other devices that drive a sound) that keeps the level about where it was, a **Tone**, and the rotary speaker below, or the amplifier straight (Speaker at Direct). It is 40 samples late in all, which the mix makes up for. The keys don't hear velocity unless **Velocity** says so, but a softer note's contacts close further apart, as a slower key's do. Each note follows its own pitch bend, on wheels of its own, and its MPE pressure, timbre and pitch bend can move the drawbars for that note alone. A whole step at a time is how the editor's drawbars go; hold Shift to set one between two. Automated or modulated they glide.
+Then come the **Swell** pedal, which takes less of the lows, a tube amplifier (**Drive**; the shaping it has in common with the other devices that drive a sound) that keeps the level about where it was, a **Tone**, and the rotary speaker below, or the amplifier straight (Speaker at Direct: nothing of the speaker or its microphones is heard then, and the editor dims them; Rotary at Stop is a speaker standing still). It is 40 samples late in all, which the mix makes up for. The keys don't hear velocity unless **Velocity** says so, but a softer note's contacts close further apart, as a slower key's do. Each note follows its own pitch bend, on wheels of its own, and its MPE pressure, timbre and pitch bend can move the drawbars for that note alone. A whole step at a time is how the editor's drawbars go; hold Shift to set one between two. Automated or modulated they glide.
 
 Its presets are Jazz Trio, Gospel Shout, Sunday Quiet, Procession, Overdriven Rock, Burning Lead, Soul Comp, House Stab, Dub Bubble, Theatre, Chapel, Bass Pedals and Worn Out.
 
@@ -1701,7 +1735,7 @@ Its `description` shows when it is pointed at in a Presets menu. What else a dev
 
 Loading a preset writes the samples in it out to the media store, as opening a project does. A sample that wasn't there when the preset was saved is looked for where it was, and loading the preset says which are missing. A Kick Synth preset taken as a Drum Machine pad's sound brings its click as the pad's sample. The built-in presets are the `.mmsd` files under the source's `presets/`, built into the program; to make or change one, save it in the app and copy its file there.
 
-The editor windows and device cards have a Presets menu for the same. A note effect's editor, where it has no picture of its own, shows under its parameters the notes that went into it (outlined) and came out of it (filled) over the last eight beats, moving on as they play.
+The editor windows and device cards have a Presets menu for the same. An editor window is pinned and collapsed as a panel's is; one that is neither closes when a panel other than the one with the devices is clicked. A note effect's editor, where it has no picture of its own, shows under its parameters the notes that went into it (outlined) and came out of it (filled) over the last eight beats, moving on as they play.
 
 Sources: [device catalog and normalization](src/model/device.rs), [insertion and removal](src/model/mod.rs), [audio DSP](src/audio/dsp.rs), [video preview](src/ui/preview.rs), [audio snapshot/automation](src/audio/snapshot.rs).
 
@@ -1757,6 +1791,31 @@ Copying and pasting clips, time and slices use mms's own clipboard and leave the
 While notes are picked, Delete (or Backspace) and Cmd+D are theirs: they delete or duplicate only the picked notes, and the range stays as it was.
 
 Notes' expression curves (MPE: pitch slide, pressure, timbre) are drawn over them in the editor. They are edited only in **MPE** mode: the MPE button in the editor's header, or E in the editor (Escape leaves it). There, clicks on a note add, move and shape the shown curve's points while the notes hold still. Outside it the curves only show, and clicks select, move and resize the notes.
+
+## The notes sung in an audio clip
+
+The editor's **Pitch** view (beside Timeline and Clip in its header, for audio clips and the sound of video ones) shows what is sung or played in a clip as notes to edit: one voice at a time, a singer, a bass, a lead. Each note is a bar as thick as it is loud, on the piano roll's rows with the song's scale on them, with the pitch it goes through drawn over it and the clip's sound under it. Notes are found in the background the first time a file is looked at. Breath, consonants, chords and drums have none.
+
+- **Dragged** up or down, a note goes to the notes of the song's scale, or to semitones, as the panel's Scale / Semitones says; with Option it goes freely. Several picked (Shift-click, or a box drawn round them) go together, each to its own nearest note. A dragged note is heard as the song or the clip plays, moments later.
+- The panel beside sets what is **picked**: how far it is moved; how much is left of its **Drift** (how it wanders off its pitch) and of its **Vibrato**, from none to twice as much; its **Formants**, which stay where they are when a note moves and are moved only here; and its **Gain**.
+- **Correct** pulls the picked notes, or all if none is, the given Amount of the way to the nearest note, and takes as much Drift out of them.
+- The **slice tool** cuts a note in two where it was found as one, and **Join** makes one of several. **Reset** puts notes back as they were sung and found.
+
+| Keys | What they do |
+| --- | --- |
+| Up, Down | Moves the picked notes to the next semitone |
+| Shift+Up, Shift+Down | Moves them an octave |
+| Option+Up, Option+Down | Moves them a tenth of a semitone |
+| Q | Corrects the picked notes, or all |
+| Cmd+J | Joins the picked notes |
+| Delete | Puts the picked notes back as they were |
+| Cmd+A, Escape | Picks all, none |
+
+The file stays as it is. What was changed is the clip's, in seconds of its file, so it is where it was in the sound however the clip is stretched, sliced, reversed, looped or launched, and at any tempo; copies of the clip have it, and each take has its own. Slices pasted into another clip of the same file are sung as that clip has them. Two clips that have the same notes at different pitches can't be joined.
+
+An edited clip plays from a copy of its file's sound, just as long, in which the changed notes are made anew by moving the voice's own periods (PSOLA, as in the Pitch Correct, which has the same detector and the same grains; here all of the file is known ahead). The clip's ordinary playback reads it in place of the file, so an edited clip costs no more to play, comes no later, and is exported as it is heard. What wasn't changed is the file's to the bit, consonants and breath between the notes too. An export waits for what is still being made; playback goes on with what was made last.
+
+Sources: [detection](src/audio/melody.rs), [the edited sound](src/audio/retune.rs), [periods and grains](src/audio/psola.rs), [a clip's notes](src/model/melody.rs), [view](src/ui/pitch_view.rs).
 
 ## MIDI input, recording, and takes
 
@@ -1896,7 +1955,7 @@ Sources: [settings model/defaults](src/model/settings.rs), [preview audio](src/a
 
 ## Panels and layouts
 
-Panels go in the docks at the window's sides, in its middle, or in windows of their own; a layout is where all of them are. The top dock is as the bottom one is, above the main area: as tall as it is dragged, its panels side by side.
+Panels go in the docks at the window's sides, in its middle, or in windows of their own; a layout is where all of them are. A click in a panel hides the windows that aren't pinned (📌), which come back when something in them is asked for: a clip opened brings up the Editor's, an animation clip the Paint panel's too. The arrow at a window's left collapses it to a small title bar, which stays where it is. The top dock is as the bottom one is, above the main area: as tall as it is dragged, its panels side by side.
 
 ## Clicks and keys from agents
 

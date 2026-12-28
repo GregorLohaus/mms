@@ -53,6 +53,7 @@ pub mod kick;
 mod layer;
 mod line;
 mod makeup;
+pub mod melody;
 pub mod meter;
 pub mod modal;
 mod note_echo;
@@ -64,6 +65,7 @@ pub mod oversample;
 pub mod pitch_correct;
 pub mod pitch_shifter;
 pub mod psola;
+pub mod retune;
 pub mod reverb;
 mod render;
 pub mod rotary;
@@ -100,7 +102,7 @@ pub mod stretch;
 #[cfg(test)]
 mod audition;
 #[cfg(test)]
-mod measure;
+pub mod measure;
 #[cfg(test)]
 mod tests;
 

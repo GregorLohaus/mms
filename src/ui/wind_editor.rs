@@ -174,12 +174,12 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 w::DOUBLE_REED => "Reed: how pinched, for oboe, english horn, bassoon and chanter. Auto takes the octave key from F4",
                 _ => "Reed: how stiff; a softer one gives more and speaks sooner. Auto overblows to the twelfth above its break",
             };
-            table.note(about);
+            table.explain(about);
         });
         row.block(|table| {
             table.heading("Breath");
             knobs(table, track, device, session, breath, &[(w::BREATH, "Breath"), (w::NOISE, "Noise"), (w::ATTACK, "Attack"), (w::RELEASE, "Release"), (w::TONGUE, "Tongue"), (w::FLUTTER, "Flutter"), (w::GROWL, "Growl")]);
-            table.note("A note's pressure blows harder. Tongue pushes the breath at the onset, harder at higher velocity; Flutter is a flutter tongue, Growl a note sung into the bore");
+            table.explain("A note's pressure blows harder. Tongue pushes the breath at the onset, harder at higher velocity; Flutter is a flutter tongue, Growl a note sung into the bore");
         });
         let vibrato = theme::violet();
         row.block(|table| {
@@ -190,13 +190,13 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 w::TRUMPET | w::HORN => "Brass vibrato is the lips, moving the pitch more than the level; it comes in a third of a second after the onset",
                 _ => "Half breath, half pitch, as a reed player's; it comes in a third of a second after the onset",
             };
-            table.note(about);
+            table.explain(about);
         });
         let play = theme::text_dim();
         row.block(|table| {
             table.heading_with("Play", |ui| choice(ui, track, device, w::VOICES, &w::VOICE_MODES, play));
             knobs(table, track, device, session, play, &[(w::GLIDE, "Glide"), (w::TUNE, "Tune"), (w::VELOCITY, "Velocity"), (w::VOLUME, "Volume")]);
-            table.note("Mono and Legato play one note, a new one retuning the bore over the Glide while the breath goes on (Mono tongues it again); the note let go falls back to the key still held");
+            table.explain("Mono and Legato play one note, a new one retuning the bore over the Glide while the breath goes on (Mono tongues it again); the note let go falls back to the key still held");
             mpe(table, track, device, session);
         });
     });

@@ -48,11 +48,11 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             dragged = dragged.or(keys(table, &params, &settings, &notes, color));
             table.row("Mode", |ui| {
                 choice(ui, track, device, v::MODE, &v::MODES, color);
-                widgets::note_cell(ui, if fixed { "every note at the one velocity" } else { "by how hard each comes in" });
+                widgets::explain_cell(ui, if fixed { "every note at the one velocity" } else { "by how hard each comes in" });
             });
             table.row("Outside", |ui| {
                 choice(ui, track, device, v::OUTSIDE, &v::OUTSIDES, color);
-                widgets::note_cell(ui, if params[v::OUTSIDE].round() as usize == v::DROP { "notes outside don't play" } else { "notes outside play as its ends do" });
+                widgets::explain_cell(ui, if params[v::OUTSIDE].round() as usize == v::DROP { "notes outside don't play" } else { "notes outside play as its ends do" });
             });
             let mut list = vec![(v::IN_LOW, "In Low"), (v::IN_HIGH, "In High")];
             list.extend_from_slice(if fixed { &[(v::VELOCITY, "Velocity")] } else { &[(v::OUT_LOW, "Out Low"), (v::OUT_HIGH, "Out High"), (v::DRIVE, "Drive"), (v::COMPAND, "Compand")] });

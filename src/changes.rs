@@ -1210,6 +1210,21 @@ pub mod tests {
             let slices: Vec<(f64, f64, f64)> = p.tracks[t].clips[c].content.slices().iter().map(|s| (s.start, s.length, s.source)).collect();
             assert_eq!(slices, [(0.0, 1.0, 0.0), (1.0, 1.0, 1.0), (2.0, 2.0, 2.0)]);
         }
+        // Both change the pitch of the same sung note and one of another: one of both is heard of the
+        // first, the same whoever was first, and the other's as well.
+        let found = [(0.0, 60.2), (1.0, 64.1)].map(|(at, pitch)| crate::model::PitchNote::found(at, at + 0.8, pitch));
+        let (at, k) = base.tracks.iter().enumerate().find_map(|(t, track)| Some((t, track.clips.iter().position(|c| c.kind() == ClipKind::Audio)?))).unwrap();
+        let sing = |seat, notes: &'static [f64], by_much: f64| by(seat, &move |p: &mut Project| {
+            let ClipContent::Audio(m) = &mut p.tracks[at].clips[k].content else { unreachable!() };
+            m.pitch.change(&found, notes, |n| n.edit.shift = by_much);
+        });
+        let (a, b) = both(sing(1, &[0.1], 1.0), sing(2, &[0.1, 1.1], 2.0));
+        let heard = |p: &Project| {
+            let ClipContent::Audio(m) = &p.tracks[at].clips[k].content else { unreachable!() };
+            m.pitch.iter().map(|n| (n.start, n.edit.shift)).collect::<Vec<_>>()
+        };
+        assert_eq!(heard(&a), heard(&b));
+        assert!(heard(&a).len() == 2 && heard(&a)[1] == (1.0, 2.0), "{:?}", heard(&a));
         // One groups two tracks while the other deletes the group's neighbour and moves one of them.
         let ids: Vec<Uid> = base.tracks.iter().map(|t| t.id).collect();
         let group = by(1, &|p| {

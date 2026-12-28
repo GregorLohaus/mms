@@ -476,19 +476,19 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.title(&format!("Operator {}", picked + 1), "its envelope");
             let stages: [(usize, &str); 8] = std::array::from_fn(|k| if k < 4 { (at(fm::TIMES + k), fm::TIME_NAMES[k]) } else { (at(fm::LEVELS + k - 4), fm::LEVEL_NAMES[k - 4]) });
             knobs(table, track, device, session, color, &stages);
-            table.note("To the Peak over the Attack, the Break over the Decay, the Sustain over the Fade. The Release is what falling all the way takes: from lower, it is there sooner");
+            table.explain("To the Peak over the Attack, the Break over the Decay, the Sustain over the Fade. The Release is what falling all the way takes: from lower, it is there sooner");
         });
         row.block(|table| {
             table.heading_with(&format!("{} Pitch", picked + 1), |ui| choice(ui, track, device, at(fm::FIXED), &["Ratio", "Fixed"], color));
             knobs(table, track, device, session, color, &[(at(fm::RATIO), "Ratio"), (at(fm::FINE), "Fine"), (at(fm::FREQ), "Freq"), (at(fm::OP_DETUNE), "Detune"), (at(fm::START), "Start"), (at(fm::PAN), "Pan"), (at(fm::FOLLOW), "LFO")]);
-            table.note("A ratio of the note, or a pitch of its own in Hz. Start is where in its cycle a note begins it; LFO is how much its level follows the LFO's");
+            table.explain("A ratio of the note, or a pitch of its own in Hz. Start is where in its cycle a note begins it; LFO is how much its level follows the LFO's");
         });
         row.block(|table| {
             table.heading(&format!("{} Keys", picked + 1));
             knobs(table, track, device, session, color, &[(at(fm::VELOCITY), "Velocity"), (at(fm::KEY_POINT), "Point"), (at(fm::KEY_LEFT), "Left"), (at(fm::KEY_RIGHT), "Right"), (at(fm::KEY_RATE), "Rate")]);
             table.row("Left", |ui| choice(ui, track, device, at(fm::LEFT_CURVE), &fm::CURVES, color));
             table.row("Right", |ui| choice(ui, track, device, at(fm::RIGHT_CURVE), &fm::CURVES, color));
-            table.note("How its level goes down the keys left of the Point and up those right of it; Rate has its envelope go sooner up the keys");
+            table.explain("How its level goes down the keys left of the Point and up those right of it; Rate has its envelope go sooner up the keys");
         });
         row.block(|table| matrix(table, track, device, session));
     });
@@ -498,7 +498,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.heading_with("LFO", |ui| combo(ui, track, device, fm::LFO_SHAPE));
             table.row("Sync", |ui| combo(ui, track, device, fm::LFO_SYNC));
             knobs(table, track, device, session, moves, &[(fm::LFO_RATE, "Rate"), (fm::LFO_DELAY, "Delay"), (fm::LFO_PITCH, "Pitch"), (fm::LFO_LEVEL, "Level")]);
-            table.note("Each note's own, starting with it. Level turns down the operators that follow it: a modulator's opens and closes the tone, a heard one's trembles");
+            table.explain("Each note's own, starting with it. Level turns down the operators that follow it: a modulator's opens and closes the tone, a heard one's trembles");
             table.heading("Tuning");
             tuning(table, track, device, session, fm::TUNING);
             knobs(table, track, device, session, moves, &[(fm::TUNING_ROOT, "Root"), (fm::TUNE, "Tune"), (fm::DRIFT, "Drift")]);
@@ -508,17 +508,17 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             let stages: [(usize, &str); 8] = std::array::from_fn(|k| if k < 4 { (fm::PITCH_TIMES + k, fm::TIME_NAMES[k]) } else { (fm::PITCH_LEVELS + k - 4, fm::LEVEL_NAMES[k - 4]) });
             knobs(table, track, device, session, bend, &stages);
             knobs(table, track, device, session, bend, &[(fm::PITCH_ENV, "Depth")]);
-            table.note("Bends the whole note, as far as Depth at a level of 100, from its End to its Peak, Break and Sustain and back to its End once let go");
+            table.explain("Bends the whole note, as far as Depth at a level of 100, from its End to its Peak, Break and Sustain and back to its End once let go");
         });
         row.block(|table| {
             table.heading_with("Unison", |ui| choice(ui, track, device, fm::PHASE, &poly::PHASES, bend));
             knobs(table, track, device, session, bend, &[(fm::UNISON, "Voices"), (fm::DETUNE, "Detune"), (fm::WIDTH, "Width"), (fm::BLEND, "Blend")]);
-            table.note("Every operator as many times over, a little apart. Reset starts each note alike; Random, wherever its operators happen to be, as one left to run");
+            table.explain("Every operator as many times over, a little apart. Reset starts each note alike; Random, wherever its operators happen to be, as one left to run");
         });
         row.block(|table| {
             table.heading_with("Output", |ui| choice(ui, track, device, fm::VOICES, &poly::VOICE_MODES, out));
             knobs(table, track, device, session, out, &[(fm::VOLUME, "Volume"), (fm::BRIGHTNESS, "Brightness"), (fm::GLIDE, "Glide")]);
-            table.note("Brightness is how far all of them move one another at once. Mono plays one note at a time, each starting afresh; Legato slides a held note into the next");
+            table.explain("Brightness is how far all of them move one another at once. Mono plays one note at a time, each starting afresh; Legato slides a held note into the next");
             mpe(table, track, device, session);
         });
     });

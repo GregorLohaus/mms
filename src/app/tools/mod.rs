@@ -40,6 +40,7 @@ pub static TOOLS: &[&Tool<Run>] = &[
     &arrange::RANGE,
     &arrange::SLICES,
     &arrange::TIMING,
+    &arrange::PITCH,
     &arrange::EDIT,
     &arrange::AUTOMATION,
     &notes::NOTES,

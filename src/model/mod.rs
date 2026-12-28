@@ -27,6 +27,7 @@ mod join;
 mod launcher;
 pub mod lfo;
 pub mod mask;
+pub mod melody;
 mod meter;
 pub mod organ;
 mod modulator;
@@ -55,10 +56,11 @@ pub use launcher::{MIN_ROWS as MIN_LAUNCHER_ROWS, Slot, looped};
 #[cfg(test)]
 pub use launcher::fill as launcher_fill;
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
-pub use clip::{comp, AudioTake, Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, cut_note, fade_curve, fresh_note_id, simplify_curve, warp_source, write_curve_part, saved_markers};
+pub use clip::{comp, Sung, AudioTake, Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, cut_note, fade_curve, fresh_note_id, simplify_curve, warp_source, write_curve_part, saved_markers};
 pub use device::{Curve as ParamCurve, fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, de_esser, delay, distortion, drum, duck, dynamic_eq, eq, gate, glow, key, kick, layer, limiter, lookahead, makeup, multiband, pitch_correct, pitch_shifter, poly, reverb, saturator, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, utility, vocoder, winds};
 pub use device_board::DeviceBoard;
 pub use script::Script;
+pub use melody::{Correction, Heard, Melody, PitchEdit, PitchEdits, PitchNote};
 pub use follow::{Follow, Followed};
 pub use pattern::{Pattern, Row, Step};
 pub use graph::{Edge, Flow, Graph};
@@ -569,6 +571,17 @@ impl Project {
             self.move_into(id, Some(group));
         }
         id
+    }
+
+    /// Adds a track beside `id`, above it or below (a group with all that is in it), in the group it is in.
+    pub fn add_track_beside(&mut self, id: Uid, below: bool) -> Option<Uid> {
+        let index = self.track_index(id).filter(|i| !self.tracks[*i].is_return)?;
+        let parent = self.tracks[index].parent;
+        let at = if below { self.block_end(index) } else { index };
+        let next = self.tracks.get(at).filter(|t| t.parent == parent && !t.is_return).map(|t| t.id);
+        let added = self.add_track(self.next_track_name());
+        self.move_tracks(&[added], next, parent);
+        Some(added)
     }
 
     /// Copies tracks (a group with everything inside it) right after their originals, with every clip,
@@ -1177,6 +1190,13 @@ impl Project {
         out
     }
 
+    /// The notes of the scale where clip `clip` plays `content` of its content, a bit for each of the
+    /// twelve; all of them where the song has none.
+    pub fn scale_in(&self, clip: Uid, content: f64) -> u16 {
+        let at = self.clip(clip).map_or(0.0, |c| c.project_beat(content, c.start));
+        self.meter_at(at).scale.map_or(0xfff, |s| s.mask())
+    }
+
     pub fn meter_at(&self, beat: f64) -> Section {
         let meters = self.meters();
         let i = meters.partition_point(|s| s.start <= beat + 1e-9);
@@ -1686,6 +1706,22 @@ mod tests {
         let id = clip.id;
         p.track_mut(t).unwrap().clips.push(clip);
         (p, t, id)
+    }
+
+    #[test]
+    fn a_track_is_added_beside_another_in_its_group() {
+        let mut p = Project::empty();
+        let [a, b, c] = ["A", "B", "C"].map(|name| p.add_track(name));
+        let g = p.group_tracks(&[b]).unwrap();
+        let r = p.add_return(None);
+        let place = |p: &Project, id: Uid| (p.track_index(id).unwrap(), p.track(id).unwrap().parent);
+        // A, the group, B, C, the return.
+        for (beside, below, at) in [(a, false, (0, None)), (a, true, (1, None)), (b, false, (2, Some(g))), (b, true, (3, Some(g))), (g, false, (1, None)), (g, true, (3, None)), (c, true, (4, None))] {
+            let mut p = p.clone();
+            let added = p.add_track_beside(beside, below).unwrap();
+            assert_eq!(place(&p, added), at, "beside {beside:?}, below: {below}");
+        }
+        assert_eq!(p.add_track_beside(r, true), None);
     }
 
     #[test]

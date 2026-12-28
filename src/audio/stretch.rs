@@ -16,6 +16,10 @@ pub trait Stretcher: Send {
     fn reset(&mut self);
     #[allow(clippy::too_many_arguments)]
     fn render(&mut self, buf: &AudioBuffer, n0: i64, len: usize, map: Map, slices: Slices, gain: f32, out: &mut Block);
+
+    /// Whether another sound given to it is gone into by itself, what it lays down lying over what
+    /// it did before.
+    fn blends(&self) -> bool;
 }
 
 pub fn create(mode: StretchMode) -> Box<dyn Stretcher> {
@@ -250,6 +254,10 @@ impl Locked<'_> {
 pub struct Resampler;
 
 impl Stretcher for Resampler {
+    fn blends(&self) -> bool {
+        false
+    }
+
     fn reset(&mut self) {}
 
     fn render(&mut self, buf: &AudioBuffer, n0: i64, len: usize, map: Map, _slices: Slices, gain: f32, out: &mut Block) {
@@ -267,6 +275,10 @@ impl Stretcher for Resampler {
 pub struct Beats;
 
 impl Stretcher for Beats {
+    fn blends(&self) -> bool {
+        false
+    }
+
     fn reset(&mut self) {}
 
     fn render(&mut self, buf: &AudioBuffer, n0: i64, len: usize, _map: Map, slices: Slices, gain: f32, out: &mut Block) {
@@ -383,6 +395,10 @@ pub fn fit(natural: i64, target: i64, reach: i64, window: &[f32], even: bool, at
 }
 
 impl Stretcher for Wsola {
+    fn blends(&self) -> bool {
+        true
+    }
+
     fn reset(&mut self) {
         self.expected = i64::MIN;
     }
@@ -539,6 +555,10 @@ impl Vocoder {
 }
 
 impl Stretcher for Vocoder {
+    fn blends(&self) -> bool {
+        true
+    }
+
     fn reset(&mut self) {
         self.expected = i64::MIN;
     }

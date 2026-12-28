@@ -11,6 +11,8 @@ pub enum Scope {
     Arranger,
     NoteEditor,
     AudioEditor,
+    /// The notes sung in an audio clip, in the editor.
+    PitchEditor,
     /// The editor's timeline view, whatever clips are in it. Where there are notes, the note
     /// editor's shortcuts work there too.
     Timeline,
@@ -30,7 +32,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 13] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::Slices, Scope::KeyboardMidi, Scope::Slots, Scope::Launcher];
+    pub const ALL: [Scope; 14] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::PitchEditor, Scope::Timeline, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::Slices, Scope::KeyboardMidi, Scope::Slots, Scope::Launcher];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -38,6 +40,7 @@ impl Scope {
             Scope::Arranger => "Arranger",
             Scope::NoteEditor => "Note Editor",
             Scope::AudioEditor => "Audio Editor",
+            Scope::PitchEditor => "Pitch Editor",
             Scope::Timeline => "Timeline",
             Scope::Automation => "Automation",
             Scope::Devices => "Devices",
@@ -124,6 +127,11 @@ pub enum Action {
     NoteHumanize,
     NoteFold,
     ExpressionEdit,
+    PitchFineUp,
+    PitchFineDown,
+    PitchCorrect,
+    PitchJoin,
+    PitchReset,
     RangeCopy,
     RangeCut,
     RangeCutSliced,
@@ -252,10 +260,10 @@ pub struct Spec {
     pub defaults: Vec<Binding>,
 }
 
-const TIMELINES: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline, Scope::Automation];
-const EDITORS: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::Timeline, Scope::Slices];
+const TIMELINES: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::PitchEditor, Scope::Timeline, Scope::Automation];
+const EDITORS: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::PitchEditor, Scope::Timeline, Scope::Slices];
 /// Where things are picked one by one, Shift adding to them.
-const PICKING: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::Timeline, Scope::Slices, Scope::Devices];
+const PICKING: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::PitchEditor, Scope::Timeline, Scope::Slices, Scope::Devices];
 
 pub fn specs() -> &'static [Spec] {
     static SPECS: OnceLock<Vec<Spec>> = OnceLock::new();
@@ -278,6 +286,8 @@ pub fn specs() -> &'static [Spec] {
         let keyboard: &'static [Scope] = &[Scope::KeyboardMidi];
         let arranger: &'static [Scope] = &[Scope::Arranger];
         let notes: &'static [Scope] = &[Scope::NoteEditor];
+        let sung: &'static [Scope] = &[Scope::PitchEditor];
+        let pitched: &'static [Scope] = &[Scope::NoteEditor, Scope::PitchEditor];
         let clips: &'static [Scope] = &[Scope::Arranger, Scope::AudioEditor];
         let ranges: &'static [Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline, Scope::Slices];
         let slices: &'static [Scope] = &[Scope::Slices];
@@ -367,10 +377,15 @@ pub fn specs() -> &'static [Spec] {
             key(Action::ExpandAutomation, "automation.expand-all", "Expand All Automation", arranger, &[(none, Key::A)]),
             key(Action::NoteDelete, "note.delete", "Delete", timed, &[(none, Key::Delete), (none, Key::Backspace)]),
             key(Action::NoteDuplicate, "note.duplicate", "Duplicate", timed, &[(ctrl, Key::D)]),
-            key(Action::NoteUp, "note.up", "Up", notes, &[(none, Key::ArrowUp)]),
-            key(Action::NoteDown, "note.down", "Down", notes, &[(none, Key::ArrowDown)]),
-            key(Action::OctaveUp, "note.octave-up", "Octave Up", notes, &[(shift, Key::ArrowUp)]),
-            key(Action::OctaveDown, "note.octave-down", "Octave Down", notes, &[(shift, Key::ArrowDown)]),
+            key(Action::NoteUp, "note.up", "Up", pitched, &[(none, Key::ArrowUp)]),
+            key(Action::NoteDown, "note.down", "Down", pitched, &[(none, Key::ArrowDown)]),
+            key(Action::OctaveUp, "note.octave-up", "Octave Up", pitched, &[(shift, Key::ArrowUp)]),
+            key(Action::OctaveDown, "note.octave-down", "Octave Down", pitched, &[(shift, Key::ArrowDown)]),
+            key(Action::PitchFineUp, "pitch.fine-up", "Up 10 Cents", sung, &[(alt, Key::ArrowUp)]),
+            key(Action::PitchFineDown, "pitch.fine-down", "Down 10 Cents", sung, &[(alt, Key::ArrowDown)]),
+            key(Action::PitchCorrect, "pitch.correct", "Correct Pitch", sung, &[(none, Key::Q)]),
+            key(Action::PitchJoin, "pitch.join", "Join Notes", sung, &[(ctrl, Key::J)]),
+            key(Action::PitchReset, "pitch.reset", "Reset Notes", sung, &[(none, Key::Delete), (none, Key::Backspace)]),
             key(Action::NoteEarlier, "note.earlier", "Earlier", notes, &[(none, Key::ArrowLeft)]),
             key(Action::NoteLater, "note.later", "Later", notes, &[(none, Key::ArrowRight)]),
             key(Action::NoteQuantize, "note.quantize", "Quantize", notes, &[(none, Key::Q)]),
@@ -387,8 +402,8 @@ pub fn specs() -> &'static [Spec] {
             key(Action::RangePaste, "time.paste", "Paste", editing, &[(ctrl, Key::V)]),
             key(Action::RangePasteSliced, "time.paste-sliced", "Paste Sliced", editing, &[(ctrl_shift, Key::V)]),
             key(Action::RangeDuplicateSliced, "time.duplicate-sliced", "Duplicate Sliced", editing, &[(ctrl_shift, Key::D)]),
-            key(Action::NoteSelectAll, "note.select-all", "Select All", notes, &[(ctrl, Key::A)]),
-            key(Action::NoteDeselect, "note.deselect", "Deselect", notes, &[(none, Key::Escape)]),
+            key(Action::NoteSelectAll, "note.select-all", "Select All", pitched, &[(ctrl, Key::A)]),
+            key(Action::NoteDeselect, "note.deselect", "Deselect", pitched, &[(none, Key::Escape)]),
             key(Action::SliceCopy, "slice.copy", "Copy", slices, &[(ctrl, Key::C)]),
             key(Action::SliceCut, "slice.cut", "Cut", slices, &[(ctrl, Key::X)]),
             key(Action::SlicePaste, "slice.paste", "Paste", slices, &[(ctrl, Key::V)]),
@@ -413,7 +428,7 @@ pub fn specs() -> &'static [Spec] {
             gesture(Action::Tension, "tension", "Curve Tension", &[Scope::Arranger, Scope::Automation], "Drag Segment", alt),
             gesture(Action::Zoom, "zoom", "Zoom", TIMELINES, "Scroll", ctrl),
             gesture(Action::VerticalZoom, "vertical-zoom", "Track Height", EDITORS, "Scroll", alt),
-            gesture(Action::Pan, "pan", "Pan View", &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline], "Middle-Drag", none),
+            gesture(Action::Pan, "pan", "Pan View", &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::PitchEditor, Scope::Timeline], "Middle-Drag", none),
             gesture(Action::Fine, "fine", "Fine Adjust", &[Scope::Devices, Scope::Mixer], "Drag", shift),
             gesture(Action::Modulate, "modulate", "Modulation Amount", &[Scope::Devices], "Drag", alt),
             key(Action::LauncherKeys, "launcher.keys", "Clip Launcher Keys", &[Scope::Global, Scope::Launcher, Scope::Slots], &[(ctrl_shift, Key::L)]),

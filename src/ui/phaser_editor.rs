@@ -85,7 +85,7 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
     let mut changed = false;
     table.heading_with("Stages", |ui| {
         changed |= choice(ui, track, device, p::STAGES, &p::COUNTS, color);
-        widgets::note_cell(ui, "a notch for every two");
+        widgets::explain_cell(ui, "a notch for every two");
     });
     table.heading_with("Character", |ui| {
         changed |= choice(ui, track, device, p::CHARACTER, &p::CHARACTERS, color);
@@ -94,12 +94,12 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
             p::LAMP => "a lamp and its photocells: it throbs, its notches wide apart",
             _ => "sweeps evenly in pitch and adds nothing",
         };
-        widgets::note_cell(ui, about);
+        widgets::explain_cell(ui, about);
     });
     table.heading_with("Wave", |ui| changed |= choice(ui, track, device, p::WAVE, &p::SHAPES, color));
     table.heading_with("Sync", |ui| {
         changed |= choice(ui, track, device, p::SYNC, &["Off", "On"], color);
-        widgets::note_cell(ui, "the rate as a note value of the tempo, in place with the song");
+        widgets::explain_cell(ui, "the rate as a note value of the tempo, in place with the song");
     });
     if changed {
         session.action_label = Some("Phaser".into());

@@ -89,13 +89,13 @@ fn compressor(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
                 if choice(ui, track, device, c::DETECT, &c::DETECTS, color) {
                     session.action_label = Some("Compressor".into());
                 }
-                widgets::note_cell(ui, "peaks, or the RMS over 10 ms; a sidechained key is what it listens to, above the Key Cut");
+                widgets::explain_cell(ui, "peaks, or the RMS over 10 ms; a sidechained key is what it listens to, above the Key Cut");
             });
             table.heading_with("Auto Release", |ui| {
                 if choice(ui, track, device, c::AUTO_RELEASE, &["Off", "On"], color) {
                     session.action_label = Some("Compressor".into());
                 }
-                widgets::note_cell(ui, "the release slows the longer it keeps compressing, up to ten times");
+                widgets::explain_cell(ui, "the release slows the longer it keeps compressing, up to ten times");
             });
             makeup_row(table, track, device, c::MAKEUP_MODE, "Makeup", session, color);
             lookahead_row(table, track, device, c::LOOKAHEAD, session, color);
@@ -111,7 +111,7 @@ pub(super) fn makeup_row(table: &mut Table<'_>, track: &mut Track, device: Uid, 
         if choice(ui, track, device, index, &makeup::MODES, color) {
             session.action_label = Some("Makeup Mode".into());
         }
-        widgets::note_cell(ui, format!("Auto brings it back to the loudness it came in at, over the last seconds, adding no latency; {knob} trims it"));
+        widgets::explain_cell(ui, format!("Auto brings it back to the loudness it came in at, over the last seconds, adding no latency; {knob} trims it"));
     });
 }
 
@@ -225,7 +225,7 @@ fn gate(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Ses
                 if choice(ui, track, device, g::LISTEN, &["Off", "On"], color) {
                     session.action_label = Some("Gate".into());
                 }
-                widgets::note_cell(ui, "hear what it goes by, between Key Low and Key High");
+                widgets::explain_cell(ui, "hear what it goes by, between Key Low and Key High");
             });
             sidechain_row(table, track, device, keys, |_| {});
         });
@@ -392,7 +392,7 @@ fn de_esser(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             if choice(ui, track, device, index, labels, color) {
                 session.action_label = Some("De-esser".into());
             }
-            widgets::note_cell(ui, about);
+            widgets::explain_cell(ui, about);
         });
     };
     pick(table, "Detect", de::DETECT, &de::DETECTS, if level { "an ess is where the band is loud" } else { "an ess is where the band stands out, however loud the voice" });
@@ -426,7 +426,7 @@ fn delay(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
     table.heading_with("Sync", |ui| choice(ui, track, device, d::SYNC, &["Off", "On"], color));
     table.heading_with("Mode", |ui| {
         choice(ui, track, device, d::MODE, &d::MODES, color);
-        widgets::note_cell(ui, if ping_pong { "echoes bounce left and right" } else { "each side echoes itself" });
+        widgets::explain_cell(ui, if ping_pong { "echoes bounce left and right" } else { "each side echoes itself" });
     });
     let timing: &[(usize, &str)] = if synced { &[(d::DIVISION, "Division"), (d::FEEL, "Feel")] } else { &[(d::TIME, "Time")] };
     let list: Vec<(usize, &str)> = timing.iter().copied().chain([(d::FEEDBACK, "Feedback"), (d::MIX, "Mix"), (d::WIDTH, "Width"), (d::OFFSET, "Offset"), (d::LOW_CUT, "Low Cut"), (d::HIGH_CUT, "High Cut"), (d::SATURATION, "Saturation"), (d::MOD_DEPTH, "Mod Depth"), (d::MOD_RATE, "Mod Rate"), (d::DUCK, "Duck")]).collect();
@@ -529,7 +529,7 @@ fn reverb(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
                 if choice(ui, track, device, r::FREEZE, &["Off", "On"], color) {
                     session.action_label = Some("Freeze".into());
                 }
-                widgets::note_cell(ui, "holds the hall as it is, nothing more going in");
+                widgets::explain_cell(ui, "holds the hall as it is, nothing more going in");
             });
         }
         table.title("Space", "how long before it, what of it is heard, how wide, and how much");
@@ -628,7 +628,7 @@ fn saturator(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mu
             scope(table, device, session, SCOPE_H, false, false);
             table.heading_with("Mode", |ui| {
                 choice(ui, track, device, s::MODE, &s::MODES, color);
-                widgets::note_cell(ui, about);
+                widgets::explain_cell(ui, about);
             });
             knobs(table, track, device, session, color, &[(s::DRIVE, "Drive"), (s::BIAS, "Bias"), (s::TONE, "Tone"), (s::OUTPUT, "Output"), (s::MIX, "Mix")]);
         });
@@ -812,7 +812,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
                     ch::TRIANGLE => "bends the pitch up and down evenly",
                     _ => "eases in and out of each bend",
                 };
-                widgets::note_cell(ui, about);
+                widgets::explain_cell(ui, about);
             });
         });
     });
@@ -855,7 +855,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
         if choice(ui, track, device, ch::SYNC, &["Off", "On"], color) {
             session.action_label = Some("Chorus".into());
         }
-        widgets::note_cell(ui, "the rate as a note value of the tempo");
+        widgets::explain_cell(ui, "the rate as a note value of the tempo");
     });
     let synced = value(track, device, ch::SYNC, session.transport.playhead) >= 0.5;
     let timing: &[(usize, &str)] = if synced { &[(ch::DIVISION, "Division"), (ch::FEEL, "Feel")] } else { &[(ch::RATE, "Rate")] };

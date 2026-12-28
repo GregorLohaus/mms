@@ -280,7 +280,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.part(|table| {
                 table.heading_with("Gate", |ui| choice(ui, track, device, kick::GATE, &["Off", "On"], amp));
                 knobs(table, track, device, session, &[(kick::RELEASE, "Release", amp), (kick::VELOCITY, "Velocity", play), (kick::VARIATION, "Variation", play)]);
-                table.note("Gated, a hit ends Release after its note, so a note's length cuts a long kick. Velocity is how much a soft hit loses in level; Variation wanders every hit in pitch, level and click");
+                table.explain("Gated, a hit ends Release after its note, so a note's length cuts a long kick. Velocity is how much a soft hit loses in level; Variation wanders every hit in pitch, level and click");
             });
         });
     });
@@ -292,27 +292,27 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 toggle(ui, track, device, kick::KEY_TRACK, "K", amp);
                 widgets::caption_cell(ui, "from C1");
             });
-            table.note("The sweep is the knock's fall, the bend a slower one under it, up or down. Key-tracked, a note over one that isn't over yet slides into it over the Glide");
+            table.explain("The sweep is the knock's fall, the bend a slower one under it, up or down. Key-tracked, a note over one that isn't over yet slides into it over the Glide");
         });
         row.block(|table| {
             table.heading("Knock");
             knobs(table, track, device, session, &[(kick::KNOCK_LEVEL, "Level", knock), (kick::KNOCK_RATIO, "Ratio", knock), (kick::KNOCK_DECAY, "Decay", knock), (kick::KNOCK_FM, "FM", knock)]);
-            table.note("The beater's own tone: a second wave at a ratio of the body, dying sooner; FM lets it bend the body's wave");
+            table.explain("The beater's own tone: a second wave at a ratio of the body, dying sooner; FM lets it bend the body's wave");
         });
         row.block(|table| {
             table.heading("Velocity to");
             knobs(table, track, device, session, &[(kick::VEL_SWEEP, "Sweep", pitch), (kick::VEL_CLICK, "Click", theme::arm()), (kick::VEL_DRIVE, "Drive", fx), (kick::VEL_DECAY, "Decay", amp)]);
-            table.note("What a soft hit loses besides its level: its pitch sweep, its click, its drive and its length");
+            table.explain("What a soft hit loses besides its level: its pitch sweep, its click, its drive and its length");
         });
         row.block(|table| {
             table.heading_with("Drive", |ui| choice(ui, track, device, kick::DRIVE_MODE, &kick::DRIVES, fx));
             knobs(table, track, device, session, &[(kick::PUNCH, "Punch", fx), (kick::DRIVE, "Drive", fx), (kick::CRUSH, "Crush", fx), (kick::TONE, "Tone", fx), (kick::LOW_CUT, "Low Cut", fx)]);
-            table.note("Punch is a short push of the first moments, over the drive; Low Cut takes out what the system can't play");
+            table.explain("Punch is a short push of the first moments, over the drive; Low Cut takes out what the system can't play");
         });
         row.block(|table| {
             table.heading("Rumble");
             knobs(table, track, device, session, &[(kick::RUMBLE_LEVEL, "Level", rumble), (kick::RUMBLE_DECAY, "Decay", rumble), (kick::RUMBLE_TONE, "Tone", rumble), (kick::WIDTH, "Width", play), (kick::OUTPUT, "Output", play)]);
-            table.note("A dark tail that comes up as the hit dies away, fed back and rounded off. Width spreads the noise click and the rumble; the low end stays in the middle");
+            table.explain("A dark tail that comes up as the hit dies away, fed back and rounded off. Width spreads the noise click and the rumble; the low end stays in the middle");
         });
     });
 }

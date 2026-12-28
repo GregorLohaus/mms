@@ -14,6 +14,8 @@ use crate::model::sampler::{Cuts, LoopMode, MOST_SLICES, Play as ZonePlay, Sampl
 use crate::model::{Branch, ChainKind, Device, DeviceKind, MediaRef, ModSource, Modulator, ParamTarget, Pattern, Step, Track, Uid, follow, mask, poly};
 use crate::ui;
 
+const PINNED: Param = Param::new("pinned", Kind::Flag, "It stays when the user clicks a panel, or not");
+const COLLAPSED: Param = Param::new("collapsed", Kind::Flag, "It shows only its title bar, or all of it");
 const NAME: Param = Param::new("name", Kind::Choice(|| DeviceKind::ALL.into_iter().flat_map(|k| Device::catalog(k)).copied().collect()), "Which of mms's own devices").needed();
 const OUTPUT_OF: Param = Param::new("output_of", Kind::Id, "Puts it in the parallel chain on an output of this device, by its id, rather than in the track's chain");
 const OUTPUT: Param = Param::new("output", Kind::count(1, 64), "With output_of: which output, from 1");
@@ -117,7 +119,7 @@ pub static DEVICES: Tool<Run> = Tool {
             let (track, device) = app.device_at(args)?;
             let (id, title, own) = (device.id, format!("{} — {}", device.name, track.name), has_editor(device));
             if own {
-                app.session.synth_editors.insert(id);
+                app.session.open_editor(id, None);
             } else {
                 app.audio.plugins.open_editor(id, &title)?;
             }
@@ -127,10 +129,20 @@ pub static DEVICES: Tool<Run> = Tool {
             let (_, device) = app.device_at(args)?;
             let (id, own) = (device.id, has_editor(device));
             if own {
-                app.session.synth_editors.remove(&id);
+                app.session.close_editor(id, None);
             } else {
                 app.audio.plugins.close_editor(id);
             }
+            done()
+        }),
+        changes("editor_window", "pins the window of a device's editor, so that it stays when the user clicks a panel, or collapses it to its title bar, which stays too; not a plugin's own", &[DEVICE, PINNED, COLLAPSED], |app, _, args| {
+            let (_, device) = app.device_at(args)?;
+            if !has_editor(device) {
+                return Err("its editor is no window of mms's".into());
+            }
+            let standing = app.session.standing.entry((device.id, None)).or_default();
+            standing.pinned = args.get("pinned").unwrap_or(standing.pinned);
+            standing.collapsed = args.get("collapsed").unwrap_or(standing.collapsed);
             done()
         }),
         changes("show_output", "shows the parallel chain on an output in the device panel, or folds it", &[DEVICE, WHICH_OUTPUT, ON.needed()], |app, _, args| {
@@ -693,12 +705,12 @@ pub static KIT: Tool<Run> = Tool {
             let pad = pad(args)?;
             drum_machine::source_device(kit_mut(app, args)?.pads[pad].source).ok_or("a sample pad has no synth editor")?;
             let id = app.device_at(args)?.1.id;
-            app.session.pad_editors.insert((id, pad));
+            app.session.open_editor(id, Some(pad));
             done()
         }),
         changes("close_pad", "closes it", &[DEVICE, PAD], |app, _, args| {
             let id = app.device_at(args)?.1.id;
-            app.session.pad_editors.remove(&(id, pad(args)?));
+            app.session.close_editor(id, Some(pad(args)?));
             done()
         }),
         changes("add_pattern", "adds an empty pattern; tells its number and note", &[DEVICE], |app, _, args| add_pattern(app, args, None)),
@@ -755,7 +767,7 @@ pub static KIT: Tool<Run> = Tool {
         changes("play_pattern", "plays a pattern until stop_pattern, in the open editor", &[DEVICE, KIT_PATTERN], |app, _, args| {
             // Playing it from the editor holds its note on the track, changing nothing of the kit.
             let (pattern, id) = (kit_pattern(app, args)?, app.device_at(args)?.1.id);
-            app.session.synth_editors.insert(id);
+            app.session.open_editor(id, None);
             app.session.editor_focus = Some(id);
             app.session.pattern_play = Some((id, pattern));
             done()

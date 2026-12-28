@@ -114,15 +114,15 @@ fn arpeggiator(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &
     }
     table.row("Octaves", |ui| {
         choice(ui, track, device, arp::ORDER, &arp::ORDERS, color);
-        widgets::note_cell(ui, arp::ORDERS_ABOUT[at(track, arp::ORDER).min(arp::ORDERS_ABOUT.len() - 1)]);
+        widgets::explain_cell(ui, arp::ORDERS_ABOUT[at(track, arp::ORDER).min(arp::ORDERS_ABOUT.len() - 1)]);
     });
     table.row("Restart", |ui| {
         choice(ui, track, device, arp::RESTART, &arp::RESTARTS, color);
-        widgets::note_cell(ui, arp::RESTARTS_ABOUT[at(track, arp::RESTART).min(arp::RESTARTS_ABOUT.len() - 1)]);
+        widgets::explain_cell(ui, arp::RESTARTS_ABOUT[at(track, arp::RESTART).min(arp::RESTARTS_ABOUT.len() - 1)]);
     });
     table.row("Hold", |ui| {
         choice(ui, track, device, arp::HOLD, &["Off", "On"], color);
-        widgets::note_cell(ui, if at(track, arp::HOLD) > 0 { "Keys play on once let go, until the next ones are pressed" } else { "Keys play while they are held" });
+        widgets::explain_cell(ui, if at(track, arp::HOLD) > 0 { "Keys play on once let go, until the next ones are pressed" } else { "Keys play while they are held" });
     });
     knobs(table, track, device, session, color, &[(arp::RATE, "Rate"), (arp::FEEL, "Feel"), (arp::SWING, "Swing"), (arp::GATE, "Gate"), (arp::OCTAVES, "Octaves"), (arp::REPEATS, "Repeats")]);
     table.heading_with("Steps", |ui| {
@@ -170,7 +170,7 @@ fn arpeggiator(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &
         }
     }
     set_pattern(track, device, session, p);
-    table.note("Drag across a lane to draw its steps, double-click a bar to put it back. A rest leaves no note of the pattern out; a tie holds the note before on; a ratchet strikes it again within its step.");
+    table.explain("Drag across a lane to draw its steps, double-click a bar to put it back. A rest leaves no note of the pattern out; a tie holds the note before on; a ratchet strikes it again within its step.");
 }
 
 /// What the steps from `pass` on play: each note where it is struck and as long as it sounds.

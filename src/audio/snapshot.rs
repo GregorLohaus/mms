@@ -100,6 +100,9 @@ fn ears(track: &Track, slots: &[DeviceSlot], sample_rate: f32) -> Vec<Ear> {
 pub struct DeviceSlot {
     pub id: Uid,
     pub enabled: bool,
+    /// Whether it has a processor, here or in the snapshot before: a plugin that isn't installed has
+    /// none, nor does one restarting, which must let go of the one it had.
+    pub plays: bool,
     pub instrument: bool,
     /// Whether sound goes into it, rather than notes.
     pub effect: bool,
@@ -165,6 +168,9 @@ pub struct TrackState {
 /// in it than in the clip's own file.
 type TakeBuffers = (u32, Arc<AudioBuffer>, Option<Arc<AudioBuffer>>, f64);
 
+/// How many samples a region takes to go into its file with other notes.
+pub const CHANGED: usize = 480;
+
 pub struct Region {
     pub id: Uid,
     pub piece: usize,
@@ -178,6 +184,9 @@ pub struct Region {
     pub markers: Vec<WarpMarker>,
     pub slices: Vec<(f64, f64, f64)>,
     pub buffer: Arc<AudioBuffer>,
+    /// What it read before, where that changed while it played, and for how many samples it has gone
+    /// from that into this (up to `CHANGED`; it is kept after, not to be freed on the audio thread).
+    pub was: Option<(Arc<AudioBuffer>, usize)>,
     pub stretcher: Option<Box<dyn Stretcher>>,
     pub fades: Vec<(f64, f64, bool)>,
     /// For a clip on the grid when the song swings: the swing, and where the region starts as
@@ -475,7 +484,9 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
         };
         let any_reversed = m.slices.iter().any(|s| s.reversed);
         let (cuts, reversed_cuts) = (cuts_for(false), if any_reversed { cuts_for(true) } else { Vec::new() });
-        let reversed_buffer = if any_reversed { media.audio_reversed(path) } else { None };
+        // What is heard is the file with the notes the clip changes.
+        let heard = media.retuned(path, &m.pitch).unwrap_or_else(|| buffer.clone());
+        let reversed_buffer = if any_reversed { media.retuned_reversed(path, &m.pitch) } else { None };
         let (fin, fout) = clip.fades();
         // A comped clip plays each take where the comp picks it, crossfading where it switches.
         let half = m.comp_half(spb);
@@ -486,8 +497,8 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
                 .iter()
                 .filter_map(|t| {
                     let path = t.path.as_deref()?;
-                    let buffer = media.audio(path)?;
-                    let reversed = if any_reversed { media.audio_reversed(path) } else { None };
+                    let buffer = media.retuned(path, &t.pitch)?;
+                    let reversed = if any_reversed { media.retuned_reversed(path, &t.pitch) } else { None };
                     Some((t.id, buffer, reversed, t.shift))
                 })
                 .collect()
@@ -513,7 +524,7 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
                     let (buffer, shift) = if take == 0 {
                         match (g.reversed, &reversed_buffer) {
                             (true, Some(rb)) => (rb.clone(), 0.0),
-                            _ => (buffer.clone(), 0.0),
+                            _ => (heard.clone(), 0.0),
                         }
                     } else {
                         let Some((_, tb, rb, shift)) = takes.iter().find(|t| t.0 == take) else { continue };
@@ -566,6 +577,7 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
                             .map(|&(beat, from, to)| ((swing.heard(written + beat - offset) - start) * samples_per_beat, from + moved, to + moved))
                             .collect(),
                         buffer,
+                        was: None,
                         stretcher,
                         fades,
                         swing: (!swing.straight()).then(|| (swing.clone(), written)),
@@ -616,6 +628,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
             Some(DeviceSlot {
                 id: d.id,
                 enabled: d.on() && there,
+                plays: there,
                 instrument: d.kind == crate::model::DeviceKind::Instrument,
                 effect: d.kind == crate::model::DeviceKind::AudioFx,
                 // Found once every track is in (see `build`).

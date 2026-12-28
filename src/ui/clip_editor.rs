@@ -6,6 +6,7 @@ use super::audio_editor::{AudioEditor, CONTROLS_W};
 use super::axis::{self, TimeAxis};
 use super::note_layers;
 use super::piano_roll::PianoRoll;
+use super::pitch_view::PitchView;
 use super::time_tools::{self, TimeOp};
 use super::{theme, widgets};
 use crate::keymap::{self, Action};
@@ -14,7 +15,7 @@ use crate::media_cache::MediaCache;
 use crate::model::note_ops::LayerResult;
 use crate::model::{Clip, ClipContent, ClipKind, Note, Project, Uid, View};
 use crate::multiplayer::{On, Spot};
-use crate::session::{Focus, Session, TimeSelection};
+use crate::session::{ClipView, Focus, Session, TimeSelection};
 
 const GUTTER: f32 = 56.0;
 const RULER_H: f32 = 20.0;
@@ -100,6 +101,7 @@ struct Source {
 pub struct ClipEditor {
     roll: PianoRoll,
     audio: AudioEditor,
+    pitch: PitchView,
     /// What is shown: the clip on its own, or the tracks whose clips the timeline shows. A change
     /// of it starts afresh; clips coming and going on the same tracks keep the view.
     shown: Vec<Uid>,
@@ -122,6 +124,13 @@ pub struct ClipEditor {
     /// Which pass of each looped clip is edited, by where it shows its content from: the one
     /// the pointer is over (every pass plays the same content), kept while a button is down.
     live_passes: HashMap<Uid, f64>,
+}
+
+/// The clip whose sung notes the editor shows, on its own: an audio or video clip, where they are
+/// asked for.
+pub fn pitched(project: &Project, session: &Session) -> Option<Uid> {
+    let id = session.selection.editor_clip.filter(|_| session.clip_view == ClipView::Pitch)?;
+    matches!(project.clip(id)?.kind(), ClipKind::Audio | ClipKind::Video).then_some(id)
 }
 
 /// Where heard notes' editor ids start: past any note's own id.
@@ -453,6 +462,7 @@ impl ClipEditor {
             self.fitted = false;
             self.refit_pitch = true;
             self.audio.reset();
+            self.pitch.reset();
         }
         // The merged notes' ids go by each clip's place among them, so they change with the clips.
         if clips != self.clips {
@@ -469,13 +479,22 @@ impl ClipEditor {
         if let Some(done) = super::slices::keys(ui, project, session) {
             session.action_label = Some(done.into());
         }
+        let pitched = pitched(project, session).filter(|_| single);
+        if let Some(id) = pitched {
+            session.slices = None;
+            self.pitch.listen(project, media, id);
+            self.pitch.keys(ui, project, session, id);
+        }
         let (midi, _) = partition(project, &clips);
         let (delete, duplicate) = if single && midi.is_empty() { (Action::ClipDelete, Action::ClipDuplicate) } else { (Action::NoteDelete, Action::NoteDuplicate) };
         let view = if single { View::Alone } else { View::Song };
-        time_tools::range_keys(ui, project, session, &clips, view);
+        if pitched.is_none() {
+            time_tools::range_keys(ui, project, session, &clips, view);
+        }
         // An audio, video or drawn clip open on its own, no time range in it: its duplicate goes
         // after it, as in the arranger.
         if single
+            && pitched.is_none()
             && midi.is_empty()
             && session.selection.time.is_none()
             && session.slices.is_none()
@@ -489,7 +508,8 @@ impl ClipEditor {
                 session.action_label = Some("Duplicate Clip".into());
             }
         }
-        if let Some(op) = time_tools::time_op(ui, session, delete, duplicate) {
+        let op = if pitched.is_none() { time_tools::time_op(ui, session, delete, duplicate) } else { None };
+        if let Some(op) = op {
             match (op, session.selection.time) {
                 // Splitting in the editor cuts the clips inside, at the selection's edges.
                 (TimeOp::Split, Some(time)) => {
@@ -501,7 +521,9 @@ impl ClipEditor {
             }
         }
         let targets: Vec<Uid> = if single || session.selection.time.is_some() { clips.clone() } else { clips.iter().copied().filter(|c| session.selection.clips.contains(c)).collect() };
-        time_tools::reverse(ui, project, session, &targets, view);
+        if pitched.is_none() {
+            time_tools::reverse(ui, project, session, &targets, view);
+        }
 
         let (midi, media_clips) = partition(project, &clips);
         self.audio.focus = if single { media_clips.first().copied() } else { self.audio.focus.filter(|f| media_clips.contains(f)) };
@@ -526,14 +548,19 @@ impl ClipEditor {
             return;
         }
 
-        let analysis = self.audio.analyse(project, media);
+        let analysis = if pitched.is_none() { self.audio.analyse(project, media) } else { None };
         // The clip's settings beside the lanes, a table sharing its edge with them.
-        let left = if analysis.is_some() { full.left() + CONTROLS_W } else { full.left() };
+        let left = if analysis.is_some() || pitched.is_some() { full.left() + CONTROLS_W } else { full.left() };
         if let Some(a) = &analysis {
             let panel = Rect::from_min_max(full.min, pos2(left, full.bottom()));
             if self.audio.controls(ui, panel, project, session, a, !single) {
                 self.audio.focus = None;
             }
+        }
+        if let Some(id) = pitched {
+            self.pitch.controls(ui, Rect::from_min_max(full.min, pos2(left, full.bottom())), project, session, id);
+        }
+        if left > full.left() {
             ui.painter().vline(left - 0.5, full.y_range(), Stroke::new(1.0_f32, theme::separator()));
         }
         let ruler = Rect::from_min_max(pos2(left + GUTTER, full.top()), pos2(full.right(), full.top() + RULER_H));
@@ -612,6 +639,8 @@ impl ClipEditor {
             self.roll.axis.reveal(ruler, beat);
         }
         let midi_rect = lanes.iter().zip(&rects).zip(&folded).find(|((l, _), f)| l.0 == LaneKey::Midi && !**f).map(|((_, r), _)| *r);
+        // The sung notes are on rows as others are.
+        let midi_rect = midi_rect.or(pitched.and(rects.first().map(|r| PitchView::parts(Rect::from_min_max(pos2(r.left() + GUTTER, r.top()), r.max)).0)));
         let in_midi = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| midi_rect.is_some_and(|r| r.contains(p)));
         let mut dummy = 0.0;
         let zoomed = midi_rect.is_some_and(|r| axis::alt_zoom(ui, r, r.top() + if single { 0.0 } else { STRIP_H }, &mut self.roll.scroll_y, &mut self.roll.note_h, 4.0, 40.0));
@@ -625,6 +654,9 @@ impl ClipEditor {
         if let Some(arranger) = follow {
             arranger.px_per_beat = self.roll.axis.px_per_beat;
             arranger.scroll = self.roll.axis.beat(arranger.left);
+        }
+        if let (Some(id), Some(grid)) = (pitched, midi_rect) {
+            self.pitch.fit(&mut self.roll, project, grid, id);
         }
         let view = self.roll.axis.clone();
         session.people.place_in_time(ui, On::Ruler, ruler, ruler, &view);
@@ -644,6 +676,11 @@ impl ClipEditor {
                     self.midi_overview(ui, canvas, project, ids);
                 }
                 LaneKey::Midi => self.midi_lane(ui, rect, project, session, ids, &tracks_in, single),
+                LaneKey::Track(track) if pitched.is_some() => {
+                    session.people.place_in_time(ui, On::Clips(*track), canvas, canvas, &view);
+                    self.pitch.lane(ui, canvas, project, session, ids[0], &self.roll);
+                    PitchView::gutter(ui, gutter, project, session, &self.roll);
+                }
                 LaneKey::Track(track) => {
                     // A comped clip, alone, shows its takes under it.
                     let comped = if single && !folded { ids.first().map_or(0, |id| AudioEditor::take_count(project, *id)) } else { 0 };
@@ -666,7 +703,7 @@ impl ClipEditor {
                 }
             }
             let row = Rect::from_min_size(gutter.min, vec2(GUTTER, TITLE_H.min(rect.height())));
-            if (collapsible || *key != LaneKey::Midi) && lane_title(ui, row, &title, collapsible.then_some(folded), ui.id().with(("lane_title", *key))) {
+            if (collapsible || *key != LaneKey::Midi) && pitched.is_none() && lane_title(ui, row, &title, collapsible.then_some(folded), ui.id().with(("lane_title", *key))) {
                 toggle = Some(*key);
             }
             ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
@@ -1597,6 +1634,83 @@ mod tests {
         assert_eq!(heard, take(3), "and are heard as they are drawn");
         assert_eq!(session.selection.notes.len(), 3, "still picked");
         assert_eq!(session.action_label.as_deref(), Some("Resize 3 Notes"), "the step is named for the notes, not the comp");
+    }
+
+    #[test]
+    fn sung_notes_are_dragged_cut_joined_and_put_back_in_the_pitch_view() {
+        use crate::audio::{dsp::midi_hz, measure};
+        use egui::{Key, Modifiers, PointerButton};
+        // Two notes, a little over A3 and under C#4, of 0.8 seconds each, in C major.
+        let voice = |pitch: f64| measure::vowel(&measure::sung(48000.0, 0.8, |_| midi_hz(pitch), 1.0, 40).0, 48000.0);
+        let side: Vec<f32> = [voice(57.3), vec![0.0; 9600], voice(60.8), vec![0.0; 9600]].concat().iter().map(|v| *v as f32).collect();
+        let mut project = Project::empty();
+        project.tempo = 120.0;
+        project.scale = Some(crate::model::Scale { root: 0, kind: crate::model::ScaleKind::Major });
+        let track = project.add_track("Voice");
+        let mut clip = project.new_clip(ClipKind::Audio, 0.0, 4.0);
+        let id = clip.id;
+        let path = std::path::PathBuf::from("/virtual/voice.wav");
+        let ClipContent::Audio(m) = &mut clip.content else { unreachable!() };
+        m.set_path(path.clone());
+        project.track_mut(track).unwrap().clips.push(clip);
+        let mut media = MediaCache::new(std::sync::Arc::new(|| {}));
+        media.insert_audio(&path, crate::audio_data::AudioBuffer::new(48000, side.clone(), side));
+        let started = std::time::Instant::now();
+        while media.melody(&path).is_none() {
+            assert!(started.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            media.poll_audio();
+        }
+        let mut session = Session { focus: Focus::Editor, clip_view: ClipView::Pitch, ..Default::default() };
+        session.selection.track = Some(track);
+        session.selection.editor_clip = Some(id);
+        let (ctx, mut editor) = (egui::Context::default(), ClipEditor::default());
+        let mut frame = |project: &mut Project, session: &mut Session, editor: &mut ClipEditor, events: Vec<egui::Event>, modifiers: Modifiers| {
+            let input = egui::RawInput { events, modifiers, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| editor.show_clip(ui, project, session, &mut media, id));
+            });
+        };
+        let none = Modifiers::NONE;
+        (0..3).for_each(|_| frame(&mut project, &mut session, &mut editor, Vec::new(), none));
+        let heard = |p: &Project| {
+            let ClipContent::Audio(m) = &p.clip(id).unwrap().content else { unreachable!() };
+            m.pitch.iter().map(|n| (n.out() * 100.0).round() / 100.0).collect::<Vec<_>>()
+        };
+        let mut press = |project: &mut Project, session: &mut Session, editor: &mut ClipEditor, beat: f64, pitch: f32, by: f32, modifiers: Modifiers| {
+            let grid = editor.roll.grid;
+            let at = pos2(editor.roll.axis.x_written(beat), editor.roll.y_at(grid, pitch));
+            let to = at - vec2(0.0, by * editor.roll.note_h);
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![button(at, true)], vec![egui::Event::PointerMoved(at + 0.5 * (to - at))], vec![egui::Event::PointerMoved(to)], vec![button(to, false)], Vec::new()] {
+                frame(project, session, editor, events, modifiers);
+            }
+        };
+        // Up by about a semitone it goes to the scale's next note, and as far as dragged when freed.
+        press(&mut project, &mut session, &mut editor, 0.8, 57.3, 1.2, none);
+        assert_eq!(heard(&project), [59.0]);
+        assert_eq!(session.action_label.take().as_deref(), Some("Move Pitch"));
+        press(&mut project, &mut session, &mut editor, 0.8, 59.0, -0.5, Modifiers::ALT);
+        assert!((heard(&project)[0] - 58.5).abs() < 0.03, "{:?}", heard(&project));
+        // Cut by the slice tool, picked and joined again.
+        session.tool = crate::session::Tool::Slice;
+        press(&mut project, &mut session, &mut editor, 0.8, 58.5, 0.0, none);
+        assert_eq!((heard(&project).len(), session.action_label.take().as_deref()), (2, Some("Split Sung Note")));
+        session.tool = crate::session::Tool::Pointer;
+        press(&mut project, &mut session, &mut editor, 0.4, 58.5, 0.0, none);
+        press(&mut project, &mut session, &mut editor, 1.2, 58.5, 0.0, Modifiers::SHIFT);
+        let mut key = |project: &mut Project, session: &mut Session, editor: &mut ClipEditor, key: Key, modifiers: Modifiers| {
+            frame(project, session, editor, vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }], modifiers);
+        };
+        key(&mut project, &mut session, &mut editor, Key::J, Modifiers::COMMAND);
+        assert_eq!((heard(&project).len(), session.action_label.take().as_deref()), (1, Some("Join Sung Notes")));
+        // Put back, and all of them corrected: to the scale's nearest.
+        key(&mut project, &mut session, &mut editor, Key::Delete, none);
+        assert_eq!((heard(&project).len(), session.action_label.take().as_deref()), (0, Some("Reset Pitch")));
+        key(&mut project, &mut session, &mut editor, Key::Escape, none);
+        key(&mut project, &mut session, &mut editor, Key::Q, none);
+        assert_eq!((heard(&project), session.action_label.take().as_deref()), (vec![57.0, 60.0], Some("Correct Pitch")));
+        assert_eq!(project.clip(id).unwrap().length, 4.0);
     }
 
     fn drag_end(midi: crate::model::MidiData, picked: &[u32], grab: (u8, f64, f64), way: &[(f64, egui::Modifiers)]) -> (Vec<crate::model::MidiData>, Session) {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::clip::Piece;
 use super::note_ops::NoteLayer;
-use super::{Clip, ClipContent, Frame, MediaRef, NextId, Project, Segment, Slice, Slices, Uid};
+use super::{Clip, ClipContent, Frame, MediaRef, NextId, PitchEdits, Project, Segment, Slice, Slices, Uid};
 
 /// A stretch of one of the joined clips, in song beats: where it starts, until where it is heard
 /// (the next stretch takes over where they overlap).
@@ -45,6 +45,33 @@ fn mismatch(a: &MediaRef, b: &MediaRef) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// The notes one clip made of `clips` has changed, of each take's file: in each stretch of it those
+/// of the clip playing it from `start` to `end` of the song. None where two play the same stretch
+/// each with its own.
+fn join_pitch(clips: &[&Clip], start: f64, end: f64, seconds_per_beat: f64) -> Option<Vec<(u32, PitchEdits)>> {
+    let media = |c: &&'_ Clip| match &c.content {
+        ClipContent::Audio(m) | ClipContent::Video(m) => Some(m.clone()),
+        _ => None,
+    };
+    let all: Vec<(MediaRef, Vec<Piece>)> = clips.iter().filter_map(|c| Some((media(c)?, c.pieces()))).collect();
+    let takes: Vec<u32> = all.first()?.0.files().map(|f| f.0).collect();
+    let joined = takes.into_iter().map(|take| {
+        let parts: Vec<(&PitchEdits, Vec<(f64, f64)>)> = all
+            .iter()
+            .filter_map(|(m, pieces)| {
+                let inside = pieces.iter().filter(|p| p.start < end - 1e-9 && p.end > start + 1e-9);
+                let heard = inside.flat_map(|p| {
+                    let (a, b) = (p.start.max(start), p.end.min(end));
+                    m.heard_of(take, p.content + (a - p.start), b - a, seconds_per_beat).into_iter().map(|h| h.source)
+                });
+                Some((m.pitch_of(take)?, heard.collect()))
+            })
+            .collect();
+        Some((take, PitchEdits::joined(&parts)?))
+    });
+    joined.collect()
 }
 
 /// What a part played over a stretch of its clip's content (see `join_slices`).
@@ -209,6 +236,7 @@ impl Project {
         if end - start <= 1e-9 {
             return Err("select a time range to join".into());
         }
+        let seconds_per_beat = super::seconds_per_beat(self.tempo);
         let mut joined = Vec::new();
         for t in self.tracks.iter().filter(|t| tracks.contains(&t.id)) {
             let clips: Vec<&Clip> = t.clips.iter().filter(|c| !c.muted && c.start < end - 1e-9 && c.end() > start + 1e-9).collect();
@@ -226,6 +254,9 @@ impl Project {
                     {
                         return Err(format!("{}: these clips can't be one clip: {why}", t.name));
                     }
+                }
+                if join_pitch(&clips, start, end, seconds_per_beat).is_none() {
+                    return Err(format!("{}: these clips can't be one clip: they play the same notes at different pitches", t.name));
                 }
             }
             joined.push((t.id, clips.iter().map(|c| c.id).collect::<Vec<_>>()));
@@ -252,7 +283,10 @@ impl Project {
             clip.color = first.color;
             match &first.content {
                 ClipContent::Audio(_) | ClipContent::Video(_) => {
-                    let (media, fade_in, fade_out) = join_media(&parts(&clips, false), start, length);
+                    let (mut media, fade_in, fade_out) = join_media(&parts(&clips, false), start, length);
+                    for (take, pitch) in join_pitch(&clips, start, end, seconds_per_beat).into_iter().flatten() {
+                        media.pitch_of_mut(take).into_iter().for_each(|p| *p = pitch.clone());
+                    }
                     clip.content = if first.kind() == super::ClipKind::Video { ClipContent::Video(media) } else { ClipContent::Audio(media) };
                     (clip.fade_in, clip.fade_out) = (fade_in, fade_out);
                 }
@@ -319,6 +353,33 @@ mod tests {
         let id = clip.id;
         project.track_mut(track).unwrap().clips.push(clip);
         id
+    }
+
+    #[test]
+    fn joined_audio_keeps_the_notes_each_clip_changed() {
+        let mut project = Project::empty();
+        project.tempo = 120.0;
+        let track = project.add_track("Audio");
+        let first = audio(&mut project, track, 0.0, 4.0, "/voice.wav");
+        // A note in each half of the four seconds of the file two clips play one after the other.
+        let found = [(0.5, 60.2), (2.5, 64.1)].map(|(at, pitch)| crate::model::PitchNote::found(at, at + 0.8, pitch));
+        let second = project.split_clip(first, 2.0).unwrap();
+        let mut change = |id, at: f64, by: f64| {
+            let ClipContent::Audio(m) = &mut project.clip_mut(id).unwrap().content else { unreachable!() };
+            m.pitch.change(&found, &[at], |n| n.edit.shift = by);
+        };
+        change(first, 0.6, 1.0);
+        change(second, 0.6, 5.0);
+        change(second, 1.2, 2.0);
+        let id = project.join_range(0.0, 4.0, &[track]).unwrap()[0];
+        let ClipContent::Audio(m) = &project.clip(id).unwrap().content else { unreachable!() };
+        // The first note crosses from one into the other at a second: each half as it was.
+        assert_eq!(m.pitch.iter().map(|n| (n.start, n.end, n.edit.shift)).collect::<Vec<_>>(), [(0.5, 1.0, 1.0), (1.0, 1.3, 2.0)]);
+        // Two that play the same of it each its own way can't be one.
+        let other = audio(&mut project, track, 4.0, 4.0, "/voice.wav");
+        let ClipContent::Audio(m) = &mut project.clip_mut(other).unwrap().content else { unreachable!() };
+        m.pitch.change(&found, &[0.6], |n| n.edit.shift = -3.0);
+        assert!(project.join_range(0.0, 8.0, &[track]).unwrap_err().contains("different pitches"));
     }
 
     #[test]

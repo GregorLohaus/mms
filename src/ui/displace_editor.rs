@@ -120,18 +120,18 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                     if setting(track, d::FORM) == d::ROUND {
                         knobs(table, track, device, session, color, &[(d::CENTRE_X, "Centre X"), (d::CENTRE_Y, "Centre Y"), (d::REACH, "Reach")]);
                     }
-                    table.note("The Amounts are how far the waves move the picture across and up; round ones move it outward");
+                    table.explain("The Amounts are how far the waves move the picture across and up; round ones move it outward");
                 }
                 d::TWISTED => {
                     knobs(table, track, device, session, color, &[(d::TWIST, "Twist"), (d::BULGE, "Bulge"), (d::REACH, "Reach")]);
                     knobs(table, track, device, session, color, &[(d::CENTRE_X, "Centre X"), (d::CENTRE_Y, "Centre Y")]);
-                    table.note("Turned and swollen round its centre, less and less toward the Reach; a Bulge below nothing pinches");
+                    table.explain("Turned and swollen round its centre, less and less toward the Reach; a Bulge below nothing pinches");
                 }
                 d::BLOCKS => {
                     table.row("Cut", |ui| choice(ui, track, device, d::CUT, &d::CUTS, color));
                     knobs(table, track, device, session, color, &[(d::DIVISION, "Division"), (d::FEEL, "Feel"), (d::HOLD, "Hold")]);
                     knobs(table, track, device, session, color, &[(d::CHANCE, "Chance"), (d::PATTERN, "Pattern")]);
-                    table.note("At every step of the Division others jump, as many as the Chance; each is back after its Hold");
+                    table.explain("At every step of the Division others jump, as many as the Chance; each is back after its Hold");
                 }
                 d::TRACK => {
                     if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {
@@ -149,7 +149,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 }
                 _ => {
                     knobs(table, track, device, session, color, &[(d::DETAIL, "Detail"), (d::DRIFT, "Drift"), (d::PATTERN, "Pattern")]);
-                    table.note("Speed is how fast the swirls change; Drift takes them along the Angle as they do");
+                    table.explain("Speed is how fast the swirls change; Drift takes them along the Angle as they do");
                 }
             }
         });

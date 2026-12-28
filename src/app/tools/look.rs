@@ -37,6 +37,7 @@ pub static CLIPS: Tool<Run> = Tool {
         reads("takes", "the takes recorded in a clip, and which plays when", &[CLIP], takes),
         reads("markers", "how a clip is stretched, and its stretch markers", &[CLIP], markers),
         reads("transients", "where the hits in its file are, in seconds", &[CLIP], transients),
+        reads("sung", "the notes sung in its file, one voice at a time: each one's start and end in seconds of the file, where it is heard, the pitch it was sung at and is moved to, and what else clip_pitch made of it", &[CLIP, super::arrange::FILE_TAKE], sung),
         reads("beat_grid", "the tempo and beats found in its file, in seconds", &[CLIP], beat_grid),
         reads("flow", "how far a video clip's frames made for slow motion are", &[CLIP], flow),
         reads("frames", "the drawn frames of an animation clip", &[CLIP], frames),
@@ -149,6 +150,7 @@ impl App {
             "key_input": d.sidechain.map(|s| s.key()),
             "preset": d.preset,
             "editor_open": plugins.editor_open(d.id) || self.session.synth_editors.contains(&d.id),
+            "editor_window": self.session.standing.get(&(d.id, None)).filter(|s| s.stays()).map(|s| json!({ "pinned": s.pinned, "collapsed": s.collapsed })),
             "error": plugins.errors.get(&d.id),
             "latency_samples": Some(plugins.latency(d.id)).filter(|n| *n > 0),
             "process": match plugins.process(d.id) {
@@ -379,6 +381,28 @@ fn transients(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let path = app.media_at(args)?;
     let found = app.video.transients(&path).ok_or(ANALYSING)?;
     Ok(json!({ "seconds": found.iter().map(|t| round(*t)).collect::<Vec<_>>() }).into())
+}
+
+fn sung(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let melody = super::arrange::melody_of(app, args)?;
+    let (id, take) = (app.clip_at(args)?.id, args.get("take").unwrap_or(0));
+    let plain = crate::model::PitchEdit::default();
+    let set = |v: f64, plain: f64| (v != plain).then(|| round(v));
+    let notes = super::arrange::sung(app, id, take, &melody).into_iter().map(|(n, at)| {
+        told(json!({
+            // Never before it, for the note to be found by it.
+            "start": round((n.start * 1e4).ceil() / 1e4),
+            "end": round(n.end),
+            "content_beat": at.map(round),
+            "sung": round(n.pitch),
+            "pitch": round(n.out()),
+            "drift": set(n.edit.drift, plain.drift),
+            "vibrato": set(n.edit.vibrato, plain.vibrato),
+            "formant": set(n.edit.formant, plain.formant),
+            "gain": set(n.edit.gain, plain.gain),
+        }))
+    });
+    Ok(json!({ "notes": notes.collect::<Vec<_>>() }).into())
 }
 
 fn beat_grid(app: &mut App, _: &egui::Context, args: &Args) -> Did {
@@ -844,7 +868,7 @@ fn layouts(app: &mut App, _: &egui::Context, _: &Args) -> Did {
             "center": panels(&l.center),
             "sizes": { "left": round(l.left_width), "right": round(l.right_width), "top": round(l.top_height), "bottom": round(l.bottom_height) },
             "shares": shares,
-            "windows": l.windows.iter().map(|w| told(json!({ "panel": w.panel.key(), "hidden": w.hidden, "pinned": w.pinned }))).collect::<Vec<_>>(),
+            "windows": l.windows.iter().map(|w| told(json!({ "panel": w.panel.key(), "hidden": w.hidden, "pinned": w.standing.pinned, "collapsed": w.standing.collapsed }))).collect::<Vec<_>>(),
         }))
     });
     let tabbed = app.session.tabbed_panels.iter().map(|t| json!({ "name": t.name, "views": t.tabs.iter().map(|v| v.key()).collect::<Vec<_>>() }));

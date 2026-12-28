@@ -1444,18 +1444,17 @@ impl eframe::App for App {
         for floating in layout.windows.iter_mut().filter(|w| !w.hidden && shown(&w.panel)) {
             let panel = floating.panel.clone();
             let [x, y, w, h] = floating.rect;
-            let response = egui::Window::new(panel.label())
-                .id(egui::Id::new(("panel_window", &panel, index, generation)))
-                .title_bar(false)
-                .resizable(true)
-                .collapsible(false)
+            let collapsed = floating.standing.collapsed;
+            let response = crate::ui::window::standing(ctx, egui::Id::new(("panel_window", &panel, index, generation)), &panel.label(), floating.standing)
                 .default_rect(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)))
                 .min_size(egui::vec2(200.0, 120.0))
-                .constrain_to(crate::ui::window::room(ctx))
                 .frame(crate::ui::window::frame(ctx).fill(theme::panel()))
                 .show(ctx, |ui| {
-                    if let Some(request) = layout::window_header(ui, &panel, floating.pinned, panel.home(&tabbed)) {
+                    if let Some(request) = layout::window_header(ui, &panel, floating.standing, panel.home(&tabbed)) {
                         requests.push(request);
+                    }
+                    if collapsed {
+                        return;
                     }
                     // The panel starts on the header's line, which a table's first row shares as
                     // the rows of a table do; drawn again over a panel that fills its top.
@@ -1470,11 +1469,17 @@ impl eframe::App for App {
             if let Some(r) = response {
                 // The response includes the frame's stroke, which the default rect doesn't.
                 let r = r.response.rect.shrink(ctx.style().visuals.window_stroke.width);
-                floating.rect = [r.left(), r.top(), r.width(), r.height()];
+                let [.., w, h] = floating.rect;
+                // Collapsed, it keeps the size it has when it isn't.
+                let size = if collapsed { egui::vec2(w, h) } else { r.size() };
+                floating.rect = [r.left(), r.top(), size.x, size.y];
             }
         }
         let clicked = panels.clicked.take();
         let asked = std::mem::take(&mut session.layouts.asked);
+        if let Some(clicked) = &clicked {
+            session.close_unpinned_editors(clicked);
+        }
         if session.layouts.current == index && session.layouts.generation == generation && session.layouts.list.get(index).is_some_and(|l| l.name == layout.name) {
             let now = session.layouts.current_mut();
             now.take_sizes(&layout);

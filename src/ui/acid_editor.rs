@@ -143,7 +143,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let snap = value(track, device, acid::SNAP, session.transport.playhead) >= 0.5;
     table.heading_with("Sequencer", |ui| {
         choice(ui, track, device, acid::SEQUENCER, &acid::SEQUENCERS, seq);
-        widgets::note_cell(
+        widgets::explain_cell(
             ui,
             match value(track, device, acid::SEQUENCER, session.transport.playhead).round() as usize {
                 acid::OFF => "notes play it",
@@ -189,5 +189,5 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     });
     set_pattern(track, device, session, p);
     grid(table, track, device, session, time, p, scale, snap);
-    table.note("Click a cell for a note, again for a rest. Accents are louder with a sharper sweep; a slide glides into the next note; a tie holds the note before on.");
+    table.explain("Click a cell for a note, again for a rest. Accents are louder with a sharper sweep; a slide glides into the next note; a tie holds the note before on.");
 }

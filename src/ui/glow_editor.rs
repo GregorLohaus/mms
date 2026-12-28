@@ -112,17 +112,17 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             2 => "the brighter of the two",
             _ => "behind the picture, for what is keyed or drawn: only where that is see-through",
         };
-        widgets::note_cell(ui, about);
+        widgets::explain_cell(ui, about);
     });
     table.heading_with("View", |ui| {
         if choice(ui, track, device, g::VIEW, &g::VIEWS, accent) {
             session.action_label = Some("Glow".into());
         }
-        widgets::note_cell(ui, "the glow over the picture, or without it, over what is behind");
+        widgets::explain_cell(ui, "the glow over the picture, or without it, over what is behind");
     });
     table.heading_with("Color", |ui| {
         widgets::caption_cell_of(ui, color, "White's glow");
-        widgets::note_cell(ui, "the glow is in the light's own colours, as much of it as the Tint says in the Tint Hue");
+        widgets::explain_cell(ui, "the glow is in the light's own colours, as much of it as the Tint says in the Tint Hue");
     });
     knobs(table, track, device, session, accent, &[(g::SATURATION, "Saturation"), (g::TINT, "Tint"), (g::TINT_HUE, "Tint Hue")]);
 }

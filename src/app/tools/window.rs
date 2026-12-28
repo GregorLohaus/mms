@@ -97,7 +97,7 @@ const WIDTH: Param = Param::new("width", Kind::Number { least: 900.0, most: 1000
 const HEIGHT: Param = Param::new("height", Kind::Number { least: 560.0, most: 10000.0, unit: "points" }, "How high").needed();
 const DIALOG: Param = Param::new("dialog", Kind::Choice(|| vec!["settings", "audio", "render", "multiplayer"]), "Which").needed();
 const MESSAGE: Param = Param::new("message", Kind::Text, "What to write in it, for the user to send or not");
-const EDITOR_AS: Param = Param::new("as", Kind::Choice(|| vec!["clip", "timeline"]), "The clip on its own, or where it is in the song").needed();
+const EDITOR_AS: Param = Param::new("as", Kind::Choice(|| vec!["clip", "pitch", "timeline"]), "The clip on its own, the notes sung in it, or where it is in the song").needed();
 
 fn views() -> Vec<&'static str> {
     View::ALL.into_iter().map(View::key).collect()
@@ -122,7 +122,11 @@ pub static VIEW: Tool<Run> = Tool {
             done()
         }),
         changes("editor_as", "has the editor show a clip on its own or on the song's timeline", &[EDITOR_AS], |app, _, args| {
-            app.session.clip_view = if args.need::<String>("as")? == "clip" { ClipView::Clip } else { ClipView::Timeline };
+            app.session.clip_view = match args.need::<String>("as")?.as_str() {
+                "clip" => ClipView::Clip,
+                "pitch" => ClipView::Pitch,
+                _ => ClipView::Timeline,
+            };
             app.session.show_view(View::Editor);
             done()
         }),
@@ -217,8 +221,15 @@ pub static PANELS: Tool<Run> = Tool {
             done()
         }),
         changes("pin_window", "keeps a panel's window in sight when the user clicks another panel, which hides those not pinned", &[PANEL, ON.needed()], |app, _, args| {
-            let request = Request::Pin(windowed(app, args)?, args.on("on"));
-            crate::ui::transport::apply_layout_request(&mut app.session, request, egui::Pos2::ZERO);
+            let (panel, mut standing) = standing(app, args)?;
+            standing.pinned = args.on("on");
+            crate::ui::transport::apply_layout_request(&mut app.session, Request::Stand(panel, standing), egui::Pos2::ZERO);
+            done()
+        }),
+        changes("collapse_window", "collapses a panel's window to its title bar, which stays when the user clicks another panel, or opens it again", &[PANEL, ON.needed()], |app, _, args| {
+            let (panel, mut standing) = standing(app, args)?;
+            standing.collapsed = args.on("on");
+            crate::ui::transport::apply_layout_request(&mut app.session, Request::Stand(panel, standing), egui::Pos2::ZERO);
             done()
         }),
         changes("side_size", "sets how wide or high a side is", &[SIDE, PIXELS], |app, _, args| {
@@ -291,6 +302,13 @@ fn windowed(app: &App, args: &Args) -> Result<Panel, String> {
         return Err(format!("{} is in no window (place puts it in one)", panel.key()));
     }
     Ok(panel)
+}
+
+/// The panel given, which is in a window, and how that stands.
+fn standing(app: &App, args: &Args) -> Result<(Panel, crate::ui::window::Standing), String> {
+    let panel = windowed(app, args)?;
+    let standing = app.session.layouts.current().window(&panel).map(|w| w.standing).unwrap_or_default();
+    Ok((panel, standing))
 }
 
 /// The tabbed panel given, by its place among them.

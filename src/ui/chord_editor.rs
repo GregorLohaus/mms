@@ -82,7 +82,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.row("Kind", |ui| combo(ui, track, device, chord::CHORD));
             scale_row(table, track, device, [chord::SCALE, chord::ROOT], playhead);
             if own {
-                table.note("Note 1 to 6 are how far each is from the key; in a scale each goes to the scale's note of that degree (3 and 4 to its third)");
+                table.explain("Note 1 to 6 are how far each is from the key; in a scale each goes to the scale's note of that degree (3 and 4 to its third)");
             } else {
                 if table.button("Change its notes", true).on_hover_text("Make it a Custom chord of the same notes, each with a knob of its own").clicked() {
                     for (k, semitones) in settings.own_notes().into_iter().enumerate() {
@@ -91,7 +91,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                     set(track, device, chord::CHORD, 0.0);
                     session.action_label = Some("Change Chord Notes".into());
                 }
-                table.note("In a scale each key plays the chord of this kind that fits: Major plays every triad of it, Major 7 every seventh. Song is the song's scale, and the chord as named where it has none");
+                table.explain("In a scale each key plays the chord of this kind that fits: Major plays every triad of it, Major 7 every seventh. Song is the song's scale, and the chord as named where it has none");
             }
         });
         row.block(|table| {
@@ -101,7 +101,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             for param in [chord::INVERSION, chord::LEADING] {
                 param_row(table, track, ParamTarget::Device { device, param }, color, session);
             }
-            table.note("Voice Leading turns each chord over to where its notes move little from the one before, and stays round the first; a key more than an octave off is a new place to stay. The bass keeps to the root");
+            table.explain("Voice Leading turns each chord over to where its notes move little from the one before, and stays round the first; a key more than an octave off is a new place to stay. The bass keeps to the root");
         });
     });
 

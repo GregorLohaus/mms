@@ -405,6 +405,11 @@ fn lane_title(ui: &mut Ui, row: Rect, title: &str, folded: Option<bool>, id: egu
 }
 
 impl ClipEditor {
+    #[cfg(test)]
+    pub fn axis(&self) -> &TimeAxis {
+        &self.roll.axis
+    }
+
     fn fit(&mut self, project: &Project, clips: &[Uid], width: f32, single: bool) {
         let spans: Vec<(f64, f64)> = clips
             .iter()
@@ -427,8 +432,9 @@ impl ClipEditor {
     }
 
     /// The timeline mode: every clip of the tracks selected in the arranger, over the song's time
-    /// as the arranger shows it, scrolled and zoomed with it (`follow`, the arranger's axis).
-    pub fn show_timeline(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, follow: &mut TimeAxis) {
+    /// as the arranger shows it, scrolled and zoomed with it (`follow`, the arranger's axis, and
+    /// `across`, where on the screen its clips are).
+    pub fn show_timeline(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, follow: &mut TimeAxis, across: Rect) {
         let tracks = session.selection.selected_tracks();
         let clips = timeline_clips(project, session);
         if clips.is_empty() {
@@ -444,7 +450,7 @@ impl ClipEditor {
             widgets::placeholder(ui.painter(), full, text);
             return;
         }
-        self.show(ui, project, session, media, tracks, clips, false, Some(follow));
+        self.show(ui, project, session, media, tracks, clips, false, Some((follow, across)));
     }
 
     pub fn show_clip(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, id: Uid) {
@@ -453,7 +459,7 @@ impl ClipEditor {
 
     /// `shown`: what the clips are of (see the field).
     #[allow(clippy::too_many_arguments)]
-    fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, shown: Vec<Uid>, clips: Vec<Uid>, single: bool, follow: Option<&mut TimeAxis>) {
+    fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, shown: Vec<Uid>, clips: Vec<Uid>, single: bool, follow: Option<(&mut TimeAxis, Rect)>) {
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, Sense::hover());
         if shown != self.shown {
@@ -617,16 +623,20 @@ impl ClipEditor {
             .collect();
         let lane_at = |y: f32| media_rows.iter().find(|(r, _)| y >= r.top() && y < r.bottom()).map(|(_, t)| *t);
 
-        // Following the arranger, its time is the arranger's, each beat where the arranger has it
-        // across the screen (so under it they line up); on its own, it fits the clips shown.
+        // Following the arranger, its time is the arranger's: docked under it each beat is where the
+        // arranger has it across the screen, so they line up; in a window, or docked beside it, it
+        // starts where the arranger does, wherever on the screen it is. On its own, it fits the
+        // clips shown.
+        let docked = ui.layer_id().order == egui::Order::Background;
+        let mut follow = follow.map(|(arranger, across)| (arranger, docked && ruler.left() < across.right() && ruler.right() > across.left()));
         self.roll.axis.left = ruler.left();
         self.roll.axis.on_pixels(ui.ctx().pixels_per_point());
         // What is on the grid is drawn where it is heard, through the song's swing.
         self.roll.axis.swing(project.swing());
-        match follow.as_deref() {
-            Some(arranger) => {
+        match &mut follow {
+            Some((arranger, under)) => {
                 self.roll.axis.px_per_beat = arranger.px_per_beat;
-                self.roll.axis.scroll = arranger.beat(self.roll.axis.left);
+                self.roll.axis.scroll = if *under { arranger.beat(self.roll.axis.left) } else { arranger.scroll };
             }
             // Not while the panel is too narrow to show the clips: that would zoom all the way out.
             None if !self.fitted && ruler.width() >= 64.0 => {
@@ -651,9 +661,9 @@ impl ClipEditor {
         }
         axis::middle_pan(ui, body, &mut self.roll.axis, &mut self.roll.scroll_y, &mut self.roll.panning);
         // Scrolled or zoomed here, the arranger goes with it.
-        if let Some(arranger) = follow {
+        if let Some((arranger, under)) = follow {
             arranger.px_per_beat = self.roll.axis.px_per_beat;
-            arranger.scroll = self.roll.axis.beat(arranger.left);
+            arranger.scroll = if under { self.roll.axis.beat(arranger.left) } else { self.roll.axis.scroll };
         }
         if let (Some(id), Some(grid)) = (pitched, midi_rect) {
             self.pitch.fit(&mut self.roll, project, grid, id);
@@ -1113,7 +1123,7 @@ impl ClipEditor {
             let Some(clip) = project.clip(*id) else { continue };
             for (a, b, start) in shown_spans(clip, single) {
                 let x = |c: f64| self.roll.axis.x_written(start + c - a);
-                super::slices::paint_segments(&painter, grid, clip.content.slices(), a, b, &x, sources[slot].color, false);
+                super::slices::paint_segments(&painter, grid, clip.content.slices(), a, b, &x, sources[slot].color, None);
             }
         }
         let colors: Vec<Color32> = combined.iter().map(|n| sources[slot_of(n)].color).collect();
@@ -1835,7 +1845,7 @@ mod tests {
                         here.sort();
                         here
                     }
-                    ClipContent::Audio(m) | ClipContent::Video(m) => m.slices.sounding(at).iter().map(|(p, gain)| format!("{p:.3}x{gain:.3}")).collect(),
+                    ClipContent::Audio(m) | ClipContent::Video(m) => m.slices.sounding(at, c.visible_content()).iter().map(|(p, gain)| format!("{p:.3}x{gain:.3}")).collect(),
                     ClipContent::Animation(d) => d.shown(at).iter().flat_map(|s| s.iter()).map(|s| format!("{:.2}", s.points[0][0])).collect(),
                 }
             })
@@ -1906,7 +1916,7 @@ mod tests {
                                     let open = session.selection.editor_clip.unwrap_or(id);
                                     editor.show_clip(ui, project, session, &mut media, open)
                                 } else {
-                                    editor.show_timeline(ui, project, session, &mut media, &mut follow)
+                                    editor.show_timeline(ui, project, session, &mut media, &mut follow, Rect::EVERYTHING)
                                 }
                             });
                         });
@@ -2124,7 +2134,7 @@ mod tests {
                         let (events, modifiers) = press.map_or((Vec::new(), Modifiers::NONE), |(e, m)| (vec![e], m));
                         let input = egui::RawInput { events, modifiers, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))), ..Default::default() };
                         let _ = ctx.run(input, |ctx| {
-                            egui::CentralPanel::default().show(ctx, |ui| editor.show_timeline(ui, project, session, &mut media, &mut follow));
+                            egui::CentralPanel::default().show(ctx, |ui| editor.show_timeline(ui, project, session, &mut media, &mut follow, Rect::EVERYTHING));
                         });
                     };
                     session.selection.time = Some(TimeSelection { start: a, end: b });

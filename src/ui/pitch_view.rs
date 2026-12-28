@@ -451,8 +451,7 @@ impl PitchView {
             let rate = v.buffer.rate as f64;
             let at = |x: f32| {
                 let c = local.written(x);
-                let gain = clip.content_gain(c);
-                m.sounding_takes(c, spb).into_iter().filter(|t| t.0 == v.take).map(|(_, s, g)| (s * rate, g * gain)).collect()
+                clip.sounding(c, spb).into_iter().filter(|t| t.0 == v.take).map(|(_, s, g)| (s * rate, g)).collect()
             };
             super::preview::paint_mix(&painter, wave, &v.buffer, &at, ink);
         }
@@ -476,7 +475,7 @@ impl PitchView {
             let half = |x: f32| {
                 let c = local.written(x);
                 let rate = v.buffer.rate as f64;
-                let loud = m.sounding_takes(c, spb).into_iter().find(|t| t.0 == s.take).and_then(|(_, at, _)| v.buffer.range(at * rate - 0.004 * rate, at * rate + 0.004 * rate)).map_or(0.0, |[lo, hi]| (-lo).max(hi));
+                let loud = clip.sounding(c, spb).into_iter().find(|t| t.0 == s.take).and_then(|(_, at, _)| v.buffer.range(at * rate - 0.004 * rate, at * rate + 0.004 * rate)).map_or(0.0, |[lo, hi]| (-lo).max(hi));
                 0.5 * roll.note_h * (THIN + THICK * (loud * gain / loudest).min(1.2))
             };
             rows.add(blob(x0.max(grid.left() - 4.0), x1.min(grid.right() + 4.0), y, &half, fill.gamma_multiply(if picked { 0.75 } else { 0.6 })));

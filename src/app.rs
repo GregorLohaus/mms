@@ -47,7 +47,8 @@ pub struct App {
     exports: Vec<crate::export::Job>,
     previewer: preview::Previewer,
     render: Option<crate::render::Job>,
-    bounce: Option<crate::bounce::Job>,
+    bounce: Option<(crate::bounce::Job, Bounced)>,
+    clip_samples: Vec<ClipSamples>,
     render_pending: Option<crate::render::Spec>,
     clip_renders: Vec<crate::render::ClipRender>,
     samplings: Vec<crate::sampling::Loading>,
@@ -151,6 +152,7 @@ impl App {
             previewer: Default::default(),
             render: None,
             bounce: None,
+            clip_samples: Vec::new(),
             render_pending: None,
             clip_renders: Vec::new(),
             samplings: Vec::new(),
@@ -498,22 +500,53 @@ impl App {
         Ok(clip)
     }
 
-    fn run_bounce(&mut self) {
+    fn run_bounce(&mut self, ctx: &egui::Context) {
         let now = std::time::Instant::now;
+        if let Some(join) = self.session.join_request.take() {
+            match join.pieces(&self.project) {
+                _ if self.bounce.is_some() => self.session.status = Some(("Wait for the bounce to finish first".into(), now())),
+                Ok((pending, pieces)) => {
+                    self.session.status = Some(("Joining…".into(), now()));
+                    self.bounce = Some((crate::bounce::Job::new(pieces), Bounced::Join(pending)));
+                }
+                Err(e) => self.session.status = Some((format!("Can't join: {e}"), now())),
+            }
+        }
         if std::mem::take(&mut self.session.bounce_request) && self.bounce.is_none() {
             let targets = crate::bounce::targets(&self.project, &self.session.selection);
-            match crate::bounce::start(&self.project, targets, &mut self.audio.plugins, &mut self.video, self.waker.clone()) {
-                Ok(job) => {
-                    self.session.status = Some((format!("Bouncing {} clip{}…", job.count, if job.count == 1 { "" } else { "s" }), now()));
-                    self.bounce = Some(job);
+            match crate::bounce::pieces(&self.project, &targets) {
+                Ok(pieces) => {
+                    self.session.status = Some((format!("Bouncing {} clip{}…", pieces.len(), if pieces.len() == 1 { "" } else { "s" }), now()));
+                    self.bounce = Some((crate::bounce::Job::new(pieces), Bounced::InPlace(targets)));
                 }
                 Err(e) => self.session.status = Some((e, now())),
             }
         }
-        let Some(result) = self.bounce.as_mut().and_then(|job| job.poll()) else { return };
-        self.bounce = None;
-        match result {
-            Ok(done) => {
+        let Some((job, _)) = &mut self.bounce else { return };
+        let Some(result) = job.poll(&mut self.audio.plugins, &mut self.video, &self.waker) else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        };
+        let Some((_, what)) = self.bounce.take() else { return };
+        match (result, what) {
+            (Ok(files), Bounced::Join(pending)) => match pending.finish(&mut self.project, &files) {
+                Ok(made) => {
+                    let selection = &mut self.session.selection;
+                    // One of the clips joined open on its own: the one made of it is.
+                    if selection.editor_clip.is_some_and(|c| self.project.clip(c).is_none()) {
+                        selection.editor_clip = made.first().copied();
+                    }
+                    selection.clips = made.into_iter().filter(|id| self.project.slot_of(*id).is_none()).collect();
+                    selection.prune(&self.project);
+                    self.session.slices = None;
+                    self.session.action_label = Some("Join Slices".into());
+                    self.session.status = Some(("Joined into a new file".into(), now()));
+                    ctx.request_repaint();
+                }
+                Err(e) => self.session.status = Some((format!("Can't join: {e}"), now())),
+            },
+            (Ok(files), Bounced::InPlace(targets)) => {
+                let done: Vec<_> = targets.into_iter().zip(files).collect();
                 let made = crate::bounce::apply(&mut self.project, &done);
                 self.session.selection.time = None;
                 self.session.selection.clips = made.iter().copied().collect();
@@ -521,7 +554,50 @@ impl App {
                 self.session.action_label = Some("Bounce in Place".into());
                 self.session.status = Some((format!("Bounced {} clip{}", made.len(), if made.len() == 1 { "" } else { "s" }), now()));
             }
-            Err(e) => self.session.status = Some((format!("Bounce failed: {e}"), now())),
+            (Err(e), Bounced::InPlace(_)) => self.session.status = Some((format!("Bounce failed: {e}"), now())),
+            (Err(e), Bounced::Join(_)) => self.session.status = Some((format!("Can't join: {e}"), now())),
+        }
+    }
+
+    /// Clips on their way to where they were dropped as samples.
+    fn run_clip_samples(&mut self, ctx: &egui::Context) {
+        use crate::ui::clip_drop;
+        let mut said = clip_drop::untaken(ctx).then(|| "Where the clip was dropped has gone: drop it again".to_string());
+        let mut asked: Vec<(ToSample, Vec<crate::model::Uid>)> = clip_drop::asked(ctx).into_iter().map(|(to, clips)| (ToSample::Dropped(to), clips)).collect();
+        asked.extend(std::mem::take(&mut self.session.sample_requests).into_iter().map(|clip| (ToSample::Told, vec![clip])));
+        for (to, clips) in asked {
+            let started: Result<Vec<_>, _> = clips.into_iter().map(|clip| crate::clip_sample::Sample::start(&self.project, clip, &mut self.video)).collect();
+            match started {
+                Ok(samples) => self.clip_samples.push(ClipSamples { to, waiting: samples.into(), files: Vec::new() }),
+                Err(e) => said = Some(format!("Can't take the clip as a sample: {e}")),
+            }
+        }
+        self.clip_samples.retain_mut(|making| {
+            while let Some(sample) = making.waiting.front_mut() {
+                match sample.poll(&mut self.audio.plugins, &mut self.video, &self.waker) {
+                    None => {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                        return true;
+                    }
+                    Some(Ok(file)) => {
+                        making.files.push(file);
+                        making.waiting.pop_front();
+                    }
+                    Some(Err(e)) => {
+                        said = Some(format!("Can't take the clip as a sample: {e}"));
+                        return false;
+                    }
+                }
+            }
+            let files = std::mem::take(&mut making.files);
+            match making.to {
+                ToSample::Dropped(area) => clip_drop::give(ctx, area, files),
+                ToSample::Told => said = files.first().map(|f| format!("Sample made: {}", f.display())),
+            }
+            false
+        });
+        if let Some(said) = said {
+            self.session.status = Some((said, std::time::Instant::now()));
         }
     }
 
@@ -630,29 +706,11 @@ impl App {
                 }
                 if crate::render::clip_has_effects(&self.project, id)
                     && let Some(clip) = self.project.clip(id)
-                    && let crate::model::ClipContent::Video(media) = &clip.content
                 {
-                    let info = media.path.as_deref().and_then(|p| self.video.info_blocking(p));
-                    let (w, h, fps) = info.map_or((1920, 1080, 30.0), |i| (i.width, i.height, i.fps));
-                    let spec = crate::render::Spec {
-                        clip: Some(id),
-                        path: crate::export::unique_path(&dir, &clip.name, "mp4"),
-                        format: crate::render::Format::Mp4,
-                        start: clip.start,
-                        end: clip.end(),
-                        tail: 0.0,
-                        width: w.max(2) & !1,
-                        height: h.max(2) & !1,
-                        fps: fps.round().clamp(1.0, 120.0) as u32,
-                        crf: crate::config::settings().video_quality,
-                    };
-                    let name = spec.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let path = crate::export::unique_path(&dir, &clip.name, "mp4");
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     self.session.status = Some((format!("Rendering {name} with effects…"), std::time::Instant::now()));
-                    self.clip_renders.push(crate::render::ClipRender {
-                        pending: Some((spec, crate::render::clip_project(&self.project, id))),
-                        job: None,
-                        dir: dir.clone(),
-                    });
+                    self.clip_renders.push(crate::render::ClipRender::film(crate::render::clip_project(&self.project, id), clip, path, &mut self.video));
                     continue;
                 }
                 match crate::export::export_clip(&self.project, id, &dir) {
@@ -670,26 +728,12 @@ impl App {
             }
         }
         let mut renders = std::mem::take(&mut self.clip_renders);
-        renders.retain_mut(|crate::render::ClipRender { pending, job, dir }| {
-            if let Some((spec, project)) = pending.take() {
-                if crate::render::decoding(&project, &mut self.video) > 0 {
-                    *pending = Some((spec, project));
-                    return true;
-                }
-                match crate::render::start(spec, &project, &mut self.audio.plugins, &mut self.video, self.waker.clone()) {
-                    Ok(started) => *job = Some(started),
-                    Err(e) => {
-                        self.session.status = Some((format!("Export failed: {e}"), std::time::Instant::now()));
-                        return false;
-                    }
-                }
-            }
-            let Some(running) = job else { return false };
-            match running.poll() {
+        renders.retain_mut(|render| {
+            match render.poll(&mut self.audio.plugins, &mut self.video, &self.waker) {
                 None => true,
                 Some(result) => {
-                    self.browser.refresh(Some(dir));
-                    self.browser.expand(dir);
+                    self.browser.refresh(Some(&render.dir));
+                    self.browser.expand(&render.dir);
                     self.session.status = Some((
                         match result {
                             Ok(path) => format!("Exported {}", path.display()),
@@ -1603,7 +1647,8 @@ impl eframe::App for App {
         {
             self.session.status = Some((e, std::time::Instant::now()));
         }
-        self.run_bounce();
+        self.run_bounce(ctx);
+        self.run_clip_samples(ctx);
         self.run_samplings(ctx);
         self.auto_stretch();
         self.sync_preview();
@@ -1618,6 +1663,24 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.leave_all();
     }
+}
+
+/// Clips being made samples, for where they were dropped or to tell the files of.
+struct ClipSamples {
+    to: ToSample,
+    waiting: std::collections::VecDeque<crate::clip_sample::Sample>,
+    files: Vec<PathBuf>,
+}
+
+enum ToSample {
+    Dropped(egui::Id),
+    Told,
+}
+
+/// What the files being written are for.
+enum Bounced {
+    InPlace(Vec<crate::bounce::Target>),
+    Join(crate::joining::Pending),
 }
 
 /// How long nothing is typed in a script before what was is a step of the history.
@@ -1744,7 +1807,7 @@ impl Panels<'_> {
             View::Arranger => self.arranger.show(view_ui, self.project, self.session, self.video),
             View::Mixer => mixer::show(view_ui, self.project, self.session),
             View::Inspector => inspector::show(view_ui, self.project, self.session),
-            View::Editor => self.editor.show(view_ui, self.project, self.session, self.video, &mut self.arranger.axis),
+            View::Editor => self.editor.show(view_ui, self.project, self.session, self.video, self.arranger),
             View::Devices => crate::ui::devices::show(view_ui, self.project, self.session, &mut self.audio.plugins, &self.video.heard),
             View::Automation => crate::ui::automation::view(view_ui, self.project, self.session, self.arranger),
             View::Preview => crate::ui::preview::panel(view_ui, self.project, self.heard, self.session, self.video),

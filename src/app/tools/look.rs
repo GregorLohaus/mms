@@ -231,6 +231,7 @@ fn state(app: &mut App, _: &egui::Context, _: &Args) -> Did {
         "master": app.track_told(&p.master),
         "audio": audio,
         "render": render,
+        "bouncing": app.bounce.is_some(),
         "clip_exports_running": Some(app.exports.len()).filter(|n| *n > 0),
         "scanning_plugins": s.scanning_plugins,
         "mms_said": s.status.as_ref().map(|s| s.0.as_str()),
@@ -276,7 +277,7 @@ fn clips(app: &mut App, _: &egui::Context, args: &Args) -> Did {
             "loop": c.loop_region.map(|(a, b)| [round(a), round(b)]),
             "linked_as": c.link.map(|l| l.0),
             "muted": c.muted,
-            "fades": Some([round(c.fade_in), round(c.fade_out)]).filter(|f| *f != [0.0, 0.0]),
+            "fades": Some([round(c.fades().0), round(c.fades().1)]).filter(|f| *f != [0.0, 0.0]),
             "holds": content(c),
         })
     });

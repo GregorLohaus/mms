@@ -40,12 +40,22 @@ pub struct Voice {
 }
 
 /// A stretch one slice plays, past its own edges where it crossfades, with how it fades in and
-/// out there.
+/// out: from `from` and to `to`, which are its own ends however little of it the stretch is.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Stretch {
     pub segment: Segment,
+    pub from: f64,
+    pub to: f64,
     pub fade_in: f64,
     pub fade_out: f64,
+}
+
+impl Stretch {
+    /// How loud its fades leave `c` of the content.
+    fn gain(&self, c: f64) -> f64 {
+        let rise = |at: f64, length: f64| if length > 1e-9 { super::fade_curve((at / length).clamp(0.0, 1.0)) } else { 1.0 };
+        rise(c - self.from, self.fade_in) * rise(self.to - c, self.fade_out)
+    }
 }
 
 impl Slice {
@@ -314,60 +324,48 @@ impl Slices {
         vec![voice(s, 1.0)]
     }
 
+    /// The slices that start and end at `edges`, a clip's own, and don't crossfade there: how they
+    /// fade there is how the clip does (see `Clip::fades`).
+    pub fn at_edges(&self, edges: (f64, f64)) -> (Option<&Slice>, Option<&Slice>) {
+        let first = self.list.iter().find(|s| (s.start - edges.0).abs() < 1e-9 && self.crossfade_in(s.id) <= 0.0);
+        let last = self.list.iter().find(|s| (s.end() - edges.1).abs() < 1e-9 && self.crossfade_out(s.id) <= 0.0);
+        (first, last)
+    }
+
     /// What each slice plays from `a` to `b` of the content, past its edges where it crossfades,
-    /// with how it fades in and out; the original itself when there are no slices.
-    pub fn stretches(&self, a: f64, b: f64) -> Vec<(Stretch, Option<&Slice>)> {
+    /// with how it fades in and out, but for the fades at the clip's own `edges`, which are the
+    /// clip's; the original itself when there are no slices.
+    pub fn stretches(&self, a: f64, b: f64, edges: (f64, f64)) -> Vec<(Stretch, Option<&Slice>)> {
         if self.list.is_empty() {
-            return self.parts(a, b).into_iter().map(|(segment, _)| (Stretch { segment, fade_in: 0.0, fade_out: 0.0 }, None)).collect();
+            return self.parts(a, b).into_iter().map(|(segment, _)| (Stretch { segment, from: a, to: b, fade_in: 0.0, fade_out: 0.0 }, None)).collect();
         }
+        let (first, last) = self.at_edges(edges);
+        let is = |edge: Option<&Slice>, s: &Slice| edge.is_some_and(|e| e.id == s.id);
         let mut out = Vec::new();
         for s in &self.list {
             let (x_in, x_out) = (self.crossfade_in(s.id), self.crossfade_out(s.id));
-            let (from, to) = ((s.start - x_in / 2.0).max(a), (s.end() + x_out / 2.0).min(b));
-            if to - from <= 1e-9 {
+            let (from, to) = (s.start - x_in / 2.0, s.end() + x_out / 2.0);
+            let (start, end) = (from.max(a), to.min(b));
+            if end - start <= 1e-9 {
                 continue;
             }
-            let segment = Segment { start: from, end: to, base: s.play(from), reversed: s.reversed };
-            let fade_in = if x_in > 0.0 { x_in } else { s.fade_in };
-            let fade_out = if x_out > 0.0 { x_out } else { s.fade_out };
-            let reaches = |edge: f64, at: f64| (edge - at).abs() < 1e-9;
-            out.push((
-                Stretch {
-                    segment,
-                    fade_in: if reaches(from, s.start - x_in / 2.0) { fade_in } else { 0.0 },
-                    fade_out: if reaches(to, s.end() + x_out / 2.0) { fade_out } else { 0.0 },
-                },
-                Some(s),
-            ));
+            let segment = Segment { start, end, base: s.play(start), reversed: s.reversed };
+            let fade_in = if x_in > 0.0 { x_in } else if is(first, s) { 0.0 } else { s.fade_in };
+            let fade_out = if x_out > 0.0 { x_out } else if is(last, s) { 0.0 } else { s.fade_out };
+            out.push((Stretch { segment, from, to, fade_in, fade_out }, Some(s)));
         }
         out
     }
 
     /// What sounds at `c` of the content: each slice playing there (two where slices crossfade), as
     /// the moment of the original it plays and its gain from its fades and crossfades, as the audio
-    /// plays them (see `stretches`).
-    pub fn sounding(&self, c: f64) -> Vec<(f64, f32)> {
+    /// plays them (see `stretches`, and there for `edges`).
+    pub fn sounding(&self, c: f64, edges: (f64, f64)) -> Vec<(f64, f32)> {
         if self.list.is_empty() {
             return vec![(c, 1.0)];
         }
-        let mut out = Vec::new();
-        for s in &self.list {
-            let (x_in, x_out) = (self.crossfade_in(s.id), self.crossfade_out(s.id));
-            let (from, to) = (s.start - x_in / 2.0, s.end() + x_out / 2.0);
-            if c < from - 1e-9 || c >= to - 1e-9 {
-                continue;
-            }
-            let (fade_in, fade_out) = (if x_in > 0.0 { x_in } else { s.fade_in }, if x_out > 0.0 { x_out } else { s.fade_out });
-            let mut gain = 1.0;
-            if fade_in > 1e-9 {
-                gain *= super::fade_curve(((c - from) / fade_in).clamp(0.0, 1.0));
-            }
-            if fade_out > 1e-9 {
-                gain *= super::fade_curve(((to - c) / fade_out).clamp(0.0, 1.0));
-            }
-            out.push((s.play(c), gain as f32));
-        }
-        out
+        let there = |t: &Stretch| c >= t.from - 1e-9 && c < t.to - 1e-9;
+        self.stretches(f64::NEG_INFINITY, f64::INFINITY, edges).into_iter().filter(|(t, _)| there(t)).filter_map(|(t, s)| Some((s?.play(c), t.gain(c) as f32))).collect()
     }
 
     /// Where in the content `p` of the original plays: in every slice playing it, with the slice;
@@ -760,6 +758,14 @@ impl Slices {
         }
     }
 
+    /// Joins all slices that play on from each other (see `heal`).
+    pub fn heal_all(&mut self) {
+        let meet: Vec<f64> = self.list.iter().map(|s| s.end()).collect();
+        meet.into_iter().for_each(|at| {
+            self.heal(at);
+        });
+    }
+
     /// Joins the slices that meet at `at` back into one when they play on from each other. Says
     /// whether the cut there is gone.
     fn heal(&mut self, at: f64) -> bool {
@@ -976,7 +982,7 @@ mod tests {
         let mix = |c: f64| s.voices(c).iter().map(|v| (v.source, v.weight)).collect::<Vec<_>>();
         assert_eq!(mix(3.75), vec![(3.75, 0.75), (3.75, 0.25)], "the right one plays from before its start");
         assert_eq!(mix(2.0), vec![(2.0, 1.0)]);
-        let stretches: Vec<(f64, f64, f64, f64)> = s.stretches(0.0, 8.0).iter().map(|(x, _)| (x.segment.start, x.segment.end, x.fade_in, x.fade_out)).collect();
+        let stretches: Vec<(f64, f64, f64, f64)> = s.stretches(0.0, 8.0, (0.0, 8.0)).iter().map(|(x, _)| (x.segment.start, x.segment.end, x.fade_in, x.fade_out)).collect();
         assert_eq!(stretches, vec![(0.0, 4.5, 0.0, 1.0), (3.5, 8.0, 1.0, 0.0)]);
         // Re-pointed to where the original starts: nothing before it to play.
         let mut t = sliced((0.0, 8.0), &[4.0]);

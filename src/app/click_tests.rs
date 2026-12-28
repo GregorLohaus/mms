@@ -312,6 +312,221 @@ fn a_view_moves_to_another_panel_that_has_it_when_that_is_clicked() {
     assert_eq!(home(&desk), other.key());
 }
 
+/// A second of a rising tone, as a file in a folder of its own.
+fn tone(name: &str) -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join(format!("mms-tone-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Tone.wav");
+    let sound: Vec<f32> = (0..48000).map(|i| i as f32 / 48000.0).map(|t| (std::f32::consts::TAU * (200.0 + 400.0 * t) * t).sin() * (0.2 + 0.5 * t)).collect();
+    crate::audio_data::write_wav(&path, 48000, &sound, &sound).unwrap();
+    path
+}
+
+impl Desk {
+    /// An audio clip of all of `file`, a second long, on the first track.
+    fn add_file(&mut self, file: &std::path::Path, start: f64) -> Uid {
+        let project = &mut self.app.project;
+        let clip = project.media_clip(file, start, 1.0 / project.seconds_per_beat()).unwrap();
+        let id = clip.id;
+        project.tracks[0].clips.push(clip);
+        self.frame(vec![]);
+        id
+    }
+
+    /// Goes on until `done`, which takes other threads.
+    fn until(&mut self, what: &str, done: impl Fn(&App) -> bool) {
+        for _ in 0..1000 {
+            self.frame(vec![]);
+            if done(&self.app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("{what} never came: {:?}", self.app.session.status.as_ref().map(|s| &s.0));
+    }
+
+    fn key(&mut self, key: egui::Key, modifiers: Modifiers) {
+        self.modifiers = modifiers;
+        self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        self.modifiers = Modifiers::NONE;
+        self.frame(vec![]);
+    }
+
+    /// The first track with `device` on it, its editor open.
+    fn open(&mut self, device: &str) -> Uid {
+        let id = self.app.project.new_id();
+        self.app.project.tracks[0].devices.push(Device::create(device, id).unwrap());
+        self.app.session.open_editor(id, None);
+        (0..3).for_each(|_| self.frame(vec![]));
+        id
+    }
+
+    fn device(&self, id: Uid) -> &Device {
+        self.app.project.tracks[0].devices.iter().find(|d| d.id == id).unwrap()
+    }
+}
+
+/// The sound of a file, on the left.
+fn sound(path: &std::path::Path) -> Vec<f32> {
+    crate::audio_data::decode(path, 48000).unwrap().left.clone()
+}
+
+fn differ(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_clip_dropped_on_a_devices_editor_is_its_sample_and_stays_where_it_was() {
+    let file = tone("drop");
+    let mut desk = Desk::new(View::Arranger);
+    let id = desk.add_file(&file, 1.0);
+    let length = desk.app.project.clip(id).unwrap().length;
+    let from = desk.at(0, 1.0 + length / 2.0);
+
+    // A pad of a Drum Machine gets the file itself, as the clip plays all of it.
+    let drums = desk.open("Drum Machine");
+    let pad = desk.find("Snare").center();
+    assert!(desk.app.arranger.content_rect.contains(pad), "the window is over the clips");
+    let index = desk.device(drums).samples.len();
+    assert!(index > 0);
+    desk.drag(from, pad);
+    desk.until("the pad's sample", |app| app.project.tracks[0].devices[0].samples.iter().flatten().any(|m| m.path.as_deref() == Some(&*file)));
+    let there = |desk: &Desk| desk.app.project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| (t.id, c.id, c.start))).collect::<Vec<_>>();
+    let before = vec![(desk.app.project.tracks[0].id, id, 1.0)];
+    assert_eq!(there(&desk), before, "it stays");
+    desk.app.session.close_editor(drums, None);
+    desk.rest();
+
+    // Cut to its second half, turned down and dropped as slices, it is that alone.
+    let half = length / 2.0;
+    let clip = desk.app.project.clip_mut(id).unwrap();
+    (clip.offset, clip.length) = (half, half);
+    if let crate::model::ClipContent::Audio(m) = &mut clip.content {
+        m.gain = 0.5;
+    }
+    let sampler = desk.open("Sampler");
+    desk.app.project.tracks[0].devices.iter_mut().find(|d| d.id == sampler).unwrap().sampler.as_mut().unwrap().slices = true;
+    let onto = desk.find("Load Loop…").center_top() - vec2(0.0, 30.0);
+    let from = desk.at(0, 1.0 + half / 2.0);
+    // Dragged as a copy, no copy is left behind either.
+    desk.modifiers = Modifiers::COMMAND;
+    desk.drag(from, onto);
+    desk.modifiers = Modifiers::NONE;
+    let loaded = |app: &App| app.project.tracks[0].devices.last().and_then(|d| d.sampler.as_ref()).and_then(|s| s.slicing.media.as_ref()).and_then(|m| m.path.clone());
+    desk.until("the loop", |app| loaded(app).is_some());
+    let made = loaded(&desk.app).unwrap();
+    assert_eq!(made.file_name().unwrap(), "Tone.wav");
+    let (made, whole) = (sound(&made), sound(&file));
+    assert_eq!(made.len(), 24000);
+    let expected: Vec<f32> = whole[24000..].iter().map(|s| s * 0.5).collect();
+    assert!(differ(&made, &expected) < 0.01, "{}", differ(&made, &expected));
+    assert_eq!(there(&desk), before);
+
+    // On the map of its zones, the key it is dropped on is its own.
+    let device = desk.app.project.tracks[0].devices.iter_mut().find(|d| d.id == sampler).unwrap();
+    device.sampler.as_mut().unwrap().slices = false;
+    let map = desk.find("Zones");
+    desk.rest();
+    desk.drag(from, map.center());
+    desk.until("the zone", |app| app.project.tracks[0].devices.last().and_then(|d| d.sampler.as_ref()).is_some_and(|s| s.zones.len() == 1));
+    assert_eq!(there(&desk), before);
+}
+
+#[test]
+fn notes_are_not_dropped_as_a_sample() {
+    let mut desk = Desk::new(View::Arranger);
+    let id = desk.add_clip(ClipKind::Midi, 0, 1.0);
+    desk.open("Drum Machine");
+    let pad = desk.find("Snare").center();
+    desk.drag(desk.at(0, 3.0), pad);
+    (0..5).for_each(|_| desk.frame(vec![]));
+    assert!(desk.app.project.tracks[0].devices[0].samples.iter().all(Option::is_none));
+    assert_eq!(desk.app.project.tracks[0].clips.iter().map(|c| (c.id, c.start)).collect::<Vec<_>>(), [(id, 1.0)]);
+}
+
+#[test]
+fn a_clips_slices_join_into_one_that_sounds_as_they_did() {
+    let file = tone("join");
+    let mut desk = Desk::new(View::Arranger);
+    let id = desk.add_file(&file, 1.0);
+    let track = desk.app.project.tracks[0].id;
+    let clip = desk.app.project.clip_mut(id).unwrap();
+    let length = clip.length;
+    let slices = clip.content.slices_mut();
+    slices.cut(length / 4.0, (0.0, length)).unwrap();
+    slices.cut(length / 2.0, (0.0, length)).unwrap();
+    // The middle one backwards: none plays on from the one before it.
+    let middle = slices.at(length * 0.4).unwrap().id;
+    slices.flip(middle);
+    clip.set_fades(Some(length / 8.0), None);
+    if let crate::model::ClipContent::Audio(m) = &mut clip.content {
+        m.gain = 0.5;
+    }
+    desk.rest();
+    // What the clip is heard as, before and after.
+    let heard = |desk: &mut Desk| {
+        let clip = desk.app.project.tracks[0].clips[0].id;
+        let mut sample = crate::clip_sample::Sample::start(&desk.app.project, clip, &mut desk.app.video).unwrap();
+        loop {
+            if let Some(made) = sample.poll(&mut desk.app.audio.plugins, &mut desk.app.video, &desk.app.waker) {
+                return sound(&made.unwrap());
+            }
+            desk.frame(vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let before = heard(&mut desk);
+    let was = desk.app.project.clone();
+    let selection = &mut desk.app.session.selection;
+    selection.time = Some(crate::session::TimeSelection { start: 1.0, end: 1.0 + length });
+    selection.time_tracks = [track].into();
+    desk.app.session.focus = crate::session::Focus::Arranger;
+    desk.rest();
+    let steps = desk.app.history.entries().len();
+    desk.key(egui::Key::J, Modifiers::COMMAND);
+    desk.until("the joined clip", |app| app.project.tracks[0].clips[0].content.slices().is_empty());
+    desk.frame(vec![]);
+    let clip = &desk.app.project.tracks[0].clips[0];
+    assert_eq!((clip.start, clip.length, clip.fades()), (1.0, length, (length / 8.0, 0.0)), "its fade is still its own to set");
+    let labels: Vec<_> = desk.app.history.entries()[steps - 1..].iter().map(|e| e.label.clone()).collect();
+    assert_eq!(labels[1..], ["Join Slices"], "one step after {}", labels[0]);
+    let after = heard(&mut desk);
+    assert_eq!(before.len(), after.len());
+    assert!(differ(&before, &after) < 0.01, "{}", differ(&before, &after));
+    let _ = desk.app.go_to_step(steps - 1);
+    desk.frame(vec![]);
+    assert_eq!(desk.app.project.tracks[0].clips, was.tracks[0].clips, "taken back at once");
+}
+
+#[test]
+fn the_editors_timeline_is_the_arrangers_time_wherever_its_window_is() {
+    let mut desk = Desk::new(View::Arranger);
+    let id = desk.add_clip(ClipKind::Midi, 0, 4.0);
+    desk.click(desk.at(0, 6.0));
+    assert_eq!(desk.app.session.selection.editor_clip, Some(id));
+    desk.app.session.clip_view = crate::session::ClipView::Timeline;
+    let scroll = desk.app.arranger.axis.scroll;
+    let mut seen = Vec::new();
+    for at in [pos2(300.0, 300.0), pos2(700.0, 420.0)] {
+        desk.app.session.layouts.current_mut().place(Panel::View(View::Editor), Dock::Window, at);
+        desk.app.session.layouts.current_mut().window_mut(&Panel::View(View::Editor)).unwrap().rect[2..].copy_from_slice(&[600.0, 300.0]);
+        desk.ctx.memory_mut(|m| m.reset_areas());
+        desk.app.session.show_view(View::Editor);
+        (0..5).for_each(|_| desk.frame(vec![]));
+        let (axis, arranger) = (desk.app.editor.timeline_axis(), &desk.app.arranger.axis);
+        assert_eq!((axis.scroll, axis.px_per_beat), (arranger.scroll, arranger.px_per_beat), "at {at:?}");
+        assert_eq!(arranger.scroll, scroll, "and the arranger stays where it is");
+        seen.push(axis.left);
+    }
+    assert!((seen[0] - seen[1]).abs() > 100.0, "the window was moved: {seen:?}");
+
+    // Docked under the arranger, each beat is under the same one there.
+    desk.app.session.layouts.current_mut().place(Panel::View(View::Editor), Dock::Bottom, Pos2::ZERO);
+    (0..5).for_each(|_| desk.frame(vec![]));
+    let (axis, arranger) = (desk.app.editor.timeline_axis(), &desk.app.arranger.axis);
+    assert!((axis.x(6.0) - arranger.x(6.0)).abs() < 1.0, "{} under {}", axis.x(6.0), arranger.x(6.0));
+}
+
 /// The Nebula beside the arranger, with a kick, a hat and a note in the browser's folder.
 struct Sky {
     desk: Desk,

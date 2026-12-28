@@ -9,13 +9,14 @@ use super::axis::TimeAxis;
 use super::clip_editor::Span;
 use super::theme;
 use crate::keymap::{self, Action};
-use crate::model::{Clip, Project, Slice, Slices, Uid, fade_curve};
+use crate::model::{Clip, ClipKind, Project, Slice, Slices, Uid, fade_curve};
 use crate::session::{Focus, Session};
 
 /// A clip's slices from `from` to `to` of its content: a line where each starts and ends, with
-/// `fades` their fades and crossfades (an X across each), and the parts played backwards marked.
+/// `fades`, the clip's own edges, their fades and crossfades (an X across each) but for those at
+/// these edges, which are the clip's (see `paint_fades`), and the parts played backwards marked.
 #[allow(clippy::too_many_arguments)]
-pub fn paint_segments(painter: &Painter, rect: Rect, slices: &Slices, from: f64, to: f64, x: &dyn Fn(f64) -> f32, color: Color32, fades: bool) {
+pub fn paint_segments(painter: &Painter, rect: Rect, slices: &Slices, from: f64, to: f64, x: &dyn Fn(f64) -> f32, color: Color32, fades: Option<(f64, f64)>) {
     let visible = painter.clip_rect().intersect(rect);
     for (g, slice) in slices.parts(from, to) {
         let (x0, x1) = (x(g.start).max(visible.left()), x(g.end).min(visible.right()));
@@ -34,16 +35,14 @@ pub fn paint_segments(painter: &Painter, rect: Rect, slices: &Slices, from: f64,
             }
         }
     }
-    if !fades {
-        return;
-    }
-    for (stretch, _) in slices.stretches(from, to) {
-        let g = stretch.segment;
+    let Some(edges) = fades else { return };
+    let inside = painter.with_clip_rect(Rect::from_x_y_ranges(x(from)..=x(to), rect.y_range()).intersect(painter.clip_rect()));
+    for (stretch, _) in slices.stretches(from, to, edges) {
         if stretch.fade_in > 1e-9 {
-            paint_fade(painter, rect, x(g.start), x((g.start + stretch.fade_in).min(to)), true, color);
+            paint_fade(&inside, rect, x(stretch.from), x(stretch.from + stretch.fade_in), true, color);
         }
         if stretch.fade_out > 1e-9 {
-            paint_fade(painter, rect, x((g.end - stretch.fade_out).max(from)), x(g.end), false, color);
+            paint_fade(&inside, rect, x(stretch.to - stretch.fade_out), x(stretch.to), false, color);
         }
     }
 }
@@ -203,6 +202,9 @@ impl Strip {
             }
             let picked = session.slices.as_ref().filter(|s| s.0 == lane.id).map(|s| s.1.clone()).unwrap_or_default();
             let names = letters(slices);
+            // The fade at the clip's own edge is the clip's, with its handle in the lane.
+            let (first, last) = slices.at_edges(clip.visible_content());
+            let is = |edge: Option<&Slice>, s: &Slice| edge.is_some_and(|e| e.id == s.id);
             // Slices are in the clip's content, laid out on its axis.
             let grid = axis.for_clip(clip);
             for span in lane.spans {
@@ -234,8 +236,12 @@ impl Strip {
                     if fades {
                         // At the fade's end, but never on the slice's edge.
                         let inset = FADE_INSET.min((x1 - x0) / 3.0);
-                        handles.push((pos2(x(s.start + s.fade_in).max(x0 + inset), handle_y), hit(Grab::FadeIn)));
-                        handles.push((pos2(x(s.end() - s.fade_out).min(x1 - inset), handle_y), hit(Grab::FadeOut)));
+                        if !is(first, s) {
+                            handles.push((pos2(x(s.start + s.fade_in).max(x0 + inset), handle_y), hit(Grab::FadeIn)));
+                        }
+                        if !is(last, s) {
+                            handles.push((pos2(x(s.end() - s.fade_out).min(x1 - inset), handle_y), hit(Grab::FadeOut)));
+                        }
                     }
                 }
                 if crossfades {
@@ -529,7 +535,7 @@ fn clear_time_on_pick(session: &mut Session, before: &Option<(Uid, BTreeSet<u32>
 }
 
 /// Said when slices a file plays can't be joined.
-pub const CANT_JOIN: &str = "Only slices that play on from each other join: a file can't be written";
+pub const CANT_JOIN: &str = "These don't play on from each other: select the time they are in, or all of the clip's, to join them into a new file";
 
 fn slice_keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&'static str> {
     let (clip, ids) = session.slices.clone()?;
@@ -560,7 +566,13 @@ fn slice_keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&
                 Some("Join Slices")
             }
             None => {
-                session.status = Some((CANT_JOIN.into(), std::time::Instant::now()));
+                // All that a clip plays joins into a file, as the time it is in does.
+                let (a, b) = c.visible_content();
+                let all = c.active_loop().is_none() && c.kind() == ClipKind::Audio && ids.len() > 1 && c.content.slices().iter().all(|s| ids.contains(&s.id) || s.end() <= a + 1e-9 || s.start >= b - 1e-9);
+                let join = all.then(|| crate::joining::Join::whole(project, clip)).flatten();
+                if let Err(why) = join.map_or(Err(CANT_JOIN.into()), |j| j.ask(project, session)) {
+                    session.status = Some((why, std::time::Instant::now()));
+                }
                 None
             }
         };

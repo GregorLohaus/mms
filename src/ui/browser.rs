@@ -70,7 +70,7 @@ impl Browser {
     /// Takes clips dropped on `response`, to be written into `dir`.
     fn folder_drop(response: &Response, dir: &Path, actions: &mut Vec<Action>) {
         if let Some(clips) = widgets::dropped::<ClipDrag>(response, theme::accent()) {
-            actions.push(Action::Export(clips.0.clone(), dir.to_path_buf()));
+            actions.push(Action::Export(clips.clips.clone(), dir.to_path_buf()));
         }
     }
 

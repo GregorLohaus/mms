@@ -506,15 +506,15 @@ pub static SLICES: Tool<Run> = Tool {
         changes("crossfade", "fades a slice into the one after it", &[CLIP, SLICE, RIGHT, LENGTH], |app, _, args| {
             sliced(app, args, "Crossfade", |c| Ok(c.content.slices_mut().crossfade(args.need("slice")?, args.need("right")?, args.need("length")?).is_some()))
         }),
-        changes("fade", "sets how long a slice fades in or out", &[CLIP, SLICE, FADE, LENGTH], |app, _, args| {
+        changes("fade", "sets how long a slice fades in or out; at the clip's own start or end, how long the clip does", &[CLIP, SLICE, FADE, LENGTH], |app, _, args| {
             sliced(app, args, "Fade", |c| {
                 let length = Some(args.need("length")?);
                 let (fade_in, fade_out) = if args.need::<String>("fade")? == "in" { (length, None) } else { (None, length) };
-                Ok(c.content.slices_mut().set_fades(args.need("slice")?, fade_in, fade_out))
+                Ok(c.set_slice_fades(args.need("slice")?, fade_in, fade_out))
             })
         }),
         changes("join", "makes slices one; gives its id", &[CLIP, SLICE_IDS], |app, _, args| {
-            let joined = app.clip_mut(args)?.join_slices(&args.need::<Vec<u32>>("slices")?).ok_or("those slices can't be joined: fewer than two, or a file's that don't play on from each other")?;
+            let joined = app.clip_mut(args)?.join_slices(&args.need::<Vec<u32>>("slices")?).ok_or("those slices can't be joined: fewer than two, or a file's that don't play on from each other, which take the clips tool's join of the time they are in")?;
             app.step("Join Slices");
             Ok(json!({ "slice": joined }).into())
         }),
@@ -818,8 +818,8 @@ pub static EDIT: Tool<Run> = Tool {
             let step = crate::ops::duplicate_time(&mut app.project, &mut app.session.selection);
             on_time(app, step)
         }),
-        changes("join", "makes the clips in the selected time one on each track; gives their ids", &[], |app, _, _| {
-            let step = crate::ops::join_time(&mut app.project, &mut app.session.selection)?;
+        changes("join", "makes the clips in the selected time one on each track; gives their ids. One clip's slices become one slice; where they don't play on from each other, what is heard is written to a file for it, and get_state tells when it is done", &[], |app, _, _| {
+            let Some(step) = crate::ops::join_time(&mut app.project, &mut app.session)? else { return Ok(json!({ "writing": true }).into()) };
             app.step(step);
             Ok(json!({ "clips": app.session.selection.clips }).into())
         }),
@@ -839,6 +839,15 @@ pub static EDIT: Tool<Run> = Tool {
         changes("bounce", "renders the selected time or clips to a file, in their place; get_state tells when it is done", &[], |app, _, _| {
             app.session.bounce_request = true;
             done()
+        }),
+        changes("sample", "makes a sample of what an audio or video clip plays, as dropping it on a sampler does: its own file where it plays all of that as it is, else a new one. get_state's mms_said gives the path when it is there, to load in a device", &[CLIP], |app, _, args| {
+            let clip = app.clip_at(args)?;
+            if !crate::clip_sample::sounds(clip) {
+                return Err("only audio and video clips play a file to take as a sample".into());
+            }
+            let clip = clip.id;
+            app.session.sample_requests.push(clip);
+            Ok(json!({ "making": true }).into())
         }),
         changes("tool", "picks the mouse's tool", &[TOOL], |app, _, args| {
             app.session.tool = crate::session::Tool::from_key(&args.need::<String>("tool")?).ok_or("no such tool")?;

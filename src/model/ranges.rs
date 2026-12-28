@@ -740,7 +740,7 @@ mod border_tests {
         // The crossfade at 4 in the middle.
         let board = c.copy_range(2.0, 6.0);
         assert!(c.paste_range(&board, 6.0, false, &mut ids));
-        let near = |c: &Clip, at: f64| c.content.slices().sounding(at);
+        let near = |c: &Clip, at: f64| c.content.slices().sounding(at, c.visible_content());
         assert_eq!(near(&c, 7.8), near(&make(), 3.8), "still crossfading in the copy");
         assert_eq!(near(&c, 7.8).len(), 2);
         assert_eq!((near(&c, 5.9).len(), near(&c, 6.1).len()), (1, 1), "no crossfade where the copy meets what is before it");

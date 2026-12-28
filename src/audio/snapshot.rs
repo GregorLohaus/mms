@@ -596,7 +596,7 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
         for piece in clip.pieces() {
             let pass = clip.pass(&piece);
             // Each slice plays on its own, past its edges where it crossfades, fading in and out.
-            for (stretch, _) in m.slices.stretches(piece.content, piece.content + (piece.end - piece.start)) {
+            for (stretch, _) in m.slices.stretches(piece.content, piece.content + (piece.end - piece.start), clip.visible_content()) {
                 let g = stretch.segment;
                 let length = g.end - g.start;
                 // The material the slice plays, and which take plays where in it, as content.
@@ -636,8 +636,8 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
                     let (start, end) = (swing.heard(written), swing.heard(written_end));
                     // A fade keeps its length, from where its edge is heard.
                     let mut fades = vec![(swing.heard(pass.0), fin, true), (swing.heard(pass.1), fout, false)];
-                    fades.push((swing.heard(piece.start + (g.start - piece.content)), stretch.fade_in, true));
-                    fades.push((swing.heard(piece.start + (g.end - piece.content)), stretch.fade_out, false));
+                    fades.push((swing.heard(piece.start + (stretch.from - piece.content)), stretch.fade_in, true));
+                    fades.push((swing.heard(piece.start + (stretch.to - piece.content)), stretch.fade_out, false));
                     if inner_a {
                         fades.push((start, 2.0 * half, true));
                     }

@@ -229,8 +229,10 @@ fn join(project: &mut Project, session: &mut Session, clips: &[Uid], view: View)
         return;
     };
     if let Some(id) = chosen.first().filter(|id| project.slot_of(**id).is_some()) {
-        match project.join_in_slot(*id, start, end) {
-            Ok(()) => {
+        let join = crate::joining::Join { slot: Some(*id), start, end, tracks: Vec::new() };
+        match join.ask(project, session) {
+            Ok(None) => {}
+            Ok(Some(_)) => {
                 session.selection.time = Some(TimeSelection { start: 0.0, end: end - start });
                 session.action_label = Some("Join Clips".into());
             }
@@ -240,8 +242,9 @@ fn join(project: &mut Project, session: &mut Session, clips: &[Uid], view: View)
     }
     session.selection.time = Some(TimeSelection { start, end });
     session.selection.time_tracks = chosen.iter().filter_map(|id| project.clip_track(*id)).map(|t| t.id).collect();
-    match crate::ops::join_time(project, &mut session.selection) {
-        Ok(label) => {
+    match crate::ops::join_time(project, session) {
+        Ok(None) => {}
+        Ok(Some(label)) => {
             if view == View::Alone {
                 session.selection.editor_clip = session.selection.clips.first().copied();
             }

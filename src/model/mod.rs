@@ -1798,7 +1798,7 @@ mod tests {
         let right = p.split_clip(id, 12.6).unwrap();
         let heard = |p: &Project, b: f64| {
             let c = p.track(t).unwrap().clips.iter().find(|c| b >= c.start - 1e-9 && b < c.end() - 1e-9).unwrap();
-            let slices: f32 = c.content.slices().sounding(c.content_at(b - c.start)).iter().map(|s| s.1).sum();
+            let slices: f32 = c.content.slices().sounding(c.content_at(b - c.start), c.visible_content()).iter().map(|s| s.1).sum();
             c.fade_gain(b) * slices
         };
         assert!(beats().all(|b| near(heard(&p, b), whole.fade_gain(b))) && p.clip(right).is_some());

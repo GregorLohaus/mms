@@ -18,7 +18,7 @@ use crate::media_cache::MediaCache;
 use crate::model::sampler::{self, Cuts, GROUPS, LoopMode, MOST_SLICES, Play, Sampler, Slicing, Zone};
 use crate::model::{Track, Uid};
 use crate::sampling::Asked;
-use crate::session::Session;
+use crate::session::{ClipDrag, Session};
 
 /// The Polysynth's.
 const WIDTH: f32 = 1197.0;
@@ -46,6 +46,8 @@ struct View {
     moving: Option<Moving>,
     /// The cut a drag moves.
     cut: Option<usize>,
+    /// The key clips were let go of over, which their files go on when they are there.
+    dropped: Option<u8>,
 }
 
 #[derive(Clone)]
@@ -150,11 +152,14 @@ fn zones(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View, 
     table.blocks(2, |row| {
         let mut over = None;
         let block = row.block_of(MAP_W, |table| over = map(table, of, view, heads, pressed));
+        if block.dnd_hover_payload::<ClipDrag>().is_some() && block.ctx.input(|i| i.pointer.any_released()) {
+            view.dropped = over;
+        }
         let paths: Vec<PathBuf> = widgets::files_drop(&block, color).into_iter().filter(|path| crate::sampling::takes(path)).collect();
         if !paths.is_empty() {
             // The first one goes over all the keys, wherever on them it is dropped.
             let first = of.zones.is_empty() && matches!(&paths[..], [one] if !one.is_dir());
-            session.sampler_asked.push(Asked { device, paths, key: over.filter(|_| !first) });
+            session.sampler_asked.push(Asked { device, paths, key: view.dropped.take().or(over).filter(|_| !first) });
         }
         row.block(|table| {
             let count = if view.picked.len() > 1 { format!("{} of {} picked", view.picked.len(), of.zones.len()) } else { of.zones.len().to_string() };

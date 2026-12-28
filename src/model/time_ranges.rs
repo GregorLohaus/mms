@@ -485,7 +485,7 @@ mod tests {
         let heard = |p: &Project, at: f64| {
             let c = p.track(track).unwrap().clips.iter().find(|c| c.start <= at && c.end() > at)?;
             let (ClipContent::Audio(m), piece) = (&c.content, c.pieces()[0]) else { return None };
-            let source = m.slices.sounding(piece.content + at - piece.start).first()?.0;
+            let source = m.slices.sounding(piece.content + at - piece.start, c.visible_content()).first()?.0;
             Some((m.path.clone()?, (source * 1000.0).round()))
         };
         // Beats 3 to 6: the last beat of a, then two of b.

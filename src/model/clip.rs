@@ -1216,12 +1216,6 @@ impl MediaRef {
         self.slices.play(c).map(|p| self.source_at(p, seconds_per_beat))
     }
 
-    /// What sounds at `c` of the content: each slice playing there, as the second of the file and
-    /// its gain from its fades and crossfades.
-    pub fn sounding_at(&self, c: f64, seconds_per_beat: f64) -> Vec<(f64, f32)> {
-        self.slices.sounding(c).into_iter().map(|(p, g)| (self.source_at(p, seconds_per_beat), g)).collect()
-    }
-
     pub fn next_take_id(&self) -> u32 {
         ids::past(self.takes.iter().map(|t| t.id))
     }
@@ -1304,12 +1298,11 @@ impl MediaRef {
         if self.takes.is_empty() { 0.0 } else { comp::CROSSFADE * 0.5 / self.pace(seconds_per_beat).max(1e-9) }
     }
 
-    /// What sounds at `c` of the content, comped: each slice playing there, and each take the comp
-    /// plays there (two where it switches), as the take, the second of its file and the gain.
-    pub fn sounding_takes(&self, c: f64, seconds_per_beat: f64) -> Vec<(u32, f64, f32)> {
+    /// See `Clip::sounding`; `edges`, the clip's own.
+    fn sounding(&self, c: f64, edges: (f64, f64), seconds_per_beat: f64) -> Vec<(u32, f64, f32)> {
         let half = self.comp_half(seconds_per_beat);
         let mut out = Vec::new();
-        for (p, g) in self.slices.sounding(c) {
+        for (p, g) in self.slices.sounding(c, edges) {
             let source = self.source_at(p, seconds_per_beat);
             for (take, gain) in comp::sounding(&self.comp, p, half) {
                 if let Some((_, shift)) = self.take_file(take) {
@@ -1506,7 +1499,7 @@ pub struct Clip {
     pub muted: bool,
     pub content: ClipContent,
     pub loop_region: Option<(f64, f64)>,
-    /// See `fades`.
+    /// Its own fades. How it fades is `fades`, and `set_fades` sets it.
     pub fade_in: f64,
     pub fade_out: f64,
 }
@@ -1551,11 +1544,72 @@ impl Clip {
         }
     }
 
-    /// How long it fades in and out: at its edges or, looped, at its loop's, in every pass.
+    /// How long it fades in and out: at its edges or, looped, at its loop's, in every pass. An edge
+    /// has one fade: where a slice starts or ends there, that slice's is the clip's too, the longer
+    /// of the two where both have one.
     pub fn fades(&self) -> (f64, f64) {
         let (a, b) = self.visible_content();
-        let fin = self.fade_in.clamp(0.0, b - a);
-        (fin, self.fade_out.clamp(0.0, b - a - fin))
+        let (first, last) = self.content.slices().at_edges((a, b));
+        let fin = self.fade_in.max(first.map_or(0.0, |s| s.fade_in)).clamp(0.0, b - a);
+        (fin, self.fade_out.max(last.map_or(0.0, |s| s.fade_out)).clamp(0.0, b - a - fin))
+    }
+
+    /// The file it plays (take 0), if it plays one.
+    pub fn file(&self) -> Option<PathBuf> {
+        match &self.content {
+            ClipContent::Audio(m) | ClipContent::Video(m) => m.path.clone(),
+            ClipContent::Midi(_) | ClipContent::Animation(_) => None,
+        }
+    }
+
+    /// Whether what it plays is its file, of `duration` seconds, as that is: from its start to its
+    /// end (within a hundredth of a second, as a clip's length is rounded), with nothing changed.
+    pub fn plays_all_of(&self, duration: f64, seconds_per_beat: f64) -> bool {
+        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &self.content else { return false };
+        let plain = m.playback() == StretchMode::Off && m.slices.is_empty() && m.takes.is_empty() && m.pitch == PitchEdits::default() && m.gain == 1.0;
+        let whole = self.active_loop().is_none() && self.offset.abs() * seconds_per_beat < 0.01 && (self.offset + self.length) * seconds_per_beat > duration - 0.01;
+        plain && whole && self.fades() == (0.0, 0.0)
+    }
+
+    /// Has it fade in and out for so long (see `fades`): the one fade there is at that edge.
+    pub fn set_fades(&mut self, fade_in: Option<f64>, fade_out: Option<f64>) {
+        let (a, b) = self.visible_content();
+        let (first, last) = self.content.slices().at_edges((a, b));
+        let (first, last) = (first.map(|s| s.id), last.map(|s| s.id));
+        if let Some(f) = fade_in {
+            self.fade_in = f.clamp(0.0, b - a);
+            if let Some(id) = first {
+                self.content.slices_mut().set_fades(id, Some(0.0), None);
+            }
+        }
+        if let Some(f) = fade_out {
+            self.fade_out = f.clamp(0.0, b - a);
+            if let Some(id) = last {
+                self.content.slices_mut().set_fades(id, None, Some(0.0));
+            }
+        }
+    }
+
+    /// Has slice `id` fade in and out for so long: at the clip's own edge, the clip. Says whether
+    /// there is such a slice.
+    pub fn set_slice_fades(&mut self, id: u32, fade_in: Option<f64>, fade_out: Option<f64>) -> bool {
+        let slices = self.content.slices();
+        let Some(length) = slices.get(id).map(|s| s.length) else { return false };
+        let (first, last) = slices.at_edges(self.visible_content());
+        let is = |edge: Option<&super::Slice>| edge.is_some_and(|s| s.id == id);
+        let (first, last) = (is(first), is(last));
+        let clips = |fade: Option<f64>, there: bool| fade.filter(|_| there).map(|f| f.min(length));
+        self.set_fades(clips(fade_in, first), clips(fade_out, last));
+        self.content.slices_mut().set_fades(id, fade_in.filter(|_| !first), fade_out.filter(|_| !last))
+    }
+
+    /// What of its files sounds at `c` of its content, as it is heard: in each slice playing there
+    /// each take the comp plays there (two where it switches), as the take, the second of its file
+    /// and the gain that its fades, its slices' and their crossfades leave it.
+    pub fn sounding(&self, c: f64, seconds_per_beat: f64) -> Vec<(u32, f64, f32)> {
+        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &self.content else { return Vec::new() };
+        let gain = self.content_gain(c);
+        m.sounding(c, self.visible_content(), seconds_per_beat).into_iter().map(|(take, at, g)| (take, at, g * gain)).collect()
     }
 
     /// How loud its fades leave the moment `content` of its content: as it is outside what it plays.

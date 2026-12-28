@@ -641,9 +641,14 @@ pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) -> Response
 enum Wide {
     /// As its text, with room round it, and this at least.
     Text(f32),
+    /// As its text, with this much room round it.
+    Padded(f32),
     /// As the rest of its row.
     Rest,
 }
+
+/// How much wider a button is than its text.
+const BUTTON_PAD: f32 = 20.0;
 
 /// The thin line between cells, and round what they are in.
 fn line() -> Stroke {
@@ -667,8 +672,9 @@ fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, wide: Wide, 
     // Where a popup is measured, what fills a row is as wide as its text, as the row is yet to be.
     let room = matches!(wide, Wide::Rest).then(|| ui.available_width()).filter(|_| !ui.is_sizing_pass());
     let galley = text.into_galley(ui, Some(egui::TextWrapMode::Truncate), room.map_or(f32::INFINITY, |room| room - 4.0), egui::TextStyle::Button);
-    let own = galley.size().x + 20.0;
+    let own = galley.size().x + BUTTON_PAD;
     let width = match wide {
+        Wide::Padded(pad) => galley.size().x.ceil() + pad,
         Wide::Text(least) => own.max(least),
         Wide::Rest => room.unwrap_or(own),
     };
@@ -984,12 +990,24 @@ pub fn segments<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     row.inner
 }
 
-/// `labels` to choose from as `segments`, `current` marked in `accent`. Says which other was clicked.
+/// How much room `labels` leave round each to be in one row: as much as any button has, or less where
+/// that is too much, but where even the least is, for they wrap then.
+fn snug(ui: &Ui, labels: &[&str]) -> f32 {
+    const LEAST: f32 = 7.0;
+    let words: f32 = labels.iter().map(|label| text_width(ui, label).ceil()).sum();
+    // They lie a point over one another, all but the first.
+    let left = ((ui.available_width() - 1.0 - words) / labels.len().max(1) as f32).floor() + 1.0;
+    if left >= LEAST { left.min(BUTTON_PAD) } else { BUTTON_PAD }
+}
+
+/// `labels` to choose from as `segments`, in one row where they fit closer together, `current` marked
+/// in `accent`. Says which other was clicked.
 pub fn choices(ui: &mut Ui, labels: &[&str], current: usize, accent: Color32) -> Option<usize> {
+    let pad = snug(ui, labels);
     segments(ui, |ui| {
         let mut picked = None;
         for (i, label) in labels.iter().enumerate() {
-            if segment_in(ui, i == current, *label, accent).clicked() && i != current {
+            if flat_button(ui, i == current, (*label).into(), Wide::Padded(pad), accent).clicked() && i != current {
                 picked = Some(i);
             }
         }
@@ -1908,6 +1926,8 @@ pub struct Table<'a> {
     block_rows: usize,
     /// What it fills, its rows or not, when it was given that (`table_in`).
     fills: Option<Rect>,
+    /// What is left blank of the row of its last heading, where what explains it goes (`explain`).
+    spare: Option<Rect>,
 }
 
 impl<'a> Table<'a> {
@@ -1916,7 +1936,7 @@ impl<'a> Table<'a> {
         // In a popup too, where egui leaves less.
         ui.spacing_mut().button_padding.x = INDENT;
         let label_w = label_width(ui.available_width());
-        Self { ui, label_w, called: Called::Nothing, block_rows: 0, fills: None }
+        Self { ui, label_w, called: Called::Nothing, block_rows: 0, fills: None, spare: None }
     }
 }
 
@@ -1974,14 +1994,18 @@ impl Table<'_> {
         self.block_rows += 1;
         let id = self.ui.unique_id().with(("blocks", self.block_rows));
         let height = self.ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+        let mut spare = None;
         let (inner, tallest) = self
             .ui
             .horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = -1.0;
-                let mut blocks = Blocks { ui, left: count, height, tallest: 0.0 };
-                (add(&mut blocks), blocks.tallest)
+                let mut blocks = Blocks { ui, left: count, height, tallest: 0.0, spare: None };
+                let inner = add(&mut blocks);
+                spare = blocks.spare;
+                (inner, blocks.tallest)
             })
             .inner;
+        self.spare = spare.or(self.spare);
         if (tallest - height).abs() > 0.5 {
             self.ui.ctx().request_repaint();
         }
@@ -2032,10 +2056,12 @@ impl Table<'_> {
     /// row's end, which it makes room for, it is a `title_with`.
     pub fn heading_with<R>(&mut self, text: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
         self.name_by(text);
-        self.line(|ui| {
+        let (inner, spare) = self.line(|ui| {
             heading_cell(ui, text);
-            add(ui)
-        })
+            (add(ui), ui.available_rect_before_wrap())
+        });
+        self.spare = Some(spare);
+        inner
     }
 
     /// A heading saying more after a dot, as a panel's or a list's title does: what it shows, how
@@ -2052,7 +2078,14 @@ impl Table<'_> {
     /// A `title_with` whose heading is in `accent`, for what has a colour of its own (a modulator).
     pub fn title_in(&mut self, heading: &str, detail: &str, accent: Color32, end: impl FnOnce(&mut Ui)) -> Response {
         self.name_by(heading);
-        self.line(|ui| heading_cells(ui, heading, detail, accent, end))
+        let (said, spare) = self.line(|ui| {
+            at_end(ui, end);
+            let room = ui.available_rect_before_wrap();
+            let said = heading_cells(ui, heading, detail, accent, |_| {});
+            (said.clone(), Rect::from_min_max(pos2(said.rect.right(), room.top()), room.max))
+        });
+        self.spare = Some(spare);
+        said
     }
 
     /// Text across the table, as the body of a message (a question, what it is about), on as many
@@ -2061,7 +2094,21 @@ impl Table<'_> {
         self.wrapped(egui::RichText::new(text).color(theme::text()))
     }
 
-    /// A note across the table explaining the rows round it, on as many lines as it needs.
+    /// What the rows under the last heading do, for who points at a "?" at the end of the heading's
+    /// row; after a row of blocks, the first heading in it. Not for what must be seen: see `note`.
+    pub fn explain(&mut self, text: impl Into<String>) {
+        let Some(spare) = self.spare else { return };
+        let mark = help(self.ui, spare, text.into());
+        self.spare = Some(Rect::from_min_max(spare.min, pos2(mark.left(), spare.bottom())));
+    }
+
+    /// Rows that scroll once they are taller than `most`.
+    pub fn scrolling(&mut self, id_salt: impl std::hash::Hash, most: f32, add: impl FnOnce(&mut Table<'_>)) {
+        egui::ScrollArea::vertical().id_salt(id_salt).max_height(most).auto_shrink([false, true]).show(self.ui, |ui| table(ui, add));
+    }
+
+    /// A note across the table saying how things are (nothing here yet, what is missing), on as many
+    /// lines as it needs. What explains the rows is an `explain`.
     pub fn note(&mut self, text: impl Into<String>) -> Response {
         self.wrapped(note_text(text))
     }
@@ -2177,6 +2224,8 @@ pub struct Blocks<'a> {
     height: f32,
     /// How tall the rows of the tallest are.
     tallest: f32,
+    /// Its first block's, for the table to `explain` them all.
+    spare: Option<Rect>,
 }
 
 impl Blocks<'_> {
@@ -2197,7 +2246,14 @@ impl Blocks<'_> {
             ui.set_width(width);
             // From the top: egui measures a minimum height from where the next widget would go.
             ui.set_min_height(height);
-            ui.scope(|ui| add(&mut Table::new(ui))).response.rect.height()
+            ui.scope(|ui| {
+                let mut table = Table::new(ui);
+                add(&mut table);
+                self.spare = self.spare.or(table.spare);
+            })
+            .response
+            .rect
+            .height()
         });
         outline(self.ui.painter(), block.response.rect);
         self.tallest = self.tallest.max(block.inner);
@@ -2497,7 +2553,7 @@ pub fn title_cell(ui: &mut Ui, title: &str, on: bool) -> Response {
 /// How wide a row is that has a fold arrow, a `title_cell` and `segment`s of `texts`, and no more.
 pub fn title_row_width(ui: &Ui, title: &str, texts: &[&str]) -> f32 {
     let title = egui::WidgetText::from(egui::RichText::new(title).strong()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
-    let segments: f32 = texts.iter().map(|text| text_width(ui, text) + 20.0).sum();
+    let segments: f32 = texts.iter().map(|text| text_width(ui, text) + BUTTON_PAD).sum();
     (theme::ROW_H + title.size().x + 2.0 * INDENT + segments).ceil()
 }
 
@@ -2533,6 +2589,25 @@ pub fn text_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
 /// A `text_cell` of note text: a count, a placeholder, what something is.
 pub fn note_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
     cell_of(ui, egui::Label::new(note_text(text)))
+}
+
+/// What the row it is in does, for who points at a "?" at the row's end: see `Table::explain`.
+pub fn explain_cell(ui: &mut Ui, text: impl Into<String>) {
+    let spare = ui.available_rect_before_wrap();
+    let mark = help(ui, spare, text.into());
+    ui.set_max_width((mark.left() - spare.left()).max(0.0));
+}
+
+/// A "?" at the end of `spare`, a row's blank, that says `text` pointed at. Gives where it is.
+fn help(ui: &Ui, spare: Rect, text: String) -> Rect {
+    const WIDTH: f32 = 18.0;
+    let mark = Rect::from_min_max(pos2(spare.right() - WIDTH, spare.top()), spare.max);
+    let response = ui.interact(mark, ui.id().with(("help", &text)), Sense::hover());
+    let color = if response.hovered() { theme::accent() } else { theme::text_dim().gamma_multiply(0.6) };
+    ui.painter().text(mark.center(), Align2::CENTER_CENTER, "?", FontId::proportional(NOTE_TEXT), color);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), "What this does"));
+    response.on_hover_text(text);
+    mark
 }
 
 /// Note text as wide as it is, among what is `at_end` of a row; left out where what fills the row
@@ -3766,6 +3841,14 @@ mod tests {
         }));
         assert_eq!((cells[0].left(), cells[5].right()), (0.0, 300.0));
         assert!(cells.windows(2).all(|c| c[1].left() == c[0].right() - 1.0 && (c[1].width() - c[0].width()).abs() <= 5.0), "{cells:?}");
+    }
+
+    #[test]
+    fn choices_lie_closer_together_where_that_keeps_them_in_one_row() {
+        for labels in [["Classic", "Wavetable", "Sample", "Granular", "Additive"].as_slice(), &["Sine", "Triangle", "Saw", "Square", "Pulse", "Noise"], &["On", "Off"]] {
+            let tall = drawn_table(|table| table.line(|ui| { choices(ui, labels, 0, Color32::WHITE); ui.min_rect().height() }));
+            assert!(tall <= theme::ROW_H, "{labels:?} are {tall} tall");
+        }
     }
 
     #[test]

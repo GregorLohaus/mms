@@ -9,6 +9,7 @@ use super::fx_editor::set;
 use super::response::Response;
 use super::theme;
 use super::widgets::{self, Blocks, Handle, Table, handles};
+use crate::audio::voices::EnvShape;
 use crate::media_cache::MediaCache;
 use crate::model::{ClipKind, MediaRef, ModSource, Modulator, ParamTarget, Project, Track, Uid, poly};
 use crate::multiplayer::On;
@@ -19,7 +20,10 @@ const WIDTH: f32 = 1197.0;
 /// The block that adds an oscillator, beside those there are.
 const ADD_W: f32 = 120.0;
 const PREVIEW_H: f32 = 70.0;
-const TABLE_H: f32 = 104.0;
+/// How tall an oscillator's picture is, whatever it plays: a wavetable or drawn partials need the room.
+const WAVE_H: f32 = 104.0;
+/// How tall the modulation slots get before they scroll: two and a part of the next.
+const SLOTS_H: f32 = 205.0;
 fn osc_color(osc: usize) -> Color32 {
     [theme::accent(), theme::clip_loop(), theme::violet(), theme::solo()][osc % 4]
 }
@@ -48,9 +52,9 @@ pub(super) fn choice(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, 
 
 pub(super) fn toggle(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, label: &str, color: Color32) {
     let Some(param) = track.param_mut(ParamTarget::Device { device, param: index }) else { return };
-    let mut on = param.value >= 0.5;
-    if widgets::chip(ui, &mut on, label, color).changed() {
-        param.value = if on { 1.0 } else { 0.0 };
+    let on = param.value >= 0.5;
+    if widgets::segment_in(ui, on, label, color).clicked() {
+        param.value = if on { 0.0 } else { 1.0 };
     }
 }
 
@@ -172,18 +176,57 @@ pub(super) fn grain_picture(painter: &egui::Painter, rect: Rect, place: &GrainPl
     }
 }
 
-fn envelope(painter: &egui::Painter, rect: Rect, a: f32, d: f32, s: f32, r: f32, color: Color32) {
-    let t = |ms: f32| (ms.max(0.0) / 4000.0).sqrt();
-    let total = t(a) + t(d) + 0.35 + t(r);
-    let x = |u: f32| rect.left() + u / total * rect.width();
-    let y = |v: f32| rect.bottom() - v * rect.height();
-    let (xa, xd) = (x(t(a)), x(t(a) + t(d)));
-    let xs = x(t(a) + t(d) + 0.35);
-    let points = vec![pos2(rect.left(), y(0.0)), pos2(xa, y(1.0)), pos2(xd, y(s)), pos2(xs, y(s)), pos2(rect.right(), y(0.0))];
-    painter.add(Shape::convex_polygon(vec![pos2(rect.left(), rect.bottom()), pos2(xa, y(1.0)), pos2(xd, y(s)), pos2(xs, y(s)), pos2(rect.right(), rect.bottom())], color.gamma_multiply(0.12), Stroke::NONE));
-    painter.add(Shape::line(points.clone(), Stroke::new(1.6_f32, color)));
-    for p in &points[1..4] {
-        painter.circle_filled(*p, 2.5, color);
+/// An envelope's picture, its stages to drag: each has as much of the width for its time as its knob has
+/// of its turn, so that short ones are seen beside long ones. `fields` are its attack, hold, decay,
+/// sustain, release and curve.
+fn envelope(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, fields: [usize; 6], color: Color32) {
+    /// How much of the width a stage has at its longest, and the top of one that isn't held.
+    const STAGE: f32 = 0.22;
+    const TOP: f32 = 10.0;
+    let [a, h, d, s, r, c] = fields;
+    let (painter, graph) = table.graph("Envelope", PREVIEW_H, Sense::drag());
+    let rect = graph.rect.shrink(8.0);
+    let playhead = session.transport.playhead;
+    let turn = |track: &mut Track, index: usize| {
+        let real = value(track, device, index, playhead);
+        track.param_mut(ParamTarget::Device { device, param: index }).map_or(0.0, |p| p.normalize(real))
+    };
+    let [ta, th, td, ts, tr] = [a, h, d, s, r].map(|index| turn(track, index));
+    let long = rect.width() * STAGE;
+    let shape = EnvShape::new(1.0, 0.0, 1.0, ts as f64, 1.0, (value(track, device, c, playhead) / 100.0).clamp(-1.0, 1.0) as f64, false);
+    let y = |level: f32| rect.bottom() - level * rect.height();
+    let peak = rect.left() + ta * long;
+    let held = peak + TOP + th * long;
+    let down = held + td * long;
+    let off = down + rect.width() * (1.0 - 4.0 * STAGE) - TOP;
+    let over = off + tr * long;
+    let bent = |from: f32, to: f32, level: &dyn Fn(f64) -> f64| (0..=24).map(|i| i as f32 / 24.0).map(|x| pos2(from + (to - from) * x, y(level(x as f64) as f32))).collect::<Vec<_>>();
+    let mut points = bent(rect.left(), peak, &|x| shape.rise(x));
+    points.extend(bent(held, down, &|x| ts as f64 + (1.0 - ts as f64) * shape.fall(x)));
+    points.extend(bent(off, over, &|x| ts as f64 * shape.fall(x)));
+    for pair in points.windows(2) {
+        painter.add(Shape::convex_polygon(vec![pair[0], pair[1], pos2(pair[1].x, rect.bottom()), pos2(pair[0].x, rect.bottom())], color.gamma_multiply(0.12), Stroke::NONE));
+    }
+    points.push(rect.right_bottom());
+    painter.add(Shape::line(points, Stroke::new(1.6_f32, color)));
+    let grips = [
+        Handle::new(a, "Attack", pos2(peak, y(1.0)), color),
+        Handle::new(d, "Decay and Sustain", pos2(down, y(ts)), color),
+        Handle::new(h, "Hold", pos2(held, y(1.0)), color),
+        Handle::new(r, "Release", pos2(over, y(0.0)), color),
+    ];
+    if let Some((stage, to)) = handles(&painter, &graph, &grips).dragged() {
+        let from = if stage == a { rect.left() } else if stage == h { peak + TOP } else if stage == d { held } else { off };
+        let mut turn_to = |index: usize, to: f32| {
+            if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
+                p.value = to.clamp(0.0, 1.0);
+            }
+        };
+        turn_to(stage, (to.x - from) / long);
+        if stage == d {
+            turn_to(s, (rect.bottom() - to.y) / rect.height());
+        }
+        session.action_label = Some("Envelope".into());
     }
 }
 
@@ -309,8 +352,7 @@ fn oscillator(row: &mut Blocks<'_>, track: &mut Track, device: Uid, osc: usize, 
             .collect();
         let cycle = track.devices.iter().find(|d| d.id == device).and_then(|d| d.cycle.clone());
         let picture = crate::audio::synth::Picture::new(&params, std::array::from_fn(|o| sampled[o].as_deref()), cycle.as_ref());
-        let height = if mode == 1 || mode == poly::ADDITIVE { TABLE_H } else { PREVIEW_H };
-        let (painter, graph) = table.graph("Wave", height, Sense::hover());
+        let (painter, graph) = table.graph("Wave", WAVE_H, Sense::hover());
         let rect = graph.rect;
         match mode {
             poly::SAMPLE => sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, color),
@@ -358,8 +400,8 @@ fn oscillator(row: &mut Blocks<'_>, track: &mut Track, device: Uid, osc: usize, 
                 table.line(|ui| choice(ui, track, device, poly::osc(osc, poly::WAVE), &poly::WAVES, color));
             }
             1 => {
-                table.line(|ui| choice(ui, track, device, poly::osc(osc, poly::TABLE), &poly::TABLES, color));
-                table.row("Morph to", |ui| choice(ui, track, device, poly::osc(osc, poly::TABLE_B), &poly::TABLES, color));
+                table.row("Table", |ui| combo(ui, track, device, poly::osc(osc, poly::TABLE)));
+                table.row("Morph to", |ui| combo(ui, track, device, poly::osc(osc, poly::TABLE_B)));
                 if from_sample {
                     loaded = load_row(table, "Load sample for the wavetable", "An audio file to make the wavetable of, or drop one on the oscillator", sample.as_ref());
                 }
@@ -418,7 +460,6 @@ fn oscillator(row: &mut Blocks<'_>, track: &mut Track, device: Uid, osc: usize, 
 /// where it can (`repeats`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn envelope_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, session: &mut Session, name: &str, fields: [usize; 6], repeats: Option<usize>, color: Color32, note: &str) {
-    let playhead = session.transport.playhead;
     let [a, h, d, s, r, c] = fields;
     row.block(|table| {
         table.heading_with(name, |ui| {
@@ -426,11 +467,9 @@ pub(super) fn envelope_block(row: &mut Blocks<'_>, track: &mut Track, device: Ui
                 toggle(ui, track, device, l, "Loop", color);
             }
         });
-        let (painter, graph) = table.graph("Envelope", PREVIEW_H, Sense::hover());
-        let get = |i| value(track, device, i, playhead);
-        envelope(&painter, graph.rect.shrink(6.0), get(a) + get(h), get(d), get(s) / 100.0, get(r), color);
+        envelope(table, track, device, session, fields, color);
         knobs(table, track, device, session, color, &[(a, "Attack"), (h, "Hold"), (d, "Decay"), (s, "Sustain"), (r, "Release"), (c, "Curve")]);
-        table.note(note);
+        table.explain(note);
     });
 }
 
@@ -468,7 +507,7 @@ fn filter_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, session: &
         }
         knobs(table, track, device, session, color, &shown);
         let note = if second { "Series runs the first filter into this one; Parallel adds them. Each oscillator's To picks its filter" } else { "Env Amt is the filter envelope's reach, Env Vel how much velocity scales it, Env Pitch how far it moves the pitch" };
-        table.note(note);
+        table.explain(note);
     });
 }
 
@@ -515,7 +554,7 @@ fn lfo_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, session: &mut
         table.row("Sync", |ui| combo(ui, track, device, poly::lfo(l, poly::LFO_SYNC)));
         let of_lfo = [(poly::LFO_RATE, "Rate"), (poly::LFO_DELAY, "Delay"), (poly::LFO_TRACK, "Key Track"), (poly::LFO_PITCH, "Pitch"), (poly::LFO_CUTOFF, "Cutoff"), (poly::LFO_POSITION, "Position"), (poly::LFO_LEVEL, "Level")];
         knobs(table, track, device, session, color, &of_lfo.map(|(field, name)| (poly::lfo(l, field), name)));
-        table.note("Each starts with its note and comes in over its Delay; Sync sets its rate as a note value. The modulation slots can map it anywhere");
+        table.explain("Each starts with its note and comes in over its Delay; Sync sets its rate as a note value. The modulation slots can map it anywhere");
     });
 }
 
@@ -538,7 +577,7 @@ fn modulation_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, sessio
             }
         });
         let mut any = false;
-        for m in 0..poly::MOD_COUNT {
+        table.scrolling("slots", SLOTS_H, |table| for m in 0..poly::MOD_COUNT {
             if value(track, device, poly::slot(m, poly::MOD_SOURCE), playhead) < 0.5 {
                 continue;
             }
@@ -552,9 +591,9 @@ fn modulation_block(row: &mut Blocks<'_>, track: &mut Track, device: Uid, sessio
                 });
             });
             knobs(table, track, device, session, color, &[(poly::slot(m, poly::MOD_AMOUNT), "Amount")]);
-        }
+        });
         let note = if any { "Each moves its target by its Amount of the target's range (two octaves for a pitch), for its own note" } else { "No slots mapped: LFOs, envelopes, velocity, key, pressure, timbre, a random value or a macro can move most knobs, per note" };
-        table.note(note);
+        table.explain(note);
     });
 }
 
@@ -593,7 +632,7 @@ fn polysynth_body(table: &mut Table<'_>, track: &mut Track, device: Uid, session
             table.heading_with("Sub", |ui| choice(ui, track, device, poly::SUB_WAVE, &poly::SUB_WAVES, extra));
             table.row("Octave", |ui| choice(ui, track, device, poly::SUB_OCTAVE, &poly::SUB_OCTAVES, extra));
             knobs(table, track, device, session, extra, &[(poly::SUB_LEVEL, "Level")]);
-            table.note("Noise has its own decay to its sustain under the amp envelope, Color from dark to bright; the sub sits under the note, into Filter 1");
+            table.explain("Noise has its own decay to its sustain under the amp envelope, Color from dark to bright; the sub sits under the note, into Filter 1");
         });
     });
     table.blocks(4, |row| {
@@ -605,7 +644,7 @@ fn polysynth_body(table: &mut Table<'_>, track: &mut Track, device: Uid, session
             knobs(table, track, device, session, play, &[(poly::ARP_OCTAVES, "Octaves"), (poly::ARP_GATE, "Gate")]);
             table.heading("Chord");
             table.line(|ui| combo(ui, track, device, poly::CHORD));
-            table.note("The arpeggiator steps through the held keys on the song's beat, or from the first one while the song is stopped, as the Arpeggiator does; a chord plays its notes with every key (the arpeggiator steps through them too)");
+            table.explain("The arpeggiator steps through the held keys on the song's beat, or from the first one while the song is stopped, as the Arpeggiator does; a chord plays its notes with every key (the arpeggiator steps through them too)");
         });
         let fx = theme::text_dim();
         row.block(|table| {
@@ -616,7 +655,7 @@ fn polysynth_body(table: &mut Table<'_>, track: &mut Track, device: Uid, session
             knobs(table, track, device, session, fx, &[(poly::REVERB_SIZE, "Size"), (poly::REVERB_DECAY, "Decay"), (poly::REVERB_DAMPING, "Damping"), (poly::REVERB_MIX, "Mix")]);
             table.heading("Chorus");
             knobs(table, track, device, session, fx, &[(poly::CHORUS, "Amount"), (poly::CHORUS_RATE, "Rate")]);
-            table.note("After the voices, so a preset carries its space: the Delay and Reverb devices' sound, at these settings");
+            table.explain("After the voices, so a preset carries its space: the Delay and Reverb devices' sound, at these settings");
         });
         let pitch = theme::violet();
         row.block(|table| {
@@ -626,15 +665,15 @@ fn polysynth_body(table: &mut Table<'_>, track: &mut Track, device: Uid, session
             table.heading("Macros");
             let macros: Vec<(usize, String)> = (0..poly::MACRO_COUNT).map(|m| (poly::MACRO_BASE + m, format!("Macro {}", m + 1))).collect();
             knobs(table, track, device, session, pitch, &macros);
-            table.note("Drift wanders each note from true by its own random amount. Macros move whatever the modulation slots map them to; automate them or map MPE to them");
+            table.explain("Drift wanders each note from true by its own random amount. Macros move whatever the modulation slots map them to; automate them or map MPE to them");
         });
         let out = theme::text_dim();
         row.block(|table| {
             table.heading_with("Output", |ui| choice(ui, track, device, poly::VOICES, &poly::VOICE_MODES, out));
             knobs(table, track, device, session, out, &[(poly::VOLUME, "Volume"), (poly::VELOCITY, "Velocity"), (poly::GLIDE, "Glide")]);
-            table.note("Mono plays one note at a time, each starting afresh; Legato slides a held note into the next (Glide sets how fast) without starting over");
+            table.explain("Mono plays one note at a time, each starting afresh; Legato slides a held note into the next (Glide sets how fast) without starting over");
             mpe(table, track, device, session);
-            table.note("Right-click a knob to automate it. Drop audio files from the browser onto an oscillator to sample them.");
+            table.explain("Right-click a knob to automate it. Drop audio files from the browser onto an oscillator to sample them.");
         });
     });
 }
@@ -686,7 +725,7 @@ pub(super) fn mpe(table: &mut Table<'_>, track: &mut Track, device: Uid, session
             }
         });
     });
-    table.note("Each moves what it maps for its own note alone; they show among the modulators");
+    table.explain("Each moves what it maps for its own note alone; they show among the modulators");
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {

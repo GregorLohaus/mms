@@ -10,14 +10,15 @@ use crate::model::{Track, Uid};
 use crate::presets::Preset;
 use crate::session::Session;
 
-/// A button opening the Presets panel of a built-in device: load one, save how it is set as one of
-/// yours, delete one of yours.
+/// A button opening the Presets panel of a built-in device, between arrows loading the one before and
+/// after: load one, save how it is set as one of yours, delete one of yours.
 pub fn menu(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) {
-    if !track.devices.iter().any(|d| d.id == device && crate::presets::supported(d)) {
-        return;
-    }
-    let response = widgets::segment(ui, false, "Presets").on_hover_text("Load a preset, or keep how this device is set as one of yours");
-    panel(&response, track, device, session);
+    let Some(d) = track.devices.iter().find(|d| d.id == device).filter(|d| crate::presets::supported(d)) else { return };
+    let hint = match &d.preset {
+        Some(name) => format!("{name} · load a preset, or keep how this device is set as one of yours"),
+        None => "Load a preset, or keep how this device is set as one of yours".to_string(),
+    };
+    between_arrows(ui, track, device, session, |ui| widgets::segment(ui, false, "Presets").on_hover_text(hint));
 }
 
 /// Where a built-in device's preset is, for a window's header: the one it is on (marked • once it is
@@ -41,34 +42,28 @@ pub fn cycler(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session
         Some(name) => format!("{name} · click for the presets"),
         None => "Not set from a preset · click for the presets".to_string(),
     };
-    let mut step = 0;
+    between_arrows(ui, track, device, session, |ui| ui.allocate_ui(egui::vec2(NAME_W, crate::ui::theme::ROW_H), |ui| widgets::fill_segment(ui, false, shown)).inner.on_hover_text(hint));
+}
+
+/// What `name` adds, which opens the Presets panel, between arrows loading the preset before and after.
+fn between_arrows(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, name: impl FnOnce(&mut Ui) -> egui::Response) {
     // Laid out from its end in a header, from its start elsewhere: either way ◀ name ▶.
     let backwards = ui.layout().main_dir() == egui::Direction::RightToLeft;
-    let mut name = None;
-    let mut cell = |ui: &mut Ui, k: usize| match k {
-        0 => {
-            if widgets::segment(ui, false, "◀").on_hover_text("The preset before").clicked() {
-                step = -1;
-            }
-        }
-        1 => name = Some(ui.allocate_ui(egui::vec2(NAME_W, crate::ui::theme::ROW_H), |ui| widgets::fill_segment(ui, false, shown.as_str())).inner.on_hover_text(hint.as_str())),
-        _ => {
-            if widgets::segment(ui, false, "▶").on_hover_text("The preset after").clicked() {
-                step = 1;
-            }
-        }
+    let arrow = |ui: &mut Ui, after: bool| {
+        let (text, hint) = if after { ("▶", "The preset after") } else { ("◀", "The preset before") };
+        widgets::segment(ui, false, text).on_hover_text(hint).clicked()
     };
-    for k in 0..3 {
-        cell(ui, if backwards { 2 - k } else { k });
-    }
-    if let Some(name) = name {
-        panel(&name, track, device, session);
-    }
-    if step != 0
-        && let Some(d) = track.devices.iter().find(|d| d.id == device)
-        && let Some(preset) = crate::presets::step(d, step)
-    {
-        load(track, device, &preset, session);
+    let first = arrow(ui, backwards);
+    let name = name(ui);
+    let last = arrow(ui, !backwards);
+    panel(&name, track, device, session);
+    if first || last {
+        let step = if first == backwards { 1 } else { -1 };
+        if let Some(d) = track.devices.iter().find(|d| d.id == device)
+            && let Some(preset) = crate::presets::step(d, step)
+        {
+            load(track, device, &preset, session);
+        }
     }
 }
 

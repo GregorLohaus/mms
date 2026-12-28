@@ -52,7 +52,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         if choice(ui, track, device, p::MODE, &p::MODES, color) {
             session.action_label = Some(NAME.into());
         }
-        widgets::note_cell(ui, match mode {
+        widgets::explain_cell(ui, match mode {
             p::TONAL => "for chords and mixes: each partial moved by itself",
             p::VOICE => "for one line: moved pulse by pulse",
             _ => "read faster or slower in grains, as the first harmonizers did",
@@ -74,7 +74,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         if choice(ui, track, device, p::SYNC, &["Off", "On"], color) {
             session.action_label = Some(NAME.into());
         }
-        widgets::note_cell(ui, "the Delay as a note value of the tempo");
+        widgets::explain_cell(ui, "the Delay as a note value of the tempo");
     });
     let mut list = if synced { vec![(p::DIVISION, "Division"), (p::FEEL, "Feel")] } else { vec![(p::TIME, "Delay")] };
     list.extend([(p::FEEDBACK, "Feedback"), (p::LOW_CUT, "Low Cut"), (p::HIGH_CUT, "High Cut")]);

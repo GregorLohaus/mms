@@ -173,7 +173,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             if hand.tuning.is_some() {
                 param_row(table, track, ParamTarget::Device { device, param: s::POSITION }, color, session);
             } else {
-                table.note("A guitar's tuning lays the chord over its six strings");
+                table.explain("A guitar's tuning lays the chord over its six strings");
             }
         });
     });
@@ -186,7 +186,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             }
             table.row("On the Beat", |ui| choice(ui, track, device, s::BEAT, &s::BEATS, color));
             table.row("Release", |ui| choice(ui, track, device, s::RELEASE, &s::RELEASES, color));
-            table.note(if by_turns { "Up over a chord on the bar's first of these, down on the next, and so on" } else { "Up is from the lowest note to the highest" });
+            table.explain(if by_turns { "Up over a chord on the bar's first of these, down on the next, and so on" } else { "Up is from the lowest note to the highest" });
         });
         row.block(|table| {
             table.heading_with("Time", |ui| {
@@ -197,7 +197,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             let mut set: Vec<(usize, &str)> = if synced { vec![(s::DIVISION, "Division"), (s::FEEL, "Feel")] } else { vec![(s::TIME, "Time")] };
             set.extend([(s::CURVE, "Curve"), (s::VELOCITY, "Velocity"), (s::WITHIN, "Within")]);
             knobs(table, track, device, session, color, &set);
-            table.note("A key waits as long as Within for the others of its chord");
+            table.explain("A key waits as long as Within for the others of its chord");
         });
     });
 }

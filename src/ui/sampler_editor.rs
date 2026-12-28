@@ -769,7 +769,7 @@ fn slices(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View,
                     table.row("Parts", |ui| widgets::fill(ui, DragValue::new(&mut slicing.parts).range(1..=MOST_SLICES).speed(0.1)));
                 }
                 Cuts::Hand => {
-                    table.note("Double-click the wave to cut it there, or a cut to take it away; drag one to move it");
+                    table.explain("Double-click the wave to cut it there, or a cut to take it away; drag one to move it");
                 }
             }
         });
@@ -876,7 +876,7 @@ fn voice(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
             let on = value(track, device, sampler::FILTER_ON, playhead) >= 0.5;
             filter_graph(table, track, device, session, [sampler::FILTER, sampler::CUTOFF, sampler::RESONANCE], on as u8 as f32, if on { filter } else { theme::text_dim() });
             knobs(table, track, device, session, filter, &[(sampler::CUTOFF, "Cutoff"), (sampler::RESONANCE, "Reso"), (sampler::DRIVE, "Drive"), (sampler::KEY_TRACK, "Key Track"), (sampler::FILTER_ENV, "Env Amt"), (sampler::FILTER_VELOCITY, "Velocity")]);
-            table.note("Off, the samples come out as they are. Env Amt is the filter envelope's reach, Velocity how much further open a harder note is");
+            table.explain("Off, the samples come out as they are. Env Amt is the filter envelope's reach, Velocity how much further open a harder note is");
         });
         envelope_block(row, track, device, session, "Filter envelope", [sampler::F_ATTACK, sampler::F_HOLD, sampler::F_DECAY, sampler::F_SUSTAIN, sampler::F_RELEASE, sampler::F_CURVE], None, filter, "Moves the filter by its Env Amt");
         row.block(|table| {
@@ -884,14 +884,14 @@ fn voice(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
             table.line(|ui| choice(ui, track, device, sampler::LFO_SHAPE, &crate::model::poly::LFO_SHAPES, moves));
             table.row("Sync", |ui| combo(ui, track, device, sampler::LFO_SYNC));
             knobs(table, track, device, session, moves, &[(sampler::LFO_RATE, "Rate"), (sampler::LFO_DELAY, "Delay"), (sampler::LFO_PITCH, "Pitch"), (sampler::LFO_CUTOFF, "Cutoff"), (sampler::LFO_LEVEL, "Level"), (sampler::LFO_PAN, "Pan")]);
-            table.note("Each note's own, starting with it and coming in over its Delay; Sync sets its rate as a note value");
+            table.explain("Each note's own, starting with it and coming in over its Delay; Sync sets its rate as a note value");
         });
     });
     table.blocks(4, |row| {
         row.block(|table| {
             table.heading_with("Output", |ui| choice(ui, track, device, sampler::VOICES, &crate::model::poly::VOICE_MODES, out));
             knobs(table, track, device, session, out, &[(sampler::VOLUME, "Volume"), (sampler::GLIDE, "Glide")]);
-            table.note("Mono plays one note at a time, each starting afresh; Legato slides a held note into the next (Glide sets how fast) without starting over");
+            table.explain("Mono plays one note at a time, each starting afresh; Legato slides a held note into the next (Glide sets how fast) without starting over");
         });
         row.block(|table| {
             table.heading("Velocity");
@@ -906,14 +906,14 @@ fn voice(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
         row.block(|table| {
             table.heading("Pitch");
             knobs(table, track, device, session, moves, &[(sampler::TRANSPOSE, "Transpose"), (sampler::FINE, "Fine"), (sampler::START, "Start")]);
-            table.note("Start is how far into its sample a note starts: map velocity or a modulator to it");
+            table.explain("Start is how far into its sample a note starts: map velocity or a modulator to it");
         });
         row.block(|table| mpe(table, track, device, session));
     });
     table.part(|table| {
         table.heading_with("Grains", |ui| toggle(ui, track, device, sampler::GRAINS, "On", moves));
         knobs(table, track, device, session, moves, &[(sampler::START, "Start"), (sampler::GRAIN_SIZE, "Size"), (sampler::GRAIN_DENSITY, "Density"), (sampler::GRAIN_SPRAY, "Spray"), (sampler::GRAIN_SCAN, "Scan"), (sampler::GRAIN_JITTER, "Jitter"), (sampler::GRAIN_WIDTH, "Width")]);
-        table.note("On, a note plays short pieces of its samples over one another for as long as it is held, at its own pitch wherever they are from: from Start, Spray to either side of it, moving on by Scan (100% is as fast as it was recorded). Loops aren't gone round");
+        table.explain("On, a note plays short pieces of its samples over one another for as long as it is held, at its own pitch wherever they are from: from Start, Spray to either side of it, moving on by Scan (100% is as fast as it was recorded). Loops aren't gone round");
     });
 }
 

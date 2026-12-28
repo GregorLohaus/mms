@@ -118,7 +118,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             knobs(table, track, out, &[(b::CUTOFF, "Cutoff"), (b::RESONANCE, "Resonance"), (b::CUTOFF_STEP, "Step")]);
         });
     });
-    table.note("Hold catches from the grid's line just gone and repeats that until it is off: draw it, or have a modulator switch it. Decay, Pitch and Step are from each repeat to the next. Accelerate halves the pieces that many times over the Length (below 0 it doubles them). Chance, Variation and Reverse fall the same way at each place in the song; Seed throws their dice again.");
+    table.explain("Hold catches from the grid's line just gone and repeats that until it is off: draw it, or have a modulator switch it. Decay, Pitch and Step are from each repeat to the next. Accelerate halves the pieces that many times over the Length (below 0 it doubles them). Chance, Variation and Reverse fall the same way at each place in the song; Seed throws their dice again.");
 }
 
 /// What the filter passes of the first repeats, each fainter.

@@ -40,7 +40,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let mut changed = false;
     table.heading_with("Mode", |ui| {
         changed |= choice(ui, track, device, h::MODE, &h::MODES, theme::accent());
-        widgets::note_cell(ui, if chords { "for chords: a chord is on no one note, so every step is as far all through" } else { "for one voice: its steps are counted from the note it is on" });
+        widgets::explain_cell(ui, if chords { "for chords: a chord is on no one note, so every step is as far all through" } else { "for one voice: its steps are counted from the note it is on" });
     });
     let mask = h::mask(&params, song);
     if !chords {
@@ -99,5 +99,5 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     if changed {
         session.action_label = Some("Harmonizer".into());
     }
-    table.note("Timing is how much later than its Delay a voice may come, and Drift how far off its pitch it may be: both wander with the song, each voice's its own way. Formant is the size of its throat: up a smaller one, down a larger one");
+    table.explain("Timing is how much later than its Delay a voice may come, and Drift how far off its pitch it may be: both wander with the song, each voice's its own way. Formant is the size of its throat: up a smaller one, down a larger one");
 }

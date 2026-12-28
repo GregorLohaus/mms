@@ -7,6 +7,7 @@ use eframe::egui::{self, Event, Modifiers, PointerButton};
 use serde_json::json;
 
 use super::{App, BEAT, CLIP, Did, FOLDER, ON, Reply, Run, changes, done, loses, something};
+use crate::audio_data::Band;
 use crate::config::{DeviceParams, DeviceSort, Oversampling};
 use crate::mcp::tool::{Args, Kind, Param, Tool};
 use crate::model::{AudioExport, ClipContent, Drawing, Stroke};
@@ -327,8 +328,11 @@ const SECTION: Param = Param::new("section", Kind::Choice(|| Section::ALL.into_i
 const SHOWS: [&str; scope::Show::ALL.len()] = ["sum", "layers", "both"];
 const SCOPE_LENGTH: Param = Param::new("length", Kind::Choice(|| scope::LENGTHS.iter().map(|(name, _)| *name).collect()), "How long a stretch it shows");
 const SCOPE_SHOW: Param = Param::new("show", Kind::Choice(|| SHOWS.to_vec()), "The sounds together, each on its own, or both");
-const SCOPE_ZOOM: Param = Param::new("zoom", Kind::count(1, 8), "How many times larger: 1, 2, 4 or 8");
-const SCOPE: &[Param] = &[SCOPE_LENGTH, SCOPE_SHOW, SCOPE_ZOOM];
+const SCOPE_BAND: Param = Param::new("band", Kind::Choice(|| Band::ALL.into_iter().map(|b| b.key()).collect()), "What of them is drawn: low is under 150 Hz, high over 2 kHz");
+const SCOPE_LEVEL: Param = Param::new("level", Kind::count(1, 8), "How many times larger the band is drawn: 1, 2, 4 or 8");
+const SCOPE_FROM: Param = Param::new("from", Kind::from_zero("beats"), "A closer look: where in the length it starts");
+const SCOPE_TO: Param = Param::new("to", Kind::from_zero("beats"), "Where that ends");
+const SCOPE: &[Param] = &[SCOPE_LENGTH, SCOPE_SHOW, SCOPE_BAND, SCOPE_LEVEL, SCOPE_FROM, SCOPE_TO];
 
 pub static METERS: Tool<Run> = Tool {
     name: "meters",
@@ -351,12 +355,21 @@ pub static METERS: Tool<Run> = Tool {
         }),
         changes("scope", "sets what is given of the Scope panel", SCOPE, |app, _, args| {
             something(args, SCOPE)?;
+            let project = &app.project;
             let panel = &mut app.session.scope_panel;
             if let Some(length) = args.get::<String>("length") {
-                panel.length = scope::LENGTHS.iter().position(|(name, _)| *name == length).ok_or("no such length")?;
+                panel.set_length(scope::LENGTHS.iter().position(|(name, _)| *name == length).ok_or("no such length")?);
             }
-            if let Some(zoom) = args.get::<f32>("zoom") {
-                panel.zoom = scope::ZOOMS.iter().position(|z| *z == zoom).ok_or("`zoom` is 1, 2, 4 or 8")?;
+            if let Some(band) = args.get::<String>("band") {
+                panel.band = Band::ALL.into_iter().find(|b| b.key() == band).ok_or("no such band")?;
+            }
+            if let Some(level) = args.get::<f32>("level") {
+                *panel.level_mut() = scope::LEVELS.iter().position(|l| *l == level).ok_or("`level` is 1, 2, 4 or 8")?;
+            }
+            let (from, to) = (args.get::<f64>("from"), args.get::<f64>("to"));
+            if from.is_some() || to.is_some() {
+                let [was_from, was_to] = panel.seen(project);
+                panel.see(project, [from.unwrap_or(was_from), to.unwrap_or(was_to)])?;
             }
             if let Some(show) = args.get::<String>("show") {
                 panel.show = scope::Show::ALL[SHOWS.iter().position(|s| *s == show).ok_or("no such sounds")?];

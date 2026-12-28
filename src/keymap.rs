@@ -29,10 +29,12 @@ pub enum Scope {
     Launcher,
     /// The Clip Launcher's panel.
     Slots,
+    /// The Scope panel.
+    Waves,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 14] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::PitchEditor, Scope::Timeline, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::Slices, Scope::KeyboardMidi, Scope::Slots, Scope::Launcher];
+    pub const ALL: [Scope; 15] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::PitchEditor, Scope::Timeline, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::Slices, Scope::KeyboardMidi, Scope::Slots, Scope::Waves, Scope::Launcher];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -50,6 +52,7 @@ impl Scope {
             Scope::KeyboardMidi => "Keyboard MIDI",
             Scope::Launcher => "Clip Launcher Keys",
             Scope::Slots => "Clip Launcher",
+            Scope::Waves => "Scope",
         }
     }
 }
@@ -158,6 +161,8 @@ pub enum Action {
     Zoom,
     VerticalZoom,
     Pan,
+    /// Shows all there is again after a closer look.
+    ShowAll,
     Fine,
     FramePrevious,
     FrameNext,
@@ -261,6 +266,8 @@ pub struct Spec {
 }
 
 const TIMELINES: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::PitchEditor, Scope::Timeline, Scope::Automation];
+/// Where the view goes closer.
+const ZOOMED: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::PitchEditor, Scope::Timeline, Scope::Automation, Scope::Waves];
 const EDITORS: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::PitchEditor, Scope::Timeline, Scope::Slices];
 /// Where things are picked one by one, Shift adding to them.
 const PICKING: &[Scope] = &[Scope::Arranger, Scope::NoteEditor, Scope::PitchEditor, Scope::Timeline, Scope::Slices, Scope::Devices];
@@ -426,9 +433,10 @@ pub fn specs() -> &'static [Spec] {
             gesture(Action::SliceClip, "slice-clip", "Slice Only the Clip", notes, "Click", shift),
             gesture(Action::SnapBypass, "snap-bypass", "Free (No Snap)", TIMELINES, "Drag", alt),
             gesture(Action::Tension, "tension", "Curve Tension", &[Scope::Arranger, Scope::Automation], "Drag Segment", alt),
-            gesture(Action::Zoom, "zoom", "Zoom", TIMELINES, "Scroll", ctrl),
+            gesture(Action::Zoom, "zoom", "Zoom", ZOOMED, "Scroll", ctrl),
             gesture(Action::VerticalZoom, "vertical-zoom", "Track Height", EDITORS, "Scroll", alt),
-            gesture(Action::Pan, "pan", "Pan View", &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::PitchEditor, Scope::Timeline], "Middle-Drag", none),
+            gesture(Action::Pan, "pan", "Pan View", &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::PitchEditor, Scope::Timeline, Scope::Waves], "Middle-Drag", none),
+            gesture(Action::ShowAll, "show-all", "Show All", &[Scope::Waves], "Double-Click", none),
             gesture(Action::Fine, "fine", "Fine Adjust", &[Scope::Devices, Scope::Mixer], "Drag", shift),
             gesture(Action::Modulate, "modulate", "Modulation Amount", &[Scope::Devices], "Drag", alt),
             key(Action::LauncherKeys, "launcher.keys", "Clip Launcher Keys", &[Scope::Global, Scope::Launcher, Scope::Slots], &[(ctrl_shift, Key::L)]),

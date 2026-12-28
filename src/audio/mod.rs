@@ -971,7 +971,7 @@ impl AudioEngine {
         }
     }
 
-    /// Has the Scope devices' sound drawn over a window of `beats` (0 for none: no panel shows it) in
+    /// Has the Scope devices' sound kept over a window of `beats` (0 for none: no panel shows it) in
     /// `buckets` stretches.
     pub fn show_scopes(&self, beats: f64, buckets: usize) {
         self.shared.scope_buckets.store(buckets as u32, Ordering::Relaxed);

@@ -326,6 +326,21 @@ fn all_that_is_told_can_be_asked_for() {
 }
 
 #[test]
+fn an_agent_looks_closer_at_the_lows_in_the_scope() {
+    let mut mms = Quiet::new();
+    mms.get("meters", json!({ "action": "scope", "length": "1/4", "band": "low", "level": 4, "from": 0.25, "to": 0.35 }));
+    let told = mms.get("get_song", json!({ "action": "scope" }));
+    assert_eq!((&told["length"], &told["band"], &told["level"], &told["from"], &told["to"]), (&json!("1/4"), &json!("low"), &json!(4.0), &json!(0.25), &json!(0.35)));
+    // Each band has a level of its own, and a new length is all in sight.
+    mms.get("meters", json!({ "action": "scope", "band": "full", "length": "1 bar" }));
+    let told = mms.get("get_song", json!({ "action": "scope" }));
+    assert_eq!((&told["level"], &told["from"], &told["to"]), (&json!(1.0), &json!(0.0), &json!(4.0)));
+    for (from, to) in [(1.0, 1.0), (3.0, 5.0)] {
+        assert!(mms.call("meters", json!({ "action": "scope", "from": from, "to": to })).is_err());
+    }
+}
+
+#[test]
 fn an_agent_writes_an_audio_script() {
     let mut mms = Quiet::new();
     let track = mms.get("tracks", json!({ "action": "add", "name": "Keys" }))["track"].clone();

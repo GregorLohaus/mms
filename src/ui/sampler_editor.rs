@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, DragValue, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 
+use super::axis::{self, Sight, TimeAxis};
 use super::piano::{self, Piano};
 use super::piano_roll::note_name;
 use super::synth_editor::{GrainPlace, grain_picture, grains_of, NO_SAMPLE, choice, combo, envelope_block, film_row, filter_graph, knobs, mpe, toggle, value};
@@ -40,8 +41,8 @@ struct View {
     picked: Vec<u32>,
     /// Whether none is on purpose; or else one is shown to start with.
     none: bool,
-    /// How much of the sample shown is in sight, as shares of it, and which sample that is.
-    sight: (PathBuf, [f64; 2]),
+    /// How much of the sample shown is in sight, and which sample that is.
+    sight: (PathBuf, Sight),
     /// What a drag on the map moves.
     moving: Option<Moving>,
     /// The cut a drag moves.
@@ -469,8 +470,8 @@ struct Cloud {
 struct Wave {
     painter: Painter,
     response: Response,
-    from: f64,
-    to: f64,
+    axis: TimeAxis,
+    whole: bool,
     duration: f64,
 }
 
@@ -479,20 +480,16 @@ impl Wave {
         let (painter, response) = table.graph(name, WAVE_H, Sense::click_and_drag());
         let rect = response.rect;
         if view.sight.0 != path {
-            view.sight = (path.to_path_buf(), [0.0, 1.0]);
+            view.sight = (path.to_path_buf(), Sight::default());
         }
-        let [from, to] = &mut view.sight.1;
         let ui = table.ui();
-        if ui.rect_contains_pointer(rect) {
-            let (along, closer, pointer) = ui.input(|i| (i.smooth_scroll_delta.x, i.zoom_delta(), i.pointer.hover_pos()));
-            let least = (rect.width() as f64 / 16.0 / buffer.len().max(1) as f64).min(1.0);
-            let size = ((*to - *from) / closer as f64).clamp(least, 1.0);
-            let at = pointer.map_or(0.5, |p| ((p.x - rect.left()) / rect.width()) as f64);
-            *from = (*from + (*to - *from - size) * at - along as f64 / rect.width() as f64 * size).clamp(0.0, 1.0 - size);
-            *to = *from + size;
-        }
         let duration = buffer.duration();
-        let wave = Self { painter, response, from: *from * duration, to: *to * duration, duration };
+        // A sample is no more than 16 points wide.
+        let least = rect.width() as f64 / 16.0 / buffer.rate as f64;
+        let axis = view.sight.1.go(rect, duration.max(1e-6), least, |axis| {
+            axis::wheel(ui, rect, axis, &mut 0.0);
+        });
+        let wave = Self { painter, response, axis, whole: view.sight.1.whole(), duration };
         super::preview::paint_samples(&wave.painter, rect, buffer, &|x| wave.at(x) * buffer.rate as f64, gain, color.gamma_multiply(0.8));
         wave
     }
@@ -502,12 +499,12 @@ impl Wave {
     }
 
     fn x(&self, at: f64) -> f32 {
-        self.rect().left() + ((at - self.from) / (self.to - self.from)) as f32 * self.rect().width()
+        self.axis.x(at)
     }
 
     /// When in the sample `x` is, in seconds.
     fn at(&self, x: f32) -> f64 {
-        self.from + ((x - self.rect().left()) / self.rect().width()) as f64 * (self.to - self.from)
+        self.axis.beat(x)
     }
 
     fn line(&self, at: f64, stroke: Stroke) {
@@ -546,8 +543,8 @@ impl Wave {
 
     /// Its length and how to come closer, in its corner.
     fn corner(&self) {
-        let whole = self.to - self.from > self.duration * 0.999;
-        let said = if whole { format!("{:.3} s", self.duration) } else { format!("{:.3} to {:.3} s of {:.3}", self.from, self.to, self.duration) };
+        let (from, to) = self.axis.visible(self.rect());
+        let said = if self.whole { format!("{:.3} s", self.duration) } else { format!("{from:.3} to {to:.3} s of {:.3}", self.duration) };
         self.painter.text(self.rect().right_top() + vec2(-5.0, 3.0), Align2::RIGHT_TOP, said, FontId::proportional(9.5), theme::text_dim());
     }
 }

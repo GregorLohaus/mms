@@ -1738,7 +1738,8 @@ impl Panels<'_> {
             View::Automation => &[Scope::Automation],
             View::Paint => &[Scope::Paint],
             View::Launcher => &[Scope::Slots],
-            View::Inspector | View::Preview | View::Browser | View::Nebula | View::History | View::Bank | View::Scope | View::Meters => &[],
+            View::Scope => &[Scope::Waves],
+            View::Inspector | View::Preview | View::Browser | View::Nebula | View::History | View::Bank | View::Meters => &[],
         };
         let (main, bar) = if scopes.is_empty() { (inner, None) } else { hints::split(ui, inner, scopes) };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main).layout(*ui.layout()));

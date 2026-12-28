@@ -1,21 +1,19 @@
 // The Scope panel's plot, one fragment per pixel. `data` row 0 holds each layer's colour; rows 1 to
 // `layers` each layer's stretches, lowest and highest (x, y); the row after them the sum's. Each
 // stretch is a point at the middle of its column, joined to its neighbours by straight segments, so
-// a window with fewer samples than pixels still draws one smooth trace. A line is drawn along the
+// it is one smooth trace however close. A line is drawn along the
 // highest and the lowest, anti-aliased by its distance from the pixel with a faint halo around it,
-// over a faint fill between them. Layers draw in their colours under the sum.
+// over a faint fill between them. Layers draw in their colours under the sum. The ground and the grid
+// are drawn before it.
 
 struct Scope {
-    // plot width and height in pixels, stretches across, zoom
+    // plot width and height in pixels, stretches across, how much larger the level is
     size: vec4<f32>,
     // layers, what to show (0 the sum, 1 the layers, 2 both), whether there is a sum, the head (0..1, below 0 none)
     counts: vec4<f32>,
-    // lines across, lines to a bar, pixels per point, unused
-    grid: vec4<f32>,
+    // pixels per point, unused
+    scale: vec4<f32>,
     // premultiplied, in the framebuffer's encoding
-    background: vec4<f32>,
-    bar: vec4<f32>,
-    beat: vec4<f32>,
     sum: vec4<f32>,
     head: vec4<f32>,
 };
@@ -41,7 +39,7 @@ fn over(top: vec4<f32>, under: vec4<f32>) -> vec4<f32> {
     return top + under * (1.0 - top.a);
 }
 
-// A level's height in pixels from the top, enlarged by the zoom and kept inside the plot.
+// A level's height in pixels from the top, enlarged and kept inside the plot.
 fn height(v: f32) -> f32 {
     let half = scope.size.y * 0.5 - 4.0;
     return scope.size.y * 0.5 - clamp(v * scope.size.w, -1.0, 1.0) * half;
@@ -56,7 +54,7 @@ fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 
 // How much of a line `width` pixels wide covers a pixel `d` from its middle, and its glow.
 fn line(d: f32, width: f32) -> f32 {
-    return clamp(width * 0.5 + 0.5 - d, 0.0, 1.0) + 0.05 * exp(-d / scope.grid.z);
+    return clamp(width * 0.5 + 0.5 - d, 0.0, 1.0) + 0.05 * exp(-d / scope.scale.x);
 }
 
 // How much `row` covers pixel `p`: its fill between its highest and lowest, at `fill`, and the lines
@@ -86,7 +84,7 @@ fn trace(row: i32, p: vec2<f32>, fill: f32, width: f32) -> f32 {
     let lower = mix(lo[3].y, lo[4].y, t);
     var cover = fill * clamp(p.y - upper + 0.5, 0.0, 1.0) * clamp(lower - p.y + 0.5, 0.0, 1.0);
     // The lines, only near the neighbourhood's reach: past it the glow has died away.
-    let reach = 6.0 * scope.grid.z;
+    let reach = 6.0 * scope.scale.x;
     if p.y > top - reach && p.y < bottom + reach {
         var near_hi = 1e9;
         var near_lo = 1e9;
@@ -102,22 +100,10 @@ fn trace(row: i32, p: vec2<f32>, fill: f32, width: f32) -> f32 {
 @fragment
 fn fs_scope(in: Varying) -> @location(0) vec4<f32> {
     let p = in.uv * scope.size.xy;
-    var color = scope.background;
-    // The beat and bar lines, a point wide, and the line through the middle.
-    let lines = scope.grid.x;
-    let at = in.uv.x * lines;
-    let k = round(at);
-    let across = abs(at - k) * scope.size.x / lines;
-    let grid = clamp(scope.grid.z * 0.5 + 0.5 - across, 0.0, 1.0);
-    if grid > 0.0 && k < lines {
-        let bar = scope.grid.y > 0.0 && (k - floor(k / scope.grid.y) * scope.grid.y) < 0.5;
-        color = over(select(scope.beat, scope.bar, bar) * grid, color);
-    }
-    let middle = clamp(scope.grid.z * 0.5 + 0.5 - abs(p.y - scope.size.y * 0.5), 0.0, 1.0);
-    color = over(scope.beat * middle, color);
+    var color = vec4<f32>(0.0);
     let layers = i32(scope.counts.x);
     let show = i32(scope.counts.y);
-    let width = 1.25 * scope.grid.z;
+    let width = 1.25 * scope.scale.x;
     if show != 0 {
         let fill = select(0.3, 0.18, show == 2);
         for (var l = 0; l < layers; l++) {
@@ -130,11 +116,11 @@ fn fs_scope(in: Varying) -> @location(0) vec4<f32> {
     // The sum: over the layers, a little thinner and dimmer, so their colours show at its edges.
     if scope.counts.z > 0.5 {
         let both = show == 2;
-        let cover = trace(1 + layers, p, select(0.0, 0.3, show == 0), select(width, 0.9 * scope.grid.z, both));
+        let cover = trace(1 + layers, p, select(0.0, 0.3, show == 0), select(width, 0.9 * scope.scale.x, both));
         color = over(scope.sum * cover * select(1.0, 0.8, both), color);
     }
     if scope.counts.w >= 0.0 {
-        let head = clamp(scope.grid.z * 0.5 + 0.5 - abs(p.x - scope.counts.w * scope.size.x), 0.0, 1.0);
+        let head = clamp(scope.scale.x * 0.5 + 0.5 - abs(p.x - scope.counts.w * scope.size.x), 0.0, 1.0);
         color = over(scope.head * head, color);
     }
     return color;

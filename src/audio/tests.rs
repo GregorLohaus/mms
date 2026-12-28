@@ -2185,14 +2185,15 @@ fn a_duplicated_track_inverted_cancels_the_original() {
 #[test]
 fn scope_devices_pass_their_sound_on_and_send_it_over_the_window() {
     use super::scope::{SUM, Traces};
-    const BUCKETS: usize = 2048;
+    // A beat, sample by sample.
+    const BUCKETS: usize = 24000;
     let mut project = Project::empty();
     project.tempo = 120.0;
     let a = layered(&mut project, "Kick Synth", &[], 36);
     let b = layered(&mut project, "Drum Synth", &[], 38);
     let play = |project: &Project, window: f64| {
         let mut rig = Rig::new();
-        let (tx, mut rx) = rtrb::RingBuffer::new(1 << 17);
+        let (tx, mut rx) = rtrb::RingBuffer::new(1 << 18);
         rig.renderer.connect_scopes(tx);
         rig.shared.scope_buckets.store(BUCKETS as u32, Ordering::Relaxed);
         rig.shared.scope_window.store(window.to_bits(), Ordering::Relaxed);
@@ -2204,6 +2205,7 @@ fn scope_devices_pass_their_sound_on_and_send_it_over_the_window() {
         while let Ok(p) = rx.pop() {
             traces.take(p);
         }
+        traces.settle(crate::audio_data::Band::Full, 0.5);
         (out, traces)
     };
     let (dry, _) = play(&project, 1.0);
@@ -2220,15 +2222,46 @@ fn scope_devices_pass_their_sound_on_and_send_it_over_the_window() {
     assert_eq!(out, dry, "the sound goes on as it came");
     for id in ids.iter().chain([&SUM]) {
         let line = traces.lines.get(id).unwrap_or_else(|| panic!("{id:?} sent nothing"));
-        assert_eq!(line.len(), BUCKETS);
-        let range = line.iter().fold(0f32, |m, v| m.max(v[1] - v[0]));
+        let range = line.swing();
         assert!(range > 0.05, "{id:?} drew its sound: {range}");
     }
     // Each hit falls at the window's start: a beat long, on the beat.
-    let start = |line: &[[f32; 2]]| line[..BUCKETS / 16].iter().fold(0f32, |m, v| m.max(v[1] - v[0]));
+    let start = |line: &super::scope::Trace| line.columns([0.0, 1.0 / 16.0], 1)[0].into_iter().fold(0f32, |m, v| m.max(v.abs()));
     assert!(start(&traces.lines[&ids[0]]) > 0.05, "the kick at the window's start");
     let (_, idle) = play(&scoped, 0.0);
     assert!(idle.lines.is_empty(), "with no panel showing it, nothing is sent");
+}
+
+/// Stopping leaves what was played in the Scope to be looked at closer, and a note played after that
+/// still draws.
+#[test]
+fn a_stopped_song_stays_in_the_scope_until_something_sounds() {
+    let mut project = Project::empty();
+    project.tempo = 120.0;
+    let track = layered(&mut project, "Kick Synth", &[], 36);
+    let id = project.new_id();
+    project.track_mut(track).unwrap().devices.push(Device::create("Scope", id).unwrap());
+    let mut live = LiveRig::new(&project, Some(track), false);
+    let (tx, mut rx) = rtrb::RingBuffer::new(1 << 18);
+    live.rig.renderer.connect_scopes(tx);
+    live.rig.shared.scope_buckets.store(24000, Ordering::Relaxed);
+    live.rig.shared.scope_window.store(1f64.to_bits(), Ordering::Relaxed);
+    let mut sent = |live: &mut LiveRig, seconds: f32| {
+        capture(&mut live.rig, seconds);
+        let mut count = 0;
+        while rx.pop().is_ok() {
+            count += 1;
+        }
+        count
+    };
+    live.rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    assert!(sent(&mut live, 0.1) > 9000, "the device's and the sum's while it plays");
+    live.rig.commands.push(Command::Pause).ok();
+    let after = sent(&mut live, 2.0);
+    assert!(after <= 2 * BLOCK, "neither what rings on nor the silence after goes over it: {after}");
+    live.note(36, 0.9);
+    let key = sent(&mut live, 0.1);
+    assert!(key > 7000, "a key played does: {key}");
 }
 
 /// Both channels, apart.

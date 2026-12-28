@@ -204,7 +204,27 @@ impl Band {
         }
     }
 
-    fn range(self) -> (f32, f32) {
+    /// Its name alone.
+    pub fn name(self) -> &'static str {
+        match self {
+            Band::Full => "Full",
+            Band::Low => "Low",
+            Band::Mid => "Mid",
+            Band::High => "High",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Band::Full => "full",
+            Band::Low => "low",
+            Band::Mid => "mid",
+            Band::High => "high",
+        }
+    }
+
+    /// From where to where it goes, in Hz.
+    pub fn range(self) -> (f32, f32) {
         match self {
             Band::Full => (0.0, f32::MAX),
             Band::Low => (30.0, 150.0),

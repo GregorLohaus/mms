@@ -22,6 +22,18 @@ pub struct TimeAxis {
     pixel: f32,
     /// How far, in beats, it has been scrolled past the pixel it is on.
     rest: f64,
+    /// What it stays within, where what it shows has an end.
+    within: Option<Within>,
+}
+
+/// The ends of what an axis shows.
+#[derive(Clone, Copy, Debug)]
+struct Within {
+    length: f64,
+    /// How wide what is in sight is drawn.
+    width: f32,
+    /// How much is in sight at the closest.
+    least: f64,
 }
 
 impl TimeAxis {
@@ -29,12 +41,12 @@ impl TimeAxis {
     pub const MAX_ZOOM: f32 = 1200.0;
 
     pub fn new(px_per_beat: f32) -> Self {
-        Self { left: 0.0, scroll: 0.0, px_per_beat, swing: None, origin: 0.0, pixel: 0.0, rest: 0.0 }
+        Self { left: 0.0, scroll: 0.0, px_per_beat, swing: None, origin: 0.0, pixel: 0.0, rest: 0.0, within: None }
     }
 
     /// From `left`, `px_per_beat` across, scrolled to `scroll`.
     pub fn at(left: f32, scroll: f64, px_per_beat: f32) -> Self {
-        Self { left, scroll, px_per_beat, swing: None, origin: 0.0, pixel: 0.0, rest: 0.0 }
+        Self { left, scroll, px_per_beat, swing: None, origin: 0.0, pixel: 0.0, rest: 0.0, within: None }
     }
 
     /// Swinging the grid as `swing` does, from the song's start.
@@ -73,7 +85,8 @@ impl TimeAxis {
 
     /// Scrolls to `scroll`, the pixel nearest to it, keeping what is left over for the next time.
     fn scroll_to(&mut self, scroll: f64) {
-        let scroll = scroll.max(0.0);
+        let end = self.within.map_or(f64::INFINITY, |w| w.length - (w.width / self.px_per_beat) as f64);
+        let scroll = scroll.min(end).max(0.0);
         self.scroll = if self.pixel > 0.0 {
             let pixels = self.px_per_beat as f64 / self.pixel as f64;
             (scroll * pixels).round() / pixels
@@ -134,7 +147,8 @@ impl TimeAxis {
 
     pub fn zoom_at(&mut self, x: f32, factor: f32) {
         let anchor = self.beat(x) + self.rest;
-        self.px_per_beat = (self.px_per_beat * factor).clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+        let (least, most) = self.within.map_or((Self::MIN_ZOOM, Self::MAX_ZOOM), |w| ((w.width as f64 / w.length) as f32, (w.width as f64 / w.least) as f32));
+        self.px_per_beat = (self.px_per_beat * factor).clamp(least, most);
         self.scroll_to(anchor - ((x - self.left) / self.px_per_beat) as f64);
     }
 
@@ -159,7 +173,8 @@ impl TimeAxis {
         }
     }
 
-    fn grid_step(&self, beats_per_bar: f64, min_px: f32) -> f64 {
+    /// How far apart lines are, at least `min_px`: a power of two of a beat, or bars.
+    pub fn grid_step(&self, beats_per_bar: f64, min_px: f32) -> f64 {
         let mut step = 1.0 / 64.0;
         while self.width(step) < min_px {
             step *= 2.0;
@@ -172,6 +187,47 @@ impl TimeAxis {
             }
         }
         step
+    }
+}
+
+/// How much of something with an end (a sample, a window of the song) is in sight across a graph: from
+/// one share of it to another.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Sight {
+    pub from: f64,
+    pub to: f64,
+}
+
+impl Default for Sight {
+    fn default() -> Self {
+        Self { from: 0.0, to: 1.0 }
+    }
+}
+
+impl Sight {
+    pub fn whole(self) -> bool {
+        self == Self::default()
+    }
+
+    /// How many times closer it is than all of it.
+    pub fn closer(self) -> f64 {
+        1.0 / (self.to - self.from)
+    }
+
+    /// The axis it is laid out on across `rect`, all of it `length` long. `go` can move that as any
+    /// other (`wheel`, `middle_pan`), but not past its ends, nor closer than `least` in sight.
+    pub fn go(&mut self, rect: Rect, length: f64, least: f64, go: impl FnOnce(&mut TimeAxis)) -> TimeAxis {
+        let width = rect.width().max(1.0);
+        let mut axis = TimeAxis::at(rect.left(), self.from * length, (width as f64 / (length * (self.to - self.from))) as f32);
+        axis.within = Some(Within { length, width, least: least.min(length) });
+        let before = (axis.scroll, axis.px_per_beat);
+        go(&mut axis);
+        if (axis.scroll, axis.px_per_beat) != before {
+            let from = axis.scroll / length;
+            let to = (from + width as f64 / axis.px_per_beat as f64 / length).min(1.0);
+            *self = if to - from > 1.0 - 1e-6 { Self::default() } else { Self { from, to } };
+        }
+        axis
     }
 }
 
@@ -582,6 +638,31 @@ pub fn loop_bar(
 mod tests {
     use super::*;
     use crate::model::{Bars, Groove, Swing};
+
+    #[test]
+    fn a_sight_goes_closer_at_the_pointer_and_stays_within_its_ends() {
+        let rect = Rect::from_min_max(pos2(100.0, 0.0), pos2(900.0, 100.0));
+        let (length, least) = (16.0, 0.01);
+        let mut sight = Sight::default();
+        let at = |sight: &mut Sight, x: f32| sight.go(rect, length, least, |_| ()).beat(x);
+        let under = at(&mut sight, 700.0);
+        for factor in [1.3, 2.0, 7.0] {
+            sight.go(rect, length, least, |axis| axis.zoom_at(700.0, factor));
+            assert!((at(&mut sight, 700.0) - under).abs() < 1e-4, "what is under the pointer stays there");
+        }
+        assert!((sight.closer() - 18.2).abs() < 1e-3);
+        let size = sight.to - sight.from;
+        sight.go(rect, length, least, |axis| axis.pan(-80.0));
+        assert!((at(&mut sight, 700.0) - under - size * length * 0.1).abs() < 1e-4);
+        for (dx, end) in [(1e7, 0.0), (-1e7, 1.0)] {
+            sight.go(rect, length, least, |axis| axis.pan(dx));
+            assert!(((if end == 0.0 { sight.from } else { sight.to }) - end).abs() < 1e-6 && (sight.to - sight.from - size).abs() < 1e-6, "{sight:?}");
+        }
+        sight.go(rect, length, least, |axis| axis.zoom_at(500.0, 1e9));
+        assert!(((sight.to - sight.from) * length / least - 1.0).abs() < 1e-3, "{sight:?}");
+        sight.go(rect, length, least, |axis| axis.zoom_at(500.0, 1e-9));
+        assert!(sight.whole(), "{sight:?}");
+    }
 
     #[test]
     fn a_view_following_the_playhead_moves_all_it_shows_by_the_same_whole_pixels() {

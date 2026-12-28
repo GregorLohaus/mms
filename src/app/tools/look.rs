@@ -737,14 +737,19 @@ fn meters(app: &mut App, _: &egui::Context, _: &Args) -> Did {
 }
 
 fn scope(app: &mut App, _: &egui::Context, _: &Args) -> Did {
-    use crate::ui::scope::{LENGTHS, ZOOMS, devices};
+    use crate::ui::scope::{LENGTHS, devices};
     let panel = &app.session.scope_panel;
-    let swings = |id: Uid| round(panel.traces.lines.get(&id).map_or(0.0, |line| line.iter().fold(0f32, |most, v| most.max(v[1] - v[0]))));
+    let [from, to] = panel.seen(&app.project);
+    let swings = |id: Uid| round(panel.traces.lines.get(&id).map_or(0.0, |line| line.swing()));
     let sounds = devices(&app.project).into_iter().map(|(id, track, _)| json!({ "device": id.0, "track": track, "hidden": panel.hidden.contains(&id), "swings": swings(id) }));
     Ok(json!({
         "length": LENGTHS[panel.length].0,
         "show": panel.show.label().to_lowercase(),
-        "zoom": ZOOMS[panel.zoom],
+        "band": panel.band.key(),
+        "level": panel.level(),
+        "from": from,
+        "to": to,
+        "milliseconds_in_sight": round((app.project.beats_to_seconds(to - from) * 1000.0) as f32),
         "shown": panel.shown,
         "sounds": sounds.collect::<Vec<_>>(),
         "sum_swings": swings(crate::audio::scope::SUM),

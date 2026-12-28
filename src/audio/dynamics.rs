@@ -372,7 +372,7 @@ impl Effect for Ducker {
             }
             probe.output = probe.output.max(buf.l[i].abs().max(buf.r[i].abs()));
             probe.gain = probe.gain.min(gains[0].min(gains[1]) as f32);
-            if ring {
+            if ring && ahead == 0 {
                 probe.most = probe.most.max(gains[0].max(gains[1]) as f32);
             }
         }
@@ -610,7 +610,11 @@ impl<T: Frame> Lookahead<T> {
         if delay != self.delay {
             // With nothing in it that is heard, what comes is late at once.
             if self.silent.is_some_and(|silent| silent <= self.frames.len()) {
-                (self.was, self.crossing) = (self.delay, super::snapshot::Crossing::to(delay));
+                // What is heard: one that hasn't gone over yet is still the one before.
+                if !self.crossing.waits() {
+                    self.was = self.delay;
+                }
+                self.crossing = super::snapshot::Crossing::to(delay);
             }
             self.delay = delay;
         }

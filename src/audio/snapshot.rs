@@ -284,7 +284,7 @@ impl Crossing {
     }
 
     /// Whether it hasn't started to fade.
-    fn waits(&self) -> bool {
+    pub(super) fn waits(&self) -> bool {
         self.left > Self::FADE
     }
 }

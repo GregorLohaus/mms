@@ -230,7 +230,8 @@ pub struct Probe {
     pub output: f32,
     /// The furthest it turned down.
     pub gain: f32,
-    /// The least it did, where its gain follows a waveform: a ducker's in Ring Mod. 0 elsewhere.
+    /// The least it did, where its gain follows a waveform: a ducker's in Ring Mod with no
+    /// lookahead. 0 elsewhere.
     pub most: f32,
     /// Per-band gain for multiband effects (low, mid, high).
     pub bands: [f32; 3],

@@ -1492,7 +1492,7 @@ In **Envelope** each hit of the sidechain over the **Threshold** plays the devic
 
 With **Lookahead** Ring Mod hears the sidechain that much before the sound: it is down already when a peak comes, as far as the highest within the lookahead, and slides from one to the next rather than following each wave, still leaving all the room the sidechain takes (a plain average would let its peaks through, by up to 3.5 dB). That trades loudness for cleanness. What a kick adds to a sound above 300 Hz is 26 dB under it with it Off, 34 at 1 ms, 56 at 5 ms and 64 at 10 ms, where a tone of 50 Hz or more holds the sound down as if it stood still; that tone leaves it 6 dB down with it Off, 8 at 1 ms, 20 at 5 ms and 26 at 10 ms. Off it adds no latency; else it is as late as it looks ahead, which the rest of the song waits for.
 
-The editor shows what comes in, what goes out, the sidechain and the gain, in Ring Mod all of the way the gain goes with each wave, and under it the curve with where it is now, or in Ring Mod how far the sound is turned down wherever the sidechain's wave is, to drag for the Amount. Its presets: Hard Gate, Kick Only, Lows Only, Ring Mod, Ring Mod Lows, Ring Mod Smooth, Sidechain Pump, Subtle Lift and Whole Beat.
+The editor shows what comes in, what goes out, the sidechain and the gain, in Ring Mod with no Lookahead all of the way the gain goes with each wave, and under it the curve with where it is now, or in Ring Mod how far the sound is turned down wherever the sidechain's wave is, to drag for the Amount. Its presets: Hard Gate, Kick Only, Lows Only, Ring Mod, Ring Mod Lows, Ring Mod Smooth, Sidechain Pump, Subtle Lift and Whole Beat.
 
 ### De-esser
 

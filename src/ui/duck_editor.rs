@@ -253,8 +253,7 @@ pub(super) fn scope_over(table: &mut Table<'_>, device: Uid, session: &Session, 
     if gain_line {
         // Where it follows a waveform it goes up and down within a column: all of the way it goes.
         super::waveform::paint(&clipped, columns.rect, columns.bars(|p| if p.most > 0.0 { [p.gain, p.most].map(|g| 2.0 * g - 1.0) } else { super::waveform::GAP }), theme::text().gamma_multiply(0.45));
-        // Where it hardly does, looking ahead, it is a line as any other's.
-        clipped.add(columns.line(|p| (p.most - p.gain < 0.05).then(|| plot.top() + (1.0 - p.gain) * plot.height()), Stroke::new(1.6_f32, theme::text())));
+        clipped.add(columns.line(|p| (p.most == 0.0).then(|| plot.top() + (1.0 - p.gain) * plot.height()), Stroke::new(1.6_f32, theme::text())));
     }
     painter.line_segment([pos2(inner.right(), inner.top()), pos2(inner.right(), inner.bottom())], Stroke::new(1.0_f32, theme::playhead().gamma_multiply(0.5)));
     if gain_line {

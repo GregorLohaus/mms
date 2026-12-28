@@ -153,7 +153,7 @@ Tells what there is on this computer to make music with, and how mms is set up.
 | `plugins [find]` | the plugins found here |
 | `missing_plugins` | the plugins the project has that aren't here, and what plays in their place |
 | `files [path]` | the folders and media files in a folder |
-| `sounds [kind] [find] [count]` | the samples and videos in the browser's folders, all their subfolders too, by what they sound like, as the Nebula panel shows them: each one's kind, and for a sound its length in seconds, how often something is struck in it, its pitch in Hz if it has one, and how bright (the middle of its spectrum in Hz) and noisy (0 to 1) it is |
+| `sounds [kind] [find] [count]` | the samples and videos in the browser's folders by what they sound like, as in the Nebula panel: each one's kind, and for a sound its length in seconds, how often something is struck in it, its pitch in Hz if it has one, and how bright (the middle of its spectrum in Hz) and noisy (0 to 1) it is |
 | `similar_files path [count]` | the files in the browser's folders that sound most like a sample there, or for a video look most like it, the most alike first; `off` is how far off they are, under about 0.5 much the same |
 | `dx7_voices path` | the voices in a DX7's file (.syx), for device_content fm_voice |
 | `script_language [of]` | how a Script (notes), an Audio Script (an effect on a sound) or an Instrument Script (what a note sounds like) is written, and all that may be used in one, declared and told of |
@@ -328,7 +328,7 @@ Cuts a clip's content into slices and arranges them. Times are in beats of the c
 | `duplicate clip slice at` | copies a slice to start there |
 | `trim clip slice edge at` | moves one end of a slice there |
 | `meet clip slice right at` | moves the line between two slices that touch |
-| `slip clip slice source` | has a slice play from elsewhere in the original, staying where it is |
+| `slip clip [slice] source` | has a slice, or without one the clip, play from elsewhere in the original, staying where it is |
 | `reverse clip slice` | plays a slice backwards, or forwards again |
 | `reverse_range clip start end` | plays a range of the clip backwards |
 | `crossfade clip slice right length` | fades a slice into the one after it |
@@ -346,7 +346,7 @@ Cuts a clip's content into slices and arranges them. Times are in beats of the c
 - `slice`: A slice's id (get_clips slices)
 - `edge`: Which end of it
 - `right`: The id of the slice after it
-- `source`: Where in the original it starts: in seconds of a file, in beats of notes and drawings
+- `source`: Where in the original it starts, as far as there is something to play (in beats)
 - `start`: From where (in beats of the content)
 - `end`: To where (in beats of the content)
 - `length`: How long it is (in beats)
@@ -684,7 +684,7 @@ Writes what a Script, an Audio Script or an Instrument Script does. A Script is 
 | Action | What it does |
 | --- | --- |
 | `write device text` | writes the whole script; tells what is wrong in it, where what was right before plays on, and its knobs |
-| `sample device slot path` | puts a sound file, or a video, whose picture the track shows as it plays, in a slot that an Instrument Script made with sample(…); the parameter named after it with Root is the key it was recorded at, which its file's name says or which is C3 to begin with |
+| `sample device slot path` | puts a sound file, or a video, whose picture the track shows as it plays, in a slot that an Instrument Script made with sample(…); the parameter named after it with Root is the key it was recorded at |
 | `to_clip device [start] [end]` | writes the notes a note effect plays into a new clip on its track, over what is there, and turns it off with the note effects before it; gives the clip |
 
 - `device`: A device's id
@@ -1804,6 +1804,8 @@ A clip plays its own timeline, its **content**, from its offset, and may loop a 
 - Placing a slice over others cuts them back or splits them, as clips do on a track. **Duplicate** makes a slice sharing the original's material: editing a note heard through either changes both. **Copy and paste** sliced into the clip they came from makes linked slices too, playing the same material; pasted into another clip, which can't share it, they get a copy of their own. For a file the copy is the same stretch of the file, so a file's slices paste only into a clip of that file. **Unlink** gives a slice (or every one picked) a copy of its own; **Link** makes the picked slices play what the right-clicked one plays, sharing its material from then on. A note drawn where no slice is, or a frame painted there, gets a new slice filling the gap, with material of its own. **Join** (Cmd+J) makes the picked slices one slice: slices that play on from each other (each the next stretch of the same material, the same way) as they are; a MIDI clip's others as what they play, set down as material of its own; a drawing's only when they play on from each other. A sound's that don't are written to a file when all of the clip's are picked, or when the time they are in is selected (see Join Range).
 
 **How loud** an audio or video clip is of its own, from off to +48 dB: Cmd+Shift-drag its middle up or down, in the arranger or the audio editor, by tenths of a dB, which show beside the pointer while the wave follows. In a sliced clip it is the slice under the pointer that changes, on top of the clip's gain; of several clips or slices picked all change by as much. The clip's settings have a row for each.
+
+**Which part** a clip plays: Shift-drag its middle, in the arranger or the audio editor, and what it plays moves under it while the clip stays where it is and as long as it is, as far as there is more of its file, notes or drawings, on the grid or with Option freely. A sliced clip's slices go along as one; a looped clip starts elsewhere in its loop, which stays. Several clips picked go together, each as far as it can. Over the sound of a sliced clip in the editor, and in the strip, it is the slice there that slips. Open on its own a clip's content stays in sight, and what the clip shows of it is what moves.
 
 At a clip's own start and end there is one fade, the clip's, also where a slice starts or ends there: it is set in the lane, and the slice's in the strip are those at its other edges.
 

@@ -7,6 +7,7 @@ use eframe::egui::{
 
 use super::automation::lane_editor;
 use super::gain_drag::GainDrag;
+use super::slip_drag::SlipDrag;
 use super::axis::{self, TimeAxis};
 use super::cursor::Grip;
 use super::{theme, widgets};
@@ -57,7 +58,8 @@ enum Drag {
         looping: bool,
         region: Option<(f64, f64)>,
     },
-    Gain(super::gain_drag::GainDrag),
+    Gain(GainDrag),
+    Slip(SlipDrag),
     /// Stretching a clip from its end: the clip as it was, to stretch anew each frame.
     Stretch {
         base: Box<Clip>,
@@ -996,7 +998,7 @@ impl Arranger {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let shift = keymap::active(ui, Action::AddToSelection);
-            let gesture = keymap::gesture_held(ui, &[Action::CopyDrag, Action::ClipGain]);
+            let gesture = keymap::gesture_held(ui, &[Action::CopyDrag, Action::ClipGain, Action::Slip]);
             let copy = gesture == Some(Action::CopyDrag);
             self.drag = match self.hit_clip(project, rows, origin) {
                 Some((id, edge)) => {
@@ -1009,6 +1011,7 @@ impl Arranger {
                             let content = project.clip(id).map(|c| c.content_at(self.axis.for_clip(c).written(origin.x) - c.start));
                             content.and_then(|at| GainDrag::start(project, session, id, at, origin.y)).map_or(Drag::None, Drag::Gain)
                         }
+                        Edge::Body if gesture == Some(Action::Slip) => Drag::Slip(SlipDrag::start(project, session, id, None, self.axis.beat(origin.x))),
                         Edge::Body => {
                             let mut copies = Vec::new();
                             if copy {
@@ -1125,6 +1128,11 @@ impl Arranger {
                         }
                     }
                     super::cursor::trim(ui.ctx(), *edge == Edge::Right, if *looping { Grip::Loop } else { Grip::Trim });
+                }
+                Drag::Slip(slip) => {
+                    let by = snap.apply(self.axis.beat(pos.x) - slip.from(), bypass);
+                    session.action_label = Some(slip.drag(project, by, &mut |file| video.info(file).map(|i| i.duration)).into());
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                 }
                 Drag::Gain(gain) => session.action_label = Some(gain.drag(ui.ctx(), project, pos.y).into()),
                 Drag::Stretch { base } => {

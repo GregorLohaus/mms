@@ -144,7 +144,8 @@ pub enum Action {
     SliceDuplicate,
     SliceJoin,
     SliceDelete,
-    SliceSlip,
+    /// A drag of what plays under a clip or a slice, which stays where it is.
+    Slip,
     AddToSelection,
     CopyDrag,
     /// A drag up or down of a clip's body for how loud it is, or its slice under the pointer.
@@ -419,7 +420,7 @@ pub fn specs() -> &'static [Spec] {
             key(Action::DeviceSelectAll, "device.select-all", "Select All", devices, &[(ctrl, Key::A)]),
             key(Action::DeviceDeselect, "device.deselect", "Deselect", devices, &[(none, Key::Escape)]),
             // Shift as other drags' variants are; Option frees it from the grid, as it does them.
-            gesture(Action::SliceSlip, "slice.slip", "Change Part", slices, "Drag", shift),
+            gesture(Action::Slip, "slip", "Change Part", &[Scope::Arranger, Scope::AudioEditor, Scope::Timeline, Scope::Slices], "Drag", shift),
             gesture(Action::AddToSelection, "add-to-selection", "Add to Selection", PICKING, "Click", shift),
             gesture(Action::CopyDrag, "copy-drag", "Copy", &[Scope::Arranger, Scope::NoteEditor, Scope::Timeline, Scope::Slices, Scope::Slots], "Drag", ctrl),
             gesture(Action::ClipGain, "clip.gain", "Clip or Slice Gain", &[Scope::Arranger, Scope::AudioEditor, Scope::Timeline, Scope::Slices], "Drag Up/Down", ctrl_shift),

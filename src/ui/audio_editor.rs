@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 
 use super::gain_drag::GainDrag;
+use super::slip_drag::SlipDrag;
 use super::axis::{self, TimeAxis};
 use super::clip_editor::{Span, shade_outside, spans};
 use super::{theme, widgets};
@@ -112,6 +113,7 @@ pub struct AudioEditor {
     strip: super::slices::Strip,
     fade_drag: Option<(Uid, FadeHandle, f64)>,
     gain: Option<GainDrag>,
+    slip: Option<SlipDrag>,
     moving: Option<(Uid, f64)>,
     /// What the lane snaps to as it last showed, for warping to its grid.
     snap: Snap,
@@ -263,6 +265,7 @@ impl Default for AudioEditor {
             strip: Default::default(),
             fade_drag: None,
             gain: None,
+            slip: None,
             moving: None,
             snap: Snap::Off,
             takes: Default::default(),
@@ -273,6 +276,7 @@ impl Default for AudioEditor {
 impl AudioEditor {
     pub fn reset(&mut self) {
         self.gain = None;
+        self.slip = None;
         self.marker = None;
         self.fade_drag = None;
         self.moving = None;
@@ -775,7 +779,12 @@ impl AudioEditor {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let target = hit(origin.x);
-            if keymap::gesture_held(ui, &[Action::ClipGain]).is_some() {
+            let gesture = keymap::gesture_held(ui, &[Action::ClipGain, Action::Slip]);
+            if gesture == Some(Action::Slip) {
+                // Over a sliced clip's sound, the slice there; by its title, all of it.
+                let slice = |i: usize, s: &Span| project.clip(items[i].id).and_then(|c| c.content.slices().at(items[i].axis.written(origin.x) - s.shift)).map(|s| s.id);
+                self.slip = target.map(|(i, s)| SlipDrag::start(project, session, items[i].id, slice(i, &s).filter(|_| origin.y >= header.bottom()), axis.beat(origin.x)));
+            } else if gesture == Some(Action::ClipGain) {
                 self.gain = target.and_then(|(i, s)| GainDrag::start(project, session, items[i].id, items[i].axis.written(origin.x) - s.shift, origin.y));
             } else if origin.y < header.bottom()
                 && let Some((i, _)) = target
@@ -822,6 +831,13 @@ impl AudioEditor {
             if let Some(gain) = &self.gain {
                 label = Some(gain.drag(ui.ctx(), project, pos.y));
             }
+            if let Some(slip) = &self.slip {
+                let by = snap.apply(axis.beat(pos.x) - slip.from(), bypass);
+                // On its own a clip's content stays, and what the clip shows of it moves.
+                let by = if single && !slip.of_slices() { -by } else { by };
+                label = Some(slip.drag(project, by, &mut |file| media.info(file).map(|i| i.duration)));
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            }
             if let Some((cid, grab)) = self.moving {
                 let start = snap.apply(axis.beat(pos.x) - grab, bypass).max(0.0);
                 if let Some(clip) = project.clip_mut(cid) {
@@ -862,6 +878,7 @@ impl AudioEditor {
         }
         if response.drag_stopped() {
             self.gain = None;
+            self.slip = None;
             self.marker = None;
             self.fade_drag = None;
             self.moving = None;

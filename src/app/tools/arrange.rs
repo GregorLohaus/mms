@@ -474,7 +474,7 @@ const SLICE_IDS: Param = Param::new("slices", Kind::List(&Kind::Id), "The ids of
 const RIGHT: Param = Param::new("right", Kind::Id, "The id of the slice after it").needed();
 const EDGE: Param = Param::new("edge", Kind::Choice(|| vec!["start", "end"]), "Which end of it").needed();
 const FADE: Param = Param::new("fade", Kind::Choice(|| vec!["in", "out"]), "Which of its fades").needed();
-const SOURCE: Param = Param::new("source", Kind::any(""), "Where in the original it starts: in seconds of a file, in beats of notes and drawings").needed();
+const SOURCE: Param = Param::new("source", Kind::any("beats"), "Where in the original it starts, as far as there is something to play").needed();
 
 pub static SLICES: Tool<Run> = Tool {
     name: "clip_slices",
@@ -499,7 +499,13 @@ pub static SLICES: Tool<Run> = Tool {
         changes("meet", "moves the line between two slices that touch", &[CLIP, SLICE, RIGHT, AT_CONTENT], |app, _, args| {
             sliced(app, args, "Trim Slices", |c| Ok(c.content.slices_mut().move_meeting(args.need("slice")?, args.need("right")?, args.need("at")?).is_some()))
         }),
-        changes("slip", "has a slice play from elsewhere in the original, staying where it is", &[CLIP, SLICE, SOURCE], |app, _, args| {
+        changes("slip", "has a slice, or without one the clip, play from elsewhere in the original, staying where it is", &[CLIP, Param { needed: false, ..SLICE }, SOURCE], |app, _, args| {
+            if args.get::<u32>("slice").is_none() {
+                let (file, spb) = (app.clip_at(args)?.file(), app.project.seconds_per_beat());
+                let seconds = file.and_then(|f| app.video.info_blocking(&f)).map(|i| i.duration);
+                app.clip_mut(args)?.slip(args.need("source")?, seconds, spb);
+                return app.did("Slip Clip");
+            }
             sliced(app, args, "Slip Slice", |c| Ok(c.content.slices_mut().slip(args.need("slice")?, args.need("source")?).is_some()))
         }),
         changes("reverse", "plays a slice backwards, or forwards again", &[CLIP, SLICE], |app, _, args| sliced(app, args, "Reverse", |c| Ok(c.content.slices_mut().flip(args.need("slice")?)))),

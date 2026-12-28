@@ -601,7 +601,7 @@ pub static SCRIPT: Tool<Run> = Tool {
             app.step("Edit Script");
             super::look::script(app, ctx, args)
         }),
-        changes("sample", "puts a sound file, or a video, whose picture the track shows as it plays, in a slot that an Instrument Script made with sample(…); the parameter named after it with Root is the key it was recorded at, which its file's name says or which is C3 to begin with", &[DEVICE, SLOT, PATH], |app, _, args| {
+        changes("sample", "puts a sound file, or a video, whose picture the track shows as it plays, in a slot that an Instrument Script made with sample(…); the parameter named after it with Root is the key it was recorded at", &[DEVICE, SLOT, PATH], |app, _, args| {
             let (name, path) = (args.need::<String>("slot")?, file(args)?);
             let device = app.device_mut(args)?;
             let slots = device.script.as_ref().ok_or("this device has no script")?.slots();

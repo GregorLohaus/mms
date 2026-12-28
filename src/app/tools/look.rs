@@ -106,7 +106,7 @@ pub static LIBRARY: Tool<Run> = Tool {
         reads("plugins", "the plugins found here", &[FIND], plugins),
         reads("missing_plugins", "the plugins the project has that aren't here, and what plays in their place", &[], missing_plugins),
         reads("files", "the folders and media files in a folder", &[IN_FOLDER], files),
-        reads("sounds", "the samples and videos in the browser's folders, all their subfolders too, by what they sound like, as the Nebula panel shows them: each one's kind, and for a sound its length in seconds, how often something is struck in it, its pitch in Hz if it has one, and how bright (the middle of its spectrum in Hz) and noisy (0 to 1) it is", &[SOUND_KIND, FIND, MOST], sounds),
+        reads("sounds", "the samples and videos in the browser's folders by what they sound like, as in the Nebula panel: each one's kind, and for a sound its length in seconds, how often something is struck in it, its pitch in Hz if it has one, and how bright (the middle of its spectrum in Hz) and noisy (0 to 1) it is", &[SOUND_KIND, FIND, MOST], sounds),
         reads("similar_files", "the files in the browser's folders that sound most like a sample there, or for a video look most like it, the most alike first; `off` is how far off they are, under about 0.5 much the same", &[SIMILAR_TO, MOST], similar_files),
         reads("dx7_voices", "the voices in a DX7's file (.syx), for device_content fm_voice", &[super::PATH], |_, _, args| {
             Ok(json!({ "voices": voices(args)?.iter().map(|v| v.name.trim()).collect::<Vec<_>>() }).into())

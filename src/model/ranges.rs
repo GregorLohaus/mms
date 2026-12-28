@@ -267,7 +267,7 @@ impl ClipContent {
     }
 
     /// Where everything written that its slices can play from has ended.
-    fn material_end(&self) -> f64 {
+    pub(super) fn material_end(&self) -> f64 {
         match self {
             ClipContent::Midi(m) => m.material_end(),
             ClipContent::Animation(d) => d.frames.last().map_or(0.0, |f| f.beat),

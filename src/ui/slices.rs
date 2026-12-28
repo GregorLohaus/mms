@@ -7,6 +7,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos
 
 use super::axis::TimeAxis;
 use super::gain_drag::GainDrag;
+use super::slip_drag::SlipDrag;
 use super::clip_editor::Span;
 use super::theme;
 use crate::keymap::{self, Action};
@@ -96,7 +97,6 @@ pub struct Lane<'a> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Grab {
     Move,
-    Slip,
     Start,
     End,
     /// The edge where it meets the slice after: both change length.
@@ -113,10 +113,9 @@ struct Drag {
     slice: u32,
     shift: f64,
     grab: Grab,
-    /// Where the pointer was, in song beats, and the slice's start and part then.
+    /// Where the pointer was, in song beats, and the slice's start then.
     from: f64,
     start: f64,
-    source: f64,
     meet: f64,
     /// A slice moved (or copied) goes where it was dragged to when it is let go: until then it
     /// shows there, and nothing under it changes.
@@ -139,6 +138,7 @@ pub struct Strip {
     before: Option<Slices>,
     menu: Option<(Uid, u32)>,
     gain: Option<GainDrag>,
+    slip: Option<SlipDrag>,
 }
 
 /// A letter for each part of the original the slices play, so slices playing the same part read
@@ -284,8 +284,8 @@ impl Strip {
 
         if let Some(pos) = response.hover_pos() {
             match find(pos).map(|h| h.3) {
-                Some(Grab::Move) => ui.ctx().set_cursor_icon(match keymap::gesture_held(ui, &[Action::SliceSlip, Action::CopyDrag, Action::ClipGain]) {
-                    Some(Action::SliceSlip) => CursorIcon::ResizeHorizontal,
+                Some(Grab::Move) => ui.ctx().set_cursor_icon(match keymap::gesture_held(ui, &[Action::Slip, Action::CopyDrag, Action::ClipGain]) {
+                    Some(Action::Slip) => CursorIcon::ResizeHorizontal,
                     Some(Action::ClipGain) => CursorIcon::ResizeVertical,
                     _ => CursorIcon::Grab,
                 }),
@@ -318,34 +318,36 @@ impl Strip {
         }
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-            && let Some((clip, slice, shift, mut grab)) = find(origin)
+            && let Some((clip, slice, shift, grab)) = find(origin)
             && let Some(at) = project.clip(clip).map(|c| axis.for_clip(c).written(origin.x) - shift)
         {
-            let gesture = keymap::gesture_held(ui, &[Action::SliceSlip, Action::CopyDrag, Action::ClipGain]).filter(|_| grab == Grab::Move);
+            let gesture = keymap::gesture_held(ui, &[Action::Slip, Action::CopyDrag, Action::ClipGain]).filter(|_| grab == Grab::Move);
             if gesture == Some(Action::ClipGain) {
                 self.gain = GainDrag::start(project, session, clip, at, origin.y);
-                return done;
-            }
-            let Some(c) = project.clip_mut(clip) else { return done };
-            if gesture == Some(Action::SliceSlip) {
-                grab = Grab::Slip;
-            }
-            let copy = gesture == Some(Action::CopyDrag);
-            let grid = axis.for_clip(c);
-            let slices = c.content.slices_mut();
-            let s = slices.get(slice).copied();
-            let meet = match grab {
-                Grab::Crossfade(r) => meetings(slices).into_iter().find(|m| m.0 == slice && m.1 == r).map_or(0.0, |m| m.2),
-                _ => 0.0,
-            };
-            if let Some(s) = s {
-                self.before = matches!(grab, Grab::Start | Grab::End | Grab::Meet(_)).then(|| slices.clone());
-                self.drag = Some(Drag { clip, slice, shift, grab, from: grid.written(origin.x), start: s.start, source: s.source, meet, to: None, copy });
-                session.slices = Some((clip, BTreeSet::from([slice])));
+            } else if gesture == Some(Action::Slip) {
+                self.slip = Some(SlipDrag::start(project, session, clip, Some(slice), axis.beat(origin.x)));
+            } else if let Some(c) = project.clip_mut(clip) {
+                let copy = gesture == Some(Action::CopyDrag);
+                let grid = axis.for_clip(c);
+                let slices = c.content.slices_mut();
+                let s = slices.get(slice).copied();
+                let meet = match grab {
+                    Grab::Crossfade(r) => meetings(slices).into_iter().find(|m| m.0 == slice && m.1 == r).map_or(0.0, |m| m.2),
+                    _ => 0.0,
+                };
+                if let Some(s) = s {
+                    self.before = matches!(grab, Grab::Start | Grab::End | Grab::Meet(_)).then(|| slices.clone());
+                    self.drag = Some(Drag { clip, slice, shift, grab, from: grid.written(origin.x), start: s.start, meet, to: None, copy });
+                    session.slices = Some((clip, BTreeSet::from([slice])));
+                }
             }
         }
         if let (Some(gain), Some(pos)) = (&self.gain, response.interact_pointer_pos().filter(|_| response.dragged())) {
             done = Some(gain.drag(ui.ctx(), project, pos.y));
+        }
+        if let (Some(slip), Some(pos)) = (&self.slip, response.interact_pointer_pos().filter(|_| response.dragged())) {
+            done = Some(slip.drag(project, snap.apply(axis.beat(pos.x) - slip.from(), bypass), &mut |_| None));
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
         if let Some(d) = self.drag
             && let Some(pos) = response.interact_pointer_pos()
@@ -368,10 +370,6 @@ impl Strip {
                     let to = (snap.apply(d.start + d.shift + (beat - d.from), bypass) - d.shift).clamp(lo, (hi - length).max(lo));
                     self.drag = Some(Drag { to: Some(to), ..d });
                     ""
-                }
-                Grab::Slip => {
-                    slices.slip(d.slice, d.source - snap.apply(beat - d.from, bypass));
-                    "Slip Slice"
                 }
                 Grab::Start => {
                     slices.trim_start(d.slice, edge);
@@ -432,6 +430,7 @@ impl Strip {
             }
             self.drag = None;
             self.gain = None;
+            self.slip = None;
             self.before = None;
         }
 

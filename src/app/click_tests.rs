@@ -611,6 +611,17 @@ fn a_clips_slices_join_into_one_that_sounds_as_they_did() {
     let _ = desk.app.go_to_step(steps - 1);
     desk.frame(vec![]);
     assert_eq!(desk.app.project.tracks[0].clips, was.tracks[0].clips, "taken back at once");
+
+    // A part of the one open on its own: the clip made of that part is open then.
+    let selection = &mut desk.app.session.selection;
+    selection.editor_clip = Some(id);
+    selection.time = Some(crate::session::TimeSelection { start: 1.0, end: 1.0 + length * 0.6 });
+    selection.time_tracks = [track].into();
+    desk.app.session.focus = crate::session::Focus::Arranger;
+    desk.key(egui::Key::J, Modifiers::COMMAND);
+    desk.until("the part joined", |app| app.project.tracks[0].clips.len() == 2);
+    let part = desk.app.project.tracks[0].clips.iter().find(|c| c.start == 1.0).map(|c| c.id);
+    assert_eq!(desk.app.session.selection.editor_clip, part);
 }
 
 #[test]
@@ -656,6 +667,55 @@ fn a_drag_with_its_keys_held_sets_how_loud_a_clip_is_and_nothing_else() {
     let slices = desk.app.project.clip(id).unwrap().content.slices();
     let slices: Vec<f32> = slices.iter().map(|s| crate::model::gain::db(s.gain)).collect();
     assert!(near(slices[0], 0.0) && near(slices[1], 4.0) && near(gain(&desk, id), 0.0), "{slices:?}");
+}
+
+#[test]
+fn a_clip_slips_over_what_it_plays_with_shift_held_and_stays_where_it_is() {
+    let file = tone("slip");
+    let mut desk = Desk::new(View::Arranger);
+    let (id, other) = (desk.add_file(&file, 1.0), desk.add_file(&file, 5.0));
+    let length = desk.app.project.clip(id).unwrap().length;
+    assert_eq!(length, 2.0, "a second at 120 BPM");
+    for (id, offset, cut) in [(id, 0.5, 1.0), (other, 1.0, 1.0)] {
+        let clip = desk.app.project.clip_mut(id).unwrap();
+        (clip.offset, clip.length) = (offset, cut);
+    }
+    desk.app.arranger.axis.px_per_beat = 100.0;
+    desk.app.session.grid = crate::session::Grid::Fixed(0.25);
+    desk.rest();
+    for _ in 0..1000 {
+        if desk.app.video.info(&file).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let drag = |desk: &mut Desk, beat: f64, by: f32, keys: Modifiers| {
+        let from = desk.at(0, beat);
+        desk.modifiers = keys;
+        desk.drag(from, from + vec2(by, 6.0));
+        desk.modifiers = Modifiers::NONE;
+        desk.rest();
+    };
+    let placed = |desk: &Desk| desk.app.project.tracks[0].clips.iter().map(|c| (c.start, c.length, (c.offset * 1000.0).round() / 1000.0)).collect::<Vec<_>>();
+    let steps = desk.app.history.entries().len();
+    // To the left, later in the file: by the grid.
+    drag(&mut desk, 1.5, -28.0, Modifiers::SHIFT);
+    assert_eq!(placed(&desk), [(1.0, 1.0, 0.75), (5.0, 1.0, 1.0)]);
+    assert_eq!(desk.app.history.entries()[steps..].iter().filter(|e| e.label == "Slip Clip").count(), 1);
+    drag(&mut desk, 1.5, -10.0, Modifiers::SHIFT | Modifiers::ALT);
+    assert_eq!(placed(&desk)[0].2, 0.85, "freely");
+    // Both, each as far as its file goes.
+    desk.app.session.selection.clips = [id, other].into();
+    drag(&mut desk, 1.5, 90.0, Modifiers::SHIFT | Modifiers::ALT);
+    assert_eq!(placed(&desk), [(1.0, 1.0, 0.0), (5.0, 1.0, 0.1)]);
+    drag(&mut desk, 1.5, -95.0, Modifiers::SHIFT | Modifiers::ALT);
+    assert_eq!(placed(&desk), [(1.0, 1.0, 0.95), (5.0, 1.0, 1.0)]);
+    // A click with it held still picks.
+    desk.app.session.selection.clips = [id].into();
+    desk.modifiers = Modifiers::SHIFT;
+    desk.click(desk.at(0, 5.5));
+    desk.modifiers = Modifiers::NONE;
+    assert_eq!(desk.app.session.selection.clips, [id, other].into());
 }
 
 #[test]

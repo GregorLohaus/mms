@@ -5,7 +5,7 @@ use eframe::egui::Color32;
 use super::{Melody, PitchEdits, PitchNote, Uid, gain, ids};
 use super::automation::{AutomationPoint, AutomationShape, segment as automation_segment, value_at as automation_value};
 use super::device::Param;
-use super::slices::Slices;
+use super::slices::{Slices, slipped};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum ClipKind {
@@ -1842,6 +1842,29 @@ impl Clip {
             ClipContent::Video(_) => ClipKind::Video,
             ClipContent::Animation(_) => ClipKind::Animation,
         }
+    }
+
+    /// From where to where in its content there is something to play: all of a sliced one's slices,
+    /// a file of `seconds`, or its notes or drawings. What it shows now counts, also where nothing is.
+    fn material(&self, seconds: Option<f64>, seconds_per_beat: f64) -> (f64, f64) {
+        let (a, b) = (self.offset, self.offset + self.length);
+        let (from, to) = match (&self.content.slices()[..], &self.content) {
+            ([first, .., last], _) => (first.start, last.end()),
+            ([one], _) => (one.start, one.end()),
+            (_, ClipContent::Audio(m) | ClipContent::Video(m)) => (0.0, seconds.map_or(b, |s| m.beat_at(s, seconds_per_beat))),
+            (_, content) => (0.0, content.material_end()),
+        };
+        (from.min(a), to.max(b))
+    }
+
+    /// Plays its content from `offset` on, where it is and for as long, as far as there is content to
+    /// play (see `Slices::slip`; its file is `seconds` long). A loop stays what it is: the clip starts
+    /// elsewhere in it.
+    pub fn slip(&mut self, offset: f64, seconds: Option<f64>, seconds_per_beat: f64) {
+        self.offset = match self.active_loop() {
+            Some((a, b)) => a + (offset - a).rem_euclid(b - a),
+            None => slipped(offset, self.length, self.material(seconds, seconds_per_beat)),
+        };
     }
 
     pub fn allows_negative_offset(&self) -> bool {

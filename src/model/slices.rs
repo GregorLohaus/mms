@@ -61,6 +61,12 @@ impl Stretch {
     }
 }
 
+/// Where what plays for `length` starts when it is to start at `source`: no further than it can and
+/// still play only what lies in `extent`.
+pub fn slipped(source: f64, length: f64, extent: (f64, f64)) -> f64 {
+    source.clamp(extent.0, (extent.1 - length).max(extent.0))
+}
+
 impl Slice {
     pub fn end(&self) -> f64 {
         self.start + self.length
@@ -623,7 +629,7 @@ impl Slices {
     pub fn slip(&mut self, id: u32, source: f64) -> Option<f64> {
         let extent = self.extent;
         let s = self.get_mut(id)?;
-        s.source = source.clamp(extent.0, (extent.1 - s.length).max(extent.0));
+        s.source = slipped(source, s.length, extent);
         Some(s.source)
     }
 
@@ -1048,5 +1054,34 @@ mod tests {
         assert_eq!(clip.fades(), (2.0, 3.0), "a slice's at the clip's edge is the clip's");
         let own = |id: u32| clip.content.slices().get(id).map(|s| (s.fade_in, s.fade_out)).unwrap();
         assert_eq!((own(first), own(second)), ((0.0, 1.0), (0.5, 0.0)), "at its other edge its own");
+    }
+
+    #[test]
+    fn a_clip_slips_as_far_as_there_is_something_to_play_and_goes_round_its_loop() {
+        let mut p = crate::model::Project::empty();
+        let mut clip = p.new_clip(crate::model::ClipKind::Audio, 4.0, 4.0);
+        clip.offset = 2.0;
+        let at = |clip: &mut crate::model::Clip, offset: f64| {
+            clip.slip(offset, Some(10.0), 1.0);
+            assert_eq!((clip.start, clip.length), (4.0, 4.0));
+            clip.offset
+        };
+        assert_eq!((at(&mut clip, 5.0), at(&mut clip, 9.0), at(&mut clip, -1.0)), (5.0, 6.0, 0.0));
+        // Its slices all go along, and are what there is to play.
+        clip.content.slices_mut().cut(3.0, (1.0, 7.0)).unwrap();
+        clip.offset = 2.0;
+        let slices = clip.content.slices().clone();
+        assert_eq!((at(&mut clip, 0.0), at(&mut clip, 5.0)), (1.0, 3.0));
+        assert_eq!(*clip.content.slices(), slices);
+        clip.loop_region = Some((1.0, 3.0));
+        assert_eq!((at(&mut clip, 2.5), at(&mut clip, 3.5), at(&mut clip, 0.5)), (2.5, 1.5, 2.5));
+        assert_eq!(clip.loop_region, Some((1.0, 3.0)));
+        // Warped, a file ends where its markers have it end.
+        let mut clip = p.new_clip(crate::model::ClipKind::Audio, 4.0, 4.0);
+        if let crate::model::ClipContent::Audio(m) = &mut clip.content {
+            m.tempo = Some(120.0);
+        }
+        clip.slip(100.0, Some(10.0), 1.0);
+        assert_eq!(clip.offset, 16.0, "ten seconds at 120 are twenty beats");
     }
 }

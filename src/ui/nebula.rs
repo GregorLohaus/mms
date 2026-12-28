@@ -444,13 +444,21 @@ impl Panel {
     }
 }
 
-/// Writes a name beside a point, on the side there is room on, unless one is there already.
+/// Writes a name beside a point, on the side there is room on, or above it where neither has any, unless
+/// one is there already.
 fn name(painter: &egui::Painter, rect: Rect, at: Pos2, text: &str, color: Color32, always: bool, taken: &mut Vec<Rect>) {
     let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(if always { 12.0 } else { 10.0 }), color);
     let size = galley.size();
-    let right = at.x + 16.0 + size.x < rect.right();
-    let left = if right { at.x + 16.0 } else { (at.x - 16.0 - size.x).max(rect.left() + 4.0) };
-    let top = (at.y - size.y / 2.0).clamp(rect.top() + 3.0, (rect.bottom() - size.y - 3.0).max(rect.top() + 3.0));
+    let (right, left) = (at.x + 16.0, at.x - 16.0 - size.x);
+    let (left, top) = if right + size.x < rect.right() {
+        (right, at.y - size.y / 2.0)
+    } else if left > rect.left() + 4.0 {
+        (left, at.y - size.y / 2.0)
+    } else {
+        let above = at.y - 14.0 - size.y;
+        (((rect.left() + rect.right() - size.x) / 2.0).max(rect.left() + 4.0), if above > rect.top() { above } else { at.y + 14.0 })
+    };
+    let top = top.clamp(rect.top() + 3.0, (rect.bottom() - size.y - 3.0).max(rect.top() + 3.0));
     let place = Rect::from_min_size(pos2(left, top), size);
     if !always && taken.iter().any(|t| t.intersects(place)) {
         return;

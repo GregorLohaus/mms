@@ -1,4 +1,5 @@
-//! Automation lanes: the editor for one lane's points, which modulators' cycles use too, and the
+//! Automation lanes: the editor for one lane's points, which modulators' cycles, the Time device's map
+//! and the Ducker's curve use too (see `Span`), and the
 //! Automation view of a track's lanes.
 
 use eframe::egui::{
@@ -137,6 +138,51 @@ pub struct Lane<'a> {
     pub fill: bool,
     /// Whether a click or drag where no point is adds one; without, only the points there move.
     pub adds: bool,
+}
+
+/// A shape edited across `rect` from end to end: a modulator's cycle, the Time device's map, a Ducker's
+/// curve. Its start and end are the cell's own edges.
+pub struct Span {
+    rect: Rect,
+    length: f64,
+    pub axis: TimeAxis,
+    pub snap: Snap,
+}
+
+impl Span {
+    /// Over `length` beats, on the user's `grid` but no coarser than `finest` of them, so a short one still
+    /// takes a shape, moved by `swing` where it is written on the song's.
+    pub fn new(rect: Rect, length: f64, finest: f64, grid: crate::session::Grid, swing: Option<&crate::model::Swing>) -> Self {
+        let mut axis = TimeAxis::at(rect.left(), 0.0, (rect.width() / length as f32).max(1e-3));
+        if let Some(swing) = swing {
+            axis.swing(swing.clone());
+        }
+        let snap = match grid.snap(axis.px_per_beat) {
+            Snap::Off => Snap::Off,
+            Snap::Grid(grid) => Snap::Grid(grid.min(finest)),
+        };
+        Self { rect, length, axis, snap }
+    }
+
+    /// Edits `points` in it as `edit_points` does, over what `painter` drew; none leaves its ends.
+    #[allow(clippy::too_many_arguments)]
+    pub fn edit(&self, ui: &mut Ui, painter: &egui::Painter, id: egui::Id, points: &mut Vec<AutomationPoint>, param: &Param, color: Color32, bars: Option<&crate::model::Bars>, step: Option<f32>) -> Response {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(self.rect));
+        child.set_clip_rect(self.rect.intersect(painter.clip_rect()));
+        let lane = Lane { span: (0.0, 1.0), bars, step, beats: (0.0, self.length), fill: true, adds: true };
+        edit_points(&mut child, self.rect, id, points, param, &self.axis, self.snap, color, &lane, true)
+    }
+
+    /// Where `value` is at `beat`.
+    pub fn at(&self, beat: f64, value: f32) -> Pos2 {
+        pos2(self.axis.x_written(beat), Area { rect: self.rect, span: (0.0, 1.0) }.y(value))
+    }
+
+    /// Marks where it is played now.
+    pub fn mark(&self, painter: &egui::Painter, beat: f64, value: f32) {
+        painter.vline(self.axis.x_written(beat), self.rect.y_range(), Stroke::new(1.0_f32, theme::playhead()));
+        painter.circle_filled(self.at(beat, value), 3.0, theme::playhead());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

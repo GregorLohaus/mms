@@ -3,14 +3,14 @@
 
 use eframe::egui::{self, Align2, FontId, Rect, Sense, Shape, Stroke, pos2};
 
-use super::automation::{Lane, PAD};
-use super::axis::{SongTime, TimeAxis};
+use super::automation::Span;
+use super::axis::SongTime;
 use super::duck_editor::scope;
 use super::synth_editor::knobs;
 use super::widgets::Table;
 use super::{theme, widgets};
 use crate::model::{Param, Track, Uid, automation_value, mod_length_label, mod_lengths, time};
-use crate::session::{Session, Snap};
+use crate::session::Session;
 
 const WIDTH: f32 = 720.0;
 const SCOPE_H: f32 = 110.0;
@@ -57,19 +57,12 @@ fn map(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sess
     let rect = Rect::from_min_max(pos2(gutter.right(), whole.top()), whole.max);
     let Some(cycle) = cycle_of(track, device) else { return };
     let length = cycle.length;
-    let mut axis = TimeAxis::at(rect.left(), 0.0, (rect.width() / length as f32).max(1e-3));
     // The cycle repeats from the song's start, its points written on the song's grid.
-    axis.swing(time.swing.clone());
-    let y = |value: f32| rect.bottom() - PAD - value * (rect.height() - PAD * 2.0);
-    let at = |beat: f64, value: f32| pos2(axis.x_written(beat), y(value));
-
-    // A grid finer than the cycle, so a short one still takes a shape.
-    let snap = match session.grid.snap(axis.px_per_beat) {
-        Snap::Off => Snap::Off,
-        Snap::Grid(grid) => Snap::Grid(grid.min(length / 8.0)),
-    };
+    let span = Span::new(rect, length, length / 8.0, session.grid, Some(&time.swing));
+    let at = |beat: f64, value: f32| span.at(beat, value);
+    let y = |value: f32| at(0.0, value).y;
     painter.rect_filled(rect, 0.0, theme::lane());
-    super::axis::draw_grid(&painter, rect, &axis, &time.bars, snap);
+    super::axis::draw_grid(&painter, rect, &span.axis, &time.bars, span.snap);
     // A line at each step down, whole cycles back standing out, halves a little.
     let steps = (1.0 / STEP).round() as usize;
     for k in 1..=steps {
@@ -90,11 +83,8 @@ fn map(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sess
         painter.text(pos2(gutter.left() + 6.0, y(value)), anchor, label, FontId::proportional(10.0), theme::text_dim());
     }
 
-    let lane = Lane { span: (0.0, 1.0), bars: None, step: Some(STEP), beats: (0.0, length), fill: true, adds: true };
     let position = Param::new("Heard", -(time::REACH as f32) * 100.0, 0.0, 0.0, "% of a cycle");
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    child.set_clip_rect(rect.intersect(painter.clip_rect()));
-    let response = super::automation::edit_points(&mut child, rect, egui::Id::new(("time_map", device)), &mut cycle.points, &position, &axis, snap, theme::accent(), &lane, true);
+    let response = span.edit(ui, &painter, egui::Id::new(("time_map", device)), &mut cycle.points, &position, theme::accent(), None, Some(STEP));
     if response.changed() {
         session.action_label = Some("Edit Time".into());
     }
@@ -102,7 +92,5 @@ fn map(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sess
     // Where the song is in the cycle, as written (it plays on the grid), and how far back it plays.
     let phase = time.swing.written(session.transport.playhead).rem_euclid(length);
     let value = automation_value(&cycle.points, phase).unwrap_or(1.0);
-    let painter = painter.with_clip_rect(child.clip_rect());
-    painter.vline(axis.x_written(phase), rect.y_range(), Stroke::new(1.0_f32, theme::playhead()));
-    painter.circle_filled(at(phase, value), 3.5, theme::playhead());
+    span.mark(&painter.with_clip_rect(rect.intersect(painter.clip_rect())), phase, value);
 }

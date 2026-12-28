@@ -234,7 +234,8 @@ pub struct Probe {
     pub most: f32,
     /// Per-band gain for multiband effects (low, mid, high).
     pub bands: [f32; 3],
-    /// Where an effect's own slow wave is, from 0 to 1: a chorus's.
+    /// Where an effect's own slow wave is, from 0 to 1: a chorus's. How far along its curve a ducker is, 0
+    /// at rest.
     pub phase: f32,
     /// Which of its turns that is, for a wave with something random in each.
     pub turn: i64,

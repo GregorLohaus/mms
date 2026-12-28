@@ -227,6 +227,22 @@ fn a_track_takes_the_sound_of_a_device_deep_in_another() {
 }
 
 #[test]
+fn an_agent_draws_a_duckers_curve_and_it_is_undone_as_the_users() {
+    let mut mms = Quiet::new();
+    let track = mms.app.project.tracks[0].id.0;
+    let ducker = mms.get("devices", json!({ "action": "add", "track": track, "name": "Ducker" }))["device"].clone();
+    let curve = |mms: &mut Quiet| mms.get("get_device", json!({ "action": "cycle", "device": ducker }));
+    let first = curve(&mut mms);
+    assert_eq!((&first["length"], first["points"].as_array().map(Vec::len)), (&json!(1.0), Some(2)));
+    mms.step("device_content", json!({ "action": "add_cycle_point", "device": ducker, "beat": 0.25, "value": 0.4 }), "Edit Ducker Curve");
+    mms.step("device_content", json!({ "action": "set_cycle_point", "device": ducker, "point": 1, "beat": 0.5, "shape": "hold" }), "Edit Ducker Curve");
+    assert_eq!(curve(&mut mms)["points"][1], json!({ "beat": 0.5, "value": 0.4, "shape": "hold" }));
+    assert!(mms.call("device_content", json!({ "action": "cycle_length", "device": ducker, "length": "1/4" })).unwrap_err().contains("Length"));
+    mms.step("device_content", json!({ "action": "remove_cycle_point", "device": ducker, "point": 1 }), "Edit Ducker Curve");
+    assert_eq!(curve(&mut mms), first);
+}
+
+#[test]
 fn notes_are_expressed_and_layers_set() {
     let mut mms = Quiet::new();
     let track = mms.app.project.tracks[0].id.0;
@@ -275,7 +291,7 @@ fn all_that_is_told_can_be_asked_for() {
         mms.get("get_clips", json!({ "action": action, "clip": clip }));
     }
     mms.get("get_clips", json!({ "action": "markers", "clip": animation }));
-    for (name, action) in [("Drum Machine", "kit"), ("Acid Synth", "pattern"), ("Arpeggiator", "pattern"), ("Script", "script"), ("Sampler", "zones"), ("Time", "cycle"), ("Drum Machine", "outputs"), ("Polysynth", "presets"), ("Reverb", "modulators"), ("Color", "inputs"), ("Mask", "mask")] {
+    for (name, action) in [("Drum Machine", "kit"), ("Acid Synth", "pattern"), ("Arpeggiator", "pattern"), ("Script", "script"), ("Sampler", "zones"), ("Time", "cycle"), ("Ducker", "cycle"), ("Drum Machine", "outputs"), ("Polysynth", "presets"), ("Reverb", "modulators"), ("Color", "inputs"), ("Mask", "mask")] {
         let device = mms.get("devices", json!({ "action": "add", "track": track, "name": name }))["device"].clone();
         let told = mms.get("get_device", json!({ "action": action, "device": device }));
         assert!(told.as_object().is_some_and(|o| !o.is_empty()), "{name} {action}: {told}");

@@ -995,7 +995,7 @@ const ROUND: Param = Param::new("curve", Kind::within(0.0, 100.0), "How round th
 pub static CONTENT: Tool<Run> = Tool {
     name: "device_content",
     title: "What devices are loaded with",
-    about: "Loads samples, wavetables, voices and impulse responses into mms's own devices, draws a Mask's path and the Time device's cycle.",
+    about: "Loads samples, wavetables, voices and impulse responses into mms's own devices, draws a Mask's path, the Time device's cycle and a Ducker's curve.",
     open: false,
     actions: &[
         changes("wavetable", "has an oscillator of a Polysynth play a wavetable", &[DEVICE, OSCILLATOR, TABLE], |app, _, args| {
@@ -1041,19 +1041,30 @@ pub static CONTENT: Tool<Run> = Tool {
         }),
         changes("cycle_length", "sets how long the Time device's cycle is", &[DEVICE, MOD_LENGTH.needed()], |app, _, args| {
             let length = length(app, args)?.ok_or("`length` is missing")?;
+            if app.device_at(args)?.1.name != "Time" {
+                return Err("only the Time device's cycle has a length of its own: a Ducker's curve is as long as its Length".into());
+            }
             cycle_mut(app, args)?.set_length(length);
             app.did("Time Length")
         }),
-        changes("add_cycle_point", "adds a point to the cycle: 0.5 is its start, 1 its end and 0 the start of the one before; gives its index", &[DEVICE, POINT_BEAT.needed(), POINT_VALUE.needed()], |app, _, args| {
+        changes("add_cycle_point", "adds a point to the Time device's cycle (a `value` of 1 plays the input as it comes, 0.5 from a cycle back, 0 from two) or to a Ducker's curve (`beat` from 0, the hit, to 1, the end of its Length; a `value` of 1 is the sound as it comes, 0 down by the Amount); gives its index", &[DEVICE, POINT_BEAT.needed(), POINT_VALUE.needed()], |app, _, args| {
             let (cycle, mut point) = (cycle_mut(app, args)?, new_point(args)?);
             point.beat = point.beat.min(cycle.length);
             let at = crate::model::insert_point(&mut cycle.points, point);
-            app.step("Edit Time");
+            app.step(cycle_step(app, args)?);
             Ok(json!({ "point": at }).into())
         }),
-        changes("remove_cycle_point", "takes a point of the cycle away", &[DEVICE, POINT], |app, _, args| {
+        changes("set_cycle_point", "changes what is given of a point of the cycle or curve", &[DEVICE, POINT, POINT_BEAT, POINT_VALUE, SHAPE, TENSION, HANDLES], |app, _, args| {
+            let cycle = cycle_mut(app, args)?;
+            let point = super::point_mut(&mut cycle.points, args)?;
+            edit_point(point, args)?;
+            point.beat = point.beat.min(cycle.length);
+            crate::model::sort_points(&mut cycle.points);
+            app.did(cycle_step(app, args)?)
+        }),
+        changes("remove_cycle_point", "takes a point of the cycle or curve away", &[DEVICE, POINT], |app, _, args| {
             remove_point(&mut cycle_mut(app, args)?.points, args)?;
-            app.did("Edit Time")
+            app.did(cycle_step(app, args)?)
         }),
         changes("add_mask_point", "adds a point to a Mask's path after that one; gives its number", &[DEVICE, MASK_POINT, X, Y, ROUND], |app, _, args| {
             let (at, id, point) = mask_point(app, args)?;
@@ -1098,7 +1109,12 @@ pub static CONTENT: Tool<Run> = Tool {
 };
 
 fn cycle_mut<'a>(app: &'a mut App, args: &Args) -> Result<&'a mut crate::model::Cycle, String> {
-    app.device_mut(args)?.cycle.as_mut().ok_or_else(|| "only the Time device has a cycle".into())
+    app.device_mut(args)?.cycle.as_mut().ok_or_else(|| "only the Time device has a cycle and a Ducker a curve".into())
+}
+
+/// What a change of a device's cycle is called in the history, as where the user draws it.
+fn cycle_step(app: &App, args: &Args) -> Result<&'static str, String> {
+    Ok(if app.device_at(args)?.1.name == "Ducker" { "Edit Ducker Curve" } else { "Edit Time" })
 }
 
 /// Where the Mask given is, and which point of its path is given.

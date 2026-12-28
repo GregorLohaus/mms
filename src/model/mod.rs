@@ -55,7 +55,7 @@ pub use input::{Monitor, TrackInput};
 pub use launcher::{MIN_ROWS as MIN_LAUNCHER_ROWS, Slot, looped};
 #[cfg(test)]
 pub use launcher::fill as launcher_fill;
-pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value};
+pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value, value_from as automation_from};
 pub use clip::{comp, Sung, AudioTake, Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, cut_note, fade_curve, fresh_note_id, simplify_curve, warp_source, write_curve_part, saved_markers};
 pub use device::{Curve as ParamCurve, fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, de_esser, delay, distortion, drum, duck, dynamic_eq, eq, gate, glow, key, kick, layer, limiter, lookahead, makeup, multiband, pitch_correct, pitch_shifter, poly, reverb, saturator, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, utility, vocoder, winds};
 pub use device_board::DeviceBoard;
@@ -1374,7 +1374,7 @@ impl Project {
         }
         device(&mut p, drums, "Compressor", &[(0, -14.0), (1, 3.0), (4, 2.0)]);
         device(&mut p, synths, "EQ", &[(eq::band(0, eq::GAIN), -2.0), (eq::band(2, eq::GAIN), 1.5)]);
-        let pump = device(&mut p, synths, "Ducker", &[(duck::AMOUNT, 45.0), (duck::LENGTH, 210.0), (duck::CURVE, 30.0), (duck::THRESHOLD, -24.0)]);
+        let pump = device(&mut p, synths, "Ducker", &[(duck::AMOUNT, 45.0), (duck::LENGTH, 210.0), (duck::THRESHOLD, -24.0)]);
         if let Some(d) = p.track_mut(synths).and_then(|t| t.devices.iter_mut().find(|d| d.id == pump)) {
             d.sidechain = Some(AudioSource::Track(kick));
         }

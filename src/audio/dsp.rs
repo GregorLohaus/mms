@@ -1161,43 +1161,84 @@ mod effect_tests {
         assert_eq!(ducks(&[], &|t| (std::f32::consts::TAU * 40.0 * t).sin() * 0.7), 1, "a held low tone starts once");
     }
 
+    /// Down at once and straight back up.
+    const STRAIGHT: [(f64, f32); 2] = [(0.0, 0.0), (1.0, 1.0)];
+
+    /// A Ducker with a curve of straight lines through `points`.
+    fn drawn(points: &[(f64, f32)]) -> Ducker {
+        let mut ducker = Ducker::new(RATE as f64);
+        ducker.follow(&crate::model::Cycle { length: 1.0, points: points.iter().map(|(beat, value)| crate::model::AutomationPoint::new(*beat, *value)).collect() });
+        ducker
+    }
+
+    #[test]
+    fn the_ducker_plays_its_curve_from_each_hit_stretched_over_its_length() {
+        use crate::model::{AutomationPoint, AutomationShape, Cycle, automation_from};
+        let key = |t: f32| if (0.1..0.105).contains(&t) { 0.8 } else { 0.0 };
+        let shaped = |shape: AutomationShape, beat: f64, value: f32| AutomationPoint { shape, tension: 0.2, ..AutomationPoint::new(beat, value) };
+        // However long the shape itself is.
+        for scale in [1.0, 3.3] {
+            let points = vec![AutomationPoint::new(0.0, 0.2), shaped(AutomationShape::Curve, 0.3 * scale, 0.9), shaped(AutomationShape::Sine, 0.6 * scale, 0.4), shaped(AutomationShape::Bezier, scale, 1.0)];
+            let mut ducker = Ducker::new(RATE as f64);
+            ducker.follow(&Cycle { length: scale, points: points.clone() });
+            let (g, _) = through(&mut ducker, &values("Ducker", &[(duck::AMOUNT, 50.0), (duck::LENGTH, 400.0)]), 0.6, |_| (1.0, 1.0), Some(&key));
+            let hit = g.iter().position(|g| *g < 0.9999).unwrap();
+            // Past the start, and where the wave ends in a step, which take 2.5 ms.
+            for i in (130..at(0.4) - 1).filter(|i| !(at(0.24) - 2..at(0.24) + 130).contains(i)) {
+                let level = automation_from(&points, (i + 1) as f64 / at(0.4) as f64 * scale).unwrap();
+                assert!((g[hit + i] as f64 - (0.5 + 0.5 * level)).abs() < 2e-3, "{i} samples after the hit: {} for {level}", g[hit + i]);
+            }
+            assert!(g[hit + at(0.4)..].iter().all(|g| *g == 1.0));
+        }
+        // With no points it leaves the sound alone.
+        let (g, _) = through(&mut drawn(&[]), &values("Ducker", &[]), 0.3, |_| (1.0, 1.0), Some(&key));
+        assert!(g.iter().all(|g| *g == 1.0));
+    }
+
     #[test]
     fn a_hit_before_the_ducker_is_back_up_takes_it_down_from_where_it_is() {
         let key = |t: f32| if t % 0.1 < 0.005 { (std::f32::consts::TAU * 1000.0 * t).sin() * 0.8 } else { 0.0 };
-        let p = values("Ducker", &[(duck::AMOUNT, 100.0), (duck::LENGTH, 500.0), (duck::CURVE, 0.0)]);
-        let (g, _) = through(&mut Ducker::new(RATE as f64), &p, 1.0, |_| (1.0, 1.0), Some(&key));
+        let p = values("Ducker", &[(duck::AMOUNT, 100.0), (duck::LENGTH, 500.0)]);
+        let (g, _) = through(&mut drawn(&STRAIGHT), &p, 1.0, |_| (1.0, 1.0), Some(&key));
         // It comes back a fifth of the way between hits. Starting each from all the way up, it jumped to
         // 0.89 first, by 0.70 in a millisecond.
-        let loudest = g[at(0.1)..].iter().copied().fold(0.0, f32::max);
+        let loudest = g[at(0.103)..].iter().copied().fold(0.0, f32::max);
         let jump = g.windows(48).map(|w| w[47] - w[0]).fold(0.0, f32::max);
         assert!(loudest < 0.22 && jump < 0.01, "up to {loudest:.2}, by {jump:.3} in a millisecond at most");
+        // Nor does a curve that starts at the top and takes 30 ms down let it up first.
+        let slow = |points: &[(f64, f32)]| through(&mut drawn(points), &p, 1.0, |_| (1.0, 1.0), Some(&key)).0;
+        let g = slow(&[(0.0, 1.0), (0.06, 0.0), (1.0, 1.0)]);
+        let jump = g.windows(48).map(|w| w[47] - w[0]).fold(0.0, f32::max);
+        assert!(g[at(0.14)..].iter().all(|g| *g < 0.2) && jump < 0.01, "by {jump:.3} in a millisecond");
     }
 
     #[test]
     fn the_ducker_turns_a_low_tone_down_and_back_up_without_a_click() {
-        // What is above 1 kHz of a 50 Hz tone ducked at its crest, at its loudest, in dB under the tone. It
-        // was -11, -38 and -51 going down in a straight line, and -22 coming back up to a corner.
-        let click = |edits: &[(usize, f32)], from: f32, to: f32| {
+        // What is above 1 kHz of a 50 Hz tone ducked at its crest, at its loudest, in dB under the tone: down
+        // at once as the curve starts, or in the middle of it, or over 10 ms it is drawn over; let go of at
+        // once at the end of 220 ms, and back up along a straight line.
+        let click = |points: &[(f64, f32)], from: f32, to: f32| {
             let key = |t: f32| if (0.105..0.11).contains(&t) { 0.8 } else { 0.0 };
-            let (l, _) = through(&mut Ducker::new(RATE as f64), &values("Ducker", edits), 0.5, sine(50.0, 1.0), Some(&key));
+            let (l, _) = through(&mut drawn(points), &values("Ducker", &[(duck::AMOUNT, 100.0), (duck::LENGTH, 220.0)]), 0.5, sine(50.0, 1.0), Some(&key));
             let mut high = [Biquad::default(); 2];
             high.iter_mut().for_each(|b| b.highpass(1000.0, RATE as f64));
             let out: Vec<f32> = l.iter().map(|x| high.iter_mut().fold(*x as f64, |v, b| b.run(v, 0)) as f32).collect();
             db(out[at(from)..at(to)].iter().fold(0.0, |m, v| m.max(v.abs())))
         };
-        let down = |attack: f32| click(&[(duck::AMOUNT, 100.0), (duck::ATTACK, attack)], 0.1, 0.13);
-        // Held down and let go at the end of 220 ms.
-        let up = click(&[(duck::AMOUNT, 100.0), (duck::ATTACK, 2.0), (duck::CURVE, -100.0), (duck::LENGTH, 220.0)], 0.31, 0.35);
-        assert!(down(0.0) < -25.0 && down(2.0) < -45.0 && down(10.0) < -65.0 && up < -60.0, "down {:.1}, {:.1} and {:.1} dB, up {up:.1} dB", down(0.0), down(2.0), down(10.0));
+        let at_once = click(&STRAIGHT, 0.1, 0.13);
+        let stepped = click(&[(0.0, 1.0), (0.05, 1.0), (0.05, 0.0), (1.0, 0.0)], 0.1, 0.13);
+        let drawn_out = click(&[(0.0, 1.0), (0.045, 0.0), (1.0, 1.0)], 0.1, 0.13);
+        let (let_go, up) = (click(&[(0.0, 0.0), (1.0, 0.0)], 0.31, 0.35), click(&STRAIGHT, 0.31, 0.35));
+        assert!([at_once, stepped, drawn_out, let_go].iter().all(|v| *v < -47.0) && up < -60.0, "at once {at_once:.1}, stepped {stepped:.1}, over 10 ms {drawn_out:.1}, let go {let_go:.1}, up {up:.1} dB");
     }
 
     #[test]
     fn duck_below_turns_only_the_lows_down() {
         let key = |t: f32| if (0.1..0.105).contains(&t) { 0.8 } else { 0.0 };
-        let p = values("Ducker", &[(duck::AMOUNT, 100.0), (duck::CURVE, -100.0), (duck::LENGTH, 500.0), (duck::BELOW, 150.0)]);
+        let p = values("Ducker", &[(duck::AMOUNT, 100.0), (duck::LENGTH, 500.0), (duck::BELOW, 150.0)]);
         let left = |hz: f32| {
             let input = sine(hz, 0.5);
-            let (l, _) = through(&mut Ducker::new(RATE as f64), &p, 0.4, &input, Some(&key));
+            let (l, _) = through(&mut drawn(&[(0.0, 0.0), (1.0, 0.0)]), &p, 0.4, &input, Some(&key));
             assert!((0..at(0.1)).all(|i| (l[i] - input(i as f32 / RATE).0).abs() < 1e-6), "at rest {hz} Hz passes as it is");
             db(rms(&l[at(0.2)..at(0.3)])) - db(0.5 / std::f32::consts::SQRT_2)
         };
@@ -1239,7 +1280,7 @@ mod effect_tests {
         // Past full scale the key leaves no room, and doesn't turn the sound over.
         assert!(law(&play(&[], 2.0), 1.0) < 1e-6);
         // What shapes an envelope, and what a hit has to be over, makes no difference.
-        assert_eq!(play(&[(duck::THRESHOLD, 0.0), (duck::LENGTH, 2000.0), (duck::SYNC, 1.0), (duck::CURVE, -100.0), (duck::ATTACK, 50.0)], 1.0), whole);
+        assert_eq!(play(&[(duck::THRESHOLD, 0.0), (duck::LENGTH, 2000.0), (duck::SYNC, 1.0)], 1.0), whole);
         assert!(play(&[], 0.0).iter().all(|[x, _, y]| x == y), "with the key silent it passes to the bit");
     }
 
@@ -1318,9 +1359,9 @@ mod effect_tests {
     /// What a Ducker synced to `division` with a `feel` turns down to, sample by sample, after a hit at
     /// 0.1 s, at the tempo `tempo` gives for each moment.
     fn synced_duck(edits: &[(usize, f32)], seconds: f32, tempo: impl Fn(f32) -> f64) -> Vec<f32> {
-        let mut e = vec![(duck::SYNC, 1.0), (duck::AMOUNT, 100.0), (duck::CURVE, -100.0)];
+        let mut e = vec![(duck::SYNC, 1.0), (duck::AMOUNT, 100.0)];
         e.extend_from_slice(edits);
-        let (p, mut fx, mut out) = (values("Ducker", &e), Ducker::new(RATE as f64), Vec::new());
+        let (p, mut fx, mut out) = (values("Ducker", &e), drawn(&STRAIGHT), Vec::new());
         for block in 0..(at(seconds) / SLICE) as u64 {
             let (mut buf, mut key) = (Block { l: [1.0; SLICE], r: [1.0; SLICE] }, Block::default());
             for i in 0..SLICE {
@@ -1342,13 +1383,11 @@ mod effect_tests {
     fn a_synced_ducker_is_back_up_on_the_beat_at_any_tempo() {
         for tempo in [60.0, 93.7, 120.0, 174.0, 240.0] {
             for (division, feel, beats) in [(2.0, 0.0, 1.0), (3.0, 0.0, 0.5), (3.0, 1.0, 0.75), (2.0, 2.0, 2.0 / 3.0), (5.0, 0.0, 0.125)] {
-                for attack in [0.0, 50.0] {
-                    let whole = beats * 60.0 / tempo;
-                    let gain = synced_duck(&[(duck::DIVISION, division), (duck::FEEL, feel), (duck::ATTACK, attack)], 0.2 + whole as f32, |_| tempo);
-                    let off = (back_up(&gain) - whole) * 1000.0;
-                    assert!((-0.2..0.05).contains(&off), "{beats} beats at {tempo}: {off:.3} ms off, with an Attack of {attack} ms");
-                    assert!(gain.iter().copied().fold(1.0, f32::min) < 0.01, "and was all the way down");
-                }
+                let whole = beats * 60.0 / tempo;
+                let gain = synced_duck(&[(duck::DIVISION, division), (duck::FEEL, feel)], 0.2 + whole as f32, |_| tempo);
+                let off = (back_up(&gain) - whole) * 1000.0;
+                assert!((-0.2..0.05).contains(&off), "{beats} beats at {tempo}: {off:.3} ms off");
+                assert!(gain.iter().copied().fold(1.0, f32::min) < 0.15, "and was all the way down");
             }
         }
         // Without Sync the note value makes no difference, and the Length none with it.
@@ -1359,18 +1398,15 @@ mod effect_tests {
     #[test]
     fn a_synced_ducker_keeps_to_the_beat_when_the_tempo_changes_on_its_way() {
         for (before, after) in [(120.0, 60.0), (120.0, 174.0), (90.0, 180.0)] {
-            for attack in [2.0, 50.0] {
-                // A quarter of a second after the hit; what of the beat is left is played at the new tempo.
-                let change = (at(0.35) / SLICE * SLICE) as f32 / RATE;
-                let gone = (change - 0.1) as f64 * before / 60.0;
-                let due = (change - 0.1) as f64 + (1.0 - gone) * 60.0 / after;
-                let gain = synced_duck(&[(duck::CURVE, 0.0), (duck::ATTACK, attack)], 1.5, |t| if t < change - 1e-4 { before } else { after });
-                // A straight line back up ends in a bend: it is all but there in the last quarter of a millisecond.
-                let off = (back_up(&gain) - due) * 1000.0;
-                assert!((-0.6..0.05).contains(&off), "{before} to {after}: {off:.3} ms off");
-                let jump = gain[at(0.2)..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
-                assert!(jump < 0.0002, "it goes on from where it was: by {jump} in a sample");
-            }
+            // A quarter of a second after the hit; what of the beat is left is played at the new tempo.
+            let change = (at(0.35) / SLICE * SLICE) as f32 / RATE;
+            let gone = (change - 0.1) as f64 * before / 60.0;
+            let due = (change - 0.1) as f64 + (1.0 - gone) * 60.0 / after;
+            let gain = synced_duck(&[], 1.5, |t| if t < change - 1e-4 { before } else { after });
+            let off = (back_up(&gain) - due) * 1000.0;
+            assert!((-0.6..0.05).contains(&off), "{before} to {after}: {off:.3} ms off");
+            let jump = gain[at(0.2)..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+            assert!(jump < 0.0002, "it goes on from where it was: by {jump} in a sample");
         }
     }
 

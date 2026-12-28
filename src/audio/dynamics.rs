@@ -4,62 +4,19 @@
 use std::f64::consts::{PI, TAU};
 
 use super::dsp::{Biquad, Block, Context, Effect, Glides, SLICE, STRETCH, db_to_gain, param, peak};
+use crate::model::{AutomationPoint, Cycle, automation_from};
 
 /// How long the compressor's RMS looks back, in seconds.
 const RMS_WINDOW: f64 = 0.01;
 
-/// The least time the Ducker takes to go down, in seconds: any faster, turning a low tone down is a click.
-const DUCK_LEAST: f64 = 0.001;
-/// How long the Ducker takes to come to rest at the end of a return that would stop dead, in seconds.
-const DUCK_LAND: f64 = 0.005;
+/// How long the Ducker takes over a step in its curve, in seconds, and to where the curve starts at a hit:
+/// any faster, turning a low tone down is a click. At a 50 Hz tone's crest what is above 1 kHz stays 48 dB
+/// under it.
+const DUCK_STEP: f64 = 0.0025;
+/// The most points its curve is followed with.
+const DUCK_POINTS: usize = 512;
 /// How long the Ducker takes to go from one Mode, or one Lookahead, to another, in seconds.
 const DUCK_SWITCH: f64 = 0.01;
-
-/// How long the Ducker takes all the way down and back up again, in seconds, with its Attack at
-/// `attack` and its Length at `length`, or synced to `beat` seconds. Down takes a quarter longer than
-/// the Attack, as it eases in and out, so it is nine tenths of the way there after it. The Length is the
-/// way up alone; a note value is all of it, from the hit, so that it is back up on the beat.
-pub fn duck_times(attack: f64, length: f64, beat: Option<f64>) -> [f64; 2] {
-    let down = (attack * 1.25).max(DUCK_LEAST);
-    match beat {
-        Some(whole) => {
-            let down = down.min(whole * 0.5);
-            [down, whole - down]
-        }
-        None => [down, length],
-    }
-}
-
-/// How far down the Ducker is `t` seconds after a hit on its way down, over `down`, as a share of its
-/// Amount: it eases in and out from `from`, where the hit found it.
-fn duck_fall(t: f64, down: f64, from: f64) -> f64 {
-    from + (1.0 - from) * (0.5 - 0.5 * (PI * t / down).cos())
-}
-
-/// The same on its way back up, with `left` (1 to 0) of it to go and `length` seconds all of it: a power
-/// of what is left, `power` (see `duck_power`), and where that would end in a corner (a power under 2)
-/// the last of it bends to a stop.
-fn duck_rise(left: f64, length: f64, power: f64) -> f64 {
-    let (left, last) = (left.max(0.0), (DUCK_LAND / length.max(1e-6)).min(0.5));
-    if left >= last || power >= 2.0 {
-        return left.powf(power);
-    }
-    // The cubic that leaves where the power is, as steep as it is there, and gets to 0 level.
-    let u = left / last;
-    last.powf(power) * u * u * (3.0 - power + (power - 2.0) * u)
-}
-
-/// The power the Ducker comes back up by with its Curve at `curve` (-1 to 1): under 1 it stays down
-/// and comes back late, over 1 it comes back at once and settles slowly.
-fn duck_power(curve: f64) -> f64 {
-    2f64.powf(curve.clamp(-1.0, 1.0) * 3.0)
-}
-
-/// What the Ducker turns down to `t` seconds after a hit out of rest, as its editor draws it.
-pub fn duck_gain(t: f64, [down, up]: [f64; 2], curve: f64, amount: f64) -> f64 {
-    let depth = if t < down { duck_fall(t, down, 0.0) } else { duck_rise(1.0 - (t - down) / up.max(1e-6), up, duck_power(curve)) };
-    1.0 - amount.clamp(0.0, 1.0) * depth
-}
 
 /// What the Ducker turns down to in Ring Mod while its key is at `key`: by as much as that takes up of
 /// full scale, so the two together never go past it.
@@ -230,18 +187,6 @@ impl KeyCuts {
     }
 }
 
-/// A way down and back up again since a hit.
-struct Duck {
-    /// How long ago the hit was, in seconds, and how far down that found it.
-    t: f64,
-    from: f64,
-    /// How much of the whole way is gone, 0 to 1, each sample its share of what the whole takes just
-    /// then: so it ends on the beat, and goes on from where it is, when the tempo or the Length changes.
-    gone: f64,
-    /// What of that was gone once it was all the way down.
-    fell: Option<f64>,
-}
-
 /// How far one side of the Ducker is turned down in Ring Mod with a lookahead: the highest its key gets
 /// within it, averaged over it. Each of the values averaged is at least as high as the key is where the
 /// sound is that comes out now, so there is as much room as without, and what turned down with the wave
@@ -269,8 +214,8 @@ impl Room {
     }
 }
 
-/// Turns down what passes through it, all of it or what is below a frequency: at each hit of its key,
-/// letting it back up after, or in Ring Mod by as much as the key's own waveform reaches, sample by
+/// Turns down what passes through it, all of it or what is below a frequency: at each hit of its key
+/// as its curve says, or in Ring Mod by as much as the key's own waveform reaches, sample by
 /// sample or ahead of it (see `Room`). The bass music producers' ring mod sidechain is that: the sound multiplied by its key
 /// rectified and turned over. The rectified key has partials without end, and those past the highest
 /// the output holds fold back: 90 dB under the sound for a kick, 75 for a distorted 808, 45 for a snare's
@@ -278,18 +223,28 @@ impl Room {
 /// the way back rounds off goes past full scale again.
 pub struct Ducker {
     hits: Hits,
-    /// The last hit's, until it is back up, and how far down it is (0 to 1).
-    duck: Option<Duck>,
-    depth: f64,
+    /// Its curve, as `follow` was given it: how long that is, and its points.
+    length: f64,
+    points: Vec<AutomationPoint>,
+    /// How far along it is since the last hit, 0 to 1, each sample its share of what the whole takes just
+    /// then: so it ends on the beat, and goes on from where it is, when the tempo or the Length changes.
+    gone: Option<f64>,
+    /// How far up it is: 1 as the sound comes, 0 down by the Amount.
+    level: f64,
+    /// Where the curve is, and where a hit found it, until the curve is down there or turns back up: one
+    /// that starts high doesn't let it up first.
+    drawn: f64,
+    found: Option<f64>,
     /// The Mode it is in, and how many samples it looks ahead; none before the first block.
     way: Option<(usize, usize)>,
     ahead: Lookahead<[f64; 2]>,
     rooms: [Room; 2],
-    /// What each side is turned down to, how far that was from what the way it went to asked for, and how
-    /// much of that is left (1 to 0).
+    /// What each side is turned down to; where that would have jumped, by how much, how much of that is left
+    /// (1 to 0) and how long it takes to go, in seconds.
     gains: [f64; 2],
     off: [f64; 2],
     left: f64,
+    over: f64,
     ears: KeyCuts,
     shelf: LowShelf,
     glides: Glides,
@@ -298,16 +253,24 @@ pub struct Ducker {
 
 impl Ducker {
     pub fn new(sample_rate: f64) -> Self {
+        let curve = crate::model::duck::curve(crate::model::duck::SETTLES);
+        let mut points = Vec::with_capacity(DUCK_POINTS);
+        points.extend(curve.points);
         Self {
             hits: Hits::default(),
-            duck: None,
-            depth: 0.0,
+            length: curve.length,
+            points,
+            gone: None,
+            level: 1.0,
+            drawn: 1.0,
+            found: None,
             way: None,
             ahead: Lookahead::new(sample_rate),
             rooms: [Room::new(sample_rate), Room::new(sample_rate)],
             gains: [1.0; 2],
             off: [0.0; 2],
             left: 0.0,
+            over: DUCK_STEP,
             ears: KeyCuts::default(),
             shelf: LowShelf::default(),
             glides: Glides::new(),
@@ -317,6 +280,12 @@ impl Ducker {
 }
 
 impl Effect for Ducker {
+    fn follow(&mut self, cycle: &Cycle) {
+        self.length = cycle.length;
+        self.points.clear();
+        self.points.extend(cycle.points.iter().take(DUCK_POINTS));
+    }
+
     fn process(&mut self, _ctx: &Context, _params: &[f32], _buf: &mut Block) {}
 
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, key: Option<&Block>) {
@@ -339,11 +308,11 @@ impl Effect for Ducker {
         let beat = d::TIMING.beats(params).map(|beats| crate::model::beats_to_seconds(beats, ctx.tempo.max(1.0)));
         let glide = self.glides.begin(params, ctx.len);
         let shape = |i: usize| {
-            let share = |index: usize, fallback: f64| glide.at(index, i, fallback) / 100.0;
-            (share(d::AMOUNT, 80.0).clamp(0.0, 1.0), duck_times(glide.at(d::ATTACK, i, 2.0) / 1000.0, glide.at(d::LENGTH, i, 220.0) / 1000.0, beat), duck_power(share(d::CURVE, 40.0)))
+            let length = beat.unwrap_or_else(|| glide.at(d::LENGTH, i, 220.0) / 1000.0);
+            ((glide.at(d::AMOUNT, i, 80.0) / 100.0).clamp(0.0, 1.0), length.max(1e-3))
         };
-        let bends = glide.moved([d::AMOUNT, d::LENGTH, d::CURVE, d::ATTACK]);
-        let (mut amount, mut times, mut power) = shape(ctx.len.saturating_sub(1));
+        let bends = glide.moved([d::AMOUNT, d::LENGTH]);
+        let (mut amount, mut length) = shape(ctx.len.saturating_sub(1));
         let sweeps = glide.moved([d::BELOW]);
         let whole = !sweeps && param(params, d::BELOW, 20000.0) > 19999.0;
         let pace = HitPace::new(sr);
@@ -355,38 +324,35 @@ impl Effect for Ducker {
         for i in 0..ctx.len {
             let heard = self.ears.hear([key.l[i] as f64, key.r[i] as f64]);
             if self.hits.next(heard, threshold, &pace) {
-                // From where it is: a hit before it is back up doesn't let it up first.
-                self.duck = Some(Duck { t: 0.0, from: self.depth, gone: 0.0, fell: None });
+                (self.gone, self.found, self.drawn) = (Some(0.0), Some(self.level), f64::INFINITY);
             }
             if bends {
-                (amount, times, power) = shape(i);
+                (amount, length) = shape(i);
             }
-            if let Some(duck) = &mut self.duck {
-                let [down, up] = times;
-                duck.t += pace.dt;
-                duck.gone += pace.dt / (down + up);
-                self.depth = if duck.fell.is_none() && duck.t < down {
-                    duck_fall(duck.t, down, duck.from)
-                } else {
-                    let fell = *duck.fell.get_or_insert(duck.gone);
-                    duck_rise((1.0 - duck.gone) / (1.0 - fell).max(1e-6), up, power)
-                };
-                if duck.gone >= 1.0 {
-                    (self.duck, self.depth) = (None, 0.0);
+            let before = self.level;
+            if let Some(gone) = &mut self.gone {
+                *gone += pace.dt / length;
+                let drawn = automation_from(&self.points, *gone * self.length).unwrap_or(1.0);
+                self.found = self.found.filter(|found| drawn > *found && drawn <= self.drawn);
+                (self.drawn, self.level) = (drawn, self.found.unwrap_or(drawn));
+                if *gone >= 1.0 {
+                    (self.gone, self.level) = (None, 1.0);
                 }
             }
-            let gain = 1.0 - amount * self.depth;
+            let gain = 1.0 - amount * (1.0 - self.level);
             // Each side makes room for the key's same side, so neither goes past full scale with it.
             let mut gains = match (ring, ahead) {
                 (false, _) => [gain; 2],
                 (true, 0) => heard.map(|k| ring_gain(k, amount)),
                 (true, _) => std::array::from_fn(|side| ring_gain(self.rooms[side].next(heard[side].abs().min(1.0), ahead), amount)),
             };
-            if turns && i == 0 {
-                (self.off, self.left) = (std::array::from_fn(|side| self.gains[side] - gains[side]), 1.0);
+            let steps = !ring && (self.level - before).abs() > pace.dt / DUCK_STEP;
+            if steps || turns && i == 0 {
+                self.off = std::array::from_fn(|side| self.gains[side] - gains[side]);
+                (self.left, self.over) = (1.0, if turns && i == 0 { DUCK_SWITCH } else { DUCK_STEP });
             }
             if self.left > 0.0 {
-                self.left = (self.left - pace.dt / DUCK_SWITCH).max(0.0);
+                self.left = (self.left - pace.dt / self.over).max(0.0);
                 let share = 0.5 - 0.5 * (PI * self.left).cos();
                 gains = std::array::from_fn(|side| (gains[side] + self.off[side] * share).clamp(0.0, 1.0));
             }
@@ -410,6 +376,7 @@ impl Effect for Ducker {
                 probe.most = probe.most.max(gains[0].max(gains[1]) as f32);
             }
         }
+        probe.phase = self.gone.unwrap_or(0.0) as f32;
         self.last = Some(probe);
     }
 

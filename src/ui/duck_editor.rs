@@ -1,5 +1,6 @@
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
+use super::axis::SongTime;
 use super::devices::{duck_graph, sidechain_row};
 use super::fx_editor::lookahead_row;
 use super::synth_editor::{choice, knobs, value};
@@ -252,7 +253,8 @@ pub(super) fn scope_over(table: &mut Table<'_>, device: Uid, session: &Session, 
     if gain_line {
         // Where it follows a waveform it goes up and down within a column: all of the way it goes.
         super::waveform::paint(&clipped, columns.rect, columns.bars(|p| if p.most > 0.0 { [p.gain, p.most].map(|g| 2.0 * g - 1.0) } else { super::waveform::GAP }), theme::text().gamma_multiply(0.45));
-        clipped.add(columns.line(|p| (p.most == 0.0).then(|| plot.top() + (1.0 - p.gain) * plot.height()), Stroke::new(1.6_f32, theme::text())));
+        // Where it hardly does, looking ahead, it is a line as any other's.
+        clipped.add(columns.line(|p| (p.most - p.gain < 0.05).then(|| plot.top() + (1.0 - p.gain) * plot.height()), Stroke::new(1.6_f32, theme::text())));
     }
     painter.line_segment([pos2(inner.right(), inner.top()), pos2(inner.right(), inner.bottom())], Stroke::new(1.0_f32, theme::playhead().gamma_multiply(0.5)));
     if gain_line {
@@ -276,7 +278,7 @@ pub(super) fn legend(ui: &mut Ui, heard: &str) {
     }
 }
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, tempo: f64, sources: &[crate::model::Outlet]) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, tempo: f64, sources: &[crate::model::Outlet]) {
     table.set_width(WIDTH);
     let playhead = session.transport.playhead;
     let color = theme::solo();
@@ -284,7 +286,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         widgets::at_end(ui, |ui| legend(ui, "Sidechain"));
     });
     scope(table, device, session, SCOPE_H, true, true);
-    duck_graph(table, track, device, color, session, tempo, 92.0);
+    duck_graph(table, track, device, color, session, time, tempo, 120.0);
     let is = |track: &Track, index: usize| value(track, device, index, playhead).round() as usize;
     let mut pick = |table: &mut Table<'_>, track: &mut Track, name: &str, index: usize, labels: &[&str], about: &str| {
         table.heading_with(name, |ui| {
@@ -298,17 +300,17 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let about = if ring {
         "The sound makes room for the sidechain's own wave, sample by sample: at 100% and with nothing cut, the two together never go past full scale. The picture is how far it is turned down wherever that wave is, from its lowest to its highest. Drag it for the depth. With a Lookahead it is down already when a peak comes and slides from one to the next: smoother, turned down more between them, and as late, which the rest of the song waits for"
     } else {
-        "Each hit of the sidechain takes the sound down and lets it back up. Drag the dot for the depth, the ring for the curve"
+        "Each hit of the sidechain plays the curve over the Length: at its top the sound is as it came, at its foot down by the Amount. Click to add a point, drag to move one, Alt-click to take it away, Alt-drag between two to bend the line, right-click a point for its shape"
     };
     pick(table, track, "Mode", duck::MODE, &duck::MODES, about);
     if !ring {
-        pick(table, track, "Sync", duck::SYNC, &["Off", "On"], "On, the Length is a note value at the song's tempo, and it is back up that long after the hit");
+        pick(table, track, "Sync", duck::SYNC, &["Off", "On"], "On, the Length is a note value at the song's tempo, and the curve ends that long after the hit");
     }
     if ring {
         lookahead_row(table, track, device, duck::LOOKAHEAD, session, color);
     }
     let synced = is(track, duck::SYNC) == 1;
-    let all = [(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::DIVISION, "Division"), (duck::FEEL, "Feel"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold"), (duck::KEY_LOW, "Key Low"), (duck::KEY_HIGH, "Key High"), (duck::BELOW, "Below")];
+    let all = [(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::DIVISION, "Division"), (duck::FEEL, "Feel"), (duck::THRESHOLD, "Threshold"), (duck::KEY_LOW, "Key Low"), (duck::KEY_HIGH, "Key High"), (duck::BELOW, "Below")];
     let used: Vec<(usize, &str)> = all.into_iter().filter(|(index, _)| duck::in_use(is(track, duck::MODE), synced, *index)).collect();
     knobs(table, track, device, session, color, &used);
 }

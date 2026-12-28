@@ -429,7 +429,8 @@ pub struct Branch {
 }
 
 /// A shape drawn with automation's points over a cycle of `length` beats, repeating from the
-/// song's start. For the Time device each point's value is how far back the input played then is
+/// song's start. A Ducker's is played once from each hit, stretched to its Length whatever `length`
+/// is (see `duck::curve`). For the Time device each point's value is how far back the input played then is
 /// (see `time::delay_at`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Cycle {
@@ -605,25 +606,25 @@ impl Device {
     }
 }
 
-/// The Ducker: in Envelope each hit of its key takes the sound down and lets it back up over the
-/// Length, in milliseconds or with Sync on a note value at the song's tempo; in Ring Mod the sound makes
-/// room for the key's own waveform, sample by sample.
+/// The Ducker: in Envelope each hit of its key plays its curve (the device's `Cycle`) over the Length, in
+/// milliseconds or with Sync on a note value at the song's tempo; in Ring Mod the sound makes room for
+/// the key's own waveform, sample by sample.
 pub mod duck {
+    use super::super::{AutomationPoint, AutomationShape, automation::Handles};
+
     pub const MODE: usize = 0;
     pub const AMOUNT: usize = 1;
     pub const LENGTH: usize = 2;
     pub const SYNC: usize = 3;
     pub const DIVISION: usize = 4;
     pub const FEEL: usize = 5;
-    pub const CURVE: usize = 6;
-    pub const ATTACK: usize = 7;
-    pub const THRESHOLD: usize = 8;
+    pub const THRESHOLD: usize = 6;
     /// What of the key it listens to: between a low and a high cut.
-    pub const KEY_LOW: usize = 9;
-    pub const KEY_HIGH: usize = 10;
+    pub const KEY_LOW: usize = 7;
+    pub const KEY_HIGH: usize = 8;
     /// Only what is below this is ducked; at its top, everything.
-    pub const BELOW: usize = 11;
-    pub const LOOKAHEAD: usize = 12;
+    pub const BELOW: usize = 9;
+    pub const LOOKAHEAD: usize = 10;
     pub const MODES: [&str; 2] = ["Envelope", "Ring Mod"];
     pub const ENVELOPE: usize = 0;
     pub const RING: usize = 1;
@@ -635,10 +636,19 @@ pub mod duck {
         match param {
             LENGTH => mode == ENVELOPE && !synced,
             DIVISION | FEEL => mode == ENVELOPE && synced,
-            SYNC | CURVE | ATTACK | THRESHOLD => mode == ENVELOPE,
+            SYNC | THRESHOLD => mode == ENVELOPE,
             LOOKAHEAD => mode == RING,
             _ => true,
         }
+    }
+
+    /// How it comes back up as it starts: most of the way soon, the last of it slowly.
+    pub const SETTLES: Handles = [[0.23, 0.5], [0.49, 0.0]];
+
+    /// The curve of one that is down as the hit lands and comes back up over all of its length, bent by
+    /// `handles`: 1 is as the sound comes, 0 down by the Amount.
+    pub fn curve(handles: Handles) -> super::Cycle {
+        super::Cycle { length: 1.0, points: vec![AutomationPoint::new(0.0, 0.0), AutomationPoint { shape: AutomationShape::Bezier, handles, ..AutomationPoint::new(1.0, 1.0) }] }
     }
 }
 
@@ -2351,8 +2361,6 @@ impl Device {
                     Param::choice("Sync", &["Off", "On"], 0),
                     Param::choice("Division", &note_value_names(), 2),
                     Param::choice("Feel", &feel_names(), 0),
-                    Param::new("Curve", -100.0, 100.0, 40.0, "%"),
-                    Param::with_curve("Attack", 0.0, 50.0, 2.0, "ms", Curve::Square),
                     Param::new("Threshold", -60.0, 0.0, -30.0, "dB"),
                     Param::with_curve("Key Low Cut", 20.0, 2000.0, 20.0, "Hz", Curve::Log),
                     Param::with_curve("Key High Cut", 200.0, 20000.0, 20000.0, "Hz", Curve::Log),
@@ -2556,6 +2564,7 @@ impl Device {
             },
             cycle: match name {
                 "Time" => Some(Cycle::straight(4.0)),
+                "Ducker" => Some(duck::curve(duck::SETTLES)),
                 // The additive oscillators' drawn table: each partial as loud as a saw's.
                 "Polysynth" => Some(Cycle { length: poly::PARTIALS as f64, points: (1..=poly::PARTIALS).map(|k| super::AutomationPoint::new(k as f64 - 0.5, 1.0 / k as f32)).collect() }),
                 _ => None,

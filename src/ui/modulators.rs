@@ -6,13 +6,14 @@
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
-use super::axis::{SongTime, TimeAxis};
+use super::automation::Span;
+use super::axis::SongTime;
 use super::widgets::{self, Table};
 use super::theme;
 use crate::audio::heard::Heard;
 use crate::keymap::{self, Action};
 use crate::model::{Device, Follow, MAP_AMOUNT, ModSource, Modulator, Param, Outlet, ParamTarget, Track, Uid, follow, mod_length_label, mod_lengths};
-use crate::session::{Session, Snap};
+use crate::session::Session;
 
 /// The column's width, beside the card's own.
 pub const COLUMN_W: f32 = 232.0;
@@ -376,33 +377,18 @@ pub fn add(track: &mut Track, index: usize, session: &mut Session, beats_per_bar
 /// One cycle of a modulator, edited as automation is, with where the song is in it.
 fn cycle_editor(ui: &mut Ui, painter: &egui::Painter, rect: Rect, modulator: &mut Modulator, (device, m): (Uid, usize), session: &mut Session, time: &SongTime) -> bool {
     let length = modulator.length;
-    // Edge to edge: the cycle's start and end are the cell's own lines.
-    let mut axis = TimeAxis::at(rect.left(), 0.0, (rect.width() / length as f32).max(1e-3));
     // The cycle repeats from the song's start, its points written on the song's grid.
-    axis.swing(time.swing.clone());
-    // A grid finer than the cycle, so a short one still takes a shape.
-    let snap = match session.grid.snap(axis.px_per_beat) {
-        Snap::Off => Snap::Off,
-        Snap::Grid(grid) => Snap::Grid(grid.min(length / 8.0)),
-    };
+    let span = Span::new(rect, length, length / 8.0, session.grid, Some(&time.swing));
     // Its middle line halfway up.
     let shape = Param::new("Modulation", 0.0, 100.0, 50.0, "%");
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    child.set_clip_rect(painter.clip_rect());
     let id = egui::Id::new(("modulator", device, m));
-    let response = super::automation::lane_editor(&mut child, rect, id, &mut modulator.points, &shape, &axis, snap, color(m), &time.bars, true, true);
-    for p in &mut modulator.points {
-        p.beat = p.beat.clamp(0.0, length);
-    }
+    let response = span.edit(ui, painter, id, &mut modulator.points, &shape, color(m), Some(&time.bars), None);
     if response.is_pointer_button_down_on() {
         session.modulator = Some((device, m));
     }
     // Modulators are read where the playhead is written.
     let playhead = time.swing.written(session.transport.playhead);
-    let x = axis.x_written(modulator.phase(playhead) * length);
-    painter.vline(x, rect.y_range(), Stroke::new(1.0_f32, theme::playhead()));
-    let y = rect.bottom() - 4.0 - modulator.value_at(playhead) * (rect.height() - 8.0);
-    painter.circle_filled(pos2(x, y), 3.0, theme::playhead());
+    span.mark(painter, modulator.phase(playhead) * length, modulator.value_at(playhead));
     if response.changed() {
         session.action_label = Some("Edit Modulator".into());
         return true;

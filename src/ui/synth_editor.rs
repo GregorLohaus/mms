@@ -800,7 +800,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Instrument Script" => super::script_editor::body(table, track, device, session, &[], media),
                         "Mask" => super::mask_editor::body(table, track, device, session, pictured.as_ref().expect("made for it")),
                         "Displace" => super::displace_editor::body(table, track, device, session, pictured.as_ref().expect("made for it")),
-                        "Ducker" => super::duck_editor::body(table, track, device, session, tempo, &keys),
+                        "Ducker" => super::duck_editor::body(table, track, device, session, &time, tempo, &keys),
                         "Visualizer" => super::visualizer_editor::body(table, track, device, session, &sounds, pictured.as_ref().expect("made for it")),
                         "Glow" => super::glow_editor::body(table, track, device, session),
                         "Utility" => super::utility_editor::body(table, track, device, session),

@@ -59,7 +59,7 @@ pub static DEVICE: Tool<Run> = Tool {
         reads("notes", "the notes a note effect plays over a stretch of the song, as a Script's or an Arpeggiator's, without changing anything: each one's start, pitch, length and velocity", &[super::DEVICE, super::sound::FROM_BEAT, super::sound::TO_BEAT], plays),
         reads("kit", "the Drum Machine's pads and patterns", &[super::DEVICE], kit),
         reads("zones", "the Sampler's zones and the slices of its loop", &[super::DEVICE], zones),
-        reads("cycle", "the Time device's cycle", &[super::DEVICE], cycle),
+        reads("cycle", "the Time device's cycle, or a Ducker's curve: `beat` from 0, the hit, to 1, the end of its Length, `value` 1 the sound as it comes, 0 down by the Amount", &[super::DEVICE], cycle),
         reads("mask", "the points of a Mask's path at the playhead, as move_mask_point takes them", &[super::DEVICE], mask),
         reads("inputs", "the pictures an effect takes, and the settings of an OFX one that aren't numbers", &[super::DEVICE], inputs),
     ],
@@ -616,8 +616,10 @@ pub(super) fn voices(args: &Args) -> Result<Vec<crate::model::dx7::Voice>, Strin
 }
 
 fn cycle(app: &mut App, _: &egui::Context, args: &Args) -> Did {
-    let cycle = app.device_at(args)?.1.cycle.as_ref().ok_or("the device has no cycle (only Time does)")?;
-    Ok(json!({ "length": cycle.length, "length_is": crate::model::mod_length_label(cycle.length, app.project.beats_per_bar), "points": points(&cycle.points) }).into())
+    let d = app.device_at(args)?.1;
+    let cycle = d.cycle.as_ref().ok_or("the device has no cycle (only Time does) and no curve (only a Ducker does)")?;
+    let length_is = (d.name != "Ducker").then(|| crate::model::mod_length_label(cycle.length, app.project.beats_per_bar));
+    Ok(told(json!({ "length": cycle.length, "length_is": length_is, "points": points(&cycle.points) })).into())
 }
 
 fn inputs(app: &mut App, _: &egui::Context, args: &Args) -> Did {

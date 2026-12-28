@@ -396,6 +396,7 @@ impl Worker {
                         failure = Some(format!("What the picture follows: {e}"));
                         break;
                     }
+                    replay.heard.place(project.beats_to_seconds(beat));
                     project.hear(replay.heard.followed());
                     &replay.heard
                 }
@@ -781,7 +782,7 @@ mod tests {
         let picture = project.add_track("Picture");
         let mut visualizer = Device::create("Visualizer", project.new_id()).unwrap();
         visualizer.sidechain = Some(AudioSource::Track(kick));
-        for (index, value) in [(v::MODE, v::PULSE as f32), (v::WIDTH, 100.0), (v::HEIGHT, 100.0), (v::SMOOTH, 30.0)] {
+        for (index, value) in [(v::MODE, v::PULSE as f32), (v::WIDTH, 100.0), (v::HEIGHT, 100.0), (v::SMOOTH, 30.0), (v::RINGS, 0.0), (v::GLOW, 0.0)] {
             visualizer.params[index].value = visualizer.params[index].normalize(value);
         }
         project.track_mut(picture).unwrap().devices.push(visualizer);

@@ -12,9 +12,10 @@ use super::heard::{Heard, Replay, Spool};
 use super::offline::Offline;
 use super::{AudioEngine, snapshot};
 use crate::media_cache::MediaCache;
-use crate::model::{Project, Uid};
+use crate::model::{Project, Uid, visualizer};
 
-/// How much before the playhead is rendered, in seconds: what a card shows of it.
+/// How much before the playhead is rendered, in seconds: what a card shows of it. A Visualizer that
+/// draws more of the past has as much as it does.
 const LEAD: f64 = 3.0;
 
 /// And at most, where a film may have been struck that long before, to show on until then.
@@ -42,6 +43,11 @@ pub struct Listening {
     dying: Option<f32>,
     asked: Option<Asked>,
     job: Option<Receiver<Heard>>,
+    /// Whether it was just played on from where it stood.
+    begins: bool,
+    /// Where the song's start was heard and how far into the song it was, in seconds, as it was
+    /// played on from where it stood, until what was before that is known.
+    began: Option<(Option<i64>, f64)>,
 }
 
 impl Deref for Listening {
@@ -53,11 +59,17 @@ impl Deref for Listening {
 }
 
 impl Listening {
-    /// Goes on to what is heard now. Says whether that may show anything else than before.
-    pub fn update(&mut self, engine: &mut AudioEngine, playing: bool) -> bool {
+    /// Goes on to what is heard now of `project`. Says whether that may show anything else than before.
+    pub fn update(&mut self, project: &Project, engine: &mut AudioEngine, playing: bool) -> bool {
         let told = engine.take_heard(&mut self.live);
-        let now = engine.sounding();
-        self.go_on(told, now, playing && engine.is_running())
+        let (now, playhead) = (engine.sounding(), engine.playhead());
+        self.begins = playing && (self.begins || self.asked.is_some());
+        let changed = self.go_on(told, now, playing && engine.is_running());
+        if playing && let Some(beat) = playhead {
+            self.live.place(project.beats_to_seconds(beat));
+            self.lead_in();
+        }
+        changed
     }
 
     /// The same with the loudest of what the engine `told`, in dB, and the output frame sounding `now`.
@@ -70,14 +82,7 @@ impl Listening {
             self.stands &= !self.live.hears();
             return true;
         }
-        let ready = self.job.as_ref().and_then(|job| match job.try_recv() {
-            Ok(heard) => Some(Some(heard)),
-            Err(TryRecvError::Disconnected) => Some(None),
-            Err(TryRecvError::Empty) => None,
-        });
-        if let Some(heard) = ready {
-            self.job = None;
-            self.still = heard.unwrap_or_default();
+        if self.receive() {
             self.stands |= self.dying.is_some();
             return true;
         }
@@ -95,6 +100,39 @@ impl Listening {
         self.live.look(now);
         let stood = std::mem::replace(&mut self.stands, !self.live.hears());
         told.is_some() || stood != self.stands
+    }
+
+    /// Takes what was worked out, once it is. Says whether it was.
+    fn receive(&mut self) -> bool {
+        let heard = match self.job.as_ref().map(Receiver::try_recv) {
+            Some(Ok(heard)) => heard,
+            Some(Err(TryRecvError::Disconnected)) => Heard::default(),
+            Some(Err(TryRecvError::Empty)) | None => return false,
+        };
+        self.job = None;
+        self.still = heard;
+        true
+    }
+
+    /// Puts what was worked out for where the song stood until just now before what is heard of it as
+    /// it plays, for the pictures that look back; later where it is still being worked out.
+    fn lead_in(&mut self) {
+        if std::mem::take(&mut self.begins) {
+            self.began = Some((self.live.origin(), self.live.song()));
+        }
+        let Some((origin, song)) = self.began else { return };
+        if origin != self.live.origin() {
+            self.began = None;
+            return;
+        }
+        self.receive();
+        if self.job.is_none() && self.live.hears() {
+            self.began = None;
+            // Not what is of where it stood before that.
+            if self.still.rate() == self.live.rate() && (self.still.song() - song).abs() < 0.5 {
+                self.live.follow(&self.still);
+            }
+        }
     }
 
     /// Has what is heard at `beat` of `project`, where the song stands, worked out, unless it is the
@@ -132,7 +170,8 @@ fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, sile
     // A film played an octave down lasts twice as long; one that hasn't been looked at yet may be any length.
     let films = project.tracks.iter().filter(|t| needed.contains(&t.id)).flat_map(|t| &t.devices).filter(|d| d.on()).flat_map(|d| d.films());
     let longest = films.filter_map(|film| film.path.as_deref()).map(|path| media.info(path).map_or(FILM_LEAD, |i| i.duration * 2.0)).fold(0.0, f64::max);
-    let from = (beat - project.seconds_to_beats(longest.clamp(LEAD, FILM_LEAD))).max(0.0);
+    let drawn = project.with_master().flat_map(|t| &t.devices).filter(|d| d.on() && d.draws_sound()).map(visualizer::looks_back).fold(LEAD, f64::max);
+    let from = (beat - project.seconds_to_beats(longest.clamp(drawn, FILM_LEAD))).max(0.0);
     let mut part = project.clone();
     for track in &mut part.tracks {
         if needed.contains(&track.id) {
@@ -146,6 +185,7 @@ fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, sile
         }
     }
     let snapshot = snapshot::build(&part, false, silent.clone(), rate, &mut Default::default(), None, Some(media), &mut HashSet::new());
+    let stands = project.beats_to_seconds(beat);
     let frames = (project.beats_to_seconds(beat - from) * rate as f64).round().max(0.0) as usize;
     move || {
         let (telling, latency) = (snapshot.telling(), snapshot.latency as u64);
@@ -156,16 +196,35 @@ fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, sile
         let _ = engine.render_heard(&mut vec![0.0; frames * 2], Some(&mut spool));
         let mut replay = Replay::new(&spool.0[..], rate as f64);
         let _ = replay.advance(latency + frames as u64);
+        replay.heard.place(stands);
         replay.heard
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::ears::Reports;
     use super::super::heard::Level;
     use super::*;
     use crate::model::{AudioSource, ClipContent, ClipKind, Device, Modulation, Modulator, Note, ParamTarget, follow};
+
+    /// What a Visualizer hears of the project mms opens with, all of it as it is mixed, `seconds` in.
+    pub fn demo_at(device: Uid, seconds: f64) -> Heard {
+        let (mut project, _) = crate::demo::open();
+        project.with_master_mut().for_each(|t| t.devices.retain(|d| !d.draws_sound()));
+        let mut visualizer = Device::create("Visualizer", device).unwrap();
+        for (index, value) in [(visualizer::MODE, visualizer::SPECTROGRAM), (visualizer::HISTORY, 4)] {
+            visualizer.params[index].value = visualizer.params[index].normalize(value as f32);
+        }
+        project.master.devices.push(visualizer);
+        let mut media = MediaCache::new(std::sync::Arc::new(|| {}));
+        while crate::render::decoding(&project, &mut media) > 0 {
+            media.poll_audio();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let needed = project.heard_tracks(|_| true);
+        heard_at(&project, &needed, project.seconds_to_beats(seconds), 48000.0, &None, &mut media)()
+    }
 
     /// A kick on every beat, muted unless `heard`, and a tone turned down by it and drawn: the
     /// project, the kick's track, the tone's and the Visualizer. `late` puts a Limiter, which looks
@@ -215,6 +274,7 @@ mod tests {
         let mut replay = Replay::new(&spool.0[..], 48000.0);
         for i in (0..frames).step_by(every) {
             replay.advance(latency + i as u64).unwrap();
+            replay.heard.place(i as f64 / 48000.0);
             at(i, &replay.heard);
         }
         out.iter().step_by(2).copied().collect()
@@ -370,18 +430,18 @@ mod tests {
     #[test]
     fn where_the_song_stands_is_as_it_is_when_it_plays_there() {
         let (project, _, _, id) = pumped(true, [true, false]);
+        // How high the lows and the middle stand now and over the last second.
+        let drawn = |heard: &Heard| -> Vec<f32> { heard.spectra(id, 0.3, &heard.past(1.0, 8)).iter().flat_map(|s| [s[38], s[136]]).map(crate::ui::spectrum::height).collect() };
         let mut exported = Vec::new();
-        rendered(&project, 96_000, 2_400, |_, heard| exported.push((heard.followed().at(id, 1), heard.spectrum(id, &[60.0, 1000.0], 0.3))));
+        rendered(&project, 96_000, 2_400, |_, heard| exported.push((heard.followed().at(id, 1), drawn(heard))));
         let mut media = MediaCache::new(std::sync::Arc::new(|| {}));
         let needed = project.heard_tracks(|_| true);
         for picture in [0, 1, 11, 21, 33, 39] {
             let stood = heard_at(&project, &needed, picture as f64 * 0.1, 48000.0, &None, &mut media)();
             let (value, spectrum) = &exported[picture];
             assert!((stood.followed().at(id, 1) - value).abs() < 0.02, "picture {picture}: {:.3}, played {value:.3}", stood.followed().at(id, 1));
-            let drawn = stood.spectrum(id, &[60.0, 1000.0], 0.3);
-            for (a, b) in drawn.iter().flatten().zip(spectrum.iter().flatten()) {
-                assert!((a - b).abs() < 0.02, "picture {picture} draws {drawn:?}, played {spectrum:?}");
-            }
+            let drawn = drawn(&stood);
+            assert!(drawn.len() == spectrum.len() && drawn.iter().zip(spectrum).all(|(a, b)| (a - b).abs() < 0.02), "picture {picture} draws {drawn:?}, played {spectrum:?}");
         }
     }
 

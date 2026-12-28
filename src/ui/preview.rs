@@ -120,7 +120,7 @@ fn blank(size: [usize; 2]) -> Arc<Vec<u8>> {
 }
 
 /// An empty drawing, the same one each time, so it is drawn once.
-fn no_strokes() -> Arc<Vec<crate::model::Stroke>> {
+pub fn no_strokes() -> Arc<Vec<crate::model::Stroke>> {
     static NONE: std::sync::LazyLock<Arc<Vec<crate::model::Stroke>>> = std::sync::LazyLock::new(Default::default);
     NONE.clone()
 }

@@ -1,5 +1,5 @@
 //! The picture in a video effect's editor: the track's, drawn as the editor has it, for handles to
-//! lie over. The Mask's and the Displace's share it, and how wide their editors are.
+//! lie over. The Mask's, the Displace's and the Visualizer's share it, and how wide their editors are.
 
 use std::sync::{Arc, OnceLock};
 

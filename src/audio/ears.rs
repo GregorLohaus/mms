@@ -174,8 +174,8 @@ impl Ear {
                 let _ = levels.push(Level { device: self.device, modulator: *modulator, frame, level: *level as f32, value: *value as f32 });
             }
             (Kind::Shows, _, Some(sounds)) => {
-                let mono = std::array::from_fn(|i| if i < len { (block.l[i] + block.r[i]) * 0.5 } else { 0.0 });
-                let _ = sounds.push(Sound { device: self.device, frame, len: len as u8, mono });
+                let sides = std::array::from_fn(|i| if i < len { [block.l[i], block.r[i]] } else { [0.0; 2] });
+                let _ = sounds.push(Sound { device: self.device, frame, len: len as u8, sides });
             }
             _ => {}
         }

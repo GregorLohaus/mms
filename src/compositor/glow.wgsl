@@ -103,11 +103,9 @@ fn fs_lay(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let there = at_smooth(spread, p);
     let light = min(there.rgb / max(there.a, 1e-4) * glow.tint.w, vec3<f32>(1.0));
     // On its own the glow covers what is behind it as much as its brightest colour is bright.
-    let alone = from_light(light);
-    let cover = most(alone);
     let speck = grain(at.xy) * 0.98 / 255.0;
     if glow.lay.y > 0.5 {
-        return vec4<f32>(alone, cover) + speck;
+        return over_nothing(0.0, light, light) + speck;
     }
     let c = picture_at(vec2<i32>(at.xy));
     let base = to_light(c.rgb);
@@ -119,6 +117,5 @@ fn fs_lay(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     } else if glow.lay.x < 2.5 {
         lit = max(base, light);
     }
-    // Where the picture covers, its light and the glow's together; where it doesn't, the glow.
-    return vec4<f32>(from_light(lit) * c.a + alone * (1.0 - c.a), c.a + cover * (1.0 - c.a)) + speck;
+    return over_nothing(c.a, lit, light) + speck;
 }

@@ -57,6 +57,13 @@ pub struct Fragment {
     depth: Depth,
 }
 
+/// Many small shapes as a pass, each a quad its shader places by numbers of its own, their light added
+/// up where they lie over each other.
+pub struct Scatter {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+}
+
 /// How many frames of video a texture no pass draws into is kept for: long enough for tracks taking
 /// turns, short enough that an effect whose frames change size as it plays doesn't fill the memory.
 const KEPT: u32 = 16;
@@ -98,6 +105,8 @@ pub struct Passes {
     sampler: wgpu::BindGroup,
     pool: RefCell<Vec<Pooled>>,
     numbers: RefCell<Numbers>,
+    /// The frames of values of what isn't submitted yet: they are written before any pass is drawn.
+    values: RefCell<Vec<Frame>>,
     spread: Option<Spread>,
     shrink: Option<Fragment>,
 }
@@ -140,7 +149,7 @@ impl Passes {
         let entries: Vec<wgpu::BindGroupEntry> = samplers.iter().zip(0..).map(|(sampler, binding)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::Sampler(sampler) }).collect();
         let sampler = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("passes' samplers"), layout: &sampler_layout, entries: &entries });
         let numbers = RefCell::new(Numbers { buffer: numbers_buffer(&gpu, 16 * 1024), used: 0 });
-        let mut passes = Self { whole, sampler_layout, sampler, pool: RefCell::new(Vec::new()), numbers, spread: None, shrink: None, gpu };
+        let mut passes = Self { whole, sampler_layout, sampler, pool: RefCell::new(Vec::new()), numbers, values: RefCell::default(), spread: None, shrink: None, gpu };
         let shader = passes.shader("spread", include_str!("spread.wgsl"));
         passes.spread = Some(Spread { halve: passes.fragment(&shader, "fs_halve", 1, Depth::Light), gather: passes.fragment(&shader, "fs_gather", 2, Depth::Light) });
         passes.shrink = Some(passes.fragment(&shader, "fs_shrink", 1, Depth::Picture));
@@ -173,6 +182,48 @@ impl Passes {
         Fragment { pipeline, layout, frames, depth }
     }
 
+    /// The vertex function `vertex` of `shader`, which places the corners of a quad by the `attributes`
+    /// of each shape, and the fragment function `fragment` that draws it, as a pass.
+    pub fn scattering(&self, shader: &wgpu::ShaderModule, [vertex, fragment]: [&str; 2], attributes: &[wgpu::VertexAttribute]) -> Scatter {
+        let device = &self.gpu.device;
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(vertex), entries: &[super::uniform_entry(wgpu::ShaderStages::VERTEX)] });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(vertex), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let shape = wgpu::VertexBufferLayout { array_stride: attributes.iter().map(|a| a.format.size()).sum(), step_mode: wgpu::VertexStepMode::Instance, attributes };
+        let sum = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(vertex),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState { module: shader, entry_point: Some(vertex), compilation_options: Default::default(), buffers: &[shape] },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState { module: shader, entry_point: Some(fragment), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: Depth::Light.format(), blend: Some(wgpu::BlendState { color: sum, alpha: sum }), write_mask: wgpu::ColorWrites::ALL })] }),
+            multiview: None,
+            cache: None,
+        });
+        Scatter { pipeline, layout }
+    }
+
+    /// Draws `count` shapes by the numbers `shapes` has for them, one after another, into a clear frame
+    /// of light `size` big, with `numbers` for the uniform.
+    pub fn scatter(&self, encoder: &mut wgpu::CommandEncoder, scatter: &Scatter, numbers: &[f32], shapes: &[f32], count: usize, size: [u32; 2]) -> Frame {
+        let out = self.frame(size, Depth::Light);
+        let mut pass = super::draw_into(encoder, None, &out.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+        if count > 0 {
+            let data = bytes(shapes);
+            let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("shapes"), size: data.len() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            self.gpu.queue.write_buffer(&buffer, 0, &data);
+            let numbers = self.numbers(numbers);
+            let group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &scatter.layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: numbers.binding() }] });
+            pass.set_pipeline(&scatter.pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..4, 0..count as u32);
+        }
+        drop(pass);
+        out
+    }
+
     /// A frame to draw into, holding whatever it last did.
     pub fn frame(&self, size: [u32; 2], depth: Depth) -> Frame {
         self.pooled_frame(size, depth, 1)
@@ -185,7 +236,7 @@ impl Passes {
             free.unused = 0;
             return free.frame.clone();
         }
-        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
         let frame = Arc::new(super::texture_with(&self.gpu.device, size, levels, depth.format(), usage));
         pool.push(Pooled { frame: frame.clone(), depth, levels, unused: 0 });
         frame
@@ -206,6 +257,26 @@ impl Passes {
         self.gpu.queue.write_buffer(&numbers.buffer, offset, &data);
         numbers.used = (offset + size).next_multiple_of(self.gpu.device.limits().min_uniform_buffer_offset_alignment as u64);
         Uniform { buffer: numbers.buffer.clone(), offset, size }
+    }
+
+    /// Puts more numbers than a uniform has room for where a pass can read them, each from -1 to 1:
+    /// `values` as rows of `row`, each a row of a frame, for `value_at` in passes.wgsl.
+    pub fn values(&self, values: &[f32], row: usize) -> Frame {
+        let rows = values.len().div_ceil(row);
+        let size = [row, rows].map(|n| n.max(1) as u32);
+        // In steps, so that a few more or fewer rows find the same frame.
+        let frame = self.pooled_frame([size[0], size[1].next_power_of_two()], Depth::Picture, 1);
+        let texel = |v: &f32| {
+            let [high, low] = (((v.clamp(-1.0, 1.0) * 0.5 + 0.5) * 65535.0).round() as u16).to_be_bytes();
+            [high, low, 0, 0]
+        };
+        let texels: Vec<u8> = values.iter().flat_map(texel).collect();
+        if !texels.is_empty() {
+            let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
+            self.gpu.queue.write_texture(frame.texture.as_image_copy(), &texels, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * 4), rows_per_image: None }, extent);
+        }
+        self.values.borrow_mut().push(frame.clone());
+        frame
     }
 
     /// Draws `fragment` over a frame `size` big, with `numbers` for its uniform and `frames` for its
@@ -277,6 +348,7 @@ impl Passes {
     pub fn submit(&self, encoder: wgpu::CommandEncoder) {
         self.gpu.queue.submit([encoder.finish()]);
         self.numbers.borrow_mut().used = 0;
+        self.values.borrow_mut().clear();
         self.pool.borrow_mut().retain_mut(|p| {
             p.unused += 1;
             p.unused <= KEPT

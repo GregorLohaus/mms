@@ -904,7 +904,7 @@ impl AudioEngine {
             out.level(level);
         }
         while let Ok(sound) = running.heard.sounds.pop() {
-            hear(20.0 * sound.mono.iter().fold(1e-6f32, |m, s| m.max(s.abs())).log10());
+            hear(20.0 * sound.sides.iter().flatten().fold(1e-6f32, |m, s| m.max(s.abs())).log10());
             out.sound(&sound);
         }
         while let Ok(shot) = running.heard.shots.pop() {

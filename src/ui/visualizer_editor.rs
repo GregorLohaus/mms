@@ -1,37 +1,43 @@
-//! The Visualizer's editor: the sound it draws, the picture it makes of it as it plays, with handles
-//! to place and size it, and its settings.
+//! The Visualizer's editor: the picture it makes of its sound as it plays, as it is drawn, with
+//! handles to place and size it; beside it what is of the form it draws alone, below it the rest.
 
-use eframe::egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, Rect, Stroke, Ui, pos2, vec2};
 
-use super::sources;
-use super::synth_editor::{choice, knobs};
+use super::effect_picture::{self, GRAPH_W, Shown, WIDTH};
+use super::fx_editor::set;
+use super::synth_editor::{choice, knobs, value};
 use super::theme;
-use super::widgets::{self, Table};
-use crate::audio::heard::Heard;
-use crate::compositor;
-use crate::model::{FRAME_ASPECT, Outlet, ParamTarget, Track, Uid, visualizer as v};
+use super::widgets::{self, Handle, Table};
+use super::{preview, sources};
+use crate::compositor::{Image, Layer, Pixels, look};
+use crate::media_cache::MediaCache;
+use crate::model::{Device, Outlet, Project, Track, Uid, visualizer as v};
 use crate::session::Session;
 
-/// Wide enough for a spectrum's knobs in one row.
-const WIDTH: f32 = 770.0;
-const PICTURE_H: f32 = 240.0;
+/// The choices of the form drawn, by what they are called there.
+const CHOICES: [(usize, &str, &[&str]); 5] = [(v::LAYOUT, "Layout", &v::LAYOUTS), (v::STYLE, "Style", &v::STYLES), (v::FIGURE, "Figure", &v::FIGURES), (v::BAND, "Listens to", &v::BANDS), (v::MIRROR, "Mirror", &v::MIRRORS)];
 
-/// What its knobs go by, in their order.
-const KNOBS: [(usize, &str); 13] = [
-    (v::GAIN, "Gain"),
-    (v::SMOOTH, "Smooth"),
+/// The knobs beside the picture: how the form drawn looks and moves.
+const FORM: [(usize, &str); 14] = [
     (v::BARS, "Bars"),
-    (v::LOW, "Low"),
-    (v::HIGH, "High"),
-    (v::TIME, "Time"),
     (v::THICKNESS, "Thickness"),
-    (v::X, "X"),
-    (v::Y, "Y"),
-    (v::WIDTH, "Width"),
-    (v::HEIGHT, "Height"),
-    (v::ROTATION, "Rotation"),
-    (v::OPACITY, "Opacity"),
+    (v::CORNER, "Corner"),
+    (v::INNER, "Inner"),
+    (v::FILL, "Fill"),
+    (v::TIME, "Time"),
+    (v::HISTORY, "History"),
+    (v::PEAKS, "Peaks"),
+    (v::TRAIL, "Trail"),
+    (v::DRIFT, "Drift"),
+    (v::DEPTH, "Depth"),
+    (v::RINGS, "Rings"),
+    (v::DENSITY, "Density"),
+    (v::GRAVITY, "Gravity"),
 ];
+
+/// Those below it: what is heard of the sound, and where it is drawn and how it shines.
+const SOUND: [(usize, &str); 5] = [(v::GAIN, "Gain"), (v::RANGE, "Range"), (v::SMOOTH, "Smooth"), (v::LOW, "Low"), (v::HIGH, "High")];
+const PLACE: [(usize, &str); 8] = [(v::X, "X"), (v::Y, "Y"), (v::WIDTH, "Width"), (v::HEIGHT, "Height"), (v::ROTATION, "Rotation"), (v::GLOW, "Glow"), (v::GLOW_SIZE, "Glow Size"), (v::OPACITY, "Opacity")];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Sets {
@@ -40,122 +46,126 @@ enum Sets {
 }
 
 /// Picks the sound a Visualizer draws from `sounds` (see `Project::ear_sources`).
-pub(super) fn source(ui: &mut eframe::egui::Ui, device: &mut crate::model::Device, sounds: &[Outlet]) {
+pub(super) fn source(ui: &mut Ui, device: &mut Device, sounds: &[Outlet]) {
     let hint = "The sound it draws: what its track plays, or another, muted or not, or what comes out of any one device";
     sources::picker(ui, ("sidechain", device.id), &mut device.sidechain, "Own track", hint, sounds);
 }
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sounds: &[Outlet], heard: &Heard) {
-    table.set_width(WIDTH);
-    let color = theme::violet();
-    let Some(at) = track.devices.iter().position(|d| d.id == device) else { return };
-    table.heading_with("Sound", |ui| source(ui, &mut track.devices[at], sounds));
-    let (painter, graph) = table.graph("Picture", PICTURE_H, Sense::click_and_drag());
-    let shown = compositor::visual(track, &track.devices[at], session.transport.playhead, heard);
-    // The frame, as big as fits.
-    let room = graph.rect.shrink(8.0);
-    let height = room.height().min(room.width() / FRAME_ASPECT);
-    let frame = Rect::from_center_size(room.center(), vec2(height * FRAME_ASPECT, height));
-    painter.rect_filled(frame, 0.0, Color32::BLACK);
-    let ends = sketch(&painter.with_clip_rect(frame), frame, &shown);
-    widgets::outline(&painter, frame);
-    let handles = [widgets::Handle::new(Sets::Place, "Place", ends[0], theme::select()), widgets::Handle::new(Sets::Size, "Size", ends[1], theme::select()).bends()];
-    if let Some((sets, to)) = widgets::handles(&painter, &graph, &handles).dragged() {
-        let from = to - ends[0];
-        let (sin, cos) = shown.rotation.sin_cos();
-        let values = match sets {
-            Sets::Place => [(v::X, (to.x - frame.center().x) / frame.width() * 200.0), (v::Y, (frame.center().y - to.y) / frame.height() * 200.0)],
-            // Its corner as it was before it was turned.
-            Sets::Size => [(v::WIDTH, (from.x * cos + from.y * sin).abs() / frame.width() * 200.0), (v::HEIGHT, (from.y * cos - from.x * sin).abs() / frame.height() * 200.0)],
-        };
-        for (param, value) in values {
-            if let Some(p) = track.param_mut(ParamTarget::Device { device, param }) {
-                p.value = p.normalize(value);
-            }
-        }
-        session.action_label = Some(if sets == Sets::Place { "Move Visualizer" } else { "Size Visualizer" }.into());
-    }
-    let mode = track.devices[at].choice(v::MODE);
-    table.heading_with("Drawn as", |ui| {
-        widgets::at_end(ui, |ui| {
-            for (index, tip) in [(v::COLOR_LOUD, "Its colour where the sound is loud"), (v::COLOR, "Its colour where the sound is quiet")] {
-                let [r, g, b] = track.devices[at].color(index);
-                let mut picked = Color32::from_rgb(r, g, b);
-                if widgets::color_cell(ui, &mut picked, eframe::egui::color_picker::Alpha::Opaque).on_hover_text(tip).changed() {
-                    track.devices[at].set_color(index, [picked.r(), picked.g(), picked.b()]);
-                    session.action_label = Some("Visualizer Color".into());
-                }
-            }
-            widgets::caption_cell(ui, "Colors");
-        });
-        choice(ui, track, device, v::MODE, &v::MODES, color);
-    });
-    table.heading_with("Picture under it", |ui| {
-        choice(ui, track, device, v::PICTURE, &v::PICTURES, color);
-    });
-    if v::used(mode, v::MIRROR) {
-        table.heading_with("Mirror", |ui| {
-            choice(ui, track, device, v::MIRROR, &["Off", "On"], color);
-            widgets::note_cell(ui, if mode == v::CIRCLE { "up both sides from the foot" } else { "both ways from the middle" });
-        });
-    }
-    let used: Vec<(usize, &str)> = KNOBS.into_iter().filter(|(param, _)| v::used(mode, *param)).collect();
-    knobs(table, track, device, session, color, &used);
-    table.note("Drag the dot to move it, the ring to size it. On a track without a picture it makes one of its own");
+/// Draws the picture of `track` with what the Visualizer `device` draws over it.
+pub fn shown(ui: &Ui, project: &Project, track: &Track, device: Uid, session: &Session, media: &mut MediaCache) -> Shown {
+    let beat = session.transport.playhead;
+    effect_picture::shown(ui, project, track, device, beat, media, |taken, media| {
+        let (mut effects, own) = look::alone(track, device, beat, &media.heard);
+        effects.extend(own);
+        preview::give_mattes(ui, project, &mut effects, track.id, beat, media, taken.size);
+        // With no picture it is one of its own.
+        let nothing = || Layer { image: Image { slot: u64::MAX, pixels: Pixels::Drawn(preview::no_strokes()), size: taken.size }, blend: None, aspect: taken.aspect, effects: Vec::new(), opacity: 1.0 };
+        vec![Layer { effects, opacity: 1.0, ..taken.picture.clone().unwrap_or_else(nothing) }]
+    })
 }
 
-/// Draws what the compositor will, near enough, into `frame`. Gives where its middle and its corner are.
-fn sketch(painter: &eframe::egui::Painter, frame: Rect, visual: &compositor::Visual) -> [Pos2; 2] {
-    use compositor::Shape as Drawn;
-    let center = frame.center() + vec2(visual.center[0] * frame.width(), -visual.center[1] * frame.height()) / 2.0;
-    let half = vec2(visual.size[0] * frame.width(), visual.size[1] * frame.height()) / 2.0;
-    let (sin, cos) = visual.rotation.sin_cos();
-    // From its middle, +y up, before it is turned.
-    let at = |x: f32, y: f32| center + vec2(x * cos + y * sin, x * sin - y * cos);
-    let mix = |t: f32| {
-        let part = |k: usize| ((visual.colors[0][k] + (visual.colors[1][k] - visual.colors[0][k]) * t.clamp(0.0, 1.0)) * 255.0) as u8;
-        Color32::from_rgb(part(0), part(1), part(2)).gamma_multiply(visual.opacity.clamp(0.0, 1.0))
-    };
-    let bar = |corners: [Pos2; 4], loud: f32| painter.add(Shape::convex_polygon(corners.to_vec(), mix(loud), Stroke::NONE));
-    let line = (visual.line(frame.height())).max(1.0);
-    let n = visual.values.len().max(1) as f32;
-    let round = half.x.min(half.y);
-    match visual.shape {
-        Drawn::Wave => {
-            for side in if visual.mirror { &[1.0, -1.0][..] } else { &[1.0] } {
-                let points: Vec<Pos2> = visual.values.iter().enumerate().map(|(i, y)| at((i as f32 / (n - 1.0).max(1.0) * 2.0 - 1.0) * half.x, y * side * half.y)).collect();
-                painter.add(Shape::line(points, Stroke::new(line, mix(0.3))));
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sounds: &[Outlet], shown: &Shown) {
+    let color = theme::violet();
+    let beat = session.transport.playhead;
+    table.set_width(WIDTH);
+    let Some(at) = track.devices.iter().position(|d| d.id == device) else { return };
+    table.heading_with("Sound", |ui| source(ui, &mut track.devices[at], sounds));
+    table.line(|ui| pick(ui, track, device, session, v::MODE, &v::MODES));
+    let mode = track.devices[at].choice(v::MODE);
+    table.blocks(2, |row| {
+        row.block_of(GRAPH_W, |table| {
+            let (painter, graph, canvas) = effect_picture::graph(table, "Visualizer", shown);
+            if let Some(label) = handles(&painter, &graph, canvas, track, device, beat) {
+                session.action_label = Some(label.into());
             }
-        }
-        Drawn::Bars => {
-            let place = 2.0 * half.x / n;
-            let wide = place * visual.thickness / 2.0;
-            for (i, tall) in visual.values.iter().enumerate() {
-                let x = (i as f32 + 0.5) * place - half.x;
-                let (low, high) = if visual.mirror { (-tall * half.y - 1.0, tall * half.y + 1.0) } else { (-half.y, -half.y + tall * 2.0 * half.y + 1.0) };
-                bar([at(x - wide, low), at(x + wide, low), at(x + wide, high), at(x - wide, high)], *tall);
-            }
-        }
-        Drawn::Circle => {
-            let (inner, sides) = (round / 2.0, if visual.mirror { &[1.0, -1.0][..] } else { &[1.0] });
-            let turn = std::f32::consts::TAU / sides.len() as f32 / n;
-            let wide = inner * turn * visual.thickness / 2.0;
-            for side in sides {
-                for (i, tall) in visual.values.iter().enumerate() {
-                    let angle = (i as f32 + 0.5) * turn;
-                    // From the top on clockwise, or mirrored from the foot up either side.
-                    let (s, c) = if visual.mirror { (angle.sin() * side, -angle.cos()) } else { (angle.sin(), angle.cos()) };
-                    let out = |across: f32, r: f32| at(s * r + c * across, c * r - s * across);
-                    let far = inner + tall * (round - inner) + 1.0;
-                    bar([out(-wide, inner), out(wide, inner), out(wide, far), out(-wide, far)], *tall);
+        });
+        row.block(|table| {
+            table.heading(v::MODES[mode.min(v::PULSE)]);
+            for (param, name, labels) in CHOICES {
+                if used(track, at, param) {
+                    table.row(name, |ui| pick(ui, track, device, session, param, labels));
                 }
             }
+            let own: Vec<(usize, &str)> = FORM.into_iter().filter(|(param, _)| used(track, at, *param)).collect();
+            for three in own.chunks(3) {
+                knobs(table, track, device, session, color, three);
+            }
+            table.note(about(&track.devices[at]));
+        });
+    });
+    table.heading_with("Colors", |ui| {
+        for (index, name) in v::COLORS.into_iter().zip(["first", "second", "third"]) {
+            let [r, g, b] = track.devices[at].color(index);
+            let mut picked = Color32::from_rgb(r, g, b);
+            if widgets::color_cell(ui, &mut picked, egui::color_picker::Alpha::Opaque).on_hover_text(format!("The {name} of the colours it goes through")).changed() {
+                track.devices[at].set_color(index, [picked.r(), picked.g(), picked.b()]);
+                session.action_label = Some("Visualizer Color".into());
+            }
         }
-        Drawn::Pulse => {
-            let level = visual.values.first().copied().unwrap_or(0.0);
-            let radius = round * (1.0 + 2.0 * level) / 3.0;
-            painter.circle(center, radius, mix(level).gamma_multiply(0.15 + 0.35 * level), Stroke::new(line, mix(level)));
-        }
+        widgets::caption_cell(ui, "by");
+        pick(ui, track, device, session, v::COLOR_BY, &v::COLORED_BY);
+        widgets::at_end(ui, |ui| {
+            pick(ui, track, device, session, v::PICTURE, &v::PICTURES);
+            widgets::caption_cell(ui, "Picture under it");
+        });
+    });
+    let sound: Vec<(usize, &str)> = SOUND.into_iter().filter(|(param, _)| used(track, at, *param)).collect();
+    knobs(table, track, device, session, color, &sound);
+    let place: Vec<(usize, &str)> = PLACE.into_iter().filter(|(param, _)| used(track, at, *param)).collect();
+    knobs(table, track, device, session, color, &place);
+}
+
+fn pick(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, param: usize, labels: &[&str]) {
+    if choice(ui, track, device, param, labels, theme::violet()) {
+        session.action_label = Some("Visualizer".into());
     }
-    [pos2(center.x, center.y), at(half.x, half.y)]
+}
+
+fn used(track: &Track, at: usize, param: usize) -> bool {
+    v::used(|index| track.devices[at].choice(index), param)
+}
+
+/// What the form drawn is, in a line.
+fn about(device: &Device) -> &'static str {
+    match device.choice(v::MODE) {
+        v::WAVEFORM => "The wave of the last of the sound. A Trail is the waves before it, larger or smaller by the Drift",
+        v::SPECTRUM => "How loud each pitch is, from Low to High",
+        v::SCOPE if device.choice(v::FIGURE) == v::LOOPS => "The sound against itself a moment before: tones are loops",
+        v::SCOPE => "The left side against the right: upright where they are the same",
+        v::TERRAIN => "The spectrum now in front, and behind it as it was over the History",
+        v::SPECTROGRAM => "The spectrum at every moment of the History, the latest at the right, or in the middle",
+        v::SPARKS => "Thrown as the sound is loud, many at once by a hit; lows large, highs fine",
+        _ => "As large as the sound is loud, with a ripple for each rise of it",
+    }
+}
+
+/// Draws the frame it is drawn in and its handles over the picture on `canvas`, and sets what is
+/// dragged. Gives what was done, by the name the history has for it.
+fn handles(painter: &egui::Painter, graph: &egui::Response, canvas: Rect, track: &mut Track, device: Uid, beat: f64) -> Option<&'static str> {
+    let of = |param: usize| value(track, device, param, beat);
+    let middle = canvas.center() + vec2(of(v::X), -of(v::Y)) / 200.0 * canvas.size();
+    let half = vec2(of(v::WIDTH), of(v::HEIGHT)) / 200.0 * canvas.size();
+    let turn = egui::emath::Rot2::from_angle(of(v::ROTATION).to_radians());
+    let corner = |x: f32, y: f32| middle + turn * vec2(x * half.x, y * half.y);
+    if graph.hovered() || graph.dragged() {
+        let corners = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0), corner(-1.0, -1.0)];
+        painter.extend(egui::Shape::dashed_line(&corners, Stroke::new(1.0_f32, theme::select().gamma_multiply(0.6)), 4.0, 4.0));
+    }
+    // One larger than the picture is held where it is still in the graph.
+    let held = graph.rect.shrink(6.0).clamp(corner(1.0, -1.0));
+    let all = [Handle::new(Sets::Place, "Place", middle, theme::select()), Handle::new(Sets::Size, "Size", pos2(held.x, held.y), theme::select()).bends()];
+    let (sets, to) = widgets::handles(painter, graph, &all).dragged()?;
+    let (values, done) = match sets {
+        Sets::Place => {
+            let share = (to - canvas.center()) / canvas.size() * 200.0;
+            ([(v::X, share.x), (v::Y, -share.y)], "Move Visualizer")
+        }
+        Sets::Size => {
+            // Its corner as it was before it was turned.
+            let share = turn.inverse() * (to - middle) / canvas.size() * 200.0;
+            ([(v::WIDTH, share.x.abs()), (v::HEIGHT, share.y.abs())], "Size Visualizer")
+        }
+    };
+    values.into_iter().for_each(|(param, value)| set(track, device, param, value));
+    Some(done)
 }

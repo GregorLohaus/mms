@@ -75,6 +75,25 @@ fn at_sharp(image: texture_2d<f32>, past: sampler, p: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(clamp(sum.rgb, vec3<f32>(0.0), vec3<f32>(a)), a);
 }
 
+// A picture of colours `c`, straight, lit by `light` as well: where it covers their light together,
+// where it doesn't the light alone, covering what is behind as much as its brightest colour is bright.
+// It comes premultiplied.
+fn shone(c: vec4<f32>, light: vec3<f32>) -> vec4<f32> {
+    return over_nothing(c.a, min(to_light(c.rgb) + light, vec3<f32>(1.0)), min(light, vec3<f32>(1.0)));
+}
+
+// The same of what `lit` is where the picture covers, as light, `a` of it.
+fn over_nothing(a: f32, lit: vec3<f32>, light: vec3<f32>) -> vec4<f32> {
+    let alone = from_light(light);
+    let cover = max(alone.r, max(alone.g, alone.b));
+    return vec4<f32>(from_light(lit) * a + alone * (1.0 - a), a + cover * (1.0 - a));
+}
+
+// The number `i` of a row that `Passes::values` put into a frame, -1 to 1.
+fn value_at(values: texture_2d<f32>, row: i32, i: i32) -> f32 {
+    return dot(textureLoad(values, vec2<i32>(i, row), 0).rg, vec2<f32>(65280.0, 255.0)) / 65535.0 * 2.0 - 1.0;
+}
+
 // Even noise between -0.5 and 0.5, the same at a pixel every time: a step of 8 bits of it added to
 // what is written into them hides the bands a slow gradient has otherwise, and leaves what is a
 // whole step as it is.

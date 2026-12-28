@@ -738,6 +738,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                 let pictured = project.track(on).and_then(|track| match name.as_str() {
                     "Mask" => Some(super::mask_editor::shown(table.ui(), project, track, device, session, media)),
                     "Displace" => Some(super::displace_editor::shown(table.ui(), project, track, device, session, media)),
+                    "Visualizer" => Some(super::visualizer_editor::shown(table.ui(), project, track, device, session, media)),
                     _ => None,
                 });
                 let Some(track) = project.track_mut(on) else { return };
@@ -763,7 +764,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Mask" => super::mask_editor::body(table, track, device, session, pictured.as_ref().expect("made for it")),
                         "Displace" => super::displace_editor::body(table, track, device, session, pictured.as_ref().expect("made for it")),
                         "Ducker" => super::duck_editor::body(table, track, device, session, &keys),
-                        "Visualizer" => super::visualizer_editor::body(table, track, device, session, &sounds, &media.heard),
+                        "Visualizer" => super::visualizer_editor::body(table, track, device, session, &sounds, pictured.as_ref().expect("made for it")),
                         "Glow" => super::glow_editor::body(table, track, device, session),
                         "Utility" => super::utility_editor::body(table, track, device, session),
                         "Sampler" => super::sampler_editor::body(table, track, device, session, media),

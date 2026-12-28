@@ -1066,7 +1066,7 @@ impl App {
         }
         // What follows a sound goes where the one now heard has it, for the picture, the plugins and
         // the panels; one played while the song is stopped moves it too.
-        if self.video.heard.update(&mut self.audio, self.session.transport.playing) {
+        if self.video.heard.update(&self.project, &mut self.audio, self.session.transport.playing) {
             ctx.request_repaint();
         }
         self.project.hear(self.video.heard.followed());

@@ -179,7 +179,7 @@ impl LowShelf {
 
 /// What of its key, or of its own input, a device listens to: what is between a low and a high cut,
 /// 12 dB an octave each. At its end of its range a cut is out of the way.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct KeyCuts {
     low: Option<Biquad>,
     high: Option<Biquad>,

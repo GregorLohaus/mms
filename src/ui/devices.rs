@@ -251,7 +251,7 @@ fn in_use(device: &Device, param: usize) -> bool {
         _ if device.plugin.is_some() => true,
         "Band Split" => param == split::BANDS || param < split::crossover(device.bands() - 1),
         _ if device.is_layer() => param < layer::level(device.layers()),
-        "Visualizer" => visualizer::used(device.choice(visualizer::MODE), param),
+        "Visualizer" => visualizer::used(|index| device.choice(index), param),
         "Displace" => displace::in_use(device.choice(displace::SOURCE), device.choice(displace::FORM), param),
         "Mask" => mask::in_use(device.choice(mask::SHAPE), device.choice(mask::POINTS) + mask::LEAST, param),
         _ => true,

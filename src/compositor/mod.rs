@@ -29,7 +29,7 @@ pub use glow::Glow;
 pub use look::{Look, look};
 pub use plane::Plane;
 pub use screen::Screen;
-pub use visual::{Shape, Visual, visual};
+pub use visual::{Visual, visual};
 
 /// The camera sits this many canvas heights in front of the canvas plane (a ~37° vertical field of view).
 const DISTANCE: f32 = 1.5;
@@ -457,7 +457,7 @@ pub struct Compositor {
     blur: Fragment,
     key: Fragment,
     tint: Fragment,
-    visual: Fragment,
+    visual: visual::Shader,
     glow: glow::Shader,
     masks: mask::Fragments,
     displaces: displace::Fragments,
@@ -593,7 +593,7 @@ impl Compositor {
         // The effects' passes, each from a picture's two images (or one image twice).
         let effect = |name: &str| passes.fragment(&shader, name, 2, Depth::Picture);
         let (grade, blur, key, tint) = (effect("fs_grade"), effect("fs_blur"), effect("fs_key"), effect("fs_tint"));
-        let visual = passes.fragment(&passes.shader("visual", include_str!("visual.wgsl")), "fs_visual", 2, Depth::Picture);
+        let visual = visual::Shader::new(&passes);
         let glow = glow::Shader::new(&passes);
         let masks = mask::Fragments::new(&passes);
         let displaces = displace::Fragments::new(&passes);
@@ -782,7 +782,7 @@ impl Compositor {
                     radius => self.blur(encoder, &picture, radius),
                 },
                 Effect::Key(key) => self.key(encoder, &picture, key),
-                Effect::Visual(visual) => picture.made(self.run(encoder, &self.visual, &visual.uniform(picture.size, picture.mix, picture.premultiplied), &picture)),
+                Effect::Visual(visual) => self.visual.run(&self.passes, encoder, &picture, visual),
                 Effect::Glow(glow) if glow.shows() => self.glow.run(&self.passes, encoder, &picture, glow),
                 Effect::Mask(mask) => {
                     // Those right after it make one mask with it.

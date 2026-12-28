@@ -90,8 +90,8 @@ fn wav<R: Read + Seek>(file: &mut R) -> Option<Wav> {
     known.then_some(Wav { float: kind == 3, bits, channels, data, says })
 }
 
-/// A WAV's sound, its first two channels (its one on both sides).
-fn frames(wav: &Wav, bytes: &[u8]) -> AudioBuffer {
+/// A WAV's sound out of `sound`, the bytes of its data: its first two channels (its one on both sides).
+fn frames(wav: &Wav, sound: &[u8]) -> [Vec<f32>; 2] {
     let width = wav.bits as usize / 8;
     let value = |b: &[u8]| match (wav.float, width) {
         (true, 4) => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
@@ -101,12 +101,10 @@ fn frames(wav: &Wav, bytes: &[u8]) -> AudioBuffer {
         (_, 3) => (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0,
         (_, _) => (i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 2_147_483_648.0) as f32,
     };
-    let from = (wav.data.0 as usize).min(bytes.len());
-    let sound = &bytes[from..(from + wav.data.1 as usize).min(bytes.len())];
     let each = sound.chunks_exact(width * wav.channels as usize);
     let left: Vec<f32> = each.clone().map(&value).collect();
     let right = if wav.channels > 1 { each.map(|f| value(&f[width..])).collect() } else { left.clone() };
-    AudioBuffer::new(wav.says.rate, left, right)
+    [left, right]
 }
 
 /// The rate of the silence a film without sound is played as: it only has to last as long.
@@ -115,11 +113,8 @@ const SILENT_RATE: u32 = 8000;
 /// A file's sound at its own rate: a plain WAV as it lies there, anything else through ffmpeg. A film
 /// without any is silence as long as it is, so it can be played for its picture.
 pub fn read(path: &Path) -> Result<AudioBuffer, String> {
-    let unread = |e: std::io::Error| format!("{}: {e}", path.display());
-    let known = wav(&mut BufReader::new(File::open(path).map_err(unread)?));
-    if let Some(wav) = known {
-        let bytes = std::fs::read(path).map_err(unread)?;
-        return Ok(frames(&wav, &bytes)).and_then(|b| if b.len() > 0 { Ok(b) } else { Err("no sound in it".into()) });
+    if let Some((rate, [left, right])) = read_wav(path, None)? {
+        return Ok(AudioBuffer::new(rate, left, right));
     }
     if ClipKind::from_path(path) == Some(ClipKind::Video) {
         let info = crate::media_cache::probe(path)?;
@@ -128,12 +123,50 @@ pub fn read(path: &Path) -> Result<AudioBuffer, String> {
             return Ok(AudioBuffer::new(SILENT_RATE, silence.clone(), silence));
         }
     }
+    let (rate, [left, right]) = read_other(path, None)?;
+    Ok(AudioBuffer::new(rate, left, right))
+}
+
+/// The first `seconds` of a file's sound at its own rate, without what drawing it takes: for having a
+/// look at many.
+pub fn read_start(path: &Path, seconds: f64) -> Result<AudioBuffer, String> {
+    let (rate, [left, right]) = match read_wav(path, Some(seconds))? {
+        Some(read) => read,
+        None => read_other(path, Some(seconds))?,
+    };
+    Ok(AudioBuffer::bare(rate, left, right))
+}
+
+/// A rate, and both sides at it.
+type Sides = (u32, [Vec<f32>; 2]);
+
+/// The sound of a plain WAV, or its first `seconds`; None for what isn't one.
+fn read_wav(path: &Path, seconds: Option<f64>) -> Result<Option<Sides>, String> {
+    let unread = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut file = BufReader::new(File::open(path).map_err(unread)?);
+    let Some(wav) = wav(&mut file) else { return Ok(None) };
+    let most = seconds.map_or(u64::MAX, |s| (s * wav.says.rate as f64) as u64 * wav.channels as u64 * (wav.bits / 8) as u64);
+    file.seek(SeekFrom::Start(wav.data.0)).map_err(unread)?;
+    let mut bytes = Vec::new();
+    file.take(wav.data.1.min(most)).read_to_end(&mut bytes).map_err(unread)?;
+    let sides = frames(&wav, &bytes);
+    if sides[0].is_empty() { Err("no sound in it".into()) } else { Ok(Some((wav.says.rate, sides))) }
+}
+
+/// The sound of any file, or its first `seconds`, through ffmpeg.
+fn read_other(path: &Path, seconds: Option<f64>) -> Result<Sides, String> {
     let mut command = crate::platform::command("ffmpeg");
     command.args(["-v", "error", "-nostdin"]);
+    if let Some(seconds) = seconds {
+        command.args(["-t", &seconds.to_string()]);
+    }
     crate::ffmpeg::input(&mut command, path)?;
     let output = command.args(["-vn", "-ac", "2", "-c:a", "pcm_f32le", "-f", "wav", "-"]).stderr(Stdio::piped()).output().map_err(|e| format!("ffmpeg: {e}"))?;
     match wav(&mut Cursor::new(&output.stdout)) {
-        Some(wav) if wav.data.1 > 0 => Ok(frames(&wav, &output.stdout)),
+        Some(wav) if wav.data.1 > 0 => {
+            let from = wav.data.0 as usize;
+            Ok((wav.says.rate, frames(&wav, &output.stdout[from..from + wav.data.1 as usize])))
+        }
         _ => Err(String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or("no audio stream").to_string()),
     }
 }

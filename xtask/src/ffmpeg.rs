@@ -65,8 +65,8 @@ pkgconf==3.0.7.post0 --hash=sha256:47cbf6889d84297b9a4e1741ae016daa4e198f3ec8bab
 ";
 
 /// All that FFmpeg reads itself, as one may import any file; of what it writes and filters only what mms
-/// asks for (src/ffmpeg.rs, src/render.rs, src/export.rs, src/media_cache.rs, src/audio_data.rs,
-/// src/demo.rs), with what FFmpeg puts between filters by itself. No network, and so no TLS.
+/// asks for (src/ffmpeg.rs, src/render.rs, src/export.rs, src/media_cache.rs, src/audio_data.rs),
+/// with what FFmpeg puts between filters by itself. No network, and so no TLS.
 const CONFIGURE: &[&str] = &[
     "--cc=/usr/bin/clang",
     // As seen from its folder: ffmpeg tells anyone what it was configured with.

@@ -1234,6 +1234,8 @@ impl Project {
         seconds_to_beats(seconds, self.tempo)
     }
 
+    /// A song with something of everything, for tests to work on. What mms opens with is `crate::demo`.
+    #[cfg(test)]
     pub fn demo() -> Self {
         use AutomationShape::{Curve, Hold, Saw, Sine, Triangle};
 

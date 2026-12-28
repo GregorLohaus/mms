@@ -90,11 +90,12 @@ pub struct App {
     reporter: report::Reporter,
 }
 
-fn new_project() -> Project {
+pub fn new_project() -> (Project, crate::session::Selection) {
     let mut project = Project::empty();
     project.add_track("Track 1");
     project.add_track("Track 2");
-    project
+    let selection = crate::session::Selection { track: project.tracks.first().map(|t| t.id), ..Default::default() };
+    (project, selection)
 }
 
 impl App {
@@ -105,13 +106,7 @@ impl App {
             let ctx = cc.egui_ctx.clone();
             std::sync::Arc::new(move || ctx.request_repaint())
         };
-        let mut project = Project::demo();
-        crate::demo::attach_media(&mut project);
-        project.update_bank(&Project::empty());
-        let selection = crate::session::Selection {
-            track: project.tracks.first().map(|t| t.id),
-            ..Default::default()
-        };
+        let (project, selection) = crate::demo::open();
         let audio = AudioEngine::new(waker.clone());
         let midi = crate::midi_input::MidiInputs::new(audio.live_sender(), waker.clone());
         let mut app = Self {
@@ -159,7 +154,7 @@ impl App {
             paste_key: Default::default(),
             input_done: Vec::new(),
             path: None,
-            name: None,
+            name: Some(crate::demo::NAME.into()),
             multiplayer: None,
             joining: None,
             news_at: None,
@@ -211,11 +206,7 @@ impl App {
     }
 
     fn new_document(&mut self) {
-        let project = new_project();
-        let selection = crate::session::Selection {
-            track: project.tracks.first().map(|t| t.id),
-            ..Default::default()
-        };
+        let (project, selection) = new_project();
         let history = History::start(&project, &selection, "New Project");
         self.replace_project(project, selection, history, None);
     }

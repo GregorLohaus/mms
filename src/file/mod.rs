@@ -1220,7 +1220,7 @@ fn read_archive<R: Read + Seek>(reader: R) -> Result<Loaded, String> {
     Ok(Loaded { project, selection, history })
 }
 
-#[cfg(test)]
+/// The project in an `.mmsp` that is in memory, its media put in the media store.
 pub fn from_bytes(bytes: &[u8]) -> Result<Loaded, String> {
     read_archive(std::io::Cursor::new(bytes))
 }

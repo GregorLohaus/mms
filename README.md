@@ -518,7 +518,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 | `restart_ofx device` | starts an OFX effect's own process again |
 | `own_process device on` | runs every instance of that plugin in a process of its own, or not |
 
-- `track`: A track's id
+- `track`: A track's id, or the master track's
 - `name`: Which of mms's own devices
 - `output_of`: Puts it in the parallel chain on an output of this device, by its id, rather than in the track's chain
 - `output`: For add, move: With output_of: which output, from 1. For show_output: Which output, from 1
@@ -1112,6 +1112,8 @@ Sources: [Claude's sessions](src/report/claude.rs).
 Sources: [transport](src/session.rs).
 
 ## Project files and history
+
+Opened without a file, mms shows First Light, a song made with its own tools to play, take apart and build on: its instruments, note effects, returns, automation, animation and launcher are all in it. Save As keeps a changed one.
 
 A project is an `.mmsp` file: the project with what was selected, its undo history, the states of its plugins and the media it uses. Each open project has a tab of its own.
 

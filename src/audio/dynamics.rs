@@ -381,8 +381,8 @@ impl Effect for Ducker {
     }
 
     fn rests(&self, _ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
-        // Once its curve has played, however long that takes at the tempo.
-        self.gone.is_none().then(|| super::rest::After::fed(0.5))
+        // Once its curve has played, however long that takes at the tempo; with no key it stands still.
+        (self.gone.is_none() || self.last.is_none()).then(|| super::rest::After::fed(0.5))
     }
 
     fn probe(&self) -> Option<super::Probe> {

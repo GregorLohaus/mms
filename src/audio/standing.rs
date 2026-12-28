@@ -154,6 +154,7 @@ impl Listening {
         let work = heard_at(project, &needed, beat, rate, silent, media);
         let waker = media.waker();
         let thread = std::thread::Builder::new().name("heard".into()).spawn(move || {
+            crate::platform::background_thread();
             let _ = tx.send(work());
             waker();
         });
@@ -189,7 +190,7 @@ fn heard_at(project: &Project, needed: &HashSet<Uid>, beat: f64, rate: f32, sile
     let frames = (project.beats_to_seconds(beat - from) * rate as f64).round().max(0.0) as usize;
     move || {
         let (telling, latency) = (snapshot.telling(), snapshot.latency as u64);
-        let mut engine = Offline::new(snapshot, rate, from);
+        let mut engine = Offline::aside(snapshot, rate, from);
         engine.keep_heard(telling);
         let mut spool = Spool(Vec::new());
         // Written into memory and read from there, neither of which fails.

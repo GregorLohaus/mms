@@ -1235,7 +1235,7 @@ Every track, group and return has a send for each return: how much of it goes th
 
 Sources: [returns](src/model/returns.rs), [what goes where, in which order and how late](src/model/graph.rs), [mixing](src/audio/render.rs), [on several threads](src/audio/crew.rs), [resting devices](src/audio/rest.rs).
 
-Tracks play on as many threads as the computer runs at once, or as many as Settings → Audio → Threads says, and sound the same on any number. A built-in device that nothing goes into and nothing comes out of rests, whether the song plays or not, once what is left in it (echoes, a tail, a release) can no longer be heard. What follows the song by itself goes on while it plays: a Beat Repeat, an Acid Synth's sequencer, a Freeze that is on, a Saturator's hiss.
+Tracks play on as many threads as the computer runs at once, or as many as Settings → Audio → Threads says, and sound the same on any number. That is the most: playing uses no more of them than make it faster, trying now and then with fewer or more, and what is worked out on the side (what a Visualizer shows where the song stands) takes a quarter of them that give way to all else. A built-in device that nothing goes into and nothing comes out of rests, whether the song plays or not, once what is left in it (echoes, a tail, a release) can no longer be heard. What follows the song by itself goes on while it plays: a Beat Repeat, an Acid Synth's sequencer, a Freeze that is on, a Saturator's hiss.
 
 ### Taking sound from another track
 

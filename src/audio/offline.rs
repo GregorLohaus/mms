@@ -27,14 +27,24 @@ pub struct Offline {
 const CHUNK: usize = 1024;
 
 impl Offline {
+    /// On as many threads as there are, for what the user waits for.
     pub fn new(snapshot: Box<Snapshot>, sample_rate: f32, start: f64) -> Self {
+        Self::with(super::crew::Crew::new(None), snapshot, sample_rate, start)
+    }
+
+    /// On a few that give way to what plays and draws, for what is worked out on the side.
+    pub fn aside(snapshot: Box<Snapshot>, sample_rate: f32, start: f64) -> Self {
+        Self::with(super::crew::Crew::aside(), snapshot, sample_rate, start)
+    }
+
+    fn with(crew: Option<super::crew::Crew>, snapshot: Box<Snapshot>, sample_rate: f32, start: f64) -> Self {
         let shared = Arc::new(Shared::default());
         shared.set_oversample(crate::config::settings().render_oversampling);
         let (mut commands, commands_rx) = rtrb::RingBuffer::new(8);
         let (garbage_tx, garbage) = rtrb::RingBuffer::new(8);
         let (meters_tx, meters) = rtrb::RingBuffer::new(64);
         let mut renderer = Renderer::new(sample_rate, 2, commands_rx, garbage_tx, meters_tx, shared);
-        renderer.share(super::crew::Crew::new(None), true);
+        renderer.share(crew, true);
         let skip = snapshot.latency as usize;
         let _ = commands.push(Command::Snapshot(snapshot));
         let _ = commands.push(Command::Seek { beat: start, seq: 1 });

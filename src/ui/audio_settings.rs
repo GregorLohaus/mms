@@ -135,7 +135,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             let mut threads = config.audio_threads;
             let all = audio::crew::available() as u32;
             let choices = std::iter::once((0, format!("All ({all})"))).chain((1..=all.max(threads)).map(|n| (n, n.to_string())));
-            let hint = "On how many threads the tracks play and render. It sounds the same on any number; fewer leave more for other programs. No more are woken than there are tracks to play at once.";
+            let hint = "On how many threads the tracks play and render at the most. It sounds the same on any number. Playing uses no more of them than make it faster, which leaves the rest for the picture and other programs.";
             widgets::Dropdown::new("audio_threads").picks_on_enter().show_value(ui, &mut threads, choices).on_hover_text(hint);
             if threads != config.audio_threads {
                 crate::config::edit_settings(|c| c.audio_threads = threads);

@@ -176,15 +176,99 @@ pub fn available() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
+/// How many threads are used, the one that renders among them. All of them spin while they are, on cores
+/// that the picture and other programs want too, and past what plays one after another more don't help:
+/// so it tries with fewer, and with more where it gets close, and stays with the fewest that are about as fast.
+struct Used {
+    now: usize,
+    most: usize,
+    /// How long it has been measured with that many, in seconds, and what of that rendering took.
+    since: f32,
+    took: f32,
+    /// How many there were before these, which are being tried, and the load with those.
+    before: Option<(usize, f32)>,
+    /// Seconds until others are tried, unless it hardly keeps up.
+    settled: f32,
+}
+
+impl Used {
+    /// How long each is measured, and it stays with what it found, in seconds.
+    const MEASURES: f32 = 0.4;
+    const STAYS: f32 = 3.0;
+
+    fn of(most: usize) -> Self {
+        Self { now: most, most, since: 0.0, took: 0.0, before: None, settled: 0.0 }
+    }
+
+    /// With a quarter of them at least, until it shows how many it takes.
+    fn starts(&mut self) {
+        self.at_least(self.most.div_ceil(4));
+    }
+
+    fn at_least(&mut self, least: usize) {
+        *self = Self { now: self.now.max(least), settled: 1.0, ..Self::of(self.most) };
+    }
+
+    fn adapt(&mut self, load: f32, seconds: f32) {
+        self.since += seconds;
+        self.took += load * seconds;
+        self.settled -= seconds;
+        if load > 0.95 && self.now < self.most.div_ceil(2) {
+            return self.at_least(self.most.div_ceil(2));
+        }
+        if self.since < Self::MEASURES {
+            return;
+        }
+        let load = self.took / self.since;
+        (self.since, self.took) = (0.0, 0.0);
+        if let Some((before, was)) = self.before.take() {
+            if load > was * if self.now < before { 1.08 } else { 0.92 } {
+                (self.now, self.settled) = (before, Self::STAYS);
+            }
+            return;
+        }
+        let fewer = self.now - (self.now / 4).max(1).min(self.now - 1);
+        let tries = if load < 0.3 {
+            self.now = fewer;
+            return;
+        } else if self.settled > 0.0 && load < 0.8 {
+            return;
+        } else if load > 0.75 && self.now < self.most {
+            (self.now + (self.now / 4).max(1)).min(self.most)
+        } else if load * (self.now as f32) < 0.85 * fewer as f32 {
+            fewer
+        } else {
+            return;
+        };
+        self.before = Some((std::mem::replace(&mut self.now, tries), load));
+    }
+}
+
 /// The threads that help one renderer.
 pub struct Crew {
     board: Arc<Board>,
     helpers: Vec<JoinHandle<()>>,
     wake: Vec<Thread>,
     jobs: u64,
+    used: Used,
 }
 
 impl Crew {
+    /// Fewer that give way to everything else, for what is worked out on the side while the user goes on.
+    pub fn aside() -> Option<Self> {
+        Self::start((available() / 4).clamp(1, 4), crate::platform::background_thread)
+    }
+
+    /// The song starts.
+    pub fn starts(&mut self) {
+        self.used.starts();
+    }
+
+    /// The last buffer, of `seconds`, took `load` of that to render.
+    pub fn adapt(&mut self, load: f32, seconds: f32) {
+        self.used.adapt(load, seconds);
+    }
+
     /// As many threads as the settings say, or else as this machine runs at once, the one that renders
     /// among them. `rate` is that of the device they play for, which has them run ahead of all else; None for a
     /// render, which needn't keep up with anything.
@@ -198,19 +282,26 @@ impl Crew {
 
     /// `lanes` threads, the one that renders among them; None when that is all.
     pub fn of(lanes: usize, rate: Option<u32>) -> Option<Self> {
+        Self::start(lanes, move || {
+            // Without it (the system may not let it) it helps as well as it can.
+            rate.map(|rate| audio_thread_priority::promote_current_thread_to_real_time(512, rate))
+        })
+    }
+
+    /// `lanes` threads, each of which does `first` before all else.
+    fn start<T>(lanes: usize, first: impl Fn() -> T + Clone + Send + 'static) -> Option<Self> {
         let board = Arc::new(Board::default());
         let start = |lane: usize| {
-            let board = board.clone();
+            let (board, first) = (board.clone(), first.clone());
             std::thread::Builder::new().name(format!("mms audio {lane}")).spawn(move || {
                 super::denormal::flush_to_zero();
-                // Without it (the system may not let it) it helps as well as it can.
-                let _first = rate.map(|rate| audio_thread_priority::promote_current_thread_to_real_time(512, rate));
+                let _first = first();
                 board.help(lane);
             })
         };
         let helpers: Vec<_> = (1..lanes).map_while(|lane| start(lane).ok()).collect();
         let wake = helpers.iter().map(|h| h.thread().clone()).collect();
-        (!helpers.is_empty()).then_some(Self { board, helpers, wake, jobs: 0 })
+        (!helpers.is_empty()).then(|| Self { used: Used::of(helpers.len() + 1), board, helpers, wake, jobs: 0 })
     }
 
     pub fn lanes(&self) -> usize {
@@ -221,7 +312,7 @@ impl Crew {
     /// would only spin, on cores that something else has use for.
     pub fn wake(&self, plan: &Plan) {
         self.board.awake.store(true, Ordering::Release);
-        self.wake.iter().take(plan.wide.saturating_sub(1)).for_each(Thread::unpark);
+        self.wake.iter().take(plan.wide.min(self.used.now).saturating_sub(1)).for_each(Thread::unpark);
     }
 
     /// It has been.
@@ -298,6 +389,25 @@ mod tests {
             }
         }
         crew.rest();
+    }
+
+    /// Of what one thread takes `load` of the time for, `chain` plays one after another.
+    fn settles(used: &mut Used, load: f32, chain: f32) -> usize {
+        (0..800).for_each(|_| used.adapt((load / used.now as f32).max(chain), 0.01));
+        used.now
+    }
+
+    #[test]
+    fn as_many_are_used_as_help() {
+        let mut used = Used::of(16);
+        assert_eq!(settles(&mut used, 0.02, 0.0), 1, "with nothing to do");
+        used.starts();
+        assert_eq!(used.now, 4);
+        assert_eq!(settles(&mut used, 1.3, 0.5), 3, "more than that don't make it faster");
+        used.starts();
+        assert_eq!(settles(&mut used, 0.5, 0.1), 1, "one keeps up");
+        assert!(settles(&mut used, 5.5, 0.1) >= 7, "with much to do");
+        assert!(settles(&mut used, 9.0, 0.1) >= 12, "and all where it takes them");
     }
 
     #[test]

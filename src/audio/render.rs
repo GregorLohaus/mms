@@ -1798,6 +1798,10 @@ impl Renderer {
                         self.shared.counting.store(true, Ordering::Release);
                     } else {
                         self.playing = true;
+                        if !self.eager && let Some(crew) = &mut self.crew {
+                            crew.starts();
+                            self.together = true;
+                        }
                         // A preview loop starts again with the song, in time with it.
                         let wait = self.frames_to_next_beat();
                         if let Some(p) = &mut self.preview {
@@ -2131,8 +2135,12 @@ impl Renderer {
             let previous = f32::from_bits(self.shared.load.load(Ordering::Relaxed));
             let smoothed = previous * 0.98 + load * 0.02;
             self.shared.load.store(smoothed.to_bits(), Ordering::Relaxed);
-            // With little to do, waking the others costs more than they save.
-            self.together = self.crew.is_some() && (self.eager || smoothed > if self.together { 0.05 } else { 0.2 });
+            if !self.eager && self.together && let Some(crew) = &mut self.crew {
+                crew.adapt(load, budget);
+            }
+            // With little to do, waking the others costs more than they save; while the song plays the crew
+            // sees to that itself.
+            self.together = self.crew.is_some() && (self.eager || self.playing || smoothed > if self.together { 0.05 } else { 0.2 });
         }
     }
 }

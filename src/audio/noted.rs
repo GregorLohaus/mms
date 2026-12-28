@@ -47,7 +47,7 @@ pub fn notes(project: &Project, device: Uid, start: f64, end: f64) -> Vec<Note> 
         slot.processor = Some(Processor::Plugin(Box::new(Listener(heard.clone()))));
     }
     let mut left = (p.beats_to_seconds(end - start) * RATE as f64).ceil() as usize;
-    let mut engine = Offline::new(snapshot, RATE, start);
+    let mut engine = Offline::aside(snapshot, RATE, start);
     let mut out = vec![0f32; 1024 * 2];
     while left > 0 && heard.lock().unwrap_or_else(PoisonError::into_inner).len() < 2 * MOST {
         let n = left.min(1024);

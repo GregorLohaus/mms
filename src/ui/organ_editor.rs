@@ -50,10 +50,15 @@ fn drawbars(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
 pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session) {
     table.set_width(WIDTH);
     let rotors = rotary_editor::colors();
+    // Straight from the amplifier, nothing of the speaker is heard.
+    let direct = value(track, device, o::SPEAKER, session.transport.playhead) < 0.5;
     table.blocks(2, |row| {
         row.block_of(BARS_W, |table| drawbars(table, track, device, session));
         row.block(|table| {
-            table.title("Speaker", "from above; drag a mic");
+            table.title("Speaker", if direct { "not heard at Direct" } else { "from above; drag a mic" });
+            if direct {
+                table.ui().disable();
+            }
             picture(table, track, device, o::ROTARY, session, rotors);
         });
     });
@@ -85,6 +90,10 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         });
         row.block(|table| {
             table.heading_with("Speaker", |ui| choice(ui, track, device, o::SPEAKER, &o::SPEAKERS, rotors[0]));
+            if direct {
+                table.note("Direct is the amplifier's own sound, past the speaker and its microphones. For a speaker that stands still, use Rotary at Stop");
+                table.ui().disable();
+            }
             table.line(|ui| choice(ui, track, device, o::ROTARY + r::SPEED, &r::SPEEDS, rotors[0]));
             knobs(table, track, device, session, rotors[0], &KNOBS.map(|(index, name)| (o::ROTARY + index, name)));
         });

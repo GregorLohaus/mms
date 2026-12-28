@@ -1,8 +1,9 @@
 name: Release
 
-# Pushing a tag like v0.2.0 builds mms 0.2.0, releases it on GitHub and points the Homebrew cask at it.
+# Pushing a tag like v0.2.0 builds mms 0.2.0 for macOS and Windows, releases it on GitHub and points the
+# Homebrew cask at it.
 # The tag says the version; the one in Cargo.toml is only for builds made by hand. Started by hand, this
-# builds the app and keeps it with the run, and releases nothing. The tag has to reach GitHub, so the
+# builds the apps and keeps them with the run, and releases nothing. The tag has to reach GitHub, so the
 # push mirror that brings the code here must sync tags too.
 on:
   push:
@@ -94,3 +95,88 @@ jobs:
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "mms $version"
           git push -q origin HEAD
+
+  windows-test:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    env:
+      FFMPEG: https://github.com/GyanD/codexffmpeg/releases/download/6.1/ffmpeg-6.1-full_build.zip
+      FFMPEG_SHA256: b39c5a040aecb343e079e6e33ab0360832b9f0c8369c82dc4b7c825e558dfe24
+    steps:
+      - uses: actions/checkout@v7
+
+      # The one that comes with the runner may be older than what mms is written with.
+      - name: Update Rust
+        run: rustup update --no-self-update stable && rustup default stable
+
+      - uses: actions/cache@v5
+        with:
+          path: target/asio
+          key: asio-${{ hashFiles('xtask/src/windows.rs') }}
+
+      # Only for the tests: mms.exe uses the one that is installed where it runs.
+      - name: Fetch ffmpeg
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/ffmpeg.zip" "$FFMPEG"
+          echo "$FFMPEG_SHA256 *$RUNNER_TEMP/ffmpeg.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          # Windows's own tar reads zips; Git's, which comes first in the PATH, doesn't.
+          "$SYSTEMROOT/System32/tar.exe" -xf "$RUNNER_TEMP/ffmpeg.zip" -C "$RUNNER_TEMP/ffmpeg" --strip-components 2 '*/bin/ffmpeg.exe' '*/bin/ffprobe.exe'
+          echo "$RUNNER_TEMP\\ffmpeg" >> "$GITHUB_PATH"
+
+      - name: Test
+        run: cargo xtask asio test --locked
+
+  windows-exe:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Update Rust
+        run: rustup update --no-self-update stable && rustup default stable
+
+      - name: Set version
+        if: github.ref_type == 'tag'
+        run: |
+          sed -i "s/^version = .*/version = \"${GITHUB_REF_NAME#v}\"/" Cargo.toml
+          cargo update --workspace
+
+      - uses: actions/cache@v5
+        with:
+          path: target/asio
+          key: asio-${{ hashFiles('xtask/src/windows.rs') }}
+
+      - name: Build mms.exe
+        run: cargo xtask exe
+
+      - name: Zip it
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          cd target/exe
+          "$SYSTEMROOT/System32/tar.exe" -a -cf "mms-$version-windows-x64.zip" mms.exe
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mms-windows
+          path: target/exe/mms-*.zip
+          if-no-files-found: error
+
+  # Onto the release that the macOS job makes.
+  windows-release:
+    if: github.ref_type == 'tag'
+    needs: [macos, windows-test, windows-exe]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mms-windows
+
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" mms-*-windows-x64.zip --clobber --repo "$GITHUB_REPOSITORY"

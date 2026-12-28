@@ -30,7 +30,7 @@ Pushing a tag releases the version it names:
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-The tag goes on to GitHub with the push mirror. There the tests run, `mms.app` is built and put on a release, and the cask in [the tap](https://github.com/GregorLohaus/homebrew-tap) is pointed at it. The version in `Cargo.toml` is only that of builds made by hand. Releases are signed ad hoc, not notarized, so the cask takes the quarantine flag off the app; a zip downloaded by hand has to be approved in System Settings.
+The tag goes on to GitHub with the push mirror. There the tests run, `mms.app` is built and put on a release, and the cask in [the tap](https://github.com/GregorLohaus/homebrew-tap) is pointed at it. The tests run on Windows as well, and `mms-<version>-windows-x64.zip`, with `mms.exe` in it, joins the release once all of that has gone well. It has ASIO in it. Started by hand from the Actions tab, the pipeline builds both and keeps them with the run, and releases nothing. The version in `Cargo.toml` is only that of builds made by hand. Releases are signed ad hoc, not notarized, so the cask takes the quarantine flag off the app; a zip downloaded by hand has to be approved in System Settings.
 
 `cargo xtask bundle` builds the same `mms.app` here, in `target/bundle`. It draws the icon from [assets/mms.svg](assets/mms.svg) with `resvg` (`brew install resvg`).
 

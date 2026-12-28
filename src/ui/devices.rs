@@ -4,7 +4,8 @@ use super::theme;
 use super::widgets::{self, Handle, List, Pick, Table};
 use crate::audio::heard::Heard;
 use crate::keymap;
-use crate::model::{Branch, Device, DeviceBoard, DeviceKind, Outlet, Param, ParamTarget, Project, Track, Uid};
+use super::automation::Span;
+use crate::model::{AutomationPoint, Branch, Device, DeviceBoard, DeviceKind, Outlet, Param, ParamTarget, Project, Track, Uid};
 use crate::multiplayer::On;
 use crate::plugin::{PluginHost, PluginInfo};
 use crate::session::{Focus, Selection, Session};
@@ -140,51 +141,71 @@ pub(super) fn input_pickers(table: &mut Table<'_>, device: &mut Device, sources:
     }
 }
 
-pub(super) fn duck_graph(table: &mut Table<'_>, track: &mut Track, device: Uid, color: Color32, live: Option<crate::audio::Probe>, height: f32) {
+/// What a Ducker turns down to: its curve from a hit until it is back up, edited as any other, or in Ring
+/// Mod where its sidechain's wave may be, with its depth to drag.
+pub(super) fn duck_graph(table: &mut Table<'_>, track: &mut Track, device: Uid, color: Color32, session: &mut Session, time: &super::axis::SongTime, tempo: f64, height: f32) {
+    use super::synth_editor::value;
+    use crate::model::duck;
+    let playhead = session.transport.playhead;
+    let values: Vec<f32> = (0..=duck::LOOKAHEAD).map(|i| value(track, device, i, playhead)).collect();
+    let live = super::duck_editor::lately(session, device).filter(|_| session.hearing(device));
+    let amount = values[duck::AMOUNT] / 100.0;
+    if values[duck::MODE].round() as usize == duck::RING {
+        return ring_graph(table, track, device, color, live, amount, height);
+    }
+    let beats = duck::TIMING.beats(&values);
+    let ms = beats.map_or(values[duck::LENGTH], |beats| crate::model::beats_to_seconds(beats, tempo) as f32 * 1000.0);
+    let said = format!("{:.0}% · {}", amount * 100.0, super::echoes::time_text(track, device, duck::TIMING, playhead, ms));
+    let (painter, response) = table.graph("Duck", height, Sense::hover());
+    let ui = table.ui();
+    let Some(cycle) = track.devices.iter_mut().find(|d| d.id == device).and_then(|d| d.cycle.as_mut()) else { return };
+    // Synced, across the song's note values, a dotted one in threes; else in parts of the Length.
+    let length = beats.unwrap_or(1.0);
+    let dotted = beats.is_some() && values[duck::FEEL].round() as usize == 1;
+    let span = Span::new(response.rect, length, length / if dotted { 12.0 } else { 8.0 }, session.grid, None);
+    let stretched = |points: &[AutomationPoint], by: f64| points.iter().map(|p| AutomationPoint { beat: p.beat * by, ..*p }).collect::<Vec<_>>();
+    let mut points = stretched(&cycle.points, length / cycle.length);
+    let id = ui.id().with(("duck_curve", device));
+    if span.edit(ui, &painter, id, &mut points, &Param::new("Level", 0.0, 100.0, 100.0, "%"), color, Some(&time.bars), None).changed() {
+        cycle.points = stretched(&points, cycle.length / length);
+        session.action_label = Some("Edit Ducker Curve".into());
+    }
+    if let Some(p) = live.filter(|p| p.phase > 0.0) {
+        // As far down of what the Amount takes as it is.
+        span.mark(&painter, p.phase as f64 * length, 1.0 - (1.0 - p.gain) / amount.max(1e-3));
+    }
+    painter.text(response.rect.right_bottom() - vec2(6.0, 4.0), Align2::RIGHT_BOTTOM, said, FontId::proportional(9.5), theme::text_dim());
+}
+
+/// A Ducker's in Ring Mod: how far it turns down at each place its sidechain's wave may be, from its lowest
+/// to its highest.
+fn ring_graph(table: &mut Table<'_>, track: &mut Track, device: Uid, color: Color32, live: Option<crate::audio::Probe>, amount: f32, height: f32) {
     use crate::model::duck;
     let (painter, response) = table.graph("Duck", height, Sense::click_and_drag());
     let rect = response.rect;
-    let get = |track: &Track, i: usize| track.param(ParamTarget::Device { device, param: i }).map_or(0.0, |p| p.denormalize(p.value));
-    let (amount, length, curve, down) = (get(track, duck::AMOUNT) / 100.0, get(track, duck::LENGTH) / 1000.0, get(track, duck::CURVE) / 100.0, crate::audio::dynamics::duck_down(get(track, duck::ATTACK) as f64 / 1000.0) as f32);
     let plot = rect.shrink2(vec2(6.0, 5.0));
-    let span = down + length;
-    let x = |t: f32| plot.left() + (t / span.max(1e-6)) * plot.width();
     let y = |g: f32| plot.top() + (1.0 - g) * plot.height();
-    let mid = down + length * 0.5;
-    let depth = pos2(x(down), y(1.0 - amount));
-    let bend = pos2(x(mid), y(crate::audio::dynamics::duck_gain(mid as f64, down as f64, length as f64, curve as f64, amount as f64) as f32));
-    painter.line_segment([pos2(plot.left(), y(1.0)), pos2(plot.right(), y(1.0))], Stroke::new(1.0_f32, theme::grid_beat()));
-    let points: Vec<egui::Pos2> = (0..=64)
-        .map(|i| {
-            let t = i as f32 / 64.0 * span;
-            pos2(x(t), y(crate::audio::dynamics::duck_gain(t as f64, down as f64, length as f64, curve as f64, amount as f64) as f32))
-        })
-        .collect();
+    let on = |across: f32| pos2(plot.left() + across * plot.width(), y(crate::audio::dynamics::ring_gain(2.0 * across as f64 - 1.0, amount as f64) as f32));
+    painter.hline(plot.x_range(), y(1.0), Stroke::new(1.0_f32, theme::grid_beat()));
+    painter.vline(plot.center().x, plot.y_range(), Stroke::new(1.0_f32, theme::grid_sub()));
+    let points = [0.0, 0.5, 1.0].map(on);
     for pair in points.windows(2) {
         painter.add(egui::Shape::convex_polygon(vec![pos2(pair[0].x, plot.top()), pos2(pair[1].x, plot.top()), pair[1], pair[0]], color.gamma_multiply(0.15), Stroke::NONE));
     }
-    painter.add(egui::Shape::line(points, Stroke::new(1.8_f32, color)));
+    painter.add(egui::Shape::line(points.to_vec(), Stroke::new(1.8_f32, color)));
     if let Some(p) = live {
-        let gy = y(p.gain);
-        painter.line_segment([pos2(plot.left(), gy), pos2(plot.right(), gy)], Stroke::new(1.0_f32, theme::text().gamma_multiply(0.7)));
-        if p.gain < 0.98 {
-            painter.circle_filled(pos2(plot.left() + 3.0, plot.bottom() - 3.0), 3.0, theme::arm());
-        }
+        // As far to either side as the wave goes now.
+        let reach = p.key.min(1.0) * 0.5;
+        painter.add(egui::Shape::line(vec![on(0.5 - reach), on(0.5), on(0.5 + reach)], Stroke::new(2.5_f32, theme::arm())));
     }
-    let held = widgets::handles(&painter, &response, &[Handle::new(duck::AMOUNT, "Amount", depth, color).anywhere(), Handle::new(duck::CURVE, "Curve", bend, color).bends().anywhere()]);
-    if let Some((index, pos)) = held.dragged() {
-        let level = ((plot.bottom() - pos.y) / plot.height()).clamp(0.0, 1.0);
-        let value = if index == duck::AMOUNT {
-            1.0 - level
-        } else {
-            let depth_at = (1.0 - level).clamp(0.01, amount.max(0.02) - 0.01) / amount.max(0.02);
-            ((depth_at.max(0.01).ln() / 0.5f32.ln()).log2() / 3.0).clamp(-1.0, 1.0)
-        };
-        if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {
-            p.value = p.normalize(value * 100.0);
-        }
+    let held = widgets::handles(&painter, &response, &[Handle::new(duck::AMOUNT, "Amount", on(1.0), color).anywhere()]);
+    if let Some((index, pos)) = held.dragged()
+        && let Some(p) = track.param_mut(ParamTarget::Device { device, param: index })
+    {
+        p.value = p.normalize((1.0 - ((plot.bottom() - pos.y) / plot.height()).clamp(0.0, 1.0)) * 100.0);
     }
-    painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{:.0}% · {:.0} ms", amount * 100.0, length * 1000.0), FontId::proportional(9.5), theme::text_dim());
+    // Between its two sides, where the line hardly comes.
+    painter.text(rect.center_bottom() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, format!("{:.0}%", amount * 100.0), FontId::proportional(9.5), theme::text_dim());
 }
 
 pub fn card_params(device: &Device) -> Vec<usize> {
@@ -243,15 +264,16 @@ pub fn card_params(device: &Device) -> Vec<usize> {
 }
 
 /// Whether a parameter does anything in the device's state: a Band Split's crossovers above its
-/// bands, a layer device's levels and pans past its layers, or what a Visualizer draws otherwise by,
-/// do not.
+/// bands, a layer device's levels and pans past its layers, what a Visualizer draws otherwise by, or
+/// what a Ducker's other Mode goes by, do not.
 fn in_use(device: &Device, param: usize) -> bool {
-    use crate::model::{displace, layer, mask, split, visualizer};
+    use crate::model::{displace, duck, layer, mask, split, visualizer};
     match device.name.as_str() {
         _ if device.plugin.is_some() => true,
         "Band Split" => param == split::BANDS || param < split::crossover(device.bands() - 1),
         _ if device.is_layer() => param < layer::level(device.layers()),
         "Visualizer" => visualizer::used(|index| device.choice(index), param),
+        "Ducker" => duck::in_use(device.choice(duck::MODE), device.choice(duck::SYNC) == 1, param),
         "Displace" => displace::in_use(device.choice(displace::SOURCE), device.choice(displace::FORM), param),
         "Mask" => mask::in_use(device.choice(mask::SHAPE), device.choice(mask::POINTS) + mask::LEAST, param),
         _ => true,
@@ -442,8 +464,8 @@ const LIST_MAX_H: f32 = 360.0;
 /// A knob's cell, less the line it shares with the next.
 const KNOB_W: f32 = widgets::KNOB_CELL.x - 1.0;
 const KNOB_H: f32 = widgets::KNOB_CELL.y - 1.0;
-/// A card's two rows above its parameters: its name, and its kind with its buttons.
-const HEAD_H: f32 = theme::ROW_H * 2.0 - 1.0;
+/// A device's three rows above its parameters: its name, its kind with its buttons, and its preset.
+const HEAD_H: f32 = theme::ROW_H * 3.0 - 1.0;
 const TRACK_W: f32 = 150.0;
 /// The most knobs side by side on a card; more scroll. And the fewest, for its heading's room.
 const KNOB_COLS: usize = 5;
@@ -600,7 +622,7 @@ fn place(list: &[(Item, f32)], flow: Flow, origin: egui::Pos2, size: egui::Vec2,
 /// A card's height down a tall panel before it has been measured.
 fn first_height(item: Item) -> f32 {
     match item {
-        Item::Track => HEAD_H + KNOB_H + 1.0,
+        Item::Track => theme::ROW_H * 2.0 + KNOB_H,
         Item::Mix(_) => theme::ROW_H * 2.0,
         _ => CARD_MIN_H,
     }
@@ -714,7 +736,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
     let master = track_id == project.master.id;
     let sources = video_sources(project, track_id);
     let (keys, sounds) = (project.key_sources(track_id), project.ear_sources(track_id));
-    let (time, beats_per_bar) = (super::axis::SongTime::of(project), project.beats_per_bar);
+    let (time, beats_per_bar, tempo) = (super::axis::SongTime::of(project), project.beats_per_bar, project.tempo);
     // Escape leaves mapping modulators first, and only then lets the devices go.
     let leaves_mapping = session.mapping.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape));
     if leaves_mapping {
@@ -891,6 +913,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                 }
                                             }
                                         });
+                                        super::presets::line(table, track, id, session);
                                         output_rows(table, track, index, accent, session);
                                         if track.devices[index].takes_key() {
                                             sidechain_row(table, track, id, &keys, |_| {});
@@ -952,16 +975,15 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         if name == "Visualizer" {
                                             super::visualizer_editor::source(ui, &mut track.devices[index], &sounds);
                                         }
-                                        super::presets::menu(ui, track, id, session);
                                     });
+                                    super::presets::line(table, track, id, session);
                                     output_rows(table, track, index, accent, session);
                                     if name == "Scope" {
                                         table.explain("Draws what it hears in the Scope panel, and passes it on as it came");
                                         return;
                                     }
                                     if name == "Ducker" {
-                                        let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.hearing(id));
-                                        duck_graph(table, track, id, accent, live, 48.0);
+                                        duck_graph(table, track, id, accent, session, &time, tempo, 48.0);
                                     }
                                     if track.devices[index].takes_track() {
                                         input_pickers(table, &mut track.devices[index], &sources);

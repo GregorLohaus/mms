@@ -7,7 +7,6 @@ mod audio_recorder;
 mod bounce;
 mod changes;
 mod config;
-mod nebula;
 mod presets;
 mod compositor;
 mod demo;
@@ -25,6 +24,7 @@ mod midi_file;
 mod midi_input;
 mod model;
 mod multiplayer;
+mod nebula;
 mod platform;
 mod ofx;
 mod ops;
@@ -61,6 +61,9 @@ fn main() -> eframe::Result {
     }
     if args.get(1).map(String::as_str) == Some(plugin::scan::SUBCOMMAND) {
         std::process::exit(plugin::scan::run_subcommand(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some(plugin::offered::SUBCOMMAND) {
+        std::process::exit(plugin::offered::run_subcommand(&args[2..]));
     }
     sandbox::restore();
     let options = eframe::NativeOptions {

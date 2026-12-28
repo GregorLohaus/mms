@@ -481,7 +481,7 @@ fn everyone_sees_the_steps_of_all_but_takes_back_only_their_own() {
     assert_eq!(theirs(&people[1])[1], (anna, "Anna".into(), "Undo Tempo".into()));
     // What she saw stays with her copy of the project once she saves it.
     let a = &people[0];
-    let saved = history::from_element(&history::to_element(&a.history)).unwrap().unwrap();
+    let saved = history::from_element(&history::to_element(&a.history), &mut |_| None).unwrap().unwrap();
     let restored = History::restore(saved, &a.project, &a.selection);
     assert_eq!((restored.theirs(), restored.rows()), (a.history.theirs(), a.history.rows()));
     assert!(!restored.can_undo() && restored.replay(1).is_err());

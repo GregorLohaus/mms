@@ -228,10 +228,15 @@ pub struct Probe {
     pub key: f32,
     pub input: f32,
     pub output: f32,
+    /// The furthest it turned down.
     pub gain: f32,
+    /// The least it did, where its gain follows a waveform: a ducker's in Ring Mod with no
+    /// lookahead. 0 elsewhere.
+    pub most: f32,
     /// Per-band gain for multiband effects (low, mid, high).
     pub bands: [f32; 3],
-    /// Where an effect's own slow wave is, from 0 to 1: a chorus's.
+    /// Where an effect's own slow wave is, from 0 to 1: a chorus's. How far along its curve a ducker is, 0
+    /// at rest.
     pub phase: f32,
     /// Which of its turns that is, for a wave with something random in each.
     pub turn: i64,

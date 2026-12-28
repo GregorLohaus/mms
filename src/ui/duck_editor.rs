@@ -1,7 +1,9 @@
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
+use super::axis::SongTime;
 use super::devices::{duck_graph, sidechain_row};
-use super::synth_editor::knobs;
+use super::fx_editor::lookahead_row;
+use super::synth_editor::{choice, knobs, value};
 use super::theme;
 use super::widgets::{self, Table};
 use crate::audio::Probe;
@@ -10,6 +12,8 @@ use crate::session::Session;
 
 const WIDTH: f32 = 720.0;
 const SCOPE_H: f32 = 190.0;
+/// How many probes the gain is read over where it follows a waveform: at 48 kHz 50 ms, a low tone's cycle.
+const CYCLES: usize = 38;
 
 /// What a device goes by (its probes' `key`), in dB: below what comes in and goes out in its `scope`, or
 /// in a graph of its own (see `detector`).
@@ -47,6 +51,15 @@ impl Lane<'_> {
 /// A level a device goes by, in dB.
 pub(super) fn heard_db(p: &Probe) -> f32 {
     20.0 * p.key.max(1e-6).log10()
+}
+
+/// What a device said last; where its gain follows a waveform, how far that and its key went within
+/// their last few cycles.
+pub(super) fn lately(session: &Session, device: Uid) -> Option<Probe> {
+    let said = session.probes.get(&device)?;
+    let last = *said.back()?;
+    let back = if last.most > 0.0 { CYCLES } else { 1 };
+    Some(said.iter().rev().take(back).fold(last, |all, p| Probe { gain: all.gain.min(p.gain), key: all.key.max(p.key), ..all }))
 }
 
 /// The scope's own clock. Probes arrive in audio-callback bursts, so the picture scrolls on a steady
@@ -132,6 +145,7 @@ impl Columns {
                 p.input = p.input.max(s.input);
                 p.output = p.output.max(s.output);
                 p.gain = p.gain.min(s.gain);
+                p.most = p.most.max(s.most);
             }
             probes.push(Some(p));
         }
@@ -144,9 +158,9 @@ impl Columns {
         self.probes.iter().map(|b| b.as_ref().map_or(super::waveform::GAP, &f)).collect()
     }
 
-    /// A line through each at the height `y` gives it.
-    fn line(&self, y: impl Fn(&Probe) -> f32, stroke: Stroke) -> egui::Shape {
-        egui::Shape::line(self.probes.iter().enumerate().filter_map(|(c, b)| b.as_ref().map(|p| pos2(self.first + c as f32 * self.apart, y(p)))).collect(), stroke)
+    /// A line through each `y` gives a height for.
+    fn line(&self, y: impl Fn(&Probe) -> Option<f32>, stroke: Stroke) -> egui::Shape {
+        egui::Shape::line(self.probes.iter().enumerate().filter_map(|(c, b)| Some(pos2(self.first + c as f32 * self.apart, y(b.as_ref()?)?))).collect(), stroke)
     }
 }
 
@@ -237,19 +251,19 @@ pub(super) fn scope_over(table: &mut Table<'_>, device: Uid, session: &Session, 
         heard.mark(&painter, lane);
     }
     if gain_line {
-        clipped.add(columns.line(|p| plot.top() + (1.0 - p.gain) * plot.height(), Stroke::new(1.6_f32, theme::text())));
+        // Where it follows a waveform it goes up and down within a column: all of the way it goes.
+        super::waveform::paint(&clipped, columns.rect, columns.bars(|p| if p.most > 0.0 { [p.gain, p.most].map(|g| 2.0 * g - 1.0) } else { super::waveform::GAP }), theme::text().gamma_multiply(0.45));
+        clipped.add(columns.line(|p| (p.most == 0.0).then(|| plot.top() + (1.0 - p.gain) * plot.height()), Stroke::new(1.6_f32, theme::text())));
     }
     painter.line_segment([pos2(inner.right(), inner.top()), pos2(inner.right(), inner.bottom())], Stroke::new(1.0_f32, theme::playhead().gamma_multiply(0.5)));
     if gain_line {
-        let latest = session.probes.get(&device).and_then(|h| h.back().copied()).unwrap_or_default();
-        let reduction = 20.0 * latest.gain.max(1e-4).log10();
-        painter.text(
-            rect.right_top() + vec2(-10.0, 8.0),
-            Align2::RIGHT_TOP,
-            if reduction > -0.05 { "0.0 dB".to_string() } else { format!("{reduction:.1} dB") },
-            FontId::monospace(11.0),
-            if latest.gain < 0.98 { theme::text() } else { theme::text_dim() },
-        );
+        let gain = lately(session, device).unwrap_or_default().gain;
+        let reduction = 20.0 * gain.max(1e-4).log10();
+        let said = if reduction > -0.05 { "0.0 dB".to_string() } else { format!("{reduction:.1} dB") };
+        let said = painter.layout_no_wrap(said, FontId::monospace(11.0), if gain < 0.98 { theme::text() } else { theme::text_dim() });
+        let at = Align2::RIGHT_TOP.anchor_size(rect.right_top() + vec2(-10.0, 8.0), said.size());
+        painter.rect_filled(at.expand(2.0), 0.0, theme::bg().gamma_multiply(0.75));
+        painter.galley(at.min, said, theme::text());
     }
     if let Some(heard) = heard {
         painter.text(lane.left_top() + vec2(2.0, -2.0), Align2::LEFT_TOP, heard.name, FontId::proportional(9.0), theme::arm().gamma_multiply(0.8));
@@ -263,17 +277,41 @@ pub(super) fn legend(ui: &mut Ui, heard: &str) {
     }
 }
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &[crate::model::Outlet]) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, tempo: f64, sources: &[crate::model::Outlet]) {
     table.set_width(WIDTH);
+    let playhead = session.transport.playhead;
     let color = theme::solo();
     sidechain_row(table, track, device, sources, |ui| {
         widgets::at_end(ui, |ui| legend(ui, "Sidechain"));
     });
     scope(table, device, session, SCOPE_H, true, true);
-    let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device));
-    duck_graph(table, track, device, color, live, 92.0);
-    knobs(table, track, device, session, color, &[(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold"), (duck::KEY_LOW, "Key Low"), (duck::KEY_HIGH, "Key High"), (duck::BELOW, "Below")]);
-    table.explain("Drag the dot for depth, the ring for the curve");
+    duck_graph(table, track, device, color, session, time, tempo, 120.0);
+    let is = |track: &Track, index: usize| value(track, device, index, playhead).round() as usize;
+    let mut pick = |table: &mut Table<'_>, track: &mut Track, name: &str, index: usize, labels: &[&str], about: &str| {
+        table.heading_with(name, |ui| {
+            if choice(ui, track, device, index, labels, color) {
+                session.action_label = Some("Ducker".into());
+            }
+            widgets::explain_cell(ui, about);
+        });
+    };
+    let ring = is(track, duck::MODE) == duck::RING;
+    let about = if ring {
+        "The sound makes room for the sidechain's own wave, sample by sample: at 100% and with nothing cut, the two together never go past full scale. The picture is how far it is turned down wherever that wave is, from its lowest to its highest. Drag it for the depth. With a Lookahead it is down already when a peak comes and slides from one to the next: smoother, turned down more between them, and as late, which the rest of the song waits for"
+    } else {
+        "Each hit of the sidechain plays the curve over the Length: at its top the sound is as it came, at its foot down by the Amount. Click to add a point, drag to move one, Alt-click to take it away, Alt-drag between two to bend the line, right-click a point for its shape"
+    };
+    pick(table, track, "Mode", duck::MODE, &duck::MODES, about);
+    if !ring {
+        pick(table, track, "Sync", duck::SYNC, &["Off", "On"], "On, the Length is a note value at the song's tempo, and the curve ends that long after the hit");
+    }
+    if ring {
+        lookahead_row(table, track, device, duck::LOOKAHEAD, session, color);
+    }
+    let synced = is(track, duck::SYNC) == 1;
+    let all = [(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::DIVISION, "Division"), (duck::FEEL, "Feel"), (duck::THRESHOLD, "Threshold"), (duck::KEY_LOW, "Key Low"), (duck::KEY_HIGH, "Key High"), (duck::BELOW, "Below")];
+    let used: Vec<(usize, &str)> = all.into_iter().filter(|(index, _)| duck::in_use(is(track, duck::MODE), synced, *index)).collect();
+    knobs(table, track, device, session, color, &used);
 }
 
 #[cfg(test)]

@@ -94,14 +94,14 @@ Tells of one device of a track, by its id.
 | --- | --- |
 | `params device [find]` | its parameters: each one's index, value from 0 to 1, and what that means |
 | `modulators device` | its modulators, their curves and what they move |
-| `presets device` | the presets there are for it, and the one it is on |
+| `presets device [find]` | the presets there are for it, and the one it is on |
 | `outputs device` | what a device with several outputs has on each |
 | `pattern device` | the steps of an Acid Synth or an Arpeggiator |
 | `script device` | what is written in a Script, what is wrong in it, and its knobs |
 | `notes device [start] [end]` | the notes a note effect plays over a stretch of the song, as a Script's or an Arpeggiator's, without changing anything: each one's start, pitch, length and velocity |
 | `kit device` | the Drum Machine's pads and patterns |
 | `zones device` | the Sampler's zones and the slices of its loop |
-| `cycle device` | the Time device's cycle |
+| `cycle device` | the Time device's cycle, or a Ducker's curve: `beat` from 0, the hit, to 1, the end of its Length, `value` 1 the sound as it comes, 0 down by the Amount |
 | `mask device` | the points of a Mask's path at the playhead, as move_mask_point takes them |
 | `inputs device` | the pictures an effect takes, and the settings of an OFX one that aren't numbers |
 
@@ -143,6 +143,8 @@ Tells what there is on this computer to make music with, and how mms is set up.
 | `plugins [find]` | the plugins found here |
 | `missing_plugins` | the plugins the project has that aren't here, and what plays in their place |
 | `files [path]` | the folders and media files in a folder |
+| `sounds [kind] [find] [count]` | the samples and videos in the browser's folders, all their subfolders too, by what they sound like, as the Nebula panel shows them: each one's kind, and for a sound its length in seconds, how often something is struck in it, its pitch in Hz if it has one, and how bright (the middle of its spectrum in Hz) and noisy (0 to 1) it is |
+| `similar_files path [count]` | the files in the browser's folders that sound most like a sample there, or for a video look most like it, the most alike first; `off` is how far off they are, under about 0.5 much the same |
 | `dx7_voices path` | the voices in a DX7's file (.syx), for device_content fm_voice |
 | `script_language [of]` | how a Script (notes), an Audio Script (an effect on a sound) or an Instrument Script (what a note sounds like) is written, and all that may be used in one, declared and told of |
 | `script_examples [of] [find]` | whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound; basses, pads, keys, bells, strings and drums |
@@ -156,7 +158,9 @@ Tells what there is on this computer to make music with, and how mms is set up.
 | `layouts` | the layouts of the window and the panels in each |
 
 - `find`: Only those with this in their name
-- `path`: For files: A folder's whole path; without it, the browser's folders. For dx7_voices: A file's whole path
+- `path`: For files: A folder's whole path; without it, the browser's folders. For similar_files: The whole path of a file in the browser's folders. For dx7_voices: A file's whole path
+- `kind`: Only this kind: snare has claps too, hat all bright noise, note chords and voices, texture noise and effects, loop beats, lines and songs
+- `count`: How many at most; without it 20
 - `of`: The device it is for; a Script without it
 - `track`: Only what the track with this id can have for its input
 
@@ -571,7 +575,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 
 ### `presets`
 
-Loads and keeps presets of mms's own devices. get_device presets lists them.
+Loads and keeps presets of devices, plugins as well as mms's own. get_device presets lists them.
 
 | Action | What it does |
 | --- | --- |
@@ -771,7 +775,7 @@ Lays samples out over the keys and velocities of a Sampler, or cuts one loop int
 
 ### `device_content`
 
-Loads samples, wavetables, voices and impulse responses into mms's own devices, draws a Mask's path and the Time device's cycle.
+Loads samples, wavetables, voices and impulse responses into mms's own devices, draws a Mask's path, the Time device's cycle and a Ducker's curve.
 
 | Action | What it does |
 | --- | --- |
@@ -782,8 +786,9 @@ Loads samples, wavetables, voices and impulse responses into mms's own devices, 
 | `fm_voice device path voice` | has an FM Synth sound as a voice from a DX7's file (.syx); gives its name |
 | `impulse device path` | gives a Reverb, or an Amp as its cabinet, a sound file as its impulse response |
 | `cycle_length device length` | sets how long the Time device's cycle is |
-| `add_cycle_point device beat value` | adds a point to the cycle: 0.5 is its start, 1 its end and 0 the start of the one before; gives its index |
-| `remove_cycle_point device point` | takes a point of the cycle away |
+| `add_cycle_point device beat value` | adds a point to the Time device's cycle (a `value` of 1 plays the input as it comes, 0.5 from a cycle back, 0 from two) or to a Ducker's curve (`beat` from 0, the hit, to 1, the end of its Length; a `value` of 1 is the sound as it comes, 0 down by the Amount); gives its index |
+| `set_cycle_point device point [beat] [value] [shape] [tension] [handles]` | changes what is given of a point of the cycle or curve |
+| `remove_cycle_point device point` | takes a point of the cycle or curve away |
 | `add_mask_point device number x y [curve]` | adds a point to a Mask's path after that one; gives its number |
 | `move_mask_point device number x y [curve]` | moves a point of a Mask's path |
 | `remove_mask_point device number` | takes a point of a Mask's path away |
@@ -800,6 +805,9 @@ Loads samples, wavetables, voices and impulse responses into mms's own devices, 
 - `beat`: Where the point goes (in beats)
 - `value`: The value there, from the lowest to the highest
 - `point`: A point's index in the curve
+- `shape`: How it goes from this point to the next
+- `tension`: How far that bends
+- `handles`: A bezier shape's two handles: x from 0 to 1 of the way to the next point, y a value
 - `number`: Which point of the path, from 1
 - `x`: How far right of the mask's middle, in percent of half the picture
 - `y`: How far above the mask's middle, in percent of half the picture
@@ -1008,7 +1016,7 @@ Arranges the panels of the window. What changes is the layout that is on.
 | `rename_tabbed name new_name` | renames a tabbed panel; gives its name |
 | `remove_tabbed name` | deletes a tabbed panel |
 
-- `panel`: A view (arranger, mixer, inspector, editor, devices, automation, paint, scope, meters, preview, browser, history, bank, launcher) or a tabbed panel's name
+- `panel`: A view (arranger, mixer, inspector, editor, devices, automation, paint, scope, meters, preview, browser, nebula, history, bank, launcher) or a tabbed panel's name
 - `place`: The side of the window, its middle, or a window of its own
 - `x`: With place window: how far from the left (in points)
 - `y`: With place window: how far from the top (in points)
@@ -1330,7 +1338,7 @@ Each numbered parameter below is the index that agents set it by (`devices` `set
 | `Scope` | No parameters. Passes its sound on as it came, and draws it in the **Scope** panel (its card's Show opens it). Put one anywhere in any chain, a track's own, a parallel one or the master's. |
 | `Utility` | 0: Gain, −60–24 dB (−60 is silent); 1: Pan, −100–100% (as a track's: as loud all told wherever it is, 3 dB up on a side it is all the way over to); 2: Width, 0–200% (what the sides don't share times that: 0 is mono, at 200% they are twice as far apart; mixed to one it is the same at any); 3: Mono Below, 20–500 Hz (**log**, 20 is off): what is below it plays in the middle; 4: Channels (Stereo, Left, Right: one side on both; Swap; Mono; Mid: what the sides share, which is what Mono plays too; Side: what they don't, as it is on each side, so a Mid and a Side in two layers of an Audio Layer add up to the input); 5: Invert Left and 6: Invert Right (Off, On: that side turned upside down); 7: DC Filter (Off, On: a constant offset taken off, by a first-order cut at 3 Hz). In the order it does them: DC Filter, Invert, Channels, Width, Mono Below, Gain and Pan. As it starts it passes its input to the bit. Adds no latency. |
 | `Transient Shaper` | 0: Attack, −24–24 dB; 1: Sustain, −24–24 dB; 2: Output, −24–24 dB. Brings a hit's attack up or down, and its tail, each by its own gain, in each part of the spectrum on its own: what rises by 3 dB or more over a follower catching up behind it takes some of the Attack, all of it from 9 dB, and what falls by 1.5 dB or more under a follower dying away behind it (over 500 ms) takes the Sustain the same way, all of it from 9 dB, so a hit's first milliseconds get the Attack as set and its tail, once it has died away 9 dB, the Sustain as set. The gain comes in where the hit starts, so what sounds under it isn't lifted before it, and each hit is measured on its own: a soft one after a loud one gets its Attack, and isn't taken for the loud one's tail, once it stands out over what still rings. Only a hit's tail, or a sound let go, takes the Sustain; voices beating against each other and steady noise stay nearly as they are. At 0 and 0 it passes its input as it is. Its editor shows a hit as it comes in and as it goes out. 3: Mix, 0–100%. |
-| `Ducker` | 0: Amount, 0–100%; 1: Length, 20–2000 ms (**square**); 2: Curve, −100–100%; 3: Attack, 0–50 ms (**square**); 4: Threshold, −60–0 dB; 5: Key Low Cut, 20–2000 Hz (**log**); 6: Key High Cut, 200–20000 Hz (**log**); 7: Duck Below, 50–20000 Hz (**log**). Each hit of its sidechain key over the threshold (listened to between the key cuts, so only the kick ducks) takes what passes through it down by the Amount over the Attack (a millisecond at least, so it doesn't click) and lets it back over the Length, bent by the Curve. A hit is where the key, or what of it is above 600 Hz, jumps by 4 dB or more: a kick ducks once however long it rings, and one that lands in the last one's tail ducks too. A hit before it is back up takes it down again from where it is. With Duck Below under its top, only what is below that is turned down (12 dB an octave) and the rest plays on as it was, for a bass that makes way for the kick without its highs pumping. Its presets: Hard Gate, Kick Only, Lows Only, Sidechain Pump, Subtle Lift and Whole Beat. |
+| `Ducker` | 0: Mode (Envelope, Ring Mod); 1: Amount, 0–100%; 2: Length, 20–2000 ms (**square**, used with Sync off: how long its curve takes); 3: Sync (Off, On: the Length is Division at the song's tempo); 4: Division (note values, 1/4 to start); 5: Feel (Straight, Dotted, Triplet); 6: Threshold, −60–0 dB; 7: Key Low Cut, 20–2000 Hz (**log**); 8: Key High Cut, 200–20000 Hz (**log**); 9: Duck Below, 50–20000 Hz (**log**); 10: Lookahead (Off, 1 ms, 5 ms, 10 ms; Off to start), in Ring Mod alone, which makes it as late. In Ring Mod 2 to 6 and its curve do nothing. The curve isn't a parameter: agents read it with `get_device` `cycle` and change it with `device_content` `add_cycle_point`, `set_cycle_point` and `remove_cycle_point`. Mode and Lookahead set how late it is, so nothing moves them. See [Ducker](#ducker) |
 | `Time` | 0: Smooth, 0–50 ms (**square**); 1: Mix, 0–100%. Its map, drawn over a cycle of a 1/16 to 4 bars that repeats from the song's start, says how far back the input played at each moment of the cycle is: none along the top (the input as it comes), a cycle back half way down, two at the bottom, its points moving in steps of an eighth of a cycle on a grid. A line sloping down slows the input (a cycle down over the cycle holds it, silent as a stopped tape is; two plays it backwards), one rising catches up with now. Where the line jumps, and where the cycle starts over, Smooth is how long it fades over to the place jumped to, before the jump, so what starts there keeps its attack; a line that would play more than 32 times as fast is such a jump. It reaches 32 s back (two cycles of four bars at 60 BPM): around a loop to what was heard before it, but not to before the song was started or stopped. It is 16 samples late, which it says so the mix lines up, and keeps to the song's beats after devices that are late too. Its presets: Straight, Reverse, Reverse Beats, Half Speed, Double Time, Freeze (the first sixteenth over and over), Stutter, Roll, Tape Stop, Slow Then Catch Up, Rewind, Scratch and Wow. |
 | `Beat Repeat` | 0: Interval (1/8, 1/4, 1/2, 1 bar, 2 bars, 4 bars; 1 bar to start); 1: Offset, 0–63 sixteenths into the interval (12 to start); 2: Chance, 0–100%; 3: Length, 1–64 sixteenths (4 to start: the whole repeat, what is caught included); 4: Grid (note values, 1/16 to start: how long a piece is); 5: Feel (Straight, Dotted, Triplet); 6: Variation, 0–100%; 7: Accelerate, −4–4 oct; 8: Ramp (On Grid, Even); 9: Gate, 5–100%; 10: Decay, 0–24 dB; 11: Pitch, −12–12 st; 12: Reverse, 0–100%; 13: Filter (Off, then the Polysynth's filters: Low-pass, Band-pass and High-pass, the three at 24 dB an octave, Ladder, Comb and Formant); 14: Cutoff, 20–20000 Hz (**log**); 15: Resonance, 0–100%; 16: Cutoff Step, −24–24 st; 17: Mode (Mix, Insert, Only Repeats; Insert to start); 18: Hold (Off, On); 19: Smooth, 1–20 ms (**log**); 20: Seed, 0–99; 21: Mix, 0–100%. See [Beat Repeat](#beat-repeat). |
 | `Pitch Correct` | 0: Scale (Song, Chromatic, then Major, Minor and the other scales of the piano roll); 1: Root (C to B, for a scale picked here); 2: Speed, 0–500 ms (**square**: how long a correction takes to bend in); 3: Humanize, 0–1000 ms (**square**: how long the pitch must hold on average before it is corrected, a third of it when it is at rest, and how slow a motion must be to be corrected too: shorter leaves less of a vibrato); 4: Tolerance, 1–50 ct (how far it may wander and still be holding); 5: Amount, 0–100%; 6: Mix, 0–100%. 1548 samples late at 48 kHz. Its presets: Natural, Gentle, Pop Vocal, Glide and Hard Tune. |
@@ -1477,6 +1485,18 @@ A 303-style bass line: one saw or square through a resonant four-pole filter wit
 The editor's step grid shades its rows by the project's scale at the playhead, as the piano roll does, its root picked out and named. With **Snap** on (in the editor's Scale row, or parameter 14), every note it plays goes to the nearest note of the scale where it plays, a tie going down: the pattern's, as transposed by held keys, and notes played on it. Cells clicked in the grid then give the nearest note of the scale, the grid shows the notes where they play, and Random keeps to the scale. Without a scale set, Snap changes nothing.
 
 The pattern is saved with the project and in the Acid Synth's presets, and each change to it is a step of the history.
+
+### Ducker
+
+Turns a sound down to make room for another, its sidechain, in one of two ways. In both the **Amount** is how far, the **Key Low Cut** and **Key High Cut** are what of the sidechain it listens to (between 40 and 200 Hz only a kick ducks), and with **Duck Below** under its top only what is below that is turned down (12 dB an octave) and the rest plays on as it was, for a bass that makes way for the kick without its highs pumping.
+
+In **Envelope** each hit of the sidechain over the **Threshold** plays the device's curve over the **Length**: at its top the sound is as it came, at its foot down by the Amount, and after its end it is all the way up again. The curve is edited as automation is, in the device's card too: click to add a point, drag to move it, Alt-click to take it away, Alt-drag between two to bend the line, and right-click a point for how the line gets to it (Curve, Hold, Stairs, Sine, Triangle, Square, Saw or Bezier with its two handles). It starts down as the hit lands and comes back up most of the way soon. Where it steps, or starts lower than the hit finds the sound, it takes 2.5 ms, so it doesn't click (at the crest of a 50 Hz tone what is above 1 kHz stays 48 dB under it). A hit is where the sidechain, or what of it is above 600 Hz, jumps by 4 dB or more: a kick ducks once however long it rings, and one that lands in the last one's tail ducks too. A hit before the curve is over starts it again from where the sound is, never letting it up first. With **Sync** on the Length is a note value, straight, dotted or a triplet, at the song's tempo, and the curve's grid is the song's: at 1/4 under a kick on every beat it is all the way up just as the next one lands. When the tempo changes on the way it goes on from where it is and still ends on the beat.
+
+**Ring Mod** is the ring mod sidechain of bass music. The sound is multiplied by the sidechain's own wave, rectified and turned over: at each sample it is turned down by as much as the sidechain then takes up of full scale, each side by the same side. No envelope, no pumping: the room is there for just as long as the sidechain moves. At 100%, with nothing cut from the sidechain and Duck Below at its top, the two together never go past full scale while neither does by itself, so a kick and a bass can both be as loud as they go. For that the sidechain has to be what is heard in the mix: pick the track After Fader when its volume isn't at 0 dB. Below 100%, or listening between the cuts, the room is smaller or another shape than what plays, and the sum can go over. The price is what ring modulation adds, sums and differences of the two sounds' partials; the brighter the sidechain the rougher, so turn the Key High Cut down for a sidechain with clicks and hats in it. The curve, Length, Sync and Threshold have nothing to do here and aren't shown. The sidechain is lined up with the sound to the sample, whatever is late on either track: where it is the later one (a kick behind a limiter), the track waits for it.
+
+With **Lookahead** Ring Mod hears the sidechain that much before the sound: it is down already when a peak comes, as far as the highest within the lookahead, and slides from one to the next rather than following each wave, still leaving all the room the sidechain takes (a plain average would let its peaks through, by up to 3.5 dB). That trades loudness for cleanness. What a kick adds to a sound above 300 Hz is 26 dB under it with it Off, 34 at 1 ms, 56 at 5 ms and 64 at 10 ms, where a tone of 50 Hz or more holds the sound down as if it stood still; that tone leaves it 6 dB down with it Off, 8 at 1 ms, 20 at 5 ms and 26 at 10 ms. Off it adds no latency; else it is as late as it looks ahead, which the rest of the song waits for.
+
+The editor shows what comes in, what goes out, the sidechain and the gain, in Ring Mod with no Lookahead all of the way the gain goes with each wave, and under it the curve with where it is now, or in Ring Mod how far the sound is turned down wherever the sidechain's wave is, to drag for the Amount. Its presets: Hard Gate, Kick Only, Lows Only, Ring Mod, Ring Mod Lows, Ring Mod Smooth, Sidechain Pump, Subtle Lift and Whole Beat.
 
 ### De-esser
 
@@ -1718,9 +1738,22 @@ Its presets: All the Same, Even Out, Firm Lows, Hard Hits Only, Heavier Touch, L
 
 ### Presets
 
-Loading a preset sets every parameter: those it doesn't name go back to what they start at. Saving one under the name of another of yours replaces that; the built-in ones can't be deleted. Plugins keep presets of their own.
+A device's card says which preset it is on, between arrows to the one before and after, with a • once a built-in device is changed from it; a click on the name opens the menu. Loading a preset sets every parameter: those it doesn't name go back to what they start at. Saving one under the name of another of yours replaces that; the built-in ones can't be deleted.
 
-Your presets are `.mmsd` files in `presets/devices/audio/<device>/` (instruments, note and audio effects) or `presets/devices/video/<device>/` in the config folder, where `<device>` is the device's name in lower case with dashes (`drum-synth`). One with a built-in preset's name replaces it. Like a project's `.mmsp`, each is a zip: `preset.xml`, and under `media/` the samples the device plays, so the one file can be moved or shared. `preset.xml` gives the device's parameters by name, in their own units, a choice by its label:
+Plugins (CLAP, VST3, Audio Units and OFX) have the same on theirs. A preset of yours for one keeps the whole state the plugin is in, also what its parameters don't show; loading it is a step to undo, and in a shared project the others get the state, not the file. It is for that plugin in that format: what is in a state only the plugin knows, and its other formats needn't write it the same. Yours are in `presets/plugins/<format>/<id>/` (`clap`, `vst3`, `au` or `ofx`, and the plugin's id in lower case with dashes).
+
+Under yours the menu has the presets the plugin offers itself, in the groups it has them in, where it has any:
+
+- CLAP: those the plugin's preset discovery finds, in the plugin or in its files.
+- VST3: the programs of its program lists, and the `.vstpreset` files for it in the standard folders (macOS: `Library/Audio/Presets` in the home folder and at the top; Windows: `VST3 Presets` in Documents, `%APPDATA%` and `%PROGRAMDATA%`; Linux: `~/.vst3/presets`, `/usr/share/vst3/presets` and `/usr/local/share/vst3/presets`). A program is picked as a preset, so the parameter that picks one isn't among those to automate.
+- Audio Units: factory presets, and `.aupreset` files in the same two folders.
+- OFX has no way for a plugin to offer any.
+
+They are looked for in the background from when the plugin's card is first seen, and again when the menu is opened after a minute; a CLAP plugin is asked in a process of its own, so one that crashes then does no harm. A plugin's • isn't shown, as one can write the same state down differently each time. Picking a preset in the plugin's own window changes the name too: to the one the plugin says it went to, or to none once many of its parameters move at once.
+
+Presets a plugin keeps only in a browser of its own, as Serum 2 does, are not among them: save those you want at hand as yours.
+
+Your presets for mms's own devices are `.mmsd` files in `presets/devices/audio/<device>/` (instruments, note and audio effects) or `presets/devices/video/<device>/` in the config folder, where `<device>` is the device's name in lower case with dashes (`drum-synth`). One with a built-in preset's name replaces it. Like a project's `.mmsp`, each is a zip: `preset.xml`, and under `media/` the samples the device plays, so the one file can be moved or shared. `preset.xml` gives the device's parameters by name, in their own units, a choice by its label:
 
 ```xml
 <mmsd version="1">
@@ -1735,7 +1768,7 @@ Its `description` shows when it is pointed at in a Presets menu. What else a dev
 
 Loading a preset writes the samples in it out to the media store, as opening a project does. A sample that wasn't there when the preset was saved is looked for where it was, and loading the preset says which are missing. A Kick Synth preset taken as a Drum Machine pad's sound brings its click as the pad's sample. The built-in presets are the `.mmsd` files under the source's `presets/`, built into the program; to make or change one, save it in the app and copy its file there.
 
-The editor windows and device cards have a Presets menu for the same. An editor window is pinned and collapsed as a panel's is; one that is neither closes when a panel other than the one with the devices is clicked. A note effect's editor, where it has no picture of its own, shows under its parameters the notes that went into it (outlined) and came out of it (filled) over the last eight beats, moving on as they play.
+The editor windows and device cards have a Presets menu for the same, with a field to search it once there are more than a dozen. An editor window is pinned and collapsed as a panel's is; one that is neither closes when a panel other than the one with the devices is clicked. A note effect's editor, where it has no picture of its own, shows under its parameters the notes that went into it (outlined) and came out of it (filled) over the last eight beats, moving on as they play.
 
 Sources: [device catalog and normalization](src/model/device.rs), [insertion and removal](src/model/mod.rs), [audio DSP](src/audio/dsp.rs), [video preview](src/ui/preview.rs), [audio snapshot/automation](src/audio/snapshot.rs).
 

@@ -358,6 +358,15 @@ impl Sky {
         self.desk.app.nebula.seen_at(&self.folder.join(file)).unwrap()
     }
 
+    /// A place in the cloud with no point near.
+    fn empty(&self) -> Pos2 {
+        let points = ["low.wav", "high.wav", "long.wav"].map(|f| self.at(f));
+        let graph = self.desk.app.nebula.graph().shrink(30.0);
+        let places = (0..100).map(|i| graph.lerp_inside(vec2((i % 10) as f32 / 9.0, (i / 10) as f32 / 9.0)));
+        let room = |p: &Pos2| points.iter().map(|q| q.distance(*p)).fold(f32::MAX, f32::min);
+        places.max_by(|a, b| room(a).total_cmp(&room(b))).unwrap()
+    }
+
     fn picked(&self) -> Option<String> {
         Some(self.desk.app.browser.selected.as_ref()?.file_name()?.to_string_lossy().into_owned())
     }
@@ -426,7 +435,8 @@ fn sweeping_over_the_nebula_plays_what_is_under_the_pointer() {
     sky.desk.frame(vec![]);
     assert_eq!(sky.heard(), Some(("high.wav".into(), true)), "without Shift once it is switched on");
     // A click where there is nothing ends it.
-    let beside = low.lerp(high, 0.5) - vec2(0.0, 60.0);
+    let beside = sky.empty();
+    sky.desk.rest();
     sky.desk.click(beside);
     assert_eq!(sky.heard(), Some(("high.wav".into(), false)));
 }
@@ -459,9 +469,10 @@ fn the_nebula_is_filtered_zoomed_and_moved_and_follows_the_folders() {
     sky.desk.frame(vec![]);
     let (near, off) = (sky.at("low.wav"), sky.at("high.wav"));
     assert!(near.distance(low) < 30.0 && off.distance(near) > 2.0 * high.distance(low), "{low} {near}, {high} {off}");
-    let empty = near + vec2(40.0, -90.0);
-    sky.desk.drag(empty, empty + vec2(10.0, -14.0));
-    assert!(sky.at("low.wav").distance(near + vec2(10.0, -14.0)) < 4.0, "{near} {}", sky.at("low.wav"));
+    // Towards what is out of sight, as it can't be moved further than its edge.
+    let (empty, by) = (sky.empty(), (near - off).normalized() * 16.0);
+    sky.desk.drag(empty, empty + by);
+    assert!(sky.at("low.wav").distance(near + by) < 4.0, "{near} {}", sky.at("low.wav"));
     let fit = sky.desk.find("Fit").center();
     sky.desk.click(fit);
     sky.desk.frame(vec![]);

@@ -316,10 +316,6 @@ pub struct Who {
 /// Starts sharing `project`, called `title`, with whoever has the code this makes and `password`.
 /// `reports` says whether the host takes reports of what went wrong. Gives the host's own line to
 /// the room too.
-pub fn host(project: &Project, title: String, who: Who, password: &str, reports: bool, relay: Option<String>, waker: Waker) -> (Hosting, Line) {
-    host_over(Route::Internet(relay), project, title, who, password, reports, waker)
-}
-
 pub fn host_over(route: Route, project: &Project, title: String, who: Who, password: &str, reports: bool, waker: Waker) -> (Hosting, Line) {
     let code = Code::random();
     let room = Room::new(project, title, reports).start();

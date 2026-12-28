@@ -846,7 +846,7 @@ mod tests {
         assert_eq!(d.builtin_latency(48000.0), 0);
         d.params[r::MODE].value = d.params[r::MODE].normalize(r::CONVOLUTION as f32);
         assert_eq!(d.builtin_latency(48000.0), PARTITION as u32);
-        assert_eq!(d.latency_param(), Some(r::MODE), "the mode isn't automated: its latency is planned");
+        assert_eq!(d.latency_params(), [r::MODE], "the mode isn't automated: its latency is planned");
         assert_eq!(d.samples.len(), 1, "a slot for the response");
     }
 }

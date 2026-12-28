@@ -46,11 +46,14 @@ pub struct Edge {
     /// How many samples later than what comes into `to` it is wanted there: by the devices before
     /// the one it keys.
     pub wanted: u32,
+    /// Whether what goes into `to` waits for what comes along it later than that, though it isn't mixed
+    /// with it: a key that has to meet it to the sample.
+    pub met: bool,
 }
 
 impl Edge {
     pub fn new(from: usize, to: usize, flow: Flow) -> Self {
-        Self { from, to, flow, firm: true, late: 0, wanted: 0 }
+        Self { from, to, flow, firm: true, late: 0, wanted: 0, met: false }
     }
 }
 
@@ -66,7 +69,7 @@ pub struct Timing {
     /// How late what comes into each node is, once lined up: as its slowest path.
     pub input: Vec<u32>,
     /// How long what goes along each edge is held back to line up with what else comes to where it
-    /// goes. What is wanted there before it comes can't be, and isn't held back.
+    /// goes. What is wanted there before it comes can't be, and isn't held back, unless it is met.
     pub wait: Vec<u32>,
 }
 
@@ -130,9 +133,15 @@ impl Graph {
 
     pub fn timing(&self) -> Timing {
         let mut input = vec![0; self.nodes];
+        let mut played = vec![false; self.nodes];
         for n in self.order() {
-            for e in self.edges.iter().filter(|e| e.firm && e.from == n) {
-                input[e.to] = input[e.to].max(input[n] + e.late);
+            played[n] = true;
+            for e in self.edges.iter().filter(|e| e.from == n) {
+                if e.firm {
+                    input[e.to] = input[e.to].max(input[n] + e.late);
+                } else if e.met && !played[e.to] {
+                    input[e.to] = input[e.to].max((input[n] + e.late).saturating_sub(e.wanted));
+                }
             }
         }
         let wait = self.edges.iter().map(|e| (input[e.to] + e.wanted).saturating_sub(input[e.from] + e.late)).collect();
@@ -240,6 +249,11 @@ mod tests {
         assert_eq!((wait[6], wait[7]), (64, 0), "the kick waits for the bass at the return");
         assert_eq!(wait[5], 256 - (64 + 100), "and the return for the vocal");
         assert_eq!((wait[8], wait[9]), (64, 0), "a key waits for the signal at its device, one that comes later can't be");
+        // One that is met is waited for: the pad is held back to it, and the group with it.
+        g.edges[9].met = true;
+        let Timing { input, wait } = g.timing();
+        assert_eq!((input[3], wait[9], input[1], wait[2]), (256, 0, 256, 192));
+        g.edges[9].met = false;
         // The return's plugin 200 samples late: now its is the slowest path, and all else waits.
         g.edges[5].late = 200;
         let Timing { input, wait } = g.timing();

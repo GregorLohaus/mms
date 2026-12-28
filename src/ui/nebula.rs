@@ -60,6 +60,18 @@ struct Sight {
     zoom: f32,
 }
 
+impl Sight {
+    /// The same, moved so that the edge of the whole is no further in than the panel's.
+    fn within(self, [low, high]: [[f32; 2]; 2]) -> Sight {
+        let middle = [0, 1].map(|c| {
+            let whole = (low[c] + high[c]) / 2.0;
+            let off = ((high[c] - low[c]) / 2.0 * (1.0 - 1.0 / self.zoom)).max(0.0);
+            whole + (self.middle[c] - whole).clamp(-off, off)
+        });
+        Sight { middle, ..self }
+    }
+}
+
 /// Where what lies somewhere is seen in the panel.
 #[derive(Clone, Copy)]
 struct Lens {
@@ -119,7 +131,10 @@ pub struct Panel {
     seen: u64,
     focused: bool,
     /// Where it was last drawn.
+    #[cfg(test)]
     lens: Option<Lens>,
+    #[cfg(test)]
+    graph: Rect,
 }
 
 impl Panel {
@@ -141,7 +156,10 @@ impl Panel {
             pass: 0,
             seen: 0,
             focused: true,
+            #[cfg(test)]
             lens: None,
+            #[cfg(test)]
+            graph: Rect::NOTHING,
         }
     }
 
@@ -149,6 +167,12 @@ impl Panel {
     #[cfg(test)]
     pub fn seen_at(&self, path: &Path) -> Option<Pos2> {
         Some(self.lens?.see(self.cloud.stars[self.cloud.find(path)?].at))
+    }
+
+    /// Where the points are drawn.
+    #[cfg(test)]
+    pub fn graph(&self) -> Rect {
+        self.graph
     }
 
     /// Has the files looked for where the settings say, when they may be others than the last time:
@@ -220,7 +244,10 @@ impl Panel {
         self.remake(ui.ctx());
         self.steer(ui, &graph);
         let lens = Lens::new(graph.rect, cloud.corners, self.sight);
-        self.lens = Some(lens);
+        #[cfg(test)]
+        {
+            (self.lens, self.graph) = (Some(lens), graph.rect);
+        }
         let on = self.point(ui, &graph, lens, session, browser, &mut actions);
         self.paint(ui, &painter, graph.rect, lens, on, session, browser.selected.as_deref());
         actions
@@ -247,7 +274,7 @@ impl Panel {
             // A few bright ones among many faint: how loud it is.
             let bright = star.of.brightness;
             let (color, size, light) = match has {
-                true => (color(star.of.kind).gamma_multiply(0.55 + 0.45 * bright), 0.75 + 1.1 * bright, light),
+                true => (color(star.of.kind).gamma_multiply(0.55 + 0.45 * bright), 0.75 + 1.15 * bright, light),
                 false => (dim.gamma_multiply(0.3), 0.6, 0.0),
             };
             let (from, was) = before.get(&Arc::as_ptr(&star.of)).copied().unwrap_or((star.at, 0.0));
@@ -290,13 +317,7 @@ impl Panel {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
         if next != now {
-            // Its edge is no further in than the panel's.
-            let reach = 0.5 / next.zoom;
-            next.middle = [0, 1].map(|c| {
-                let in_from_edge = (high[c] - low[c]) * reach;
-                next.middle[c].clamp(low[c] + in_from_edge, high[c] - in_from_edge)
-            });
-            self.sight = Some(next).filter(|s| s.zoom > 1.0);
+            self.sight = Some(next.within([low, high])).filter(|s| s.zoom > 1.0);
         }
     }
 
@@ -356,7 +377,7 @@ impl Panel {
         }
         // As large as the room each has allows.
         let room = (rect.area() / self.lit.len().max(1) as f32).sqrt() * zoom;
-        let radius = ((room / zoom * 0.1).clamp(0.8, 2.0) * zoom.sqrt()).min(4.0);
+        let radius = ((room / zoom * 0.1).clamp(0.55, 2.0) * zoom.sqrt()).min(4.0);
         let playing = session.preview_file.as_ref().filter(|p| p.playing()).and_then(|p| self.cloud.find(&p.path));
         let number = |star: Option<usize>| star.and_then(|i| self.points.stars.iter().position(|p| Arc::ptr_eq(&p.of, &stars[i].of)));
         painter.add(egui_wgpu::Callback::new_paint_callback(
@@ -414,7 +435,10 @@ impl Panel {
                 continue;
             }
             taken.push(place);
-            painter.rect_filled(place.expand2(vec2(5.0, 2.0)), 0.0, theme::bg().gamma_multiply(0.65));
+            // Edged with what is behind it, to be read over the points without hiding them.
+            for off in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0)] {
+                painter.galley_with_override_text_color(place.min + off, text.clone(), theme::bg());
+            }
             painter.galley(place.min, text, theme::text());
         }
     }
@@ -557,5 +581,25 @@ impl egui_wgpu::CallbackTrait for Sky {
         pass.set_bind_group(0, &p.group, &[]);
         pass.set_vertex_buffer(0, stars.slice(..));
         pass.draw(0..4, 0..*count);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn however_far_it_is_moved_it_stays_in_sight() {
+        for i in 1..2000 {
+            let (low, size) = (i as f32 * 0.000317 - 0.3, i as f32 * 0.00071);
+            let corners = [[low, -low], [low + size, size - low]];
+            for zoom in [1.0, 1.0000001, 1.7, CLOSEST] {
+                for by in [-9.0, 0.0, 9.0] {
+                    let sight = Sight { middle: [by, -by], zoom }.within(corners);
+                    let (room, middle) = (size / 2.0 / zoom, sight.middle[0]);
+                    assert!(middle - room > low - 1e-5 && middle + room < low + size + 1e-5, "{corners:?} {sight:?}");
+                }
+            }
+        }
     }
 }

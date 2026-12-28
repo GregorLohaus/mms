@@ -527,7 +527,7 @@ mod tests {
     fn it_is_as_late_as_it_says() {
         for choice in 0..crate::model::lookahead::CHOICES.len() {
             let mut device = Device::create("Gate", Uid(1)).unwrap();
-            assert_eq!(device.latency_param(), Some(g::LOOKAHEAD));
+            assert_eq!(device.latency_params(), [g::LOOKAHEAD]);
             device.params[g::LOOKAHEAD].value = device.params[g::LOOKAHEAD].normalize(choice as f32);
             let x: Vec<f32> = (0..2048).map(|i| if i == 100 { 0.5 } else { 0.0 }).collect();
             let y = run(&values(&[(g::LOOKAHEAD, choice as f32), (g::RANGE, 0.0)]), &x);

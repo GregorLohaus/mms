@@ -17,7 +17,7 @@ use crate::file::xml::Element;
 use crate::history::{History, describe};
 use crate::media_store;
 use crate::model::{Device, PluginFormat, Project, Uid, ids};
-use crate::multiplayer::{self, Code, Copy, Cursor, Event, HOST, Hosting, Line, On, Person, Phase, Report, Said, Spot, State, Told, Welcome, Who};
+use crate::multiplayer::{self, Code, Copy, Cursor, Event, HOST, Hosting, Line, On, Person, Phase, Report, Route, Said, Spot, State, Told, Welcome, Who};
 use crate::report::Notice;
 use crate::session::{ClipView, Selection};
 use crate::ui::layout::View;
@@ -88,7 +88,7 @@ struct States {
     changing: HashMap<Uid, u64>,
     /// The devices others turned parameters of, whose states are different for that alone.
     turned: HashSet<Uid>,
-    /// Put in here, so nobody else knows its state.
+    /// Put in here, or into another state by a preset, so nobody else knows its state.
     mine: HashSet<Uid>,
     /// The plugins whose windows were open.
     open: HashSet<Uid>,
@@ -166,7 +166,22 @@ struct Bench<'a> {
     selection: &'a mut Selection,
 }
 
+#[cfg(test)]
 impl Multiplayer {
+    /// Joins the session this hosts, on this computer alone.
+    pub(super) fn joined_by(&self, name: &str, password: &str) -> Line {
+        let hosting = self.hosting.as_ref().expect("hosts it");
+        let who = Who { name: name.into(), system: "a test".into() };
+        multiplayer::join_over(Route::Local(hosting.address()), &hosting.code, password, who, std::sync::Arc::new(|| {}))
+    }
+}
+
+impl Multiplayer {
+    /// Has the others get the states these plugins are in here.
+    pub(super) fn tell_states(&mut self, devices: impl IntoIterator<Item = Uid>) {
+        self.states.mine.extend(devices);
+    }
+
     fn new(line: Line, hosting: Option<Hosting>, welcome: &Welcome) -> Self {
         let mut states = States::default();
         for state in &welcome.states {
@@ -375,15 +390,20 @@ fn relay() -> Option<String> {
 impl App {
     /// Shares the project in front with whoever has the code this gives and `password`.
     pub(super) fn host_session(&mut self, password: &str, reports: bool) -> Result<String, String> {
+        self.host_over(Route::Internet(relay()), password, reports)
+    }
+
+    pub(super) fn host_over(&mut self, route: Route, password: &str, reports: bool) -> Result<String, String> {
         if self.multiplayer.is_some() {
             return Err("This project is shared already".into());
         }
         if password.trim().is_empty() {
             return Err("A session needs a password".into());
         }
+        self.settle_preset();
         let project = self.audio.plugins.with_states(&self.project);
         let title = self.display_name();
-        let (hosting, line) = multiplayer::host(&project, title.clone(), who(), password, reports, relay(), self.waker.clone());
+        let (hosting, line) = multiplayer::host_over(route, &project, title.clone(), who(), password, reports, self.waker.clone());
         let code = hosting.code.to_string();
         // The project as it is in the room, until that says so itself.
         let doc = multiplayer::shared(crate::file::document(&self.project, &Selection::default(), false));
@@ -623,10 +643,7 @@ impl App {
             let Some((_, state)) = states.told.get(&id) else { continue };
             if let Some(plugin) = plugins_of(&mut self.project).find(|d| d.id == id).and_then(|d| d.plugin.as_mut()) {
                 plugin.state = Some(state.clone());
-                match plugin.format {
-                    PluginFormat::Ofx => self.video.ofx.set_state(id, state),
-                    _ => plugins.set_state(id, state),
-                }
+                super::presets::put(id, plugin, state, plugins, &mut self.video.ofx);
                 // It may write down the same a bit differently than the one it came from.
                 let same = plugins.state(id).map_or_else(|| hash_of(state), |same| hash_of(&same));
                 states.same.insert(id, same);

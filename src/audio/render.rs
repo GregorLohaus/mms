@@ -243,21 +243,13 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
             Some(_) => {}
         }
         if let Some(previous) = old.tracks.iter_mut().chain(std::iter::once(&mut old.master)).flat_map(|t| t.devices.iter_mut()).find(|s| s.id == slot.id) {
-            if previous.key_delay.len() == slot.key_delay.len() {
-                std::mem::swap(&mut slot.key_delay, &mut previous.key_delay);
-            }
-            let same = |a: &[DelayLine], b: &[DelayLine]| a.iter().map(DelayLine::len).eq(b.iter().map(DelayLine::len));
-            if same(&previous.output_delays, &slot.output_delays) {
-                std::mem::swap(&mut slot.output_delays, &mut previous.output_delays);
-            }
-            if same(&previous.own, &slot.own) {
-                std::mem::swap(&mut slot.own, &mut previous.own);
-            }
+            slot.key_delay.go_on(&mut previous.key_delay);
+            slot.beside.go_on(&mut previous.beside);
+            let several = |lines: &mut [DelayLine], before: &mut [DelayLine]| lines.iter_mut().zip(before).for_each(|(line, before)| line.go_on(before));
+            several(&mut slot.output_delays, &mut previous.output_delays);
+            several(&mut slot.own, &mut previous.own);
             if let (Some(projector), Some(previous)) = (&mut slot.projector, &previous.projector) {
                 projector.showed = previous.showed;
-            }
-            if previous.beside.len() == slot.beside.len() {
-                std::mem::swap(&mut slot.beside, &mut previous.beside);
             }
         }
     }
@@ -273,12 +265,8 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
         std::mem::swap(&mut new.state, state);
     }
     if let Some(old) = old.tracks.iter_mut().find(|t| t.id == new.id) {
-        if old.delay.len() == new.delay.len() {
-            std::mem::swap(&mut new.delay, &mut old.delay);
-        }
-        if old.clips.len() == new.clips.len() {
-            std::mem::swap(&mut new.clips, &mut old.clips);
-        }
+        new.delay.go_on(&mut old.delay);
+        new.clips.go_on(&mut old.clips);
         for tap in &mut new.taps {
             if let Some(old) = old.taps.iter_mut().find(|t| t.source == tap.source) {
                 tap.follow(old);
@@ -292,10 +280,9 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
         for send in &mut new.sends {
             let Some(old) = old.sends.iter_mut().find(|s| s.to == send.to) else { continue };
             send.gains = old.gains;
-            if old.delay.len() == send.delay.len() {
-                std::mem::swap(&mut send.delay, &mut old.delay);
-                send.held = old.held;
-            }
+            // What the line before still holds is heard while it goes over.
+            send.held = if old.held > 0 && old.delay.len() != send.delay.len() { old.held + old.delay.len() + send.delay.len() } else { old.held };
+            send.delay.go_on(&mut old.delay);
         }
     }
 }
@@ -1373,9 +1360,7 @@ impl Renderer {
                         migrate_track(track, &mut self.snapshot);
                     }
                     migrate_track(&mut new.master, &mut self.snapshot);
-                    if new.click.len() == self.snapshot.click.len() {
-                        std::mem::swap(&mut new.click, &mut self.snapshot.click);
-                    }
+                    new.click.go_on(&mut self.snapshot.click);
                     stop_plugins(&mut self.snapshot);
                     let old = std::mem::replace(&mut self.snapshot, new);
                     if let Err(rtrb::PushError::Full(old)) = self.garbage.push(old) {

@@ -494,6 +494,91 @@ fn any_device_keys_another_in_step_with_what_it_keys() {
 }
 
 #[test]
+fn a_ring_modding_ducker_meets_its_key_to_the_sample_behind_whatever_is_late() {
+    use crate::model::duck;
+    let (mut p, tone) = tone_project();
+    let drums = p.add_track("Drums");
+    notes(&mut p, drums, 36);
+    add(&mut p, drums, "Drum Machine", None, &[]);
+    // Under where the output is rounded off, and heard After Fader as loud as in the mix.
+    let volume = &mut p.track_mut(drums).unwrap().volume;
+    volume.value = volume.normalize(-6.0);
+    let played = |p: &Project| {
+        let (_, mut rig) = audio_project(StretchMode::Off, None, ClipKind::Audio);
+        rig.sync(p, false);
+        capture(&mut rig, 2.5)
+    };
+    // Late devices before the ducker, on the key's track, and after the ducker.
+    for (before, keys, after, ahead) in [(0, 0, 0, 0), (10, 0, 0, 0), (0, 5, 0, 0), (10, 1, 5, 0), (0, 0, 0, 1), (0, 0, 0, 2), (10, 1, 5, 3)] {
+        let mut p = p.clone();
+        for (track, ms) in [(tone, before), (drums, keys)] {
+            if ms > 0 {
+                add_late(&mut p, track, None, ms);
+            }
+        }
+        let ducker = add(&mut p, tone, "Ducker", None, &[(duck::MODE, duck::RING as f32), (duck::AMOUNT, 100.0), (duck::LOOKAHEAD, ahead as f32)]);
+        if after > 0 {
+            add_late(&mut p, tone, None, after);
+        }
+        p.set_key(ducker, Some(AudioSource::Fader(drums))).unwrap();
+        p.fit_routing();
+        let both = played(&p);
+        let without = |f: &dyn Fn(&mut Project)| {
+            let mut p = p.clone();
+            f(&mut p);
+            played(&p)
+        };
+        let key = without(&|p| p.track_mut(tone).unwrap().mute = true);
+        let sound = without(&|p| p.track_mut(drums).unwrap().mute = true);
+        assert!(rms(&key) > 0.01 && rms(&sound) > 0.1);
+        // As far as the highest of the key within the lookahead before each moment, all within it after averaged.
+        let ahead = crate::model::lookahead::samples(ahead as f32, SR);
+        let highest: Vec<f32> = (0..key.len()).map(|i| key[i.saturating_sub(ahead)..=i].iter().fold(0.0, |m, k| k.abs().max(m))).collect();
+        let room = |i: usize| highest[i..=i + ahead].iter().sum::<f32>() / (ahead + 1) as f32;
+        let off = (0..key.len() - ahead).map(|i| (sound[i] * (1.0 - room(i).min(1.0)) + key[i] - both[i]).abs()).fold(0.0, f32::max);
+        assert!(off < 2e-5, "{before}, {keys} and {after} ms late, {ahead} samples ahead: off by {off}");
+    }
+}
+
+#[test]
+fn changing_how_far_ahead_a_ducker_looks_while_it_plays_neither_clicks_nor_drops_out() {
+    use crate::model::duck;
+    // Two tracks of the same low tone, one through a ducker nothing plays into: what is heard while
+    // its Lookahead and its Mode are changed, and the other is held back to meet it.
+    let (mut p, tone) = tone_project();
+    let clip = p.track_mut(tone).unwrap().clips[0].clone();
+    let other = p.add_track("Other");
+    let silent = p.add_track("Silent");
+    p.track_mut(other).unwrap().clips.push(clip);
+    for track in [tone, other] {
+        let volume = &mut p.track_mut(track).unwrap().volume;
+        volume.value = volume.normalize(-12.0);
+    }
+    let ducker = add(&mut p, tone, "Ducker", None, &[(duck::AMOUNT, 100.0)]);
+    p.set_key(ducker, Some(AudioSource::Fader(silent))).unwrap();
+    p.fit_routing();
+    let (_, mut rig) = audio_project(StretchMode::Off, None, ClipKind::Audio);
+    rig.sync(&p, false);
+    let steady = capture(&mut rig, 1.5);
+    let steady = &steady[steady.len() - 12000..];
+    let step = |s: &[f32]| s.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f32::max);
+    let (loud, bend) = (rms(steady), step(steady));
+    for (mode, ahead) in [(1, 3), (1, 1), (1, 0), (1, 2), (0, 2), (1, 2), (1, 3), (0, 0)] {
+        let device = p.tracks.iter_mut().flat_map(|t| &mut t.devices).find(|d| d.id == ducker).unwrap();
+        for (param, value) in [(duck::MODE, mode), (duck::LOOKAHEAD, ahead)] {
+            device.params[param].value = device.params[param].normalize(value as f32);
+        }
+        rig.sync(&p, false);
+        let heard = capture(&mut rig, 0.1);
+        assert!(step(&heard) < bend * 1.6, "{mode} {ahead}: it bends by {} where the tone does by {bend}", step(&heard));
+        let least = heard.chunks(1024).map(rms).fold(f32::MAX, f32::min);
+        assert!(least > loud * 0.6, "{mode} {ahead}: down to {least} from {loud}");
+        let after = rms(&heard[2400..]);
+        assert!((after / loud - 1.0).abs() < 0.02, "{mode} {ahead}: in step again they are as loud: {after} for {loud}");
+    }
+}
+
+#[test]
 fn a_track_nobody_takes_from_has_nothing_more_to_do() {
     let mut p = Project::demo();
     p.add_return(None);

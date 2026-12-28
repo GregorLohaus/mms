@@ -278,11 +278,16 @@ fn the_most_alike_are_told_by_more_than_where_they_lie() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A film of `source`, one of ffmpeg's own.
-fn film(path: &Path, source: &str) {
+/// A film of two seconds whose dots `dot` gives by frame, column and row.
+fn film(path: &Path, dot: impl Fn(usize, usize, usize) -> [u8; 3]) {
+    let (width, height) = (160, 90);
+    let raw = path.with_extension("rgb");
+    let dots = (0..20).flat_map(|n| (0..height).flat_map(move |y| (0..width).map(move |x| (n, x, y)))).flat_map(|(n, x, y)| dot(n, x, y));
+    std::fs::write(&raw, dots.collect::<Vec<u8>>()).unwrap();
     let made = crate::platform::command("ffmpeg")
-        .args(["-v", "error", "-y", "-f", "lavfi", "-i", source])
-        .args(crate::ffmpeg::h264(20, "veryfast", crate::ffmpeg::Picture { width: 160, height: 90, fps: 25.0 }))
+        .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "160x90", "-r", "10", "-i"])
+        .arg(&raw)
+        .args(crate::ffmpeg::h264(20, "veryfast", crate::ffmpeg::Picture { width: 160, height: 90, fps: 10.0 }))
         .arg(path)
         .status()
         .unwrap();
@@ -292,10 +297,11 @@ fn film(path: &Path, source: &str) {
 #[test]
 fn videos_lie_apart_by_their_light_and_motion() {
     let dir = folder("videos");
-    let still = |color: &str| format!("color=c={color}:duration=2:size=160x90:rate=25");
-    for (name, source) in [("dark.mp4", still("0x101018")), ("night.mp4", still("0x181020")), ("light.mp4", still("0xf0f0e0")), ("lively.mp4", "testsrc2=duration=2:size=160x90:rate=25,rotate=t*5".into())] {
-        film(&dir.join(name), &source);
+    for (name, color) in [("dark.mp4", [16, 16, 24]), ("night.mp4", [24, 16, 32]), ("light.mp4", [240, 240, 224])] {
+        film(&dir.join(name), |_, _, _| color);
     }
+    // Wide bars that run across it.
+    film(&dir.join("lively.mp4"), |n, x, _| if (x + n * 7) / 20 % 2 == 0 { [230, 60, 40] } else { [20, 40, 90] });
     write(&dir.join("kick.wav"), Kind::Kick, 0);
     let cloud = known(&mut Nebula::kept_in(Arc::new(|| {}), None), &[dir.clone()]);
     let star = |name: &str| cloud.stars.iter().find(|s| s.of.entry.name == name).unwrap_or_else(|| panic!("no {name}, but {:?}", cloud.unread));

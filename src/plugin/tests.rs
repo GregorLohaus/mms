@@ -85,6 +85,41 @@ fn odin2_clap_and_vst3() {
     exercise(PluginFormat::Vst3);
 }
 
+/// A `.vstpreset` of Odin2's puts it into what it was as that was written.
+#[test]
+fn odin2_takes_a_preset_file() {
+    let Some(info) = find(PluginFormat::Vst3, "Odin") else {
+        eprintln!("skipping: no Odin2 VST3 plugin installed");
+        return;
+    };
+    let mut host = PluginHost::new(Arc::new(|| {}));
+    let device = host.create_device(Uid(12), &info).expect("instantiate");
+    let values = |host: &mut PluginHost| host.rescan_params(device.id).unwrap().iter().map(|p| p.value).collect::<Vec<_>>();
+    let state = host.state(device.id).unwrap();
+    let was = values(&mut host);
+    let parts = |state: &[u8]| {
+        let len = u64::from_le_bytes(state[..8].try_into().unwrap()) as usize;
+        (state[8..8 + len].to_vec(), state[16 + len..].to_vec())
+    };
+    let (component, controller) = parts(&state);
+    let file = std::env::temp_dir().join(format!("mms-odin-{}.vstpreset", std::process::id()));
+    std::fs::write(&file, super::vst3_host::tests::preset_file(&info.id, &[(b"Comp", &component), (b"Cont", &controller)])).unwrap();
+    let state = super::offered::state_in(PluginFormat::Vst3, &info.id, &file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    // Changed through what it plays, as the project does it.
+    let turned: Vec<f32> = device.params.iter().enumerate().map(|(i, p)| if i == 5 { 1.0 - p.value } else { p.value }).collect();
+    let mut processor = host.processor(&device, SR).expect("activate");
+    render(processor.as_mut(), &was.iter().map(|v| *v as f32).collect::<Vec<_>>(), 0.1, None);
+    render(processor.as_mut(), &turned, 0.1, None);
+    let changed = host.state(device.id).unwrap();
+    let before = host.load_state(device.id, &state).unwrap();
+    assert_eq!(before, changed);
+    assert_ne!(changed, state);
+    for (is, was) in values(&mut host).iter().zip(&was) {
+        assert!((is - was).abs() < 1e-4, "{is} was {was}");
+    }
+}
+
 #[test]
 #[ignore]
 fn odin2_editor_with_param_changes() {
@@ -392,10 +427,11 @@ fn a_latency_change_restarts_the_plugin_where_it_is_with_its_editor_open() {
     let id = Uid(50);
     let mut host = PluginHost::new(Arc::new(|| {}));
     let instance = Relatching { latency: latency.clone(), asks: asks.clone(), activations: activations.clone() };
-    host.insert(id, super::Process::Shared, Box::new(instance));
+    let plugin = crate::model::PluginRef { format: PluginFormat::Vst3, id: "relatching".into(), path: "/nowhere".into(), state: None };
+    host.insert(id, super::Process::Shared, &plugin, Box::new(instance));
     let mut device = crate::model::Device::create("EQ", id).unwrap();
     device.params.clear();
-    device.plugin = Some(crate::model::PluginRef { format: PluginFormat::Vst3, id: "relatching".into(), path: "/nowhere".into(), state: None });
+    device.plugin = Some(plugin);
     let playing = host.processor(&device, SR).expect("activate");
     assert_eq!((activations.load(SeqCst), host.latency(id)), (1, 0));
     host.slots.get_mut(&id).unwrap().editor = Some(super::Editor { window: 0, resizable: false });
@@ -445,7 +481,7 @@ fn a_latency_change_restarts_the_plugin_where_it_is_with_its_editor_open() {
 mod audio_units {
     use super::*;
     use crate::model::{Device, DeviceKind, PluginRef};
-    use crate::plugin::{PluginEvent, installed};
+    use crate::plugin::{PluginEvent, installed, offered};
 
     fn unit(id: &str) -> PluginInfo {
         scan::audio_units().into_iter().find(|p| p.id == id).unwrap_or_else(|| panic!("no {id}"))
@@ -534,6 +570,89 @@ mod audio_units {
         let value = fresh.rescan_params(device.id).unwrap()[0].value;
         assert!((value - 1234.0).abs() < 1.0, "{value}");
         assert!(!fresh.slots.get_mut(&device.id).unwrap().instance.load_state(b"not a property list"));
+    }
+
+    #[test]
+    fn its_factory_presets_are_told_and_loaded() {
+        let (mut host, device) = loaded(68, "aufx dist appl");
+        let plugin = device.plugin.as_ref().unwrap();
+        let (offers, _) = offered::of(plugin.format, &plugin.id);
+        let lofi = offers.iter().find(|o| o.name.contains("Lo-Fi")).unwrap_or_else(|| panic!("{offers:?}"));
+        let was: Vec<f64> = host.rescan_params(device.id).unwrap().iter().map(|p| p.value).collect();
+        let now = |host: &mut PluginHost| host.rescan_params(device.id).unwrap().iter().map(|p| p.value).collect::<Vec<_>>();
+        let before = host.load_offered(device.id, &lofi.origin).unwrap();
+        assert_ne!(now(&mut host), was);
+        host.load_state(device.id, &before).unwrap();
+        assert_eq!(now(&mut host), was, "the state it was in brings it back");
+        // While it plays, too.
+        let mut processor = host.processor(&device, SR).expect("activate");
+        through(processor.as_mut(), &values(&device), 440.0);
+        host.load_offered(device.id, &lofi.origin).unwrap();
+        assert_ne!(now(&mut host), was);
+        assert!(host.load_offered(device.id, &offered::Origin::Factory(9999)).is_err());
+        assert_ne!(now(&mut host), was, "one that isn't there leaves it as it is");
+    }
+
+    /// What is picked in its own window, which goes past the host, is told: by the unit, or by how much
+    /// of it moves.
+    #[test]
+    fn a_preset_it_goes_to_by_itself_is_told() {
+        let (mut host, device) = loaded(71, "aufx dist appl");
+        let id = device.id;
+        let mut project = Project::empty();
+        project.add_track("Fx");
+        project.tracks[0].devices.push(device);
+        host.push_params(&project, 0.0);
+        let start = host.state(id).unwrap();
+        // What it says within a while of `act`, in whichever turns it does.
+        let told = |host: &mut PluginHost, project: &mut Project, act: &mut dyn FnMut(&mut dyn super::super::Instance)| {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            host.idle();
+            host.stand_still(id);
+            act(&mut *host.slots.get_mut(&id).unwrap().instance);
+            let mut said = Vec::new();
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                host.slots.get_mut(&id).unwrap().next_idle = std::time::Instant::now();
+                said.extend(host.idle().0.into_iter().filter_map(|(_, e)| if let PluginEvent::Preset(p) = e { Some(p) } else { None }));
+            }
+            // The project goes along, as mms has it do.
+            crate::plugin::follow(&mut project.tracks[0].devices[0], &host.rescan_params(id).unwrap());
+            host.push_params(project, 0.0);
+            said
+        };
+        assert_eq!(told(&mut host, &mut project, &mut |unit| unit.load_offered(&offered::Origin::Factory(3)).unwrap()), [Some(offered::Origin::Factory(3))]);
+        assert_eq!(told(&mut host, &mut project, &mut |unit| assert!(unit.load_state(&start))), [None]);
+        let one = project.tracks[0].devices[0].params[2].clone();
+        assert_eq!(told(&mut host, &mut project, &mut |unit| unit.set_param(one.id, one.max as f64)), []);
+        // Its state set by mms, nothing is.
+        host.push_params(&project, 0.0);
+        host.load_offered(id, &offered::Origin::Factory(5)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!host.idle().0.iter().any(|(_, e)| matches!(e, PluginEvent::Preset(_))));
+    }
+
+    /// An `.aupreset` is a unit's state in a file, which says whose it is.
+    #[test]
+    fn preset_files_are_found_and_are_states() {
+        let (mut host, device) = loaded(69, "aufx lpas appl");
+        let id = device.params[0].id;
+        host.slots.get_mut(&device.id).unwrap().instance.set_param(id, 432.0);
+        let state = host.state(device.id).unwrap();
+        let other = { let (mut host, device) = loaded(70, "aufx hpas appl"); host.state(device.id).unwrap() };
+        let dir = std::env::temp_dir().join(format!("mms-aupresets-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Apple/AULowpass/Dark")).unwrap();
+        std::fs::write(dir.join("Apple/AULowpass/Dark/Cellar.aupreset"), &state).unwrap();
+        std::fs::write(dir.join("Apple/AULowpass/Theirs.aupreset"), other).unwrap();
+        std::fs::write(dir.join("Apple/AULowpass/Broken.aupreset"), b"nothing").unwrap();
+        let found = offered::in_files(PluginFormat::Au, "aufx lpas appl", std::slice::from_ref(&dir));
+        assert_eq!(found.iter().map(|o| (o.group.as_str(), o.name.as_str())).collect::<Vec<_>>(), [("Dark", "Cellar")]);
+        let offered::Origin::File(path) = &found[0].origin else { panic!() };
+        host.slots.get_mut(&device.id).unwrap().instance.set_param(id, 5000.0);
+        host.load_state(device.id, &offered::state_in(PluginFormat::Au, "aufx lpas appl", path).unwrap()).unwrap();
+        let value = host.rescan_params(device.id).unwrap()[0].value;
+        assert!((value - 432.0).abs() < 1.0, "{value}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -649,4 +768,31 @@ fn a_struck_note_keeps_the_longer_end_and_a_channel_has_all_its_pitches() {
     assert_eq!(slice(1.0, &[note(64, 1.0, 2.0, 2)]), (vec![(false, 64), (true, 64)], vec![60, 67]));
     assert_eq!(slice(3.0, &[]), (vec![], vec![60, 67]));
     assert_eq!(slice(4.0, &[]), (vec![(false, 60), (false, 64), (false, 67)], vec![]));
+}
+
+/// Prints what the plugins on this computer offer: `cargo test what_plugins_offer -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn what_plugins_offer() {
+    let mut infos: Vec<PluginInfo> = scan::bundles().into_iter().filter_map(|(f, p)| scan::scan_in_process(f, &p).ok()).flatten().collect();
+    #[cfg(target_os = "macos")]
+    infos.extend(super::au_host::list());
+    for info in infos {
+        if info.format == PluginFormat::Ofx {
+            continue;
+        }
+        let mut host = PluginHost::new(Arc::new(|| {}));
+        let offers = match host.create_device(Uid(1), &info) {
+            Ok(_) => host.slots.get_mut(&Uid(1)).unwrap().instance.offers(),
+            Err(e) => {
+                println!("{:?} {}: {e}", info.format, info.name);
+                continue;
+            }
+        };
+        let found = if info.format == PluginFormat::Clap { super::clap_host::presets(&info.path, &info.id).unwrap() } else { Vec::new() };
+        println!("{:?} {} ({}): tells {}, found {}", info.format, info.name, info.id, offers.len(), found.len());
+        for o in offers.iter().chain(&found).take(12) {
+            println!("    [{}] {} {:?} {:?}", o.group, o.name, o.about, o.origin);
+        }
+    }
 }

@@ -120,8 +120,9 @@ pub fn parse(text: &str, values: &[Value]) -> Option<f64> {
     }
 }
 
-/// Where a device has how late its echoes are, by the indices of its parameters: a time in
-/// milliseconds, or with Sync on a note value at the song's tempo, played as its Feel says.
+/// Where a device has how late its echoes are, or how long what it does lasts, by the indices of its
+/// parameters: a time in milliseconds, or with Sync on a note value at the song's tempo, played as its
+/// Feel says.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Timing {
     pub time: usize,
@@ -131,7 +132,7 @@ pub struct Timing {
 }
 
 impl Timing {
-    /// The note value an echo takes with Sync on, in beats, from the parameters' real values; none
+    /// The note value it takes with Sync on, in beats, from the parameters' real values; none
     /// with it off.
     pub fn beats(&self, params: &[f32]) -> Option<f64> {
         let p = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);

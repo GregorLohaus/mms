@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::window::{Desktop, WindowEvent};
+use super::offered::{Offered, Origin};
 use super::{Editor, Instance, ParamInfo, PluginEvent, PluginProcessor};
 use crate::audio::dsp::{Block, Context, Expression, NoteOn, SLICE};
 use crate::model::PluginFormat;
@@ -79,6 +80,8 @@ enum Request {
     SaveState(u64),
     LoadState(u64, Vec<u8>),
     SetParam(u64, u32, f64),
+    Offers(u64),
+    LoadOffered(u64, Origin),
     Activate { slot: u64, sample_rate: f32, params: Vec<u32>, send_initial: bool },
     Idle(u64),
     Latency(u64),
@@ -107,11 +110,13 @@ enum Reply {
     Params(Vec<WireParam>),
     State(Option<Vec<u8>>),
     Done(bool),
+    Offers(Vec<Offered>),
+    Took(Result<(), String>),
     Activated(Result<u32, String>),
     Latency(u32),
     /// Parameter changes; whether it asked for its parameters to be read again, and to be
     /// restarted; and whether the user closed its editor window.
-    Events { values: Vec<(u32, f64)>, rescan: bool, restart: bool, closed: bool },
+    Events { values: Vec<(u32, f64)>, rescan: bool, restart: bool, preset: Option<Origin>, closed: bool },
     /// The editor opened, and whether it can be resized.
     Editor(Result<bool, String>),
 }
@@ -266,6 +271,8 @@ impl Hosting {
                 }
                 Reply::Done(true)
             }
+            Request::Offers(slot) => Reply::Offers(slots.get_mut(&slot).map(|h| h.instance.offers()).unwrap_or_default()),
+            Request::LoadOffered(slot, preset) => Reply::Took(slots.get_mut(&slot).ok_or("No such plugin".to_string()).and_then(|h| h.instance.load_offered(&preset))),
             Request::Activate { slot, sample_rate, params, send_initial } => Reply::Activated(match slots.get_mut(&slot) {
                 Some(h) => match h.instance.processor(sample_rate, params, send_initial) {
                     Some(p) => {
@@ -288,6 +295,7 @@ impl Hosting {
                     values,
                     rescan: events.iter().any(|e| matches!(e, PluginEvent::Rescan)),
                     restart: events.iter().any(|e| matches!(e, PluginEvent::Restart)),
+                    preset: events.into_iter().rev().find_map(|e| if let PluginEvent::Preset(preset) = e { preset } else { None }),
                     closed,
                 }
             }
@@ -712,7 +720,7 @@ impl Instance for RemoteInstance {
     }
 
     fn idle(&mut self, events: &mut Vec<PluginEvent>) -> Option<Duration> {
-        if let Ok(Reply::Events { values, rescan, restart, closed }) = self.host.call(&Request::Idle(self.slot), CALL_TIMEOUT) {
+        if let Ok(Reply::Events { values, rescan, restart, preset, closed }) = self.host.call(&Request::Idle(self.slot), CALL_TIMEOUT) {
             self.editor_closed |= closed;
             events.extend(values.into_iter().map(|(id, plain)| PluginEvent::Value { id, plain }));
             if rescan {
@@ -721,12 +729,27 @@ impl Instance for RemoteInstance {
             if restart {
                 events.push(PluginEvent::Restart);
             }
+            events.extend(preset.map(|preset| PluginEvent::Preset(Some(preset))));
         }
         Some(Duration::from_millis(100))
     }
 
     fn set_param(&mut self, id: u32, plain: f64) {
         let _ = self.host.call(&Request::SetParam(self.slot, id, plain), CALL_TIMEOUT);
+    }
+
+    fn offers(&mut self) -> Vec<Offered> {
+        match self.host.call(&Request::Offers(self.slot), CALL_TIMEOUT) {
+            Ok(Reply::Offers(presets)) => presets,
+            _ => Vec::new(),
+        }
+    }
+
+    fn load_offered(&mut self, preset: &Origin) -> Result<(), String> {
+        match self.host.call(&Request::LoadOffered(self.slot, preset.clone()), LOAD_TIMEOUT)? {
+            Reply::Took(took) => took,
+            _ => Err("Unexpected reply from the plugin process".into()),
+        }
     }
 
     fn latency(&mut self) -> u32 {

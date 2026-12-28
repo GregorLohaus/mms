@@ -1,14 +1,17 @@
 //! The tools as a whole, and used by an agent on an app that has no window.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use eframe::egui;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::history::History;
 use crate::mcp::server::{Address, listed};
 use crate::mcp::tests::{ask, call, found};
 use crate::mcp::tool::readme;
+use crate::plugin::PluginEvent;
 
 /// An app with a new project, which makes no sound and shows nothing.
 struct Quiet {
@@ -40,6 +43,7 @@ impl Quiet {
 
     /// Ends a frame as the app does: what was changed in it becomes a step of the history.
     fn end_frame(&mut self) {
+        self.app.settle_preset();
         let label = self.app.session.action_label.take();
         self.app.history.commit(&mut self.app.project, &self.app.session.selection, false, label);
     }
@@ -227,6 +231,22 @@ fn a_track_takes_the_sound_of_a_device_deep_in_another() {
 }
 
 #[test]
+fn an_agent_draws_a_duckers_curve_and_it_is_undone_as_the_users() {
+    let mut mms = Quiet::new();
+    let track = mms.app.project.tracks[0].id.0;
+    let ducker = mms.get("devices", json!({ "action": "add", "track": track, "name": "Ducker" }))["device"].clone();
+    let curve = |mms: &mut Quiet| mms.get("get_device", json!({ "action": "cycle", "device": ducker }));
+    let first = curve(&mut mms);
+    assert_eq!((&first["length"], first["points"].as_array().map(Vec::len)), (&json!(1.0), Some(2)));
+    mms.step("device_content", json!({ "action": "add_cycle_point", "device": ducker, "beat": 0.25, "value": 0.4 }), "Edit Ducker Curve");
+    mms.step("device_content", json!({ "action": "set_cycle_point", "device": ducker, "point": 1, "beat": 0.5, "shape": "hold" }), "Edit Ducker Curve");
+    assert_eq!(curve(&mut mms)["points"][1], json!({ "beat": 0.5, "value": 0.4, "shape": "hold" }));
+    assert!(mms.call("device_content", json!({ "action": "cycle_length", "device": ducker, "length": "1/4" })).unwrap_err().contains("Length"));
+    mms.step("device_content", json!({ "action": "remove_cycle_point", "device": ducker, "point": 1 }), "Edit Ducker Curve");
+    assert_eq!(curve(&mut mms), first);
+}
+
+#[test]
 fn notes_are_expressed_and_layers_set() {
     let mut mms = Quiet::new();
     let track = mms.app.project.tracks[0].id.0;
@@ -275,7 +295,7 @@ fn all_that_is_told_can_be_asked_for() {
         mms.get("get_clips", json!({ "action": action, "clip": clip }));
     }
     mms.get("get_clips", json!({ "action": "markers", "clip": animation }));
-    for (name, action) in [("Drum Machine", "kit"), ("Acid Synth", "pattern"), ("Arpeggiator", "pattern"), ("Script", "script"), ("Sampler", "zones"), ("Time", "cycle"), ("Drum Machine", "outputs"), ("Polysynth", "presets"), ("Reverb", "modulators"), ("Color", "inputs"), ("Mask", "mask")] {
+    for (name, action) in [("Drum Machine", "kit"), ("Acid Synth", "pattern"), ("Arpeggiator", "pattern"), ("Script", "script"), ("Sampler", "zones"), ("Time", "cycle"), ("Ducker", "cycle"), ("Drum Machine", "outputs"), ("Polysynth", "presets"), ("Reverb", "modulators"), ("Color", "inputs"), ("Mask", "mask")] {
         let device = mms.get("devices", json!({ "action": "add", "track": track, "name": name }))["device"].clone();
         let told = mms.get("get_device", json!({ "action": action, "device": device }));
         assert!(told.as_object().is_some_and(|o| !o.is_empty()), "{name} {action}: {told}");
@@ -605,4 +625,252 @@ fn agents_find_files_by_how_they_sound() {
     assert_eq!(alike[0]["path"], json!(dir.join("b.wav")));
     assert!(alike.len() == 2 && alike[0]["off"].as_f64() < alike[1]["off"].as_f64());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A folder of a test's own that presets are kept in, gone when it is done.
+struct PresetHome(std::path::PathBuf);
+
+impl PresetHome {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("mms-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::presets::HOME.set(Some(dir.clone()));
+        Self(dir)
+    }
+}
+
+impl Drop for PresetHome {
+    fn drop(&mut self) {
+        crate::presets::HOME.set(None);
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Puts a plugin of the tests' own on the first track.
+fn with_plugin(mms: &mut Quiet, format: crate::model::PluginFormat, id: &str) -> (Uid, crate::plugin::fake::Fake) {
+    let uid = mms.app.project.new_id();
+    let (device, fake) = crate::plugin::fake::load(&mut mms.app.audio.plugins, uid, format, id);
+    mms.app.project.tracks[0].devices.push(device);
+    mms.end_frame();
+    (uid, fake)
+}
+
+fn cutoff(mms: &Quiet) -> f32 {
+    mms.app.project.tracks[0].devices.last().unwrap().params[0].value
+}
+
+#[test]
+fn a_plugins_state_is_kept_as_a_preset_and_loading_it_is_a_step_that_goes_back_and_forth() {
+    use crate::model::PluginFormat;
+    let home = PresetHome::new("plugin-presets");
+    let mut mms = Quiet::new();
+    let (id, fake) = with_plugin(&mut mms, PluginFormat::Clap, "com.example.fake");
+    let device = id.0;
+    let names = |mms: &mut Quiet, device: u64| -> Vec<String> {
+        let told = mms.get("get_device", json!({ "action": "presets", "device": device }));
+        told["presets"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect()
+    };
+    let own = ["Warm Pad", "Glass Bell", "Sub Bass"];
+    assert_eq!(names(&mut mms, device), own);
+
+    // Kept with what only its state tells.
+    *fake.sound.lock().unwrap() = crate::plugin::fake::Sound { cutoff: 0.25, patch: "growl".into() };
+    let path = mms.get("presets", json!({ "action": "save", "device": device, "name": "Growl" }))["path"].as_str().unwrap().to_string();
+    assert_eq!(std::path::Path::new(&path), home.0.join("presets/plugins/clap/com-example-fake/growl.mmsd"));
+    *fake.sound.lock().unwrap() = crate::plugin::fake::Sound { cutoff: 0.75, patch: "bell".into() };
+    mms.app.project.tracks[0].devices.last_mut().unwrap().params[0].value = 0.75;
+    mms.end_frame();
+
+    let sound = || fake.sound.lock().unwrap().clone();
+    let gives = mms.step("presets", json!({ "action": "load", "device": device, "name": "growl" }), "Load Preset Growl");
+    assert_eq!(gives["done"], true);
+    assert_eq!((sound().patch.as_str(), cutoff(&mms)), ("growl", 0.25));
+    mms.get("edit", json!({ "action": "undo" }));
+    assert_eq!((sound(), cutoff(&mms)), (crate::plugin::fake::Sound { cutoff: 0.75, patch: "bell".into() }, 0.75), "back in the state it was in");
+    mms.get("edit", json!({ "action": "redo" }));
+    assert_eq!((sound().patch.as_str(), cutoff(&mms)), ("growl", 0.25));
+
+    // What the plugin says of its parameters while it settles is part of the step.
+    mms.get("edit", json!({ "action": "undo" }));
+    let steps = mms.app.history.entries().len();
+    mms.get("presets", json!({ "action": "load", "device": device, "name": "Growl" }));
+    fake.sound.lock().unwrap().cutoff = 0.4;
+    fake.says.lock().unwrap().push(PluginEvent::Value { id: 7, plain: 0.4 });
+    assert!(mms.app.preset_settles().is_some());
+    mms.app.sync_plugins(&mms.ctx.clone());
+    mms.end_frame();
+    assert_eq!((cutoff(&mms), mms.app.history.entries().len()), (0.4, steps + 1));
+    mms.get("edit", json!({ "action": "undo" }));
+    assert_eq!((sound().patch.as_str(), cutoff(&mms)), ("bell", 0.75));
+
+    // One that fails leaves all as it was.
+    let broken = crate::presets::Preset { state: Some(Arc::from(b"nonsense".as_slice())), ..crate::presets::find(&crate::presets::Owner::Plugin(PluginFormat::Clap, "com.example.fake".into()), "Growl").unwrap() };
+    let (before, steps) = (mms.app.project.clone(), mms.app.history.entries().len());
+    assert!(mms.app.load_preset(id, &broken).is_err());
+    mms.end_frame();
+    assert_eq!((sound().patch.as_str(), mms.app.project == before, mms.app.history.entries().len()), ("bell", true, steps));
+
+    // Another plugin, or the same in another format, hasn't got it.
+    let (other, _) = with_plugin(&mut mms, PluginFormat::Vst3, "com.example.fake");
+    assert_eq!(names(&mut mms, other.0), own);
+    assert_eq!(names(&mut mms, device), ["Growl", "Warm Pad", "Glass Bell", "Sub Bass"], "yours come first");
+    mms.get("presets", json!({ "action": "delete", "device": device, "name": "Growl" }));
+    assert!(!std::path::Path::new(&path).exists());
+}
+
+#[test]
+fn a_saved_project_goes_back_over_a_preset_that_was_loaded() {
+    let _home = PresetHome::new("plugin-presets-saved");
+    let mut mms = Quiet::new();
+    let (id, fake) = with_plugin(&mut mms, crate::model::PluginFormat::Clap, "com.example.saved");
+    mms.get("presets", json!({ "action": "save", "device": id.0, "name": "Start" }));
+    *fake.sound.lock().unwrap() = crate::plugin::fake::Sound { cutoff: 0.5, patch: "bell".into() };
+    mms.end_frame();
+    mms.get("presets", json!({ "action": "load", "device": id.0, "name": "Start" }));
+    mms.end_frame();
+    let project = mms.app.audio.plugins.with_states(&mms.app.project);
+    let bytes = crate::file::to_bytes(&project, &mms.app.session.selection, Some(&mms.app.history)).unwrap();
+    let loaded = crate::file::from_bytes(&bytes).unwrap();
+    mms.app.project = loaded.project.clone();
+    mms.app.history = History::restore(loaded.history.unwrap(), &loaded.project, &loaded.selection);
+    assert_eq!(fake.sound.lock().unwrap().patch, "init");
+    mms.get("edit", json!({ "action": "undo" }));
+    assert_eq!(fake.sound.lock().unwrap().patch, "bell");
+}
+
+/// An OFX plugin's parameters are in the project, and the rest of it is a state its presets have too.
+#[test]
+fn a_video_plugins_preset_has_its_parameters_and_its_state() {
+    use crate::model::{Extra, PluginFormat};
+    let _home = PresetHome::new("ofx-presets");
+    let mut mms = Quiet::new();
+    let (id, _) = with_plugin(&mut mms, PluginFormat::Ofx, "net.example.blur");
+    mms.app.audio.plugins = crate::plugin::PluginHost::new(Arc::new(|| {}));
+    let set = |mms: &mut Quiet, value: f32, text: &str, state: &[u8]| {
+        let d = mms.app.project.tracks[0].devices.last_mut().unwrap();
+        d.params[0].value = value;
+        d.extras = vec![Extra { name: "title".into(), text: text.into(), ..Default::default() }];
+        d.plugin.as_mut().unwrap().state = Some(state.into());
+        mms.end_frame();
+    };
+    let is = |mms: &Quiet| {
+        let d = mms.app.project.tracks[0].devices.last().unwrap();
+        (d.params[0].value, d.extras[0].text.clone(), d.plugin.as_ref().unwrap().state.as_deref().unwrap().to_vec())
+    };
+    set(&mut mms, 0.2, "soft", b"one");
+    mms.get("presets", json!({ "action": "save", "device": id.0, "name": "Soft" }));
+    set(&mut mms, 0.9, "hard", b"two");
+    mms.get("presets", json!({ "action": "load", "device": id.0, "name": "Soft" }));
+    assert_eq!(is(&mms), (0.2, "soft".into(), b"one".to_vec()));
+    mms.get("edit", json!({ "action": "undo" }));
+    assert_eq!(is(&mms), (0.9, "hard".into(), b"two".to_vec()));
+    mms.get("edit", json!({ "action": "redo" }));
+    assert_eq!(is(&mms), (0.2, "soft".into(), b"one".to_vec()));
+}
+
+/// Goes on in all of `apps`, as they do each frame, until `ready`.
+fn until(what: &str, apps: &mut [Quiet; 2], ready: impl Fn(&[Quiet; 2]) -> bool) {
+    let start = std::time::Instant::now();
+    while !ready(apps) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "waited for {what}");
+        for mms in apps.iter_mut() {
+            mms.end_frame();
+            mms.app.sync_multiplayer(&mms.ctx.clone());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// What a preset puts a plugin into reaches the others in a project, who haven't got its file.
+#[test]
+fn others_in_the_project_get_the_state_a_preset_puts_a_plugin_into() {
+    let home = PresetHome::new("plugin-presets-shared");
+    let mut mms = Quiet::new();
+    let (id, mine) = with_plugin(&mut mms, crate::model::PluginFormat::Clap, "com.example.shared");
+    *mine.sound.lock().unwrap() = crate::plugin::fake::Sound { cutoff: 0.25, patch: "growl".into() };
+    let path = mms.app.save_preset(id, "Growl").unwrap();
+    *mine.sound.lock().unwrap() = crate::plugin::fake::Sound { cutoff: 0.5, patch: "bell".into() };
+    mms.end_frame();
+
+    mms.app.host_over(crate::multiplayer::Route::Local("127.0.0.1:0".parse().unwrap()), "open", false).unwrap();
+    let mut guest = Quiet::new();
+    guest.app.joining = Some(mms.app.multiplayer.as_ref().unwrap().joined_by("Ben", "open"));
+    let mut apps = [mms, guest];
+    until("the project", &mut apps, |[_, guest]| guest.app.multiplayer.is_some());
+    let (_, theirs) = crate::plugin::fake::load(&mut apps[1].app.audio.plugins, id, crate::model::PluginFormat::Clap, "com.example.shared");
+
+    let preset = crate::presets::find(&crate::presets::Owner::Plugin(crate::model::PluginFormat::Clap, "com.example.shared".into()), "Growl").unwrap();
+    apps[0].app.load_preset(id, &preset).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let patch = |fake: &crate::plugin::fake::Fake| fake.sound.lock().unwrap().patch.clone();
+    until("the preset", &mut apps, |[_, guest]| patch(&theirs) == "growl" && cutoff(guest) == 0.25);
+    apps[0].get("edit", json!({ "action": "undo" }));
+    until("what it was before", &mut apps, |[_, guest]| patch(&theirs) == "bell" && cutoff(guest) == 0.5);
+    apps[0].get("edit", json!({ "action": "redo" }));
+    until("the preset again", &mut apps, |[_, guest]| patch(&theirs) == "growl" && cutoff(guest) == 0.25);
+    assert_eq!(patch(&mine), "growl");
+    drop(home);
+}
+
+/// The presets a plugin offers are loaded as yours are, and one goes through all of them.
+#[test]
+fn the_presets_a_plugin_offers_are_loaded_as_steps() {
+    let _home = PresetHome::new("plugin-presets-offered");
+    let mut mms = Quiet::new();
+    let (id, fake) = with_plugin(&mut mms, crate::model::PluginFormat::Au, "com.example.offers");
+    let device = id.0;
+    let patch = || fake.sound.lock().unwrap().patch.clone();
+    mms.step("presets", json!({ "action": "load", "device": device, "name": "glass bell" }), "Load Preset Glass Bell");
+    assert_eq!((patch().as_str(), cutoff(&mms)), ("Glass Bell", 0.2));
+    let told = mms.get("get_device", json!({ "action": "presets", "device": device, "find": "bell" }));
+    assert_eq!((&told["on"], &told["presets"], &told["changed_since"]), (&json!("Glass Bell"), &json!([{ "name": "Glass Bell" }]), &Value::Null));
+    // One call right after another is a step each.
+    for (action, name) in [("next", "Sub Bass"), ("next", "Warm Pad"), ("previous", "Sub Bass")] {
+        assert_eq!(mms.get("presets", json!({ "action": action, "device": device }))["name"], name);
+        assert_eq!(patch(), name);
+    }
+    mms.get("edit", json!({ "action": "undo" }));
+    assert_eq!(patch(), "Warm Pad");
+    mms.get("edit", json!({ "action": "undo" }));
+    mms.get("edit", json!({ "action": "undo" }));
+    assert_eq!((patch().as_str(), cutoff(&mms)), ("Glass Bell", 0.2));
+    // Yours of that name takes the place of its own.
+    *fake.sound.lock().unwrap() = crate::plugin::fake::Sound { cutoff: 0.9, patch: "mine".into() };
+    mms.get("presets", json!({ "action": "save", "device": device, "name": "Warm Pad" }));
+    mms.get("presets", json!({ "action": "next", "device": device }));
+    assert_eq!(patch(), "Glass Bell");
+    mms.get("presets", json!({ "action": "previous", "device": device }));
+    assert_eq!(patch(), "mine");
+}
+
+/// What a plugin is on is said by what goes on in its own window too, but a knob turned there leaves
+/// it on the preset it was set from.
+#[test]
+fn a_preset_picked_in_a_plugins_window_is_the_one_shown() {
+    use crate::plugin::offered::Origin;
+    let _home = PresetHome::new("plugin-presets-window");
+    let mut mms = Quiet::new();
+    let (id, fake) = with_plugin(&mut mms, crate::model::PluginFormat::Au, "com.example.window");
+    let on = |mms: &Quiet| mms.app.project.tracks.iter().flat_map(|t| &t.devices).find(|d| d.id == id).unwrap().preset.clone();
+    let say = |mms: &mut Quiet, event: PluginEvent| {
+        mms.app.audio.plugins.stand_still(id);
+        fake.says.lock().unwrap().push(event);
+        mms.app.sync_plugins(&mms.ctx.clone());
+        mms.end_frame();
+    };
+    mms.get("presets", json!({ "action": "load", "device": id.0, "name": "Glass Bell" }));
+    // Said while mms loads one, it is what mms loads.
+    fake.says.lock().unwrap().push(PluginEvent::Preset(Some(Origin::Factory(0))));
+    mms.app.sync_plugins(&mms.ctx.clone());
+    assert_eq!(on(&mms).as_deref(), Some("Glass Bell"));
+    say(&mut mms, PluginEvent::Value { id: 7, plain: 0.7 });
+    assert_eq!((on(&mms).as_deref(), cutoff(&mms)), (Some("Glass Bell"), 0.7));
+    say(&mut mms, PluginEvent::Preset(Some(Origin::Factory(2))));
+    assert_eq!(on(&mms).as_deref(), Some("Sub Bass"));
+    say(&mut mms, PluginEvent::Preset(Some(Origin::Factory(99))));
+    assert_eq!(on(&mms).as_deref(), Some("Sub Bass"), "one it doesn't offer says nothing");
+    mms.get("edit", json!({ "action": "undo" }));
+    assert_eq!(on(&mms).as_deref(), Some("Glass Bell"));
+    say(&mut mms, PluginEvent::Preset(None));
+    assert_eq!(on(&mms), None);
 }

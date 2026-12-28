@@ -24,6 +24,8 @@ pub mod pitch_editor;
 mod echoes;
 pub mod pitch_shifter_editor;
 pub mod placing;
+#[cfg(windows)]
+pub mod plugin_window;
 pub mod editor;
 mod eq_editor;
 pub mod filter_plot;

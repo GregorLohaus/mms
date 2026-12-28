@@ -21,6 +21,8 @@ use crate::audio::dsp::{Block, NoteOn, PluginProcessor, SLICE};
 use crate::model::{Device, DeviceKind, Param, PluginFormat, PluginRef, Project, Uid};
 use offered::{Offered, Origin};
 use window::{Desktop, WindowEvent};
+#[cfg(windows)]
+pub use window::Place;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginInfo {
@@ -571,6 +573,9 @@ pub struct PluginHost {
     /// The plugin processes running, by what they are for.
     #[cfg(unix)]
     hosts: HashMap<Process, std::sync::Weak<remote::Host>>,
+    /// The editor in mms's window clicked last (see `take_clicked`).
+    #[cfg(windows)]
+    clicked: Option<Uid>,
 }
 
 #[cfg(target_os = "linux")]
@@ -600,6 +605,8 @@ impl PluginHost {
             loaders: Loaders::default(),
             slots: HashMap::new(),
             desktop: None,
+            #[cfg(windows)]
+            clicked: None,
             waker,
             errors: HashMap::new(),
             graveyard: HashMap::new(),
@@ -854,6 +861,66 @@ impl PluginHost {
         self.slots.get(&id).is_some_and(|s| s.editor.is_some())
     }
 
+    /// Whether plugins' editors are in windows of mms's own (`ui::plugin_window`), which stand as its
+    /// others do. Elsewhere than on Windows they are the system's.
+    pub const EDITORS_INSIDE: bool = cfg!(windows);
+
+    /// Closes the editors that `stays` doesn't say to keep, where they are in windows of mms's.
+    pub fn close_editors(&mut self, stays: impl Fn(Uid) -> bool) {
+        let gone: Vec<Uid> = self.slots.iter().filter(|(id, s)| Self::EDITORS_INSIDE && s.editor.is_some() && !stays(**id)).map(|(id, _)| *id).collect();
+        for id in gone {
+            self.close_editor(id);
+        }
+    }
+
+    /// The open editors that are in mms's window: how large each is in pixels, and whether that can be
+    /// changed.
+    #[cfg(windows)]
+    pub fn editors_inside(&self) -> Vec<(Uid, (u32, u32), bool)> {
+        let Some(desktop) = &self.desktop else { return Vec::new() };
+        let mut open: Vec<_> = self.slots.iter().filter_map(|(id, s)| s.editor.as_ref().and_then(|e| Some((*id, desktop.inside(e.window)?, e.resizable)))).collect();
+        open.sort_by_key(|(id, ..)| *id);
+        open
+    }
+
+    /// Puts an editor that is in mms's window somewhere in it, or hides it.
+    #[cfg(windows)]
+    pub fn place_editor(&self, id: Uid, place: Option<Place>) {
+        if let (Some(desktop), Some(editor)) = (&self.desktop, self.slots.get(&id).and_then(|s| s.editor.as_ref())) {
+            desktop.place(editor.window, place);
+        }
+    }
+
+    /// Asks an editor in mms's window to be of this size, in pixels. The plugin may make it another.
+    #[cfg(windows)]
+    pub fn resize_editor(&self, id: Uid, width: u32, height: u32) {
+        if let (Some(desktop), Some(editor)) = (&self.desktop, self.slots.get(&id).and_then(|s| s.editor.as_ref())) {
+            desktop.resize(editor.window, width, height, editor.resizable);
+        }
+    }
+
+    /// Has the editors in mms's window go on, each time mms draws (see `Desktop::turn`).
+    #[cfg(windows)]
+    pub fn turn_editors(&self) {
+        if let Some(desktop) = &self.desktop {
+            desktop.turn();
+        }
+    }
+
+    /// Gives mms the keyboard, should an editor in its window have it.
+    #[cfg(windows)]
+    pub fn take_keyboard(&self) {
+        if let Some(desktop) = &self.desktop {
+            desktop.take_keyboard();
+        }
+    }
+
+    /// The editor in mms's window that was clicked last, since last asked.
+    #[cfg(windows)]
+    pub fn take_clicked(&mut self) -> Option<Uid> {
+        self.clicked.take()
+    }
+
     pub fn has_editor(&mut self, id: Uid) -> bool {
         self.slots.get_mut(&id).is_some_and(|s| s.instance.has_editor())
     }
@@ -885,9 +952,17 @@ impl PluginHost {
         let mut out = Vec::new();
         if let Some(desktop) = &self.desktop {
             for event in desktop.poll() {
+                #[cfg(windows)]
+                if let WindowEvent::Clicked(window) = event {
+                    let of = |s: &Slot| s.editor.as_ref().is_some_and(|e| e.window == window);
+                    self.clicked = self.slots.iter().find(|(_, s)| of(s)).map(|(id, _)| *id).or(self.clicked);
+                    continue;
+                }
                 let (window, size) = match event {
                     WindowEvent::Close(w) => (w, None),
                     WindowEvent::Resized(w, width, height) => (w, Some((width, height))),
+                    #[cfg(windows)]
+                    WindowEvent::Clicked(_) => continue,
                 };
                 let Some((&id, slot)) = self
                     .slots

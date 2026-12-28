@@ -38,6 +38,23 @@ pub type Handle = u64;
 pub enum WindowEvent {
     Close(Handle),
     Resized(Handle, u32, u32),
+    /// Pressed with the mouse, in what the plugin draws.
+    #[cfg(windows)]
+    Clicked(Handle),
+}
+
+/// Where an editor is that is in a window of mms's (see `Desktop::place`), in pixels from the top left of
+/// what mms draws on.
+#[cfg(windows)]
+#[derive(Clone, PartialEq, Debug)]
+pub struct Place {
+    /// Its top left corner.
+    pub at: (i32, i32),
+    /// What of it is in sight: left, top, right and bottom.
+    pub shown: [i32; 4],
+    /// What mms draws over it, each the same way. The system has a plugin's window on top of all that mms
+    /// draws, so it is cut out of it.
+    pub over: Vec<[i32; 4]>,
 }
 
 #[cfg(windows)]

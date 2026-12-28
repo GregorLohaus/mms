@@ -1032,10 +1032,20 @@ impl Session {
         }
     }
 
-    /// Closes the editors whose windows are neither pinned nor collapsed, `clicked` being the panel a
-    /// click was in: any but the one of the devices, whose modulators are mapped onto an editor's knobs.
+    /// Whether a click in the panel `clicked` closes the editors whose windows are neither pinned nor
+    /// collapsed: in any but the one of the devices, whose modulators are mapped onto an editor's knobs.
+    pub fn closes_editors(&self, clicked: &crate::ui::layout::Panel) -> bool {
+        self.shown_in(clicked) != Some(crate::ui::layout::View::Devices)
+    }
+
+    /// Whether the window of an editor stays through such a click.
+    pub fn editor_stays(&self, of: EditorOf) -> bool {
+        self.standing.get(&of).is_some_and(|s| s.stays())
+    }
+
+    /// Closes those that such a click in `clicked` closes, but for plugins', which `PluginHost` has.
     pub fn close_unpinned_editors(&mut self, clicked: &crate::ui::layout::Panel) {
-        if self.shown_in(clicked) == Some(crate::ui::layout::View::Devices) {
+        if !self.closes_editors(clicked) {
             return;
         }
         let stays = |of: EditorOf| self.standing.get(&of).is_some_and(|s| s.stays());

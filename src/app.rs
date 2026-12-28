@@ -1428,6 +1428,8 @@ impl eframe::App for App {
 
         crate::ui::settings::show(ctx, session);
         crate::ui::synth_editor::show(ctx, project, session, video);
+        #[cfg(windows)]
+        let plugin_windows = crate::ui::plugin_window::show(ctx, project, session, &mut audio.plugins);
         crate::ui::render_dialog::show(ctx, project, session, &name);
         crate::ui::multiplayer::show(ctx, session);
         let mut browser_actions = Vec::new();
@@ -1553,6 +1555,9 @@ impl eframe::App for App {
         let asked = std::mem::take(&mut session.layouts.asked);
         if let Some(clicked) = &clicked {
             session.close_unpinned_editors(clicked);
+            if session.closes_editors(clicked) {
+                audio.plugins.close_editors(|device| session.editor_stays((device, None)));
+            }
         }
         if session.layouts.current == index && session.layouts.generation == generation && session.layouts.list.get(index).is_some_and(|l| l.name == layout.name) {
             let now = session.layouts.current_mut();
@@ -1674,12 +1679,16 @@ impl eframe::App for App {
         self.video.collect();
         self.sync_audio(ctx);
         self.report(ctx);
+        #[cfg(windows)]
+        crate::ui::plugin_window::put(ctx, plugin_windows, &self.audio.plugins);
         self.session.people.paint(ctx);
         cursor::paint(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.leave_all();
+        // Before mms's window goes, and with it those the plugins have in it.
+        self.audio.plugins.close_editors(|_| false);
     }
 }
 

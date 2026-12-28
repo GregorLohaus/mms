@@ -121,7 +121,7 @@ pub static DEVICES: Tool<Run> = Tool {
             let made = ui::devices::paste(&mut app.project, &mut app.session, track, after)?;
             Ok(json!({ "devices": made }).into())
         }),
-        changes("open_editor", "opens a device's editor, a plugin's in a window of its own", &[DEVICE], |app, _, args| {
+        changes("open_editor", "opens a device's editor, a plugin's too", &[DEVICE], |app, _, args| {
             let (track, device) = app.device_at(args)?;
             let (id, title, own) = (device.id, format!("{} — {}", device.name, track.name), has_editor(device));
             if own {
@@ -141,9 +141,9 @@ pub static DEVICES: Tool<Run> = Tool {
             }
             done()
         }),
-        changes("editor_window", "pins the window of a device's editor, so that it stays when the user clicks a panel, or collapses it to its title bar, which stays too; not a plugin's own", &[DEVICE, PINNED, COLLAPSED], |app, _, args| {
+        changes("editor_window", "pins the window of a device's editor, so that it stays when the user clicks a panel, or collapses it to its title bar, which stays too; a plugin's only on Windows, where it is in one of mms's", &[DEVICE, PINNED, COLLAPSED], |app, _, args| {
             let (_, device) = app.device_at(args)?;
-            if !has_editor(device) {
+            if !has_editor(device) && !(device.plugin.is_some() && crate::plugin::PluginHost::EDITORS_INSIDE) {
                 return Err("its editor is no window of mms's".into());
             }
             let standing = app.session.standing.entry((device.id, None)).or_default();

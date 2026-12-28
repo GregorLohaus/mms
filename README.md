@@ -564,9 +564,9 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 | `copy devices` | copies devices with all that is in them; gives their names |
 | `cut devices` | copies devices and takes them away |
 | `paste track [after]` | adds the copied devices to a track; gives the new ones' ids |
-| `open_editor device` | opens a device's editor, a plugin's in a window of its own |
+| `open_editor device` | opens a device's editor, a plugin's too |
 | `close_editor device` | closes it |
-| `editor_window device [pinned] [collapsed]` | pins the window of a device's editor, so that it stays when the user clicks a panel, or collapses it to its title bar, which stays too; not a plugin's own |
+| `editor_window device [pinned] [collapsed]` | pins the window of a device's editor, so that it stays when the user clicks a panel, or collapses it to its title bar, which stays too; a plugin's only on Windows, where it is in one of mms's |
 | `show_output device output on` | shows the parallel chain on an output in the device panel, or folds it |
 | `fold device what on` | folds a device in the device panel to its name, or hides its modulators |
 | `reload_plugin device` | starts a plugin that has crashed again |
@@ -1808,7 +1808,7 @@ Its `description` shows when it is pointed at in a Presets menu. What else a dev
 
 Loading a preset writes the samples in it out to the media store, as opening a project does. A sample that wasn't there when the preset was saved is looked for where it was, and loading the preset says which are missing. A Kick Synth preset taken as a Drum Machine pad's sound brings its click as the pad's sample. The built-in presets are the `.mmsd` files under the source's `presets/`, built into the program; to make or change one, save it in the app and copy its file there.
 
-The editor windows and device cards have a Presets menu for the same, with a field to search it once there are more than a dozen. An editor window is pinned and collapsed as a panel's is; one that is neither closes when a panel other than the one with the devices is clicked. A note effect's editor, where it has no picture of its own, shows under its parameters the notes that went into it (outlined) and came out of it (filled) over the last eight beats, moving on as they play.
+The editor windows and device cards have a Presets menu for the same, with a field to search it once there are more than a dozen. An editor window is pinned and collapsed as a panel's is; one that is neither closes when a panel other than the one with the devices is clicked. On Windows a plugin's editor is in such a window too, resized by its edges where the plugin allows it; keys the plugin has no use for and hands on, as Space, are mms's. On macOS and Linux it is in a window of the system's. A note effect's editor, where it has no picture of its own, shows under its parameters the notes that went into it (outlined) and came out of it (filled) over the last eight beats, moving on as they play.
 
 Sources: [device catalog and normalization](src/model/device.rs), [insertion and removal](src/model/mod.rs), [audio DSP](src/audio/dsp.rs), [video preview](src/ui/preview.rs), [audio snapshot/automation](src/audio/snapshot.rs).
 

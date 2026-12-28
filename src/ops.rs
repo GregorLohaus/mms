@@ -73,19 +73,21 @@ pub fn split_time(project: &mut Project, selection: &mut Selection) -> Option<&'
 
 /// Joins the clips in the selected time range, on each track it covers, into one clip of exactly
 /// the range, and selects them; the error says why a track's clips can't be. An empty range gets
-/// an empty clip of its length on each track.
-pub fn join_time(project: &mut Project, selection: &mut Selection) -> Result<&'static str, String> {
-    let (time, tracks) = time_tracks(selection).ok_or("select a time range with the Time tool to join the clips in it")?;
+/// an empty clip of its length on each track. None where a file is written for it first, which
+/// joins them when it is done (see `Join::ask`).
+pub fn join_time(project: &mut Project, session: &mut crate::session::Session) -> Result<Option<&'static str>, String> {
+    let (time, tracks) = time_tracks(&session.selection).ok_or("select a time range with the Time tool to join the clips in it")?;
     let empty = project.clips_in_range(time.start + 1e-9, time.end - 1e-9, &tracks).is_empty();
-    let made = project.join_range(time.start, time.end, &tracks)?;
+    let join = crate::joining::Join { slot: None, start: time.start, end: time.end, tracks };
+    let Some(made) = join.ask(project, session)? else { return Ok(None) };
     let label = match made.len() {
         _ if !empty => "Join Clips",
         1 => "Add Clip",
         _ => "Add Clips",
     };
-    selection.clips = made.into_iter().collect();
-    selection.prune(project);
-    Ok(label)
+    session.selection.clips = made.into_iter().collect();
+    session.selection.prune(project);
+    Ok(Some(label))
 }
 
 /// Plays `clips` backwards: what `view` shows of them in the selected time on its tracks (see

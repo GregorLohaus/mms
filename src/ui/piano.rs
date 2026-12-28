@@ -8,11 +8,11 @@ use super::piano_roll::{is_black, note_name};
 use super::theme;
 use super::widgets::Table;
 use crate::model::Uid;
-use crate::session::Session;
+use crate::session::{Keyboard, Session};
 
 const HEIGHT: f32 = 96.0;
 /// How hard the mouse plays a key.
-const VELOCITY: f32 = 100.0 / 127.0;
+pub(super) const VELOCITY: f32 = 100.0 / 127.0;
 /// How far down the white keys the black ones reach, and how wide they are.
 const BLACK: (f32, f32) = (0.62, 0.62);
 
@@ -65,6 +65,7 @@ fn whites(pitch: u8) -> usize {
 /// Plays `held`, a pitch and how hard, through `device`'s track for as long as it is asked for, as a
 /// key of the keyboard live notes come from.
 pub fn sound(table: &mut Table<'_>, device: Uid, session: &mut Session, held: Option<(u8, f32)>) {
+    let device = Keyboard::Device(device);
     let playing = held.map(|(pitch, velocity)| (device, pitch, velocity));
     if playing != session.key_play.filter(|(d, ..)| *d == device) {
         session.key_play = playing;

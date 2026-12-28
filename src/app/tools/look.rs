@@ -232,6 +232,7 @@ fn state(app: &mut App, _: &egui::Context, _: &Args) -> Did {
         "master": app.track_told(&p.master),
         "audio": audio,
         "render": render,
+        "bouncing": app.bounce.is_some(),
         "clip_exports_running": Some(app.exports.len()).filter(|n| *n > 0),
         "scanning_plugins": s.scanning_plugins,
         "mms_said": s.status.as_ref().map(|s| s.0.as_str()),
@@ -277,7 +278,9 @@ fn clips(app: &mut App, _: &egui::Context, args: &Args) -> Did {
             "loop": c.loop_region.map(|(a, b)| [round(a), round(b)]),
             "linked_as": c.link.map(|l| l.0),
             "muted": c.muted,
-            "fades": Some([round(c.fade_in), round(c.fade_out)]).filter(|f| *f != [0.0, 0.0]),
+            "fades": Some([round(c.fades().0), round(c.fades().1)]).filter(|f| *f != [0.0, 0.0]),
+            "end_fades": Some([round(c.end_fades().0), round(c.end_fades().1)]).filter(|f| c.active_loop().is_some() && *f != [0.0, 0.0]),
+            "gain_db": c.gain_db(None).map(|db| round(db)).filter(|db| *db != 0.0),
             "holds": content(c),
         })
     });
@@ -350,6 +353,7 @@ fn slices(app: &mut App, _: &egui::Context, args: &Args) -> Did {
             "source": round(s.source),
             "reversed": s.reversed,
             "fades": Some([round(s.fade_in), round(s.fade_out)]).filter(|f| *f != [0.0, 0.0]),
+            "gain_db": Some(round(crate::model::gain::db(s.gain))).filter(|db| *db != 0.0),
             "crossfade_in": Some(round(slices.crossfade_in(s.id))).filter(|c| *c > 0.0),
         })
     });

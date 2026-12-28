@@ -27,6 +27,8 @@ pub struct Slice {
     pub fade_out: f64,
     /// How long it crossfades with the slice that ends where it starts, centred on the cut.
     pub crossfade: f64,
+    /// What its sound is multiplied by, on top of the clip's gain (see `gain`).
+    pub gain: f32,
 }
 
 /// What plays at a moment: a moment of the original, played backwards or not, and how much of it
@@ -39,13 +41,30 @@ pub struct Voice {
     pub weight: f32,
 }
 
-/// A stretch one slice plays, past its own edges where it crossfades, with how it fades in and
-/// out there.
+/// A stretch one slice plays, past its own edges where it crossfades, with its gain and how it fades
+/// in and out: from `from` and to `to`, which are its own ends however little of it the stretch is.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Stretch {
     pub segment: Segment,
+    pub from: f64,
+    pub to: f64,
     pub fade_in: f64,
     pub fade_out: f64,
+    pub gain: f32,
+}
+
+impl Stretch {
+    /// How loud its gain and fades leave `c` of the content.
+    fn gain_at(&self, c: f64) -> f64 {
+        let rise = |at: f64, length: f64| if length > 1e-9 { super::fade_curve((at / length).clamp(0.0, 1.0)) } else { 1.0 };
+        self.gain as f64 * rise(c - self.from, self.fade_in) * rise(self.to - c, self.fade_out)
+    }
+}
+
+/// Where what plays for `length` starts when it is to start at `source`: no further than it can and
+/// still play only what lies in `extent`.
+pub fn slipped(source: f64, length: f64, extent: (f64, f64)) -> f64 {
+    source.clamp(extent.0, (extent.1 - length).max(extent.0))
 }
 
 impl Slice {
@@ -258,7 +277,7 @@ impl Slices {
         if self.list.is_empty() && extent.1 - extent.0 > MIN_LENGTH {
             self.extent = extent;
             let id = self.fresh();
-            self.list.push(Slice { id, start: extent.0, length: extent.1 - extent.0, source: extent.0, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 });
+            self.list.push(Slice { id, start: extent.0, length: extent.1 - extent.0, source: extent.0, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 });
         }
     }
 
@@ -314,60 +333,48 @@ impl Slices {
         vec![voice(s, 1.0)]
     }
 
+    /// The slices that start and end at `edges`, a clip's own, and don't crossfade there: how they
+    /// fade there is how the clip does (see `Clip::fades`).
+    pub fn at_edges(&self, edges: (f64, f64)) -> (Option<&Slice>, Option<&Slice>) {
+        let first = self.list.iter().find(|s| (s.start - edges.0).abs() < 1e-9 && self.crossfade_in(s.id) <= 0.0);
+        let last = self.list.iter().find(|s| (s.end() - edges.1).abs() < 1e-9 && self.crossfade_out(s.id) <= 0.0);
+        (first, last)
+    }
+
     /// What each slice plays from `a` to `b` of the content, past its edges where it crossfades,
-    /// with how it fades in and out; the original itself when there are no slices.
-    pub fn stretches(&self, a: f64, b: f64) -> Vec<(Stretch, Option<&Slice>)> {
+    /// with how it fades in and out, but for the fades at the clip's own `edges`, which are the
+    /// clip's; the original itself when there are no slices.
+    pub fn stretches(&self, a: f64, b: f64, edges: (f64, f64)) -> Vec<(Stretch, Option<&Slice>)> {
         if self.list.is_empty() {
-            return self.parts(a, b).into_iter().map(|(segment, _)| (Stretch { segment, fade_in: 0.0, fade_out: 0.0 }, None)).collect();
+            return self.parts(a, b).into_iter().map(|(segment, _)| (Stretch { segment, from: a, to: b, fade_in: 0.0, fade_out: 0.0, gain: 1.0 }, None)).collect();
         }
+        let (first, last) = self.at_edges(edges);
+        let is = |edge: Option<&Slice>, s: &Slice| edge.is_some_and(|e| e.id == s.id);
         let mut out = Vec::new();
         for s in &self.list {
             let (x_in, x_out) = (self.crossfade_in(s.id), self.crossfade_out(s.id));
-            let (from, to) = ((s.start - x_in / 2.0).max(a), (s.end() + x_out / 2.0).min(b));
-            if to - from <= 1e-9 {
+            let (from, to) = (s.start - x_in / 2.0, s.end() + x_out / 2.0);
+            let (start, end) = (from.max(a), to.min(b));
+            if end - start <= 1e-9 {
                 continue;
             }
-            let segment = Segment { start: from, end: to, base: s.play(from), reversed: s.reversed };
-            let fade_in = if x_in > 0.0 { x_in } else { s.fade_in };
-            let fade_out = if x_out > 0.0 { x_out } else { s.fade_out };
-            let reaches = |edge: f64, at: f64| (edge - at).abs() < 1e-9;
-            out.push((
-                Stretch {
-                    segment,
-                    fade_in: if reaches(from, s.start - x_in / 2.0) { fade_in } else { 0.0 },
-                    fade_out: if reaches(to, s.end() + x_out / 2.0) { fade_out } else { 0.0 },
-                },
-                Some(s),
-            ));
+            let segment = Segment { start, end, base: s.play(start), reversed: s.reversed };
+            let fade_in = if x_in > 0.0 { x_in } else if is(first, s) { 0.0 } else { s.fade_in };
+            let fade_out = if x_out > 0.0 { x_out } else if is(last, s) { 0.0 } else { s.fade_out };
+            out.push((Stretch { segment, from, to, fade_in, fade_out, gain: s.gain }, Some(s)));
         }
         out
     }
 
     /// What sounds at `c` of the content: each slice playing there (two where slices crossfade), as
-    /// the moment of the original it plays and its gain from its fades and crossfades, as the audio
-    /// plays them (see `stretches`).
-    pub fn sounding(&self, c: f64) -> Vec<(f64, f32)> {
+    /// the moment of the original it plays and its gain from its own, its fades and crossfades, as the audio
+    /// plays them (see `stretches`, and there for `edges`).
+    pub fn sounding(&self, c: f64, edges: (f64, f64)) -> Vec<(f64, f32)> {
         if self.list.is_empty() {
             return vec![(c, 1.0)];
         }
-        let mut out = Vec::new();
-        for s in &self.list {
-            let (x_in, x_out) = (self.crossfade_in(s.id), self.crossfade_out(s.id));
-            let (from, to) = (s.start - x_in / 2.0, s.end() + x_out / 2.0);
-            if c < from - 1e-9 || c >= to - 1e-9 {
-                continue;
-            }
-            let (fade_in, fade_out) = (if x_in > 0.0 { x_in } else { s.fade_in }, if x_out > 0.0 { x_out } else { s.fade_out });
-            let mut gain = 1.0;
-            if fade_in > 1e-9 {
-                gain *= super::fade_curve(((c - from) / fade_in).clamp(0.0, 1.0));
-            }
-            if fade_out > 1e-9 {
-                gain *= super::fade_curve(((to - c) / fade_out).clamp(0.0, 1.0));
-            }
-            out.push((s.play(c), gain as f32));
-        }
-        out
+        let there = |t: &Stretch| c >= t.from - 1e-9 && c < t.to - 1e-9;
+        self.stretches(f64::NEG_INFINITY, f64::INFINITY, edges).into_iter().filter(|(t, _)| there(t)).filter_map(|(t, s)| Some((s?.play(c), t.gain_at(c) as f32))).collect()
     }
 
     /// Where in the content `p` of the original plays: in every slice playing it, with the slice;
@@ -446,7 +453,7 @@ impl Slices {
     /// there. Gives its id.
     pub fn insert(&mut self, start: f64, length: f64, source: f64) -> u32 {
         let id = self.fresh();
-        self.list.push(Slice { id, start, length, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 });
+        self.list.push(Slice { id, start, length, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 });
         self.place(id, start);
         id
     }
@@ -504,7 +511,7 @@ impl Slices {
         picked.sort_by(|a, b| a.start.total_cmp(&b.start));
         let (first, last) = (picked[0], picked[picked.len() - 1]);
         let on = |a: &Slice, b: &Slice| {
-            (a.end() - b.start).abs() < 1e-9 && a.reversed == b.reversed && if a.reversed { (b.source_end() - a.source).abs() < 1e-9 } else { (a.source_end() - b.source).abs() < 1e-9 }
+            (a.end() - b.start).abs() < 1e-9 && a.reversed == b.reversed && a.gain == b.gain && if a.reversed { (b.source_end() - a.source).abs() < 1e-9 } else { (a.source_end() - b.source).abs() < 1e-9 }
         };
         let length = last.end() - first.start;
         let joined = if picked.windows(2).all(|w| on(&w[0], &w[1])) {
@@ -622,7 +629,7 @@ impl Slices {
     pub fn slip(&mut self, id: u32, source: f64) -> Option<f64> {
         let extent = self.extent;
         let s = self.get_mut(id)?;
-        s.source = source.clamp(extent.0, (extent.1 - s.length).max(extent.0));
+        s.source = slipped(source, s.length, extent);
         Some(s.source)
     }
 
@@ -641,6 +648,13 @@ impl Slices {
         let Some(s) = self.get_mut(id) else { return false };
         s.reversed = !s.reversed;
         std::mem::swap(&mut s.fade_in, &mut s.fade_out);
+        true
+    }
+
+    /// Sets how loud a slice is, on top of its clip.
+    pub fn set_gain(&mut self, id: u32, gain: f32) -> bool {
+        let Some(s) = self.get_mut(id) else { return false };
+        s.gain = gain;
         true
     }
 
@@ -755,9 +769,18 @@ impl Slices {
             && (s.end() - self.extent.1).abs() < 1e-9
             && s.fade_in == 0.0
             && s.fade_out == 0.0
+            && s.gain == 1.0
         {
             self.list.clear();
         }
+    }
+
+    /// Joins all slices that play on from each other (see `heal`).
+    pub fn heal_all(&mut self) {
+        let meet: Vec<f64> = self.list.iter().map(|s| s.end()).collect();
+        meet.into_iter().for_each(|at| {
+            self.heal(at);
+        });
     }
 
     /// Joins the slices that meet at `at` back into one when they play on from each other. Says
@@ -767,7 +790,7 @@ impl Slices {
         let right = self.list.iter().position(|s| (s.start - at).abs() < 1e-9);
         let (Some(l), Some(r)) = (left, right) else { return true };
         let (ls, rs) = (self.list[l], self.list[r]);
-        let continues = ls.reversed == rs.reversed && ls.fade_out == 0.0 && rs.fade_in == 0.0 && rs.crossfade == 0.0 && if ls.reversed { (rs.source_end() - ls.source).abs() < 1e-6 } else { (ls.source_end() - rs.source).abs() < 1e-6 };
+        let continues = ls.reversed == rs.reversed && ls.gain == rs.gain && ls.fade_out == 0.0 && rs.fade_in == 0.0 && rs.crossfade == 0.0 && if ls.reversed { (rs.source_end() - ls.source).abs() < 1e-6 } else { (ls.source_end() - rs.source).abs() < 1e-6 };
         if !continues {
             return false;
         }
@@ -976,7 +999,7 @@ mod tests {
         let mix = |c: f64| s.voices(c).iter().map(|v| (v.source, v.weight)).collect::<Vec<_>>();
         assert_eq!(mix(3.75), vec![(3.75, 0.75), (3.75, 0.25)], "the right one plays from before its start");
         assert_eq!(mix(2.0), vec![(2.0, 1.0)]);
-        let stretches: Vec<(f64, f64, f64, f64)> = s.stretches(0.0, 8.0).iter().map(|(x, _)| (x.segment.start, x.segment.end, x.fade_in, x.fade_out)).collect();
+        let stretches: Vec<(f64, f64, f64, f64)> = s.stretches(0.0, 8.0, (0.0, 8.0)).iter().map(|(x, _)| (x.segment.start, x.segment.end, x.fade_in, x.fade_out)).collect();
         assert_eq!(stretches, vec![(0.0, 4.5, 0.0, 1.0), (3.5, 8.0, 1.0, 0.0)]);
         // Re-pointed to where the original starts: nothing before it to play.
         let mut t = sliced((0.0, 8.0), &[4.0]);
@@ -1014,5 +1037,104 @@ mod tests {
         let last = slices.at(3.0).unwrap().id;
         slices.remove(last);
         assert_eq!(slices.frames(&starts, 0.0, 4.0).last(), Some(&(2.0, None)));
+    }
+
+    #[test]
+    fn the_fade_at_a_clips_edge_is_set_whichever_of_the_two_is_asked() {
+        let mut p = crate::model::Project::empty();
+        let mut clip = p.new_clip(crate::model::ClipKind::Audio, 0.0, 8.0);
+        let second = clip.content.slices_mut().cut(4.0, (0.0, 8.0)).unwrap();
+        let first = clip.content.slices().at(1.0).unwrap().id;
+        clip.content.slices_mut().set_fades(first, Some(0.5), Some(0.25));
+        clip.fade_in = 1.0;
+        assert_eq!(clip.fades(), (1.0, 0.0), "one at each edge");
+        clip.set_fades(Some(0.25), None);
+        assert_eq!(clip.fades(), (0.25, 0.0), "and none under it that is longer");
+        assert!(clip.set_slice_fades(first, Some(2.0), Some(1.0)) && clip.set_slice_fades(second, Some(0.5), Some(3.0)));
+        assert_eq!(clip.fades(), (2.0, 3.0), "a slice's at the clip's edge is the clip's");
+        let own = |id: u32| clip.content.slices().get(id).map(|s| (s.fade_in, s.fade_out)).unwrap();
+        assert_eq!((own(first), own(second)), ((0.0, 1.0), (0.5, 0.0)), "at its other edge its own");
+    }
+
+    #[test]
+    fn a_clip_slips_as_far_as_there_is_something_to_play_and_goes_round_its_loop() {
+        let mut p = crate::model::Project::empty();
+        let mut clip = p.new_clip(crate::model::ClipKind::Audio, 4.0, 4.0);
+        clip.offset = 2.0;
+        let at = |clip: &mut crate::model::Clip, offset: f64| {
+            clip.slip(offset, Some(10.0), 1.0);
+            assert_eq!((clip.start, clip.length), (4.0, 4.0));
+            clip.offset
+        };
+        assert_eq!((at(&mut clip, 5.0), at(&mut clip, 9.0), at(&mut clip, -1.0)), (5.0, 6.0, 0.0));
+        // Its slices all go along, and are what there is to play.
+        clip.content.slices_mut().cut(3.0, (1.0, 7.0)).unwrap();
+        clip.offset = 2.0;
+        let slices = clip.content.slices().clone();
+        assert_eq!((at(&mut clip, 0.0), at(&mut clip, 5.0)), (1.0, 3.0));
+        assert_eq!(*clip.content.slices(), slices);
+        clip.loop_region = Some((1.0, 3.0));
+        assert_eq!((at(&mut clip, 2.5), at(&mut clip, 3.5), at(&mut clip, 0.5)), (2.5, 1.5, 2.5));
+        assert_eq!(clip.loop_region, Some((1.0, 3.0)));
+        // Warped, a file ends where its markers have it end.
+        let mut clip = p.new_clip(crate::model::ClipKind::Audio, 4.0, 4.0);
+        if let crate::model::ClipContent::Audio(m) = &mut clip.content {
+            m.tempo = Some(120.0);
+        }
+        clip.slip(100.0, Some(10.0), 1.0);
+        assert_eq!(clip.offset, 16.0, "ten seconds at 120 are twenty beats");
+    }
+
+    #[test]
+    fn a_clip_has_fades_at_its_ends_and_others_in_its_loop() {
+        let mut p = crate::model::Project::empty();
+        let t = p.add_track("A");
+        let mut clip = p.new_clip(crate::model::ClipKind::Audio, 0.0, 8.0);
+        clip.set_end_fades(Some(1.0), Some(2.0));
+        assert_eq!((clip.fades(), clip.end_fades()), ((1.0, 2.0), (1.0, 2.0)), "without a loop there is one at each edge");
+        clip.set_fades(Some(7.0), None);
+        assert_eq!(clip.fades(), (6.0, 2.0), "neither goes into the other");
+        clip.set_fades(Some(1.0), None);
+        // Looped, they stay where they are; its passes have others.
+        clip.set_loop(Some((0.0, 2.0)));
+        assert_eq!((clip.fades(), clip.end_fades()), ((0.0, 0.0), (1.0, 2.0)));
+        clip.set_fades(Some(0.5), Some(0.25));
+        clip.set_end_fades(Some(5.0), Some(4.0));
+        assert_eq!((clip.fades(), clip.end_fades()), ((0.5, 0.25), (5.0, 3.0)));
+        let whole = clip.clone();
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(near(whole.fade_gain(1.0), crate::model::fade_curve(0.2) as f32) && near(whole.fade_gain(2.0), 0.0));
+        // Not looped any more, it has the loop's where it has none itself.
+        let mut off = clip.clone();
+        off.fade_in = 0.0;
+        off.set_loop(None);
+        assert_eq!((off.fades(), off.loop_fades), ((0.5, 3.0), (0.0, 0.0)));
+        // One linked to it does the same.
+        let mut linked = whole.clone();
+        linked.set_shared(&off.shared());
+        assert_eq!(linked.fades(), (5.0, 3.0));
+
+        // Split, each part keeps the fade at the end it has, and none is at the cut.
+        let id = clip.id;
+        p.track_mut(t).unwrap().clips.push(clip.clone());
+        let right = p.split_clip(id, 3.0).unwrap();
+        let ends = |p: &crate::model::Project, id| p.clip(id).map(|c| (c.end_fades(), c.loop_fades)).unwrap();
+        assert_eq!((ends(&p, id), ends(&p, right)), (((3.0, 0.0), (0.5, 0.25)), ((0.0, 3.0), (0.5, 0.25))));
+
+        // Joined, it sounds as it did: fades longer than a pass go over the whole. (At its very ends it
+        // has that one fade and not its first and last passes' under it.)
+        p.track_mut(t).unwrap().clips = vec![clip];
+        let made = p.join_range(0.0, 8.0, &[t]).unwrap();
+        let joined = p.clip(made[0]).unwrap();
+        let level = |c: &crate::model::Clip, b: f64| c.fade_gain(b) * c.content.slices().sounding(c.content_at(b - c.start), c.visible_content()).iter().map(|s| s.1).sum::<f32>();
+        for b in (6..77).map(|b| b as f64 / 10.0 + 0.01) {
+            assert!(near(level(joined, b), level(&whole, b)), "at {b}: {} for {}", level(joined, b), level(&whole, b));
+        }
+        // Stretched they stretch along; the launcher goes round without an end.
+        let mut long = whole.clone();
+        long.stretch_to(16.0, 0.5);
+        assert_eq!((long.end_fades(), long.loop_fades), ((10.0, 6.0), (1.0, 0.5)));
+        let round = crate::model::launcher::looped(&whole, 4.0, 0.0, 0.0, 20.0);
+        assert_eq!((round.end_fades(), round.fades()), ((5.0, 0.0), (0.5, 0.25)));
     }
 }

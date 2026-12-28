@@ -601,7 +601,7 @@ pub static SCRIPT: Tool<Run> = Tool {
             app.step("Edit Script");
             super::look::script(app, ctx, args)
         }),
-        changes("sample", "puts a sound file, or a video, whose picture the track shows as it plays, in a slot that an Instrument Script made with sample(…); the parameter named after it with Root is the key it was recorded at, which its file's name says or which is C3 to begin with", &[DEVICE, SLOT, PATH], |app, _, args| {
+        changes("sample", "puts a sound file, or a video, whose picture the track shows as it plays, in a slot that an Instrument Script made with sample(…); the parameter named after it with Root is the key it was recorded at", &[DEVICE, SLOT, PATH], |app, _, args| {
             let (name, path) = (args.need::<String>("slot")?, file(args)?);
             let device = app.device_mut(args)?;
             let slots = device.script.as_ref().ok_or("this device has no script")?.slots();
@@ -877,7 +877,7 @@ pub static SAMPLER: Tool<Run> = Tool {
     about: "Lays samples out over the keys and velocities of a Sampler, or cuts one loop into slices, a key each. get_device zones tells them.",
     open: false,
     actions: &[
-        changes("add", "adds samples as zones, videos too, whose picture the track shows as they play: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are", &[DEVICE, FILES, FROM_KEY], |app, _, args| {
+        changes("add", "adds samples as zones, or videos, whose picture shows as they play: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are", &[DEVICE, FILES, FROM_KEY], |app, _, args| {
             let key = args.get::<String>("key").map(|k| key(&k)).transpose()?;
             load(app, args, args.need("paths")?, key)
         }),

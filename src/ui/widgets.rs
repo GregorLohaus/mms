@@ -534,13 +534,14 @@ pub fn released<T: std::any::Any + Send + Sync>(area: &Response) -> Option<std::
     area.dnd_release_payload::<T>()
 }
 
-/// The path of the file `dropped` on `area` from the browser, if one was.
+/// The path of the file `dropped` on `area` from the browser, or made of a clip dropped there, if
+/// one was.
 pub fn file_drop(area: &Response, color: Color32) -> Option<std::path::PathBuf> {
-    dropped::<FileDrag>(area, color).map(|file| file.0.clone())
+    dropped::<FileDrag>(area, color).map(|file| file.0.clone()).or_else(|| super::clip_drop::files(area, color).into_iter().next())
 }
 
-/// The files dropped on `area`: one from the browser or a folder of them, or any from outside the
-/// app.
+/// The files dropped on `area`: one from the browser or a folder of them, those made of clips, or any
+/// from outside the app.
 pub fn files_drop(area: &Response, color: Color32) -> Vec<std::path::PathBuf> {
     let ctx = &area.ctx;
     let (pointer, hovers, files) = ctx.input(|i| (i.pointer.latest_pos(), !i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>()));
@@ -552,7 +553,8 @@ pub fn files_drop(area: &Response, color: Color32) -> Vec<std::path::PathBuf> {
             return files;
         }
     }
-    file_drop(area, color).or_else(|| dropped::<FolderDrag>(area, color).map(|folder| folder.0.clone())).into_iter().collect()
+    let one = dropped::<FileDrag>(area, color).map(|file| file.0.clone()).or_else(|| dropped::<FolderDrag>(area, color).map(|folder| folder.0.clone()));
+    one.map_or_else(|| super::clip_drop::files(area, color), |path| vec![path])
 }
 
 /// The handles of a graph, dragged by the pointer `graph` takes, which takes hold of the nearest in
@@ -2822,6 +2824,14 @@ pub fn fill_slider(ui: &mut Ui, slider: egui::Slider<'_>) -> Response {
 /// A volume in dB, from -60 to +6, as a `fill_slider` in the rest of a row.
 pub fn volume_slider(ui: &mut Ui, db: &mut f32) -> Response {
     fill_slider(ui, egui::Slider::new(db, -60.0..=6.0).suffix(" dB").fixed_decimals(1))
+}
+
+/// How loud a clip or a slice is of its own, in dB, in the rest of a row (see `model::gain`).
+pub fn gain_cell(ui: &mut Ui, db: &mut f32) -> Response {
+    use crate::model::gain;
+    let shown = |v: f64, _| gain::told(gain::of_db(v as f32));
+    let read = |text: &str| text.trim().trim_end_matches("dB").trim().parse().ok().or(text.trim().eq_ignore_ascii_case("off").then_some(gain::OFF as f64));
+    fill(ui, egui::DragValue::new(db).range(gain::OFF..=gain::MOST).speed(0.1).custom_formatter(shown).custom_parser(read))
 }
 
 /// How far something has come (from 0 to 1), as a bar across the rest of a row with `text` on it.

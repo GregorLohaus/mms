@@ -227,7 +227,7 @@ Sets what goes for the whole song or a section of it: tempo, time signature, swi
 
 ### `tracks`
 
-Makes, groups and sets up tracks, and what they send to returns: tracks that play that through audio effects of their own, so that many share one reverb. get_state tells how they are.
+Makes, groups and sets up tracks, and what they send to returns, tracks whose effects many share. get_state tells how they are.
 
 | Action | What it does |
 | --- | --- |
@@ -252,7 +252,7 @@ Makes, groups and sets up tracks, and what they send to returns: tracks that pla
 - `solo`: Only it and other soloed ones are heard
 - `inverted`: The phase of what comes out of it is turned
 - `armed`: Its input is recorded when the song is
-- `input`: What it records and, as its monitor says, lets through: none, a channel of the input device from 1, two side by side as 1+2, system for what the computer plays (get_library audio_inputs), or what another track or a device on it plays, by its key (get_library audio_sources)
+- `input`: What it records and lets through: none, a channel of the input device from 1, two side by side as 1+2, system for what the computer plays (get_library audio_inputs), or what another track or a device on it plays, by its key (get_library audio_sources)
 - `monitor`: When its input is heard: auto is while it is armed, unless the song plays without recording
 - `collapsed`: A group's tracks are hidden in the arrangement
 - `own_process`: Its plugins run in a process of their own, so that one that crashes takes nothing with it
@@ -264,32 +264,35 @@ Makes, groups and sets up tracks, and what they send to returns: tracks that pla
 
 ### `clips`
 
-Makes, moves, opens, links and fills clips of the arrangement. get_clips tells of them, and the notes tool writes what is in one.
+Makes and changes clips. get_clips tells of them; the notes tool writes notes.
 
 | Action | What it does |
 | --- | --- |
 | `add track kind start length` | adds an empty clip to a track; gives its id |
-| `set clip [name] [start] [length] [muted] [track]` | changes what is given of a clip: renames, moves, trims or mutes it |
+| `set clip [name] [start] [length] [muted] [gain] [fade_in] [fade_out] [track]` | changes what is given of a clip: renames, moves, trims or mutes it, sets how loud it is and how it fades |
 | `remove clips` | deletes clips |
 | `import path beat [track]` | adds a media or MIDI file as a clip; gives its id |
 | `place entry beat [track]` | adds a clip from the clip bank; gives its id |
 | `remove_from_bank entries` | takes clips out of the clip bank; gives how many |
 | `open clip` | shows a clip in the editor, one on the timeline or in the Clip Launcher |
 | `select clips` | selects clips and no others |
-| `link clips` | makes clips of the same content one another's: what is changed in one changes in all; gives how many |
+| `link clips` | has clips of the same content share it: what is changed in one changes in all; gives how many |
 | `unlink clips` | gives clips a content of their own again |
 | `link_identical track` | links all clips of a track that are the same |
 | `set_file clip path` | has an audio or video clip play another file; gives its new length |
 | `loop clip [range] [on]` | has a clip repeat a range, or with `on` all it plays, fitted to whole beats; else nothing |
 | `choose_take clip take start end` | has a part of a clip play one of its takes |
 
-- `track`: For add, link_identical: A track's id. For set, import, place: A track's id; without it, a new track or, for a clip there is, the one it is on
+- `track`: For add, link_identical: A track's id. For set, import, place: A track's id; else a new track, or the one it is on
 - `kind`: What it holds
 - `start`: For add, set: Where it starts (in beats). For choose_take: From where (in beats of the content)
-- `length`: For add: How long it is (in beats). For set: How long it is: what it holds isn't stretched but cut off or shown (in beats)
+- `length`: For add: How long it is (in beats). For set: How long it is, by trimming (in beats)
 - `clip`: A clip's id
-- `name`: What the clip is called; those linked to it too
+- `name`: Its name, and that of those linked to it
 - `muted`: It is there but not heard or seen
+- `gain`: How loud it is of its own; -60 is off (in dB)
+- `fade_in`: How long it fades in at its start, over a loop's passes (in beats)
+- `fade_out`: How long it fades out at its end (in beats)
 - `clips`: The ids of clips
 - `path`: A file's whole path
 - `beat`: Where in the song (in beats)
@@ -314,7 +317,7 @@ Copies, cuts, pastes and duplicates a range of time inside one clip.
 - `clip`: A clip's id
 - `start`: From where (in beats of the content)
 - `end`: To where (in beats of the content)
-- `sliced`: By cutting the clip into slices, which leaves what it is made of as it is. Without it, its notes or frames themselves change
+- `sliced`: By cutting it into slices, not changing its notes or frames
 - `at`: Where in the clip (in beats of the content)
 
 ### `clip_slices`
@@ -329,11 +332,12 @@ Cuts a clip's content into slices and arranges them. Times are in beats of the c
 | `duplicate clip slice at` | copies a slice to start there |
 | `trim clip slice edge at` | moves one end of a slice there |
 | `meet clip slice right at` | moves the line between two slices that touch |
-| `slip clip slice source` | has a slice play from elsewhere in the original, staying where it is |
+| `slip clip [slice] source` | has a slice, or without one the clip, play from elsewhere in the original, staying where it is |
 | `reverse clip slice` | plays a slice backwards, or forwards again |
 | `reverse_range clip start end` | plays a range of the clip backwards |
 | `crossfade clip slice right length` | fades a slice into the one after it |
-| `fade clip slice fade length` | sets how long a slice fades in or out |
+| `fade clip [slice] fade length` | sets how long a slice fades in or out; without one, what the clip plays, in every pass of its loop |
+| `gain clip slices gain` | sets how loud slices of a sound are, on top of the clip |
 | `join clip slices` | makes slices one; gives its id |
 | `link clip slice slices` | has slices play the same part of the original as `slice` |
 | `unlink clip slices` | gives slices a part of their own |
@@ -346,12 +350,13 @@ Cuts a clip's content into slices and arranges them. Times are in beats of the c
 - `slice`: A slice's id (get_clips slices)
 - `edge`: Which end of it
 - `right`: The id of the slice after it
-- `source`: Where in the original it starts: in seconds of a file, in beats of notes and drawings
+- `source`: Where in the original it starts, as far as there is something to play (in beats)
 - `start`: From where (in beats of the content)
 - `end`: To where (in beats of the content)
 - `length`: How long it is (in beats)
 - `fade`: Which of its fades
 - `slices`: The ids of slices
+- `gain`: How loud it is of its own; -60 is off (in dB)
 
 ### `clip_timing`
 
@@ -392,7 +397,7 @@ Edits the pitch of the notes sung or played, one at a time, in an audio clip's f
 | `reset clip [notes] [take]` | has notes be as they were sung and found again |
 
 - `clip`: A clip's id
-- `notes`: For set, join: Which notes, each by a moment in it in seconds of the file, as its start (get_clips sung) (in seconds). For correct, reset: Which notes, each by a moment in it in seconds of the file, as its start (get_clips sung); all without it (in seconds)
+- `notes`: For set, join: Which notes, each by a moment in it, as its start (get_clips sung) (in seconds). For correct, reset: Which notes, each by a moment in it, as its start (get_clips sung); all without it (in seconds)
 - `take`: The take whose file it is (get_clips takes); the clip's own file without it
 - `pitch`: The MIDI note number to sing it at, between notes too: 60.5 is a quarter tone over middle C
 - `shift`: Instead of pitch: how far from where it was sung (in semitones)
@@ -421,10 +426,11 @@ Selects time in the arrangement and works on it, as the Edit menu does, and goes
 | `paste [beat]` | puts what was copied in the arrangement |
 | `delete_time` | deletes what is in the selected time |
 | `duplicate_time` | repeats the selected time after itself |
-| `join` | makes the clips in the selected time one on each track; gives their ids |
+| `join` | makes the clips in the selected time one on each track; gives their ids. Slices become one; if that takes a file, get_state bouncing tells when it is written |
 | `split` | splits clips at the ends of the selected time, else the selected clips at the playhead |
 | `slice clip beat` | splits one clip there |
 | `bounce` | renders the selected time or clips to a file, in their place; get_state tells when it is done |
+| `sample clip` | gives a file of what an audio or video clip plays, to load in a device: get_state mms_said has its path when it is there |
 | `tool tool` | picks the mouse's tool |
 | `grid grid` | sets the grid that edits snap to |
 
@@ -682,7 +688,7 @@ Writes what a Script, an Audio Script or an Instrument Script does. A Script is 
 | Action | What it does |
 | --- | --- |
 | `write device text` | writes the whole script; tells what is wrong in it, where what was right before plays on, and its knobs |
-| `sample device slot path` | puts a sound file, or a video, whose picture the track shows as it plays, in a slot that an Instrument Script made with sample(…); the parameter named after it with Root is the key it was recorded at, which its file's name says or which is C3 to begin with |
+| `sample device slot path` | puts a sound file, or a video, whose picture the track shows as it plays, in a slot that an Instrument Script made with sample(…); the parameter named after it with Root is the key it was recorded at |
 | `to_clip device [start] [end]` | writes the notes a note effect plays into a new clip on its track, over what is there, and turns it off with the note effects before it; gives the clip |
 
 - `device`: A device's id
@@ -741,7 +747,7 @@ Lays samples out over the keys and velocities of a Sampler, or cuts one loop int
 
 | Action | What it does |
 | --- | --- |
-| `add device paths [key]` | adds samples as zones, videos too, whose picture the track shows as they play: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are |
+| `add device paths [key]` | adds samples as zones, or videos, whose picture shows as they play: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are |
 | `import device path` | takes an SFZ instrument in the place of the zones |
 | `plays device plays` | sets which of the two it plays; the other is kept |
 | `set_zone device zone [sample] [root] [keys] [key_fade] [velocities] [velocity_fade] [tune] [tracking] [gain] [pan] [start] [end] [loop] [loop_start] [loop_end] [loop_fade] [robin] [choke] [play]` | changes what is given of a zone |
@@ -1494,17 +1500,23 @@ A sample is read between its samples through a windowed sinc 24 samples long, fr
 
 ### Videos as samples
 
+**Clips are samples too**: an audio or video clip dragged from the arranger onto anything that takes a sample (a Sampler's zones or slices, a Drum Machine's pad, an oscillator, a script's slot, an impulse response) is taken as what is heard of it on its own: trimmed, sliced, stretched and faded as it is, before its track's devices. One that plays all of its file as that is gives the file itself, any other a new one. The clip stays where it was.
+
 A Drum Machine's pads and a Sampler's zones and slices take video files as they do audio, dropped or loaded. What is heard of one is seen too: its track shows its picture, in the Preview and in an export, for as long as it sounds, through the track's own video effects. The picture is where the sound is, so it goes faster on a higher key or a pad tuned up, round a zone's loop, from slice to slice, and starts again with each hit of a pattern; keys played with the song stopped show it as well. A choke or the note's end takes it away. Of several sounding at once the one struck last is seen, and the one before it again once that is over; a video or animation clip on the track is seen instead of them. A video without sound plays for its picture alone.
 
 ### Drum Machine
 
 Sixteen pads, each on a note of its own, playing a Drum Synth or Kick Synth sound or a sample, with its own level and pan (as loud wherever it is panned, as a track is) and an optional choke group (a hit cuts off the other pads ringing in its group, as a closed hat does an open one). Samples are read between their samples as clips are (a windowed sinc, lowpassed when a pad is tuned up), so one at another rate than the output keeps its top end and folds nothing back; so is a Kick Synth's sampled click. A sample plays whole, as it is, with its **Decay** at its longest (5 s, where it starts), and falls 40 dB over any shorter one. Its **Gain** (−48 to 48 dB) brings a quiet one up, and its picture shows it as loud as that. Struck again or choked it fades out in 4 ms, and one that starts past its beginning or ends while it sounds does so over a moment, so none clicks. It starts as a General MIDI kit: Kick on C1 (36), Side Stick C#1, Snare D1, Clap D#1, Closed, Pedal and Open Hat F#1, G#1, A#1, toms, Crash, Ride, Cowbell, Shaker, Conga and an empty Sample pad on E1, the hats, cymbals and percussion mixed under the kick and the snare and set to the sides; the Side Stick, Conga, Cowbell and Shaker play the Drum Synth's model, metal and noise types. Up to sixteen patterns, each 1 to 64 steps of the pads (off, or soft, normal or accent: 30, 70 or 100% of the velocity its note is played at), are played by notes no pad uses: a beat on C0 and a fill on C#0 to start, and New or Duplicate in the editor adds one on the lowest free note. A pattern plays from its first step for as long as its note is held, each step on its sample and sounding as the same note written in a clip would, swung by the song's swing: one a clip plays on the song's grid, one a key or the editor's Play starts from its own first step; one held with no end, as a key or the editor's Play holds it, starts again from its first step when the song starts, and a key's when it stops; it plays on where a looping song comes round. The editor's **Play** holds the chosen pattern's note live on the track (so it plays through the track's devices, as a key would, and is recorded while recording) until Stop, the song stopping, its editor closing, or live notes going to another track. Starting the song (Space, Shift+Space, the top bar's Play) while live MIDI plays the machine (its editor's **MIDI** is lit: the one last opened or clicked) starts the chosen pattern with it, unless one plays already, which starts over; recording doesn't. Its length is set by dragging or typing, by the 8–64 buttons, or doubled with ×2 (the steps played again in the new half). The kit is saved with the project and in presets: its built-in ones are the 909, 808, Acoustic, Techno, Trap and Percussion kits, each mixed and panned, with a beat and a fill.
 
+### Hearing notes in the piano roll
+
+A key clicked at the piano roll's left plays for as long as it is held, and dragging over the keys plays each. A note is heard as well while it is drawn, clicked or dragged, at its own velocity, each pitch it is dragged over in turn; of several dragged together, the one grabbed. They play live on the clip's track, through its devices, as a key of a MIDI keyboard does, also where another track's device editor is open. While recording, keys are recorded, and drawn and dragged notes are not heard.
+
 ### Folding the piano roll
 
 The editor's **Fold** switch (F) shows only the rows that matter, in clip and timeline view: the notes an instrument on the track names (a Drum Machine's pads and patterns, labelled with their names), else the scale's notes at the playhead, and always the notes there are, so none is hidden. Notes dragged up or down move a row at a time. A note's pitch curve goes through the rows shown: over a row where it has that row's pitch, and in between where rows are left out.
 
-The editor's timeline view shows every clip of the tracks selected in the arranger (a group's members' too), whatever clips or time range are selected. In timeline view the editor follows the arranger's time: zoomed and scrolled with it, either way, each beat where the arranger has it across the screen, so stacked under it they line up. The arranger's grid shows the song's swing on its own lines: those the swing moves are drawn where they are heard, tinted. It adds none, so a grid coarser than the swing's steps shows straight. Audio and video clips draw their waves as they sound, through their slices' fades and crossfades and their own fades. Cmd+D on an audio, video or drawn clip open on its own duplicates it after itself; with a time range in it, the range plays again right after the range, as MIDI's does. A range duplicated or pasted past a looped clip's loop grows the loop to take it in. In timeline view a looped MIDI clip's pass under the pointer is the one edited, every pass showing the change. The master has a row of its own in the arranger, under every track, with its **A** button and its automation lanes under it (Show Volume or Pan Automation in its menu); it holds no clips, and a clip or file dropped on it goes on a new track. An automation lane in the arranger moves its points where they are; new points are drawn there with the pen, and a click with the select tool opens the lane in the automation editor. Tracks have an **Ø** button (in the arranger's header and the mixer) that inverts the track's output after its fader. What the instruments play at random (the Kick Synth's noise click, the Drum Synth's noise and snares, the Polysynth's unison phases, noise and grains) is drawn from each note, from where it falls in the song and its pitch, and the Polysynth's chorus and the Kick Synth's crush keep time with the song's audio, so a copy of a track plays exactly what it does: inverted, it cancels it, and a render plays as it did live. In timeline view looped clips mark where each pass begins, a faint dashed line from a notch at the top. Clicking a clip, an automation lane or a track in the arranger (or a strip in the mixer) opens its editor in another panel that has it as a tab, never in place of the view clicked in: with no other panel to show it, it is ready there when its tab is opened. Shift-clicking a track only adds it to the selection, or takes it out, and leaves the other panel showing what it did.
+The editor's timeline view shows every clip of the tracks selected in the arranger (a group's members' too), whatever clips or time range are selected. In timeline view the editor follows the arranger's time: zoomed and scrolled with it, either way, each beat where the arranger has it across the screen, so docked under it they line up. In a window, or docked beside the arranger, it starts at the beat the arranger starts at instead, wherever it is on the screen. The arranger's grid shows the song's swing on its own lines: those the swing moves are drawn where they are heard, tinted. It adds none, so a grid coarser than the swing's steps shows straight. Audio and video clips draw their waves as they sound, through their slices' fades and crossfades and their own fades. Cmd+D on an audio, video or drawn clip open on its own duplicates it after itself; with a time range in it, the range plays again right after the range, as MIDI's does. A range duplicated or pasted past a looped clip's loop grows the loop to take it in. In timeline view a looped MIDI clip's pass under the pointer is the one edited, every pass showing the change. The master has a row of its own in the arranger, under every track, with its **A** button and its automation lanes under it (Show Volume or Pan Automation in its menu); it holds no clips, and a clip or file dropped on it goes on a new track. An automation lane in the arranger moves its points where they are; new points are drawn there with the pen, and a click with the select tool opens the lane in the automation editor. Tracks have an **Ø** button (in the arranger's header and the mixer) that inverts the track's output after its fader. What the instruments play at random (the Kick Synth's noise click, the Drum Synth's noise and snares, the Polysynth's unison phases, noise and grains) is drawn from each note, from where it falls in the song and its pitch, and the Polysynth's chorus and the Kick Synth's crush keep time with the song's audio, so a copy of a track plays exactly what it does: inverted, it cancels it, and a render plays as it did live. In timeline view looped clips mark where each pass begins, a faint dashed line from a notch at the top. Clicking a clip, an automation lane or a track in the arranger (or a strip in the mixer) opens its editor in another panel that has it as a tab, never in place of the view clicked in: with no other panel to show it, it is ready there when its tab is opened. Shift-clicking a track only adds it to the selection, or takes it out, and leaves the other panel showing what it did.
 
 ### Acid Synth
 
@@ -1805,10 +1817,18 @@ Sources: [device catalog and normalization](src/model/device.rs), [insertion and
 A clip plays its own timeline, its **content**, from its offset, and may loop a region of it. Every kind of clip is made of the same things:
 
 - **Slices** cut the content into pieces. Each plays a stretch of the clip's **material**, forwards or backwards, with fades or crossfades. Where no slice is, the clip is silent. An unsliced clip is one slice playing all of its material as it is.
-- **Fades** of the clip itself are at its edges. Looped, they are at its loop's: every pass fades in and out, wherever the clip is cut or made longer.
+- **Fades** of the clip itself are at its edges. Looped, they go over all of its passes, and its loop has others, at which every pass fades in and out, wherever the clip is cut or made longer.
 - A **loop** turned on (by the clip's edge in the arranger, the Loop switch, an agent, or the launcher, which plays a clip round and round) goes round in whole musical steps, so that each pass comes in time whatever the length of a sample: a kick of 1.0054 beats every beat. A length that is a note value, dotted and triplets too, stays as it is. Else it is the bars that fit where less than a quarter of one is left over, as a tail is, the nearest beat, or under a beat the nearest half, quarter, eighth and so on. A loop longer than the file has silence at its end, a shorter one cuts its tail. With Option held, or the grid off, it is just as long as what the clip plays, and the loop's own edges and lengths can be anything.
 - **Material** is what slices play: a MIDI clip's notes, a drawing's frames, a stretch of an audio or video file. A clip keeps its material on one timeline, and each slice points at a stretch of it.
-- Placing a slice over others cuts them back or splits them, as clips do on a track. **Duplicate** makes a slice sharing the original's material: editing a note heard through either changes both. **Copy and paste** sliced into the clip they came from makes linked slices too, playing the same material; pasted into another clip, which can't share it, they get a copy of their own. For a file the copy is the same stretch of the file, so a file's slices paste only into a clip of that file. **Unlink** gives a slice (or every one picked) a copy of its own; **Link** makes the picked slices play what the right-clicked one plays, sharing its material from then on. A note drawn where no slice is, or a frame painted there, gets a new slice filling the gap, with material of its own. **Join** (Cmd+J) makes the picked slices one slice: slices that play on from each other (each the next stretch of the same material, the same way) as they are; a MIDI clip's others as what they play, set down as material of its own; a file's or a drawing's only when they play on from each other.
+- Placing a slice over others cuts them back or splits them, as clips do on a track. **Duplicate** makes a slice sharing the original's material: editing a note heard through either changes both. **Copy and paste** sliced into the clip they came from makes linked slices too, playing the same material; pasted into another clip, which can't share it, they get a copy of their own. For a file the copy is the same stretch of the file, so a file's slices paste only into a clip of that file. **Unlink** gives a slice (or every one picked) a copy of its own; **Link** makes the picked slices play what the right-clicked one plays, sharing its material from then on. A note drawn where no slice is, or a frame painted there, gets a new slice filling the gap, with material of its own. **Join** (Cmd+J) makes the picked slices one slice: slices that play on from each other (each the next stretch of the same material, the same way) as they are; a MIDI clip's others as what they play, set down as material of its own; a drawing's only when they play on from each other. A sound's that don't are written to a file when all of the clip's are picked, or when the time they are in is selected (see Join Range).
+
+**How loud** an audio or video clip is of its own, from off to +48 dB: Cmd+Shift-drag its middle up or down, in the arranger or the audio editor, by tenths of a dB, which show beside the pointer while the wave follows. In a sliced clip it is the slice under the pointer that changes, on top of the clip's gain; of several clips or slices picked all change by as much. The clip's settings have a row for each.
+
+**Which part** a clip plays: Shift-drag its middle, in the arranger or the audio editor, and what it plays moves under it while the clip stays where it is and as long as it is, as far as there is more of its file, notes or drawings, on the grid or with Option freely. A sliced clip's slices go along as one; a looped clip starts elsewhere in its loop, which stays. Several clips picked go together, each as far as it can. Over the sound of a sliced clip in the editor, and in the strip, it is the slice there that slips. Open on its own a clip's content stays in sight, and what the clip shows of it is what moves.
+
+**Fades** at a clip's ends are dragged in the arranger, by the dots under its title, which show in a clip selected or pointed at that has room for them: on the grid or with Option freely, as far as the other fade, and all clips picked by as much. They go over everything the clip plays, however often it loops. A looped clip has others for its loop, heard in every pass, which are the ones set in the audio editor's lane; the clip's settings have rows for both (**Clip fade** and **Loop fade**). Without a loop they are the same fades, wherever they are set. A clip that starts to loop keeps its fades at its ends; one that stops keeps its loop's where it has none there. Splitting or trimming leaves no fade at the cut.
+
+At a clip's own start and end there is one fade, the clip's, also where a slice starts or ends there: it is set in the lane, and the slice's in the strip are those at its other edges.
 
 In the strip of slices, a slice dragged moves (within the clip's content); Shift-dragged it plays another part of its material where it is (by whole steps of the grid; with Option as well, freely); the dots along its top drag fades and the diamonds along its bottom, where two meet, crossfades, their ends landing on the grid unless Option is held. Dragging the edge where two slices meet moves it, on over the next slices when dragged past the other's end, one getting longer as the other gets shorter. A slice's free edge can be dragged over the slices beside it, which give way as they would under a moved slice, and come back if it is dragged back before letting go. Dragged past where the material starts or ends, a slice plays what lies there: more of the file where the clip leaves it out, or silence.
 
@@ -1841,7 +1861,7 @@ In the timeline view a range can run over the passes of a loop and over several 
 
 - What is done in one pass of a loop is done to the loop, so every pass has it.
 - Copy, Cut and Duplicate take everything heard in the range, on every track it is on, with silence where nothing plays.
-- Join Range (Cmd+J) makes what is heard in the range one new clip of exactly that time on each track, in place, also within one clip; what lies before and after stays clips of their own. Clips that play different files, or time one differently, can't be one, and a range where a file's clip is silent isn't joined.
+- Join Range (Cmd+J) makes what is heard in the range one new clip of exactly that time on each track, in place, also within one clip; what lies before and after stays clips of their own. Clips that play different files, or time one differently, can't be one, and a range where a file's clip is silent isn't joined. Within one clip it is its slices that become one: a sound's that don't play on from each other (cut out, moved, played backwards) are written as they are heard to a new file, which the clip then plays, with its gain, fades and stretching still its own. That goes on in the background, and is one step to take back. A video's stay slices.
 - Reverse (Shift+R) within one pass of one clip turns that part of the clip around. Over several passes or clips it joins them first and plays the new clip backwards as a whole; clips that can't be one turn around each, the last first.
 - Pasting and duplicating put each part into the clip that is there. One reaching past the end of a loop makes the loop longer, and the range is then selected where it is heard. A clip that ends before the copy does gets longer over the free time after it, up to the next clip, which has the rest.
 - Where no clip is, and where what is pasted plays another file than the clip there, it becomes clips of its own.

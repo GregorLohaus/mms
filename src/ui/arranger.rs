@@ -6,6 +6,9 @@ use eframe::egui::{
 };
 
 use super::automation::lane_editor;
+use super::fades::{self, Handle};
+use super::gain_drag::GainDrag;
+use super::slip_drag::SlipDrag;
 use super::axis::{self, TimeAxis};
 use super::cursor::Grip;
 use super::{theme, widgets};
@@ -28,6 +31,10 @@ const MAP_H: f32 = 34.0;
 /// What keeps the returns apart from the tracks above them.
 const RETURNS_GAP: f32 = 8.0;
 const LANE_H: f32 = 52.0;
+/// How wide and high a clip is at least for the handles of its fades to show in it, and how far from its
+/// ends they stay: clear of where these are taken hold of.
+const FADE_ROOM: egui::Vec2 = vec2(48.0, 34.0);
+const FADE_INSET: f32 = 12.0;
 const CLIP_HEADER: f32 = 14.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -44,6 +51,8 @@ enum Drag {
         anchor_track: usize,
         primary: Uid,
         items: Vec<(Uid, usize, f64)>,
+        /// Copies left where the clips were, when it is copies that are dragged.
+        copies: Vec<Uid>,
     },
     Resize {
         clip: Uid,
@@ -55,6 +64,11 @@ enum Drag {
         /// The loop it had.
         region: Option<(f64, f64)>,
     },
+    Gain(GainDrag),
+    /// Fades at the ends of clips, all by as much: whose handle is held, how far from where its fade
+    /// ends the pointer took it, and each with how long it faded there.
+    Fade { clip: Uid, handle: Handle, grab: f32, of: Vec<(Uid, f64)> },
+    Slip(SlipDrag),
     /// Stretching a clip from its end: the clip as it was, to stretch anew each frame.
     Stretch {
         base: Box<Clip>,
@@ -481,10 +495,7 @@ fn paint_body(painter: &Painter, content: Rect, clip: &Clip, color: Color32, bod
                     for (take, buffer) in w.buffers {
                         let rate = buffer.rate as f64;
                         let at = |x: f32| {
-                            let beat = grid.written(x);
-                            let gain = clip.fade_gain(beat);
-                            let c = clip.content_at(beat - clip.start);
-                            media.sounding_takes(c, w.seconds_per_beat).into_iter().filter(|t| t.0 == *take).map(|(_, s, g)| (s * rate, g * gain)).collect()
+                            clip.sounding_at(grid.written(x), w.seconds_per_beat).into_iter().filter(|t| t.0 == *take).map(|(_, s, g)| (s * rate, g)).collect()
                         };
                         super::preview::paint_mix(painter, content, buffer, &at, ink);
                     }
@@ -552,15 +563,18 @@ fn paint_body(painter: &Painter, content: Rect, clip: &Clip, color: Color32, bod
                 }
             }
         }
+        // Notes don't fade.
+        let fades = !matches!(clip.content, ClipContent::Midi(_));
         for piece in clip.pieces() {
             let len = piece.end - piece.start;
-            super::slices::paint_segments(painter, content, clip.content.slices(), piece.content, piece.content + len, &|c| axis.x(piece.start + c - piece.content), ink.gamma_multiply(0.8), !matches!(clip.content, ClipContent::Midi(_)));
+            super::slices::paint_segments(painter, content, clip.content.slices(), piece.content, piece.content + len, &|c| axis.x(piece.start + c - piece.content), ink.gamma_multiply(0.8), fades.then(|| clip.visible_content()));
         }
-        if let ClipContent::Audio(_) | ClipContent::Video(_) = &clip.content {
+        if fades {
             for piece in clip.pieces() {
                 let part = Rect::from_x_y_ranges(axis.x(piece.start).max(content.left())..=axis.x(piece.end).min(content.right()), content.y_range());
-                super::slices::paint_fades(painter, part, clip, &|c| axis.x(piece.start + c - piece.content), ink);
+                fades::paint(painter, part, clip, &|c| axis.x(piece.start + c - piece.content), ink);
             }
+            fades::paint_ends(painter, content, clip, &|beat| axis.x(beat), ink);
         }
     }
 }
@@ -689,6 +703,29 @@ impl Arranger {
 
     /// What dragging an edge of clip `id` at `pos` does: the upper part loops; the end of an
     /// audio or video clip stretches in its middle third; the rest trims.
+    /// Where the handles of the fades at `clip`'s ends show, its row being `row`: under its title, just
+    /// inside of where its ends are taken hold of, so that these stay free. None where there is no
+    /// room for them, or it is notes, which don't fade.
+    fn fade_handles(&self, row: Rect, clip: &Clip) -> Vec<(Handle, Pos2)> {
+        let r = clip_rect(&self.axis, row, clip);
+        if clip.kind() == crate::model::ClipKind::Midi || r.width() < FADE_ROOM.x || r.height() < FADE_ROOM.y {
+            return Vec::new();
+        }
+        let (fin, fout) = clip.end_fades();
+        let y = r.top() + CLIP_HEADER + fades::TOP;
+        let inside = |beat: f64| pos2(self.axis.x(beat).clamp(r.left() + FADE_INSET, r.right() - FADE_INSET), y);
+        vec![(Handle::In, inside(clip.start + fin)), (Handle::Out, inside(clip.end() - fout))]
+    }
+
+    /// The fade handle at `pos`, of the clip there.
+    fn near_fade(&self, project: &Project, rows: &[Row], pos: Pos2) -> Option<(Uid, Handle)> {
+        let Some(Row::Track { rect, .. }) = Self::row_at(rows, pos.y) else { return None };
+        let (id, edge) = self.hit_clip(project, rows, pos)?;
+        let handles = self.fade_handles(rect, project.clip(id).filter(|_| edge == Edge::Body)?);
+        let reached = handles.into_iter().filter_map(|(h, p)| Some((h, h.reach(p, pos)?)));
+        reached.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(h, _)| (id, h))
+    }
+
     fn grip(&self, project: &Project, rows: &[Row], id: Uid, edge: Edge, pos: Pos2) -> Grip {
         let Some(row) = rows.iter().find_map(|r| match r {
             Row::Track { index, rect } if project.tracks[*index].clips.iter().any(|c| c.id == id) => Some(*rect),
@@ -992,21 +1029,38 @@ impl Arranger {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let shift = keymap::active(ui, Action::AddToSelection);
-            let copy = keymap::active(ui, Action::CopyDrag);
+            let gesture = keymap::gesture_held(ui, &[Action::CopyDrag, Action::ClipGain, Action::Slip]);
+            let copy = gesture == Some(Action::CopyDrag);
             self.drag = match self.hit_clip(project, rows, origin) {
                 Some((id, edge)) => {
                     if !session.selection.clips.contains(&id) {
-                        session.selection.select_clip(id, shift);
+                        session.selection.select_clip(id, shift && gesture.is_none());
                     }
                     session.pick_clip(project, id);
+                    let fade = self.near_fade(project, rows, origin).filter(|_| gesture.is_none());
                     match edge {
+                        Edge::Body if fade.is_some() => {
+                            let handle = fade.map_or(Handle::In, |f| f.1);
+                            let end = |c: &Clip| if handle == Handle::In { c.end_fades().0 } else { c.end_fades().1 };
+                            let clips = session.selection.clips.iter().filter_map(|id| project.clip(*id));
+                            let of = clips.filter(|c| c.kind() != crate::model::ClipKind::Midi).map(|c| (c.id, end(c))).collect();
+                            let at = project.clip(id).map_or(0.0, |c| if handle == Handle::In { c.start + end(c) } else { c.end() - end(c) });
+                            Drag::Fade { clip: id, handle, grab: origin.x - self.axis.x(at), of }
+                        }
+                        Edge::Body if gesture == Some(Action::ClipGain) => {
+                            let content = project.clip(id).map(|c| c.content_at(self.axis.for_clip(c).written(origin.x) - c.start));
+                            content.and_then(|at| GainDrag::start(project, session, id, at, origin.y)).map_or(Drag::None, Drag::Gain)
+                        }
+                        Edge::Body if gesture == Some(Action::Slip) => Drag::Slip(SlipDrag::start(project, session, id, None, self.axis.beat(origin.x))),
                         Edge::Body => {
+                            let mut copies = Vec::new();
                             if copy {
                                 let ids: Vec<Uid> = session.selection.clips.iter().copied().collect();
                                 for id in ids {
                                     if let Some((t, c)) = project.locate_clip(id) {
                                         let mut dup = project.tracks[t].clips[c].clone();
                                         dup.id = project.new_id();
+                                        copies.push(dup.id);
                                         project.tracks[t].clips.insert(c, dup);
                                     }
                                 }
@@ -1021,7 +1075,10 @@ impl Arranger {
                                 .collect();
                             egui::DragAndDrop::set_payload(
                                 ui.ctx(),
-                                ClipDrag(session.selection.clips.iter().copied().collect()),
+                                ClipDrag {
+                                    clips: session.selection.clips.iter().copied().collect(),
+                                    sounding: session.selection.clips.iter().copied().filter(|id| project.clip(*id).is_some_and(crate::clip_sample::sounds)).collect(),
+                                },
                             );
                             session.action_label = Some(if copy { "Copy Clips" } else { "Move Clips" }.into());
                             Drag::Move {
@@ -1029,6 +1086,7 @@ impl Arranger {
                                 anchor_track: Self::track_at_clamped(rows, origin.y),
                                 primary: id,
                                 items,
+                                copies,
                             }
                         }
                         Edge::Right if self.grip(project, rows, id, Edge::Right, origin) == Grip::Stretch => {
@@ -1051,12 +1109,14 @@ impl Arranger {
             };
         }
 
+        // Off the clips, or over a window in front of them: what is dragged is for what is there.
+        let away = |p: Pos2| !rect.contains(p) || ui.ctx().layer_id_at(p).is_some_and(|l| l != response.layer_id);
         if response.dragged()
             && let Some(pos) = pointer
         {
             let snap = session.grid.snap(self.axis.px_per_beat);
             match &self.drag {
-                Drag::Move { items, .. } if !rect.contains(pos) => {
+                Drag::Move { items, .. } if away(pos) => {
                     for (id, track, start) in items {
                         project.move_clip_to_track(*id, *track);
                         if let Some(clip) = project.clip_mut(*id) {
@@ -1065,7 +1125,7 @@ impl Arranger {
                     }
                     self.new_track_hint = false;
                 }
-                Drag::Move { anchor_beat, anchor_track, primary, items } => {
+                Drag::Move { anchor_beat, anchor_track, primary, items, .. } => {
                     self.new_track_hint = pos.y > Self::tracks_end(rows, rect.top());
                     let primary_start = items.iter().find(|i| i.0 == *primary).map_or(0.0, |i| i.2);
                     let min_start = items.iter().map(|i| i.2).fold(f64::MAX, f64::min);
@@ -1091,7 +1151,7 @@ impl Arranger {
                     if let Some(c) = project.clip_mut(*clip) {
                         // One it hadn't yet is of all it played before the drag.
                         (c.offset, c.length) = (*offset, *length);
-                        c.loop_region = looping.then(|| region.unwrap_or_else(|| c.natural_loop(steps)));
+                        c.set_loop(looping.then(|| region.unwrap_or_else(|| c.natural_loop(steps))));
                         match edge {
                             Edge::Right => c.length = (beat - start).max(min),
                             Edge::Left => {
@@ -1108,6 +1168,24 @@ impl Arranger {
                     }
                     super::cursor::trim(ui.ctx(), *edge == Edge::Right, if *looping { Grip::Loop } else { Grip::Trim });
                 }
+                Drag::Slip(slip) => {
+                    let by = snap.apply(self.axis.beat(pos.x) - slip.from(), bypass);
+                    session.action_label = Some(slip.drag(project, by, &mut |file| video.info(file).map(|i| i.duration)).into());
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                }
+                Drag::Fade { clip, handle, grab, of } => {
+                    let at = snap.apply(self.axis.beat(pos.x - grab), bypass);
+                    let was = of.iter().find(|o| o.0 == *clip).map_or(0.0, |o| o.1);
+                    let by = project.clip(*clip).map_or(0.0, |c| if *handle == Handle::In { at - c.start } else { c.end() - at } - was);
+                    for (id, was) in of {
+                        let Some(c) = project.clip_mut(*id) else { continue };
+                        let fade = Some(was + by);
+                        if *handle == Handle::In { c.set_end_fades(fade, None) } else { c.set_end_fades(None, fade) }
+                    }
+                    session.action_label = Some("Fade".into());
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                }
+                Drag::Gain(gain) => session.action_label = Some(gain.drag(ui.ctx(), project, pos.y).into()),
                 Drag::Stretch { base } => {
                     let length = (snap.apply(self.axis.beat(pos.x), bypass) - base.start).max(snap.min_length());
                     let spb = project.seconds_per_beat();
@@ -1167,9 +1245,14 @@ impl Arranger {
             }
         }
         if response.drag_stopped() {
+            if let Drag::Move { copies, .. } = &self.drag
+                && ui.input(|i| i.pointer.latest_pos()).is_some_and(away)
+            {
+                project.remove_clips(copies);
+            }
             if let Drag::Move { items, .. } = &self.drag
                 && self.new_track_hint
-                && ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| rect.contains(p))
+                && ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| !away(p))
             {
                 let lo = items.iter().map(|i| i.1).min().unwrap_or(0);
                 let hi = items.iter().map(|i| i.1).max().unwrap_or(0);
@@ -1323,6 +1406,15 @@ impl Arranger {
         {
             super::cursor::trim(ui.ctx(), edge == Edge::Right, self.grip(project, rows, id, edge, pos));
         }
+        let hovered = response.hover_pos().filter(|_| matches!(self.drag, Drag::None) && session.tool == Tool::Pointer);
+        let hot = match &self.drag {
+            Drag::Fade { clip, handle, .. } => Some((*clip, *handle)),
+            _ => hovered.and_then(|pos| self.near_fade(project, rows, pos)),
+        };
+        if hot.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        let hovered = hovered.and_then(|pos| self.hit_clip(project, rows, pos)).map(|h| h.0);
 
         let active: Vec<Uid> = match &self.drag {
             Drag::Move { items, .. } => items.iter().map(|i| i.0).collect(),
@@ -1345,6 +1437,12 @@ impl Arranger {
                         if cr.intersects(rect) {
                             let looks = Looks::of(ui.ctx(), video, clip, project.seconds_per_beat());
                             paint_clip(&painter, cr, clip, clip.tint(project.tracks[*index].color), &self.axis, session.selection.clips.contains(&clip.id), looks.film(), looks.wave(), opacity);
+                            if session.tool == Tool::Pointer && (hovered == Some(clip.id) || session.selection.clips.contains(&clip.id)) {
+                                let ink = theme::contrast_text(theme::clip_body(clip.tint(project.tracks[*index].color), true, clip.muted, opacity));
+                                for (handle, p) in self.fade_handles(*r, clip) {
+                                    handle.paint(&painter, p, hot == Some((clip.id, handle)), ink);
+                                }
+                            }
                             if session.transport.recording_clip == Some(clip.id) {
                                 painter.rect_stroke(cr, 0.0, Stroke::new(2.0_f32, theme::arm()), StrokeKind::Inside);
                             }
@@ -2230,8 +2328,8 @@ impl Arranger {
                 session.action_label = Some(label.into());
             }
             if join {
-                match crate::ops::join_time(project, &mut session.selection) {
-                    Ok(label) => session.action_label = Some(label.into()),
+                match crate::ops::join_time(project, session) {
+                    Ok(label) => session.action_label = label.map(Into::into),
                     Err(why) => session.status = Some((format!("Can't join: {why}"), std::time::Instant::now())),
                 }
             }

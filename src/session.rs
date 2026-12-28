@@ -10,7 +10,12 @@ pub struct FileDrag(pub PathBuf);
 /// A folder dragged out of the browser, for what takes all the files in one.
 pub struct FolderDrag(pub PathBuf);
 
-pub struct ClipDrag(pub Vec<Uid>);
+/// Clips dragged in the arranger.
+pub struct ClipDrag {
+    pub clips: Vec<Uid>,
+    /// Those that can be samples (see `clip_sample`).
+    pub sounding: Vec<Uid>,
+}
 
 pub struct TrackDrag(pub Vec<Uid>);
 
@@ -630,6 +635,15 @@ impl Default for Brush {
     }
 }
 
+/// What a key played with the mouse is on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Keyboard {
+    /// The keyboard in a device's editor.
+    Device(Uid),
+    /// The piano roll of a track's clips. It is asked for anew each frame the note is held.
+    Track(Uid),
+}
+
 pub struct Session {
     pub selection: Selection,
     pub transport: Transport,
@@ -671,6 +685,10 @@ pub struct Session {
     pub show_render: bool,
     pub render_request: Option<PathBuf>,
     pub bounce_request: bool,
+    /// Clips to make samples of and say the files of (see `clip_sample`).
+    pub sample_requests: Vec<Uid>,
+    /// Slices to join that take a file for it (see `joining`).
+    pub join_request: Option<crate::joining::Join>,
     pub clipboard: Option<crate::ops::Clipboard>,
     /// Devices copied in the device panel, for pasting onto a track.
     pub device_clipboard: Option<crate::model::DeviceBoard>,
@@ -686,9 +704,9 @@ pub struct Session {
     pub pattern_play: Option<(Uid, usize)>,
     /// Since when that pattern has played from its first step.
     pub pattern_play_since: Option<std::time::Instant>,
-    /// The key the mouse holds down on the keyboard in a device's editor: the device, the pitch and
+    /// The key the mouse holds down on a keyboard, or the note it draws or drags: whose, the pitch and
     /// how hard.
-    pub key_play: Option<(Uid, u8, f32)>,
+    pub key_play: Option<(Keyboard, u8, f32)>,
     /// The modulator (its device, and its place there) mapping parameters: clicking one maps or
     /// unmaps it.
     pub mapping: Option<(Uid, usize)>,
@@ -913,6 +931,8 @@ impl Default for Session {
             show_render: false,
             render_request: None,
             bounce_request: false,
+            sample_requests: Vec::new(),
+            join_request: None,
             clipboard: None,
             device_clipboard: None,
             synth_editors: Default::default(),

@@ -147,9 +147,12 @@ pub enum Action {
     SliceDuplicate,
     SliceJoin,
     SliceDelete,
-    SliceSlip,
+    /// A drag of what plays under a clip or a slice, which stays where it is.
+    Slip,
     AddToSelection,
     CopyDrag,
+    /// A drag up or down of a clip's body for how loud it is, or its slice under the pointer.
+    ClipGain,
     /// A click on a slot of the Clip Launcher that opens its clip in the editor.
     SlotOpen,
     NoteStretch,
@@ -424,9 +427,10 @@ pub fn specs() -> &'static [Spec] {
             key(Action::DeviceSelectAll, "device.select-all", "Select All", devices, &[(ctrl, Key::A)]),
             key(Action::DeviceDeselect, "device.deselect", "Deselect", devices, &[(none, Key::Escape)]),
             // Shift as other drags' variants are; Option frees it from the grid, as it does them.
-            gesture(Action::SliceSlip, "slice.slip", "Change Part", slices, "Drag", shift),
+            gesture(Action::Slip, "slip", "Change Part", &[Scope::Arranger, Scope::AudioEditor, Scope::Timeline, Scope::Slices], "Drag", shift),
             gesture(Action::AddToSelection, "add-to-selection", "Add to Selection", PICKING, "Click", shift),
             gesture(Action::CopyDrag, "copy-drag", "Copy", &[Scope::Arranger, Scope::NoteEditor, Scope::Timeline, Scope::Slices, Scope::Slots], "Drag", ctrl),
+            gesture(Action::ClipGain, "clip.gain", "Clip or Slice Gain", &[Scope::Arranger, Scope::AudioEditor, Scope::Timeline, Scope::Slices], "Drag Up/Down", ctrl_shift),
             gesture(Action::SlotOpen, "launcher.open", "Open in Editor", &[Scope::Slots], "Click", shift),
             gesture(Action::NoteStretch, "note.stretch", "Stretch Notes", notes, "Drag End", shift),
             gesture(Action::SliceAll, "slice-all", "Slice All Tracks", &[Scope::Arranger, Scope::AudioEditor, Scope::Timeline], "Click", shift),
@@ -702,6 +706,16 @@ pub fn held(mods: Modifiers, action: Action) -> bool {
 pub fn active(ui: &egui::Ui, action: Action) -> bool {
     let mods = ui.input(|i| i.modifiers);
     held(mods, action)
+}
+
+/// Which of `gestures` the keys held make: of those that are held, the one with the most, so that one
+/// whose keys are among another's isn't taken for it.
+pub fn gesture_held(ui: &egui::Ui, gestures: &[Action]) -> Option<Action> {
+    let count = |a: &Action| {
+        let m = modifiers(*a);
+        m.alt as u8 + m.shift as u8 + (m.command || m.ctrl) as u8
+    };
+    gestures.iter().filter(|a| active(ui, **a)).max_by_key(|a| count(a)).copied()
 }
 
 pub fn modifiers(action: Action) -> Modifiers {

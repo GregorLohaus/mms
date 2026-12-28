@@ -511,6 +511,8 @@ fn clip_element(clip: &Clip) -> Element {
         .attr("muted", clip.muted)
         .attr_opt("loopStart", clip.loop_region.map(|r| r.0))
         .attr_opt("loopEnd", clip.loop_region.map(|r| r.1))
+        .attr_opt("loopFadeIn", (clip.loop_fades.0 > 0.0).then_some(clip.loop_fades.0))
+        .attr_opt("loopFadeOut", (clip.loop_fades.1 > 0.0).then_some(clip.loop_fades.1))
         .attr_opt("fadeIn", (clip.fade_in > 0.0).then_some(clip.fade_in))
         .attr_opt("fadeOut", (clip.fade_out > 0.0).then_some(clip.fade_out));
     let el = match &clip.content {
@@ -564,6 +566,7 @@ fn clip_element(clip: &Clip) -> Element {
             .attr_opt("fadeIn", (s.fade_in > 0.0).then_some(s.fade_in))
             .attr_opt("fadeOut", (s.fade_out > 0.0).then_some(s.fade_out))
             .attr_opt("crossfade", (s.crossfade > 0.0).then_some(s.crossfade))
+            .attr_opt("gain", (s.gain != 1.0).then_some(s.gain))
     })))
 }
 
@@ -867,6 +870,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
     if el.get("loopStart").is_some() {
         clip.loop_region = Some((el.parse("loopStart")?, el.parse("loopEnd")?));
     }
+    clip.loop_fades = (el.parse_or("loopFadeIn", 0.0)?, el.parse_or("loopFadeOut", 0.0)?);
     clip.fade_in = el.parse_or("fadeIn", 0.0)?;
     clip.fade_out = el.parse_or("fadeOut", 0.0)?;
     match &mut clip.content {
@@ -937,6 +941,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
                     fade_in: c.parse_or("fadeIn", 0.0)?,
                     fade_out: c.parse_or("fadeOut", 0.0)?,
                     crossfade: c.parse_or("crossfade", 0.0)?,
+                    gain: c.parse_or("gain", 1.0)?,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -1400,6 +1405,7 @@ mod tests {
         }
         video.fade_in = 1.5;
         video.fade_out = 0.75;
+        video.loop_fades = (0.5, 0.125);
         // A sliced animation, played backwards in part and crossfading.
         let mut drawn = project.new_clip(ClipKind::Animation, 0.0, 4.0);
         if let ClipContent::Animation(d) = &mut drawn.content {

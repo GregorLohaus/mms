@@ -15,7 +15,7 @@ use crate::media_cache::MediaCache;
 use crate::model::note_ops::LayerResult;
 use crate::model::{Clip, ClipContent, ClipKind, Note, Project, Uid, View};
 use crate::multiplayer::{On, Spot};
-use crate::session::{ClipView, Focus, Session, TimeSelection};
+use crate::session::{ClipView, Focus, Keyboard, Session, TimeSelection};
 
 const GUTTER: f32 = 56.0;
 const RULER_H: f32 = 20.0;
@@ -405,6 +405,11 @@ fn lane_title(ui: &mut Ui, row: Rect, title: &str, folded: Option<bool>, id: egu
 }
 
 impl ClipEditor {
+    #[cfg(test)]
+    pub fn axis(&self) -> &TimeAxis {
+        &self.roll.axis
+    }
+
     fn fit(&mut self, project: &Project, clips: &[Uid], width: f32, single: bool) {
         let spans: Vec<(f64, f64)> = clips
             .iter()
@@ -427,8 +432,9 @@ impl ClipEditor {
     }
 
     /// The timeline mode: every clip of the tracks selected in the arranger, over the song's time
-    /// as the arranger shows it, scrolled and zoomed with it (`follow`, the arranger's axis).
-    pub fn show_timeline(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, follow: &mut TimeAxis) {
+    /// as the arranger shows it, scrolled and zoomed with it (`follow`, the arranger's axis, and
+    /// `across`, where on the screen its clips are).
+    pub fn show_timeline(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, follow: &mut TimeAxis, across: Rect) {
         let tracks = session.selection.selected_tracks();
         let clips = timeline_clips(project, session);
         if clips.is_empty() {
@@ -444,7 +450,7 @@ impl ClipEditor {
             widgets::placeholder(ui.painter(), full, text);
             return;
         }
-        self.show(ui, project, session, media, tracks, clips, false, Some(follow));
+        self.show(ui, project, session, media, tracks, clips, false, Some((follow, across)));
     }
 
     pub fn show_clip(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, id: Uid) {
@@ -453,7 +459,7 @@ impl ClipEditor {
 
     /// `shown`: what the clips are of (see the field).
     #[allow(clippy::too_many_arguments)]
-    fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, shown: Vec<Uid>, clips: Vec<Uid>, single: bool, follow: Option<&mut TimeAxis>) {
+    fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, shown: Vec<Uid>, clips: Vec<Uid>, single: bool, follow: Option<(&mut TimeAxis, Rect)>) {
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, Sense::hover());
         if shown != self.shown {
@@ -617,16 +623,20 @@ impl ClipEditor {
             .collect();
         let lane_at = |y: f32| media_rows.iter().find(|(r, _)| y >= r.top() && y < r.bottom()).map(|(_, t)| *t);
 
-        // Following the arranger, its time is the arranger's, each beat where the arranger has it
-        // across the screen (so under it they line up); on its own, it fits the clips shown.
+        // Following the arranger, its time is the arranger's: docked under it each beat is where the
+        // arranger has it across the screen, so they line up; in a window, or docked beside it, it
+        // starts where the arranger does, wherever on the screen it is. On its own, it fits the
+        // clips shown.
+        let docked = ui.layer_id().order == egui::Order::Background;
+        let mut follow = follow.map(|(arranger, across)| (arranger, docked && ruler.left() < across.right() && ruler.right() > across.left()));
         self.roll.axis.left = ruler.left();
         self.roll.axis.on_pixels(ui.ctx().pixels_per_point());
         // What is on the grid is drawn where it is heard, through the song's swing.
         self.roll.axis.swing(project.swing());
-        match follow.as_deref() {
-            Some(arranger) => {
+        match &mut follow {
+            Some((arranger, under)) => {
                 self.roll.axis.px_per_beat = arranger.px_per_beat;
-                self.roll.axis.scroll = arranger.beat(self.roll.axis.left);
+                self.roll.axis.scroll = if *under { arranger.beat(self.roll.axis.left) } else { arranger.scroll };
             }
             // Not while the panel is too narrow to show the clips: that would zoom all the way out.
             None if !self.fitted && ruler.width() >= 64.0 => {
@@ -651,9 +661,9 @@ impl ClipEditor {
         }
         axis::middle_pan(ui, body, &mut self.roll.axis, &mut self.roll.scroll_y, &mut self.roll.panning);
         // Scrolled or zoomed here, the arranger goes with it.
-        if let Some(arranger) = follow {
+        if let Some((arranger, under)) = follow {
             arranger.px_per_beat = self.roll.axis.px_per_beat;
-            arranger.scroll = self.roll.axis.beat(arranger.left);
+            arranger.scroll = if under { self.roll.axis.beat(arranger.left) } else { self.roll.axis.scroll };
         }
         if let (Some(id), Some(grid)) = (pitched, midi_rect) {
             self.pitch.fit(&mut self.roll, project, grid, id);
@@ -752,7 +762,7 @@ impl ClipEditor {
                     if toggled {
                         c.set_looping(region.is_none(), steps);
                     } else {
-                        c.loop_region = region;
+                        c.set_loop(region);
                     }
                     session.action_label = Some("Clip Loop".into());
                 }
@@ -1112,7 +1122,7 @@ impl ClipEditor {
             let Some(clip) = project.clip(*id) else { continue };
             for (a, b, start) in shown_spans(clip, single) {
                 let x = |c: f64| self.roll.axis.x_written(start + c - a);
-                super::slices::paint_segments(&painter, grid, clip.content.slices(), a, b, &x, sources[slot].color, false);
+                super::slices::paint_segments(&painter, grid, clip.content.slices(), a, b, &x, sources[slot].color, None);
             }
         }
         let colors: Vec<Color32> = combined.iter().map(|n| sources[slot_of(n)].color).collect();
@@ -1205,6 +1215,10 @@ impl ClipEditor {
 
         let scale = meters[meters.partition_point(|m| m.start <= session.transport.playhead + 1e-9).saturating_sub(1)].scale;
         self.roll.keyboard(ui, keys, grid, scale);
+        if let Some((pitch, velocity)) = self.roll.played(ui, keys, grid) {
+            self.roll.paint_played(ui, keys, grid, pitch);
+            session.key_play = Some((Keyboard::Track(target), pitch, velocity));
+        }
         let color_of = |i: usize| colors.get(i).copied().unwrap_or(theme::accent());
         match session.note_lane {
             NoteLane::Velocity => self.roll.velocity_lane(ui, velocity, &mut combined, &color_of, &results),
@@ -1834,7 +1848,7 @@ mod tests {
                         here.sort();
                         here
                     }
-                    ClipContent::Audio(m) | ClipContent::Video(m) => m.slices.sounding(at).iter().map(|(p, gain)| format!("{p:.3}x{gain:.3}")).collect(),
+                    ClipContent::Audio(m) | ClipContent::Video(m) => m.slices.sounding(at, c.visible_content()).iter().map(|(p, gain)| format!("{p:.3}x{gain:.3}")).collect(),
                     ClipContent::Animation(d) => d.shown(at).iter().flat_map(|s| s.iter()).map(|s| format!("{:.2}", s.points[0][0])).collect(),
                 }
             })
@@ -1867,7 +1881,7 @@ mod tests {
             ClipContent::Animation(d) => (0..16).for_each(|k| d.add_stroke(k as f64, Stroke::plain([0, 0, 0, 255], 4.0, vec![[k as f32 / 16.0, 0.5]]))),
             ClipContent::Audio(m) | ClipContent::Video(m) => m.path = Some("/tone.wav".into()),
         }
-        let slice = |id, start, length, source, reversed| Slice { id, start, length, source, reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 };
+        let slice = |id, start, length, source, reversed| Slice { id, start, length, source, reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 };
         let list = vec![slice(1, 0.0, 4.0, 0.0, false), slice(2, 4.0, 4.0, 8.0, true), slice(3, 8.0, 4.0, 4.0, false), slice(4, 13.0, 3.0, 13.0, false)];
         *clip.content.slices_mut() = Slices::from_saved(list, (0.0, 16.0), Vec::new());
         let id = clip.id;
@@ -1891,6 +1905,7 @@ mod tests {
             // Over one border, over two, a whole slice, up to a border, from one, off the beat, and
             // over a gap.
             for (a, b) in [(3.0, 5.0), (7.0, 9.0), (3.0, 9.0), (4.0, 8.0), (6.0, 8.0), (8.0, 9.0), (2.5, 5.5), (7.25, 8.75), (11.5, 13.5), (0.0, 5.0), (12.0, 13.0)] {
+                let borders = [4.0, 8.0, 12.5].iter().any(|at| a < *at && b > *at) && a < 12.0;
                 let steps = |keys: &[(Option<f64>, (Event, Modifiers))]| {
                     let (mut project, mut session, id) = bordered(kind);
                     let (ctx, mut editor, mut media) = (egui::Context::default(), ClipEditor::default(), MediaCache::new(std::sync::Arc::new(|| {})));
@@ -1905,7 +1920,7 @@ mod tests {
                                     let open = session.selection.editor_clip.unwrap_or(id);
                                     editor.show_clip(ui, project, session, &mut media, open)
                                 } else {
-                                    editor.show_timeline(ui, project, session, &mut media, &mut follow)
+                                    editor.show_timeline(ui, project, session, &mut media, &mut follow, Rect::EVERYTHING)
                                 }
                             });
                         });
@@ -1914,6 +1929,10 @@ mod tests {
                     frame(&mut project, &mut session, None);
                     let mut history = History::start(&project, &session.selection, "Start");
                     let mut states = vec![plays_there(&project)];
+                    // A sound's slices that don't play on from each other wait for a file to be one.
+                    let joins = keys.iter().any(|(_, (e, _))| matches!(e, Event::Key { key: Key::J, .. }));
+                    let writes = joins && kind == ClipKind::Audio && borders;
+                    let mut asked = false;
                     for (at, press) in keys {
                         if let Some(at) = at {
                             session.selection.time = Some(TimeSelection { start: 8.0 + at, end: 8.0 + at + b - a });
@@ -1921,6 +1940,7 @@ mod tests {
                         session.action_label = None;
                         frame(&mut project, &mut session, Some(press.clone()));
                         frame(&mut project, &mut session, None);
+                        asked |= session.join_request.take().is_some();
                         history.commit(&mut project, &session.selection, false, session.action_label.take());
                         states.push(plays_there(&project));
                     }
@@ -1932,7 +1952,7 @@ mod tests {
                     let undone = plays_there(&project) == states[0];
                     history.jump(entries, &mut project, &mut session.selection).unwrap();
                     let redone = plays_there(&project) == *states.last().unwrap();
-                    (states.pop().unwrap(), clips, apart && undone && redone)
+                    (states.pop().unwrap(), clips, apart && undone && redone && asked == writes)
                 };
                 let before = steps(&[]).0;
                 let index = |c: f64| (c * 4.0).round() as usize;
@@ -1942,7 +1962,7 @@ mod tests {
                 let nothing = matches!(kind, ClipKind::Audio | ClipKind::Video) && before[ia..ib].iter().all(Vec::is_empty);
                 let mut check = |name: &str, (after, clips, sound): (Vec<Vec<String>>, usize, bool), expected: Vec<Vec<String>>| {
                     // The range joined is a clip of its own, between what is left of the one it was in.
-                    let sound = sound && clips == if name == "join" && !nothing { 2 + usize::from(a > 0.0) } else { 1 };
+                    let sound = sound && clips == if name == "join" && !nothing && !(borders && kind == ClipKind::Audio) { 2 + usize::from(a > 0.0) } else { 1 };
                     let off: Vec<String> = (0..64).filter(|&k| after[k] != expected[k]).map(|k| format!("{}: {:?} not {:?}", k as f64 * 0.25, after[k], expected[k])).collect();
                     if !off.is_empty() || !sound {
                         wrong.push(format!("{kind:?} {} {a}..{b} {name}: {}{}", if single { "clip" } else { "timeline" }, if sound { "" } else { "not as many clips as there should be, overlapping slices or history; " }, off.join(", ")));
@@ -2123,7 +2143,7 @@ mod tests {
                         let (events, modifiers) = press.map_or((Vec::new(), Modifiers::NONE), |(e, m)| (vec![e], m));
                         let input = egui::RawInput { events, modifiers, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))), ..Default::default() };
                         let _ = ctx.run(input, |ctx| {
-                            egui::CentralPanel::default().show(ctx, |ui| editor.show_timeline(ui, project, session, &mut media, &mut follow));
+                            egui::CentralPanel::default().show(ctx, |ui| editor.show_timeline(ui, project, session, &mut media, &mut follow, Rect::EVERYTHING));
                         });
                     };
                     session.selection.time = Some(TimeSelection { start: a, end: b });
@@ -2173,6 +2193,12 @@ mod tests {
                 let _ = ctx.run(input, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| editor.show_clip(ui, &mut project, &mut session, &mut media, id));
                 });
+            }
+            if kind == ClipKind::Audio {
+                // Its slices don't play on from each other, so that waits for a file of them: see the
+                // app's click tests.
+                assert_eq!(session.join_request.map(|j| (j.start, j.end)), Some((10.0, 18.0)));
+                continue;
             }
             let mut clips: Vec<(f64, f64)> = project.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.start, c.end())).collect();
             clips.sort_by(|a, b| a.0.total_cmp(&b.0));

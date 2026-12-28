@@ -83,14 +83,20 @@ type Played<'a> = dyn Fn(&Part, f64, f64) -> Vec<(Segment, Option<Slice>)> + 'a;
 /// comes from. The fades into the first slice and out of the last are left on the slices.
 fn join_slices(parts: &[Part], start: f64, source: &Played) -> Vec<Slice> {
     let mut slices = Vec::new();
+    let far = parts.iter().map(|p| p.end).fold(f64::MIN, f64::max);
     for part in parts {
         let (a, b) = (part.piece.start - start, part.end - start);
         let c = part.piece.content;
         let ((fin, fout), pass) = (part.clip.fades(), part.clip.pass(&part.piece));
+        // A looped clip's at its ends, but for those that are the joined clip's (see `end_fades`).
+        let ends = part.clip.end_fades();
+        let first = (part.piece.start - part.clip.start).abs() < 1e-9 && a > 1e-9;
+        let last = (part.end - part.clip.end()).abs() < 1e-9 && part.end < far - 1e-9;
         for (g, own) in source(part, c, c + (b - a)) {
             let (lo, _) = g.source();
-            let mut slice = Slice { id: 0, start: a + (g.start - c), length: g.end - g.start, source: lo, reversed: g.reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 };
+            let mut slice = Slice { id: 0, start: a + (g.start - c), length: g.end - g.start, source: lo, reversed: g.reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 };
             if let Some(own) = own {
+                slice.gain = own.gain;
                 if (g.start - own.start).abs() < 1e-9 {
                     slice.fade_in = own.fade_in;
                 }
@@ -108,6 +114,12 @@ fn join_slices(parts: &[Part], start: f64, source: &Played) -> Vec<Slice> {
             }
             if (part.end - pass.1).abs() < 1e-9 && (g.end - (c + b - a)).abs() < 1e-9 {
                 slice.fade_out = slice.fade_out.max(fout);
+            }
+            if first && (g.start - c).abs() < 1e-9 {
+                slice.fade_in = slice.fade_in.max(ends.0.min(slice.length));
+            }
+            if last && (g.end - (c + b - a)).abs() < 1e-9 {
+                slice.fade_out = slice.fade_out.max(ends.1.min(slice.length));
             }
             slices.push(slice);
         }
@@ -281,6 +293,9 @@ impl Project {
             let length = end - start;
             let mut clip = Clip::new(id, first.name.clone(), first.kind(), start, length);
             clip.color = first.color;
+            // Those at the ends of what is joined stay whole, over however many passes they go.
+            let starts = clips.iter().find(|c| (c.start - start).abs() < 1e-9).map_or(0.0, |c| c.end_fades().0);
+            let ends = clips.iter().find(|c| (c.end() - end).abs() < 1e-9).map_or(0.0, |c| c.end_fades().1);
             match &first.content {
                 ClipContent::Audio(_) | ClipContent::Video(_) => {
                     let (mut media, fade_in, fade_out) = join_media(&parts(&clips, false), start, length);
@@ -288,7 +303,7 @@ impl Project {
                         media.pitch_of_mut(take).into_iter().for_each(|p| *p = pitch.clone());
                     }
                     clip.content = if first.kind() == super::ClipKind::Video { ClipContent::Video(media) } else { ClipContent::Audio(media) };
-                    (clip.fade_in, clip.fade_out) = (fade_in, fade_out);
+                    (clip.fade_in, clip.fade_out) = (fade_in.max(starts), fade_out.max(ends));
                 }
                 // A joined clip of notes or frames is sliced too: its original is what the clips
                 // played, a slice where each did.
@@ -301,6 +316,7 @@ impl Project {
                     let parts = parts(&clips, false);
                     let slices = as_heard(&parts, start, length);
                     clip.content = ClipContent::Animation(super::Drawing { frames: join_frames(&parts, start), markers: Vec::new(), slices });
+                    (clip.fade_in, clip.fade_out) = (starts, ends);
                 }
             }
             let gone: Vec<Uid> = clips.iter().map(|c| c.id).collect();

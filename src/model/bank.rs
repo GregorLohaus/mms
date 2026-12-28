@@ -31,7 +31,7 @@ impl Banked {
 /// Whether `a` and `b` are one clip for the bank: the same in them and looped the same, however
 /// long they are and wherever they are trimmed, so copies cut to other lengths are one entry.
 fn same_clip(a: &Clip, b: &Clip) -> bool {
-    a.content == b.content && a.loop_region == b.loop_region
+    a.content == b.content && a.loop_region == b.loop_region && a.loop_fades == b.loop_fades
 }
 
 /// Whether `b` is the same as `a` to the last: how long, how trimmed, what it is called, its

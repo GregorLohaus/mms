@@ -19,7 +19,7 @@ pub struct Slot {
 
 /// `clip` played from `origin` over and over, as heard from `from` to `to`: a clip of the arranger
 /// that starts at `from` and loops the clip's loop, or the whole clip where it has none, in step
-/// with where it started, each pass with its fades. The whole clip goes round in whole musical steps
+/// with where it started, each pass with its fades: at its own ends only where it is heard to start, as it has no end. The whole clip goes round in whole musical steps
 /// (see `Clip::natural_loop`), a bar being `bar` beats. Within one pass of a clip without a loop it is
 /// that clip, cut short.
 pub fn looped(clip: &Clip, bar: f64, origin: f64, from: f64, to: f64) -> Clip {
@@ -37,6 +37,14 @@ pub fn looped(clip: &Clip, bar: f64, origin: f64, from: f64, to: f64) -> Clip {
         return whole;
     }
     let mut out = Clip { loop_region: Some(region), ..clip.clone() };
+    if clip.active_loop().is_none() {
+        // Each time round it is the whole clip that fades.
+        out.loop_fades = (clip.fade_in, clip.fade_out);
+        out.fade_in = 0.0;
+    } else if (from - origin).abs() > 1e-9 {
+        out.fade_in = 0.0;
+    }
+    out.fade_out = 0.0;
     out.offset = out.content_at(from - origin);
     out.start = from;
     out.length = length;

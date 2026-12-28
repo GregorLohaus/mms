@@ -267,7 +267,7 @@ impl ClipContent {
     }
 
     /// Where everything written that its slices can play from has ended.
-    fn material_end(&self) -> f64 {
+    pub(super) fn material_end(&self) -> f64 {
         match self {
             ClipContent::Midi(m) => m.material_end(),
             ClipContent::Animation(d) => d.frames.last().map_or(0.0, |f| f.beat),
@@ -330,7 +330,7 @@ impl ClipContent {
         };
         // As slices: the clip's there, cut to the range, or one playing it as it is.
         let slices: Vec<super::Slice> = if self.slices().is_empty() {
-            vec![super::Slice { id: 0, start: a, length: b - a, source: a, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 }]
+            vec![super::Slice { id: 0, start: a, length: b - a, source: a, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 }]
         } else {
             self.slices()
                 .iter()
@@ -663,7 +663,7 @@ mod range_tests {
 
     #[test]
     fn notes_written_into_slices_take_only_what_starts_there() {
-        let slice = |id, start, length, source, reversed| crate::model::Slice { id, start, length, source, reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 };
+        let slice = |id, start, length, source, reversed| crate::model::Slice { id, start, length, source, reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 };
         let pasted = [Note::new(62, 0.0, 1.0, 0.8)];
         // Held over where the range begins inside a slice, it was heard before it: it stays, as
         // in an unsliced clip.
@@ -706,7 +706,7 @@ mod border_tests {
     use crate::model::{AutomationPoint, ClipKind, ExpressionKind, MediaRef, MidiData, Slice, Slices, Uid};
 
     fn slice(id: u32, start: f64, length: f64, source: f64) -> Slice {
-        Slice { id, start, length, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 }
+        Slice { id, start, length, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 }
     }
 
     fn clip(content: ClipContent, slices: Vec<Slice>) -> Clip {
@@ -740,7 +740,7 @@ mod border_tests {
         // The crossfade at 4 in the middle.
         let board = c.copy_range(2.0, 6.0);
         assert!(c.paste_range(&board, 6.0, false, &mut ids));
-        let near = |c: &Clip, at: f64| c.content.slices().sounding(at);
+        let near = |c: &Clip, at: f64| c.content.slices().sounding(at, c.visible_content());
         assert_eq!(near(&c, 7.8), near(&make(), 3.8), "still crossfading in the copy");
         assert_eq!(near(&c, 7.8).len(), 2);
         assert_eq!((near(&c, 5.9).len(), near(&c, 6.1).len()), (1, 1), "no crossfade where the copy meets what is before it");

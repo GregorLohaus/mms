@@ -160,6 +160,43 @@ pub struct ClipRender {
     pub dir: PathBuf,
 }
 
+impl ClipRender {
+    /// `clip`, a video one, as `project` shows and plays it, as large as its own file.
+    pub fn film(project: Project, clip: &crate::model::Clip, path: PathBuf, media: &mut MediaCache) -> Self {
+        let info = clip.file().and_then(|p| media.info_blocking(&p));
+        let (w, h, fps) = info.map_or((1920, 1080, 30.0), |i| (i.width, i.height, i.fps));
+        let spec = Spec {
+            clip: Some(clip.id),
+            format: Format::Mp4,
+            start: clip.start,
+            end: clip.end(),
+            tail: 0.0,
+            width: w.max(2) & !1,
+            height: h.max(2) & !1,
+            fps: fps.round().clamp(1.0, 120.0) as u32,
+            crf: crate::config::settings().video_quality,
+            path,
+        };
+        let dir = spec.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        Self { pending: Some((spec, project)), job: None, dir }
+    }
+
+    /// Goes on with it, once what it plays is decoded. Gives the file when it is done.
+    pub fn poll(&mut self, plugins: &mut PluginHost, media: &mut MediaCache, waker: &Waker) -> Option<Result<PathBuf, String>> {
+        if let Some((spec, project)) = self.pending.take() {
+            if decoding(&project, media) > 0 {
+                self.pending = Some((spec, project));
+                return None;
+            }
+            match start(spec, &project, plugins, media, waker.clone()) {
+                Ok(started) => self.job = Some(started),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        self.job.as_mut().map_or(Some(Err("nothing to render".into())), Job::poll)
+    }
+}
+
 /// `project` with only `clip` in it, to be seen and heard, and beside it the tracks whose sound its
 /// track follows or draws, not heard themselves: in a group with its fader down, so that what they
 /// send to a return followed still gets there.

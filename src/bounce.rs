@@ -1,10 +1,11 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use crate::audio::offline::{self, Offline};
 use crate::media_cache::MediaCache;
-use crate::model::{ClipContent, ClipKind, DeviceKind, ParamTarget, Project, Uid};
+use crate::model::{Clip, ClipContent, ClipKind, DeviceKind, ParamTarget, Project, Uid};
 use crate::plugin::{Instance, PluginHost, Waker};
 use crate::session::Selection;
 
@@ -83,50 +84,106 @@ pub fn note_clip(project: &mut Project, device: Uid, start: f64, end: f64) -> Re
     Ok(id)
 }
 
+/// What is written into one file: what `project` plays from `start` to `end`.
+pub struct Piece {
+    pub project: Project,
+    pub start: f64,
+    pub end: f64,
+    /// What the file is called, but for its ending.
+    pub name: String,
+}
+
+impl Piece {
+    /// What `clip` plays, on its own, past no device: as if it were the only one on `track`.
+    pub fn of_clip(project: &Project, track: Uid, clip: Clip) -> Self {
+        let (start, end, name) = (clip.start, clip.end(), clip.name.clone());
+        let mut project = source(project, &Target { track, clip: clip.id, start, end });
+        if let Some(track) = project.tracks.first_mut() {
+            track.devices.clear();
+            track.automation.clear();
+            track.clips = vec![Clip { muted: false, ..clip }];
+        }
+        Self { project, start, end, name }
+    }
+}
+
+/// Files being written, once what they play is decoded.
 pub struct Job {
-    rx: Receiver<Result<Vec<(Target, PathBuf)>, String>>,
+    waiting: Vec<Piece>,
+    rx: Option<Receiver<Result<Vec<PathBuf>, String>>>,
     _instances: Vec<Box<dyn Instance>>,
-    pub count: usize,
 }
 
 impl Job {
-    pub fn poll(&mut self) -> Option<Result<Vec<(Target, PathBuf)>, String>> {
-        self.rx.try_recv().ok()
+    pub fn new(pieces: Vec<Piece>) -> Self {
+        Self { waiting: pieces, rx: None, _instances: Vec::new() }
+    }
+
+    /// Goes on with it. When it is done, gives the files, one for each piece in order.
+    pub fn poll(&mut self, plugins: &mut PluginHost, media: &mut MediaCache, waker: &Waker) -> Option<Result<Vec<PathBuf>, String>> {
+        if let Some(rx) = &self.rx {
+            return match rx.try_recv() {
+                Ok(done) => Some(done),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err("it stopped unexpectedly".into())),
+            };
+        }
+        // All asked for, so they decode at once.
+        if self.waiting.iter().map(|p| crate::render::decoding(&p.project, media)).sum::<usize>() > 0 {
+            return None;
+        }
+        match write(std::mem::take(&mut self.waiting), plugins, media, waker.clone()) {
+            Ok((rx, instances)) => {
+                (self.rx, self._instances) = (Some(rx), instances);
+                None
+            }
+            Err(e) => Some(Err(e)),
+        }
     }
 }
 
-fn file_name(name: &str) -> String {
+/// Where the next file goes: in a folder of its own, so it is called what it is.
+fn file_path(dir: &Path, name: &str) -> PathBuf {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
     let clean: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == ' ' { c } else { '_' }).collect();
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    format!("{} bounce {stamp:x}.wav", clean.trim())
+    let name = Some(clean.trim()).filter(|n| !n.is_empty()).unwrap_or("Clip");
+    dir.join(format!("{stamp:x}-{}", COUNT.fetch_add(1, Ordering::Relaxed))).join(format!("{name}.wav"))
 }
 
-pub fn start(project: &Project, targets: Vec<Target>, plugins: &mut PluginHost, media: &mut MediaCache, waker: Waker) -> Result<Job, String> {
-    if targets.is_empty() {
-        return Err("Select MIDI clips or a time range to bounce".into());
-    }
-    let dir = crate::media_store::store_dir().ok_or("No media folder")?.join("bounces");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+/// The folder files made of clips are kept in.
+pub fn folder() -> Result<PathBuf, String> {
+    Ok(crate::media_store::store_dir().ok_or("No media folder")?.join("bounces"))
+}
+
+/// A path for a file made of a clip called `name`, in a folder that is there.
+pub fn new_file(name: &str, ext: &str) -> Result<PathBuf, String> {
+    let path = file_path(&folder()?, name).with_extension(ext);
+    let dir = path.parent().unwrap_or(&path);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(path)
+}
+
+type Writing = (Receiver<Result<Vec<PathBuf>, String>>, Vec<Box<dyn Instance>>);
+
+fn write(pieces: Vec<Piece>, plugins: &mut PluginHost, media: &mut MediaCache, waker: Waker) -> Result<Writing, String> {
     let mut work = Vec::new();
     let mut instances = Vec::new();
-    for target in &targets {
-        let p = source(project, target);
-        let (snapshot, mut made) = offline::prepare(&p, RATE as f32, plugins, media);
+    for Piece { project, start, end, name } in &pieces {
+        let (snapshot, mut made) = offline::prepare(project, RATE as f32, plugins, media);
         instances.append(&mut made);
-        let lead = (PREROLL as f64 / RATE as f64 / project.beats_to_seconds(1.0)).min(target.start);
-        let frames = (project.beats_to_seconds(target.end - target.start) * RATE as f64).round() as usize;
+        let lead = (PREROLL as f64 / RATE as f64 / project.beats_to_seconds(1.0)).min(*start);
+        let frames = (project.beats_to_seconds(end - start) * RATE as f64).round() as usize;
         let skip = (project.beats_to_seconds(lead) * RATE as f64).round() as usize;
-        let name = project.clip(target.clip).map_or("Clip".into(), |c| c.name.clone());
-        work.push((target.clone(), snapshot, target.start - lead, skip, frames, dir.join(file_name(&name))));
+        work.push((snapshot, start - lead, skip, frames, new_file(name, "wav")?));
     }
-    let count = work.len();
     let (tx, rx) = channel();
     std::thread::Builder::new()
         .name("bounce".into())
         .spawn(move || {
             let mut done = Vec::new();
             let mut result = Ok(());
-            for (target, snapshot, from, skip, frames, path) in work {
+            for (snapshot, from, skip, frames, path) in work {
                 let mut engine = Offline::new(snapshot, RATE as f32, from);
                 let total = skip + frames;
                 let (mut left, mut right) = (Vec::with_capacity(total), Vec::with_capacity(total));
@@ -143,13 +200,22 @@ pub fn start(project: &Project, targets: Vec<Target>, plugins: &mut PluginHost, 
                     result = Err(format!("{}: {e}", path.display()));
                     break;
                 }
-                done.push((target, path));
+                done.push(path);
             }
             let _ = tx.send(result.map(|_| done));
             waker();
         })
         .map_err(|e| e.to_string())?;
-    Ok(Job { rx, _instances: instances, count })
+    Ok((rx, instances))
+}
+
+/// What to write to bounce `targets` in place.
+pub fn pieces(project: &Project, targets: &[Target]) -> Result<Vec<Piece>, String> {
+    if targets.is_empty() {
+        return Err("Select MIDI clips or a time range to bounce".into());
+    }
+    let name = |t: &Target| project.clip(t.clip).map_or(String::new(), |c| c.name.clone());
+    Ok(targets.iter().map(|t| Piece { project: source(project, t), start: t.start, end: t.end, name: name(t) }).collect())
 }
 
 pub fn apply(project: &mut Project, results: &[(Target, PathBuf)]) -> Vec<Uid> {
@@ -219,21 +285,22 @@ mod tests {
         let target = Target { track: chords.id, clip: chords.clips[0].id, start: 0.0, end: 4.0 };
         let mut plugins = PluginHost::new(std::sync::Arc::new(|| {}));
         let mut media = MediaCache::new(std::sync::Arc::new(|| {}));
-        let mut job = start(&project, vec![target], &mut plugins, &mut media, std::sync::Arc::new(|| {})).unwrap();
+        let waker: Waker = std::sync::Arc::new(|| {});
+        let mut job = Job::new(pieces(&project, &[target]).unwrap());
         let results = loop {
-            if let Some(r) = job.poll() {
+            if let Some(r) = job.poll(&mut plugins, &mut media, &waker) {
                 break r.unwrap();
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
-        let decoded = crate::audio_data::decode(&results[0].1, RATE).unwrap();
+        let decoded = crate::audio_data::decode(&results[0], RATE).unwrap();
         let expected = (project.beats_to_seconds(4.0) * RATE as f64).round() as usize;
         assert_eq!(decoded.len(), expected);
         let peak = decoded.left.iter().fold(0f32, |m, x| m.max(x.abs()));
         let head = decoded.left[..64].iter().fold(0f32, |m, x| m.max(x.abs()));
         assert!(peak > 0.01, "silent bounce");
         assert!(head > 0.0, "start of the bounce was ramped to silence");
-        std::fs::remove_file(&results[0].1).unwrap();
+        std::fs::remove_file(&results[0]).unwrap();
     }
 
     #[test]

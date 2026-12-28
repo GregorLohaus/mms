@@ -18,6 +18,7 @@ pub mod follow;
 pub mod fm;
 pub mod freeze;
 pub mod fretboard;
+pub mod gain;
 mod graph;
 pub mod harmonizer;
 pub mod humanize;
@@ -979,9 +980,7 @@ impl Project {
         right.id = self.new_id();
         let new = right.id;
         self.tracks[t].clips[c].length = beat - clip.start;
-        if clip.active_loop().is_none() {
-            self.tracks[t].clips[c].fade_out = 0.0;
-        }
+        self.tracks[t].clips[c].fade_out = 0.0;
         self.tracks[t].clips.insert(c + 1, right);
         Some(new)
     }
@@ -1871,9 +1870,13 @@ mod tests {
         let t = p.add_track("A");
         let mut clip = p.new_clip(ClipKind::Audio, 8.0, 10.0);
         (clip.offset, clip.fade_in, clip.fade_out) = (1.0, 1.0, 2.0);
+        // What the loop's pass has is nothing without a loop.
+        clip.loop_fades = (4.0, 4.0);
         let ends = |c: &Clip| [8.0, 9.0, 18.0].map(|b| c.fade_gain(b));
         assert_eq!(ends(&clip), [0.0, 1.0, 0.0], "without a loop, at its ends");
-        clip.loop_region = Some((0.0, 4.0));
+        clip.set_loop(Some((0.0, 4.0)));
+        (clip.fade_in, clip.fade_out) = (0.0, 0.0);
+        clip.loop_fades = (1.0, 2.0);
         let id = clip.id;
         p.track_mut(t).unwrap().clips.push(clip);
         // Passes start at 7, 11 and 15; it starts a beat into the first and ends within the last.
@@ -1890,7 +1893,7 @@ mod tests {
         let right = p.split_clip(id, 12.6).unwrap();
         let heard = |p: &Project, b: f64| {
             let c = p.track(t).unwrap().clips.iter().find(|c| b >= c.start - 1e-9 && b < c.end() - 1e-9).unwrap();
-            let slices: f32 = c.content.slices().sounding(c.content_at(b - c.start)).iter().map(|s| s.1).sum();
+            let slices: f32 = c.content.slices().sounding(c.content_at(b - c.start), c.visible_content()).iter().map(|s| s.1).sum();
             c.fade_gain(b) * slices
         };
         assert!(beats().all(|b| near(heard(&p, b), whole.fade_gain(b))) && p.clip(right).is_some());

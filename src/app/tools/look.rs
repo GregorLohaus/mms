@@ -107,7 +107,7 @@ pub static LIBRARY: Tool<Run> = Tool {
         reads("plugins", "the plugins found here", &[FIND], plugins),
         reads("missing_plugins", "the plugins the project has that aren't here, and what plays in their place", &[], missing_plugins),
         reads("files", "the folders and media files in a folder", &[IN_FOLDER], files),
-        reads("sounds", "the samples and videos in the browser's folders, all their subfolders too, by what they sound like, as the Nebula panel shows them: each one's kind, and for a sound its length in seconds, how often something is struck in it, its pitch in Hz if it has one, and how bright (the middle of its spectrum in Hz) and noisy (0 to 1) it is", &[SOUND_KIND, FIND, MOST], sounds),
+        reads("sounds", "the samples and videos in the browser's folders by what they sound like, as in the Nebula panel: each one's kind, and for a sound its length in seconds, how often something is struck in it, its pitch in Hz if it has one, and how bright (the middle of its spectrum in Hz) and noisy (0 to 1) it is", &[SOUND_KIND, FIND, MOST], sounds),
         reads("similar_files", "the files in the browser's folders that sound most like a sample there, or for a video look most like it, the most alike first; `off` is how far off they are, under about 0.5 much the same", &[SIMILAR_TO, MOST], similar_files),
         reads("dx7_voices", "the voices in a DX7's file (.syx), for device_content fm_voice", &[super::PATH], |_, _, args| {
             Ok(json!({ "voices": voices(args)?.iter().map(|v| v.name.trim()).collect::<Vec<_>>() }).into())
@@ -116,7 +116,7 @@ pub static LIBRARY: Tool<Run> = Tool {
             let language = written_in(args)?;
             Ok(json!({ "language": "Luau", "device": language.device(), "guide": language.guide(), "definitions": language.definitions() }).into())
         }),
-        reads("script_examples", "whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound; basses, pads, keys, bells, strings and drums", &[SCRIPT_OF, FIND], script_examples),
+        reads("script_examples", "whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with: the presets there are", &[SCRIPT_OF, FIND], script_examples),
         reads("projects", "the projects that are open, a tab each", &[], projects),
         reads("audio_inputs", "the device mms records from and what a track's input can be", &[], audio_inputs),
         reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device's key: the tracks, and within each what goes into its devices, what comes after its fader, its devices, their outputs and the chains on those. What has no key is there for what is in it", &[INPUT_OF, KEY_OF], audio_sources),
@@ -232,6 +232,7 @@ fn state(app: &mut App, _: &egui::Context, _: &Args) -> Did {
         "master": app.track_told(&p.master),
         "audio": audio,
         "render": render,
+        "bouncing": app.bounce.is_some(),
         "clip_exports_running": Some(app.exports.len()).filter(|n| *n > 0),
         "scanning_plugins": s.scanning_plugins,
         "mms_said": s.status.as_ref().map(|s| s.0.as_str()),
@@ -277,7 +278,9 @@ fn clips(app: &mut App, _: &egui::Context, args: &Args) -> Did {
             "loop": c.loop_region.map(|(a, b)| [round(a), round(b)]),
             "linked_as": c.link.map(|l| l.0),
             "muted": c.muted,
-            "fades": Some([round(c.fade_in), round(c.fade_out)]).filter(|f| *f != [0.0, 0.0]),
+            "fades": Some([round(c.fades().0), round(c.fades().1)]).filter(|f| *f != [0.0, 0.0]),
+            "end_fades": Some([round(c.end_fades().0), round(c.end_fades().1)]).filter(|f| c.active_loop().is_some() && *f != [0.0, 0.0]),
+            "gain_db": c.gain_db(None).map(|db| round(db)).filter(|db| *db != 0.0),
             "holds": content(c),
         })
     });
@@ -350,6 +353,7 @@ fn slices(app: &mut App, _: &egui::Context, args: &Args) -> Did {
             "source": round(s.source),
             "reversed": s.reversed,
             "fades": Some([round(s.fade_in), round(s.fade_out)]).filter(|f| *f != [0.0, 0.0]),
+            "gain_db": Some(round(crate::model::gain::db(s.gain))).filter(|db| *db != 0.0),
             "crossfade_in": Some(round(slices.crossfade_in(s.id))).filter(|c| *c > 0.0),
         })
     });

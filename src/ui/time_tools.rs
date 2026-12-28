@@ -123,7 +123,7 @@ pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: Ti
             let slot = clips.first().filter(|id| project.slot_of(**id).is_some());
             if let Some(clip) = slot.and_then(|id| project.clip_mut(*id)) {
                 let origin = clip.start - clip.offset;
-                clip.loop_region = Some((time.start - origin, time.end - origin));
+                clip.set_loop(Some((time.start - origin, time.end - origin)));
             } else {
                 project.loop_range = (time.start, time.end);
                 session.transport.looping = true;
@@ -229,8 +229,10 @@ fn join(project: &mut Project, session: &mut Session, clips: &[Uid], view: View)
         return;
     };
     if let Some(id) = chosen.first().filter(|id| project.slot_of(**id).is_some()) {
-        match project.join_in_slot(*id, start, end) {
-            Ok(()) => {
+        let join = crate::joining::Join { slot: Some(*id), start, end, tracks: Vec::new() };
+        match join.ask(project, session) {
+            Ok(None) => {}
+            Ok(Some(_)) => {
                 session.selection.time = Some(TimeSelection { start: 0.0, end: end - start });
                 session.action_label = Some("Join Clips".into());
             }
@@ -240,8 +242,9 @@ fn join(project: &mut Project, session: &mut Session, clips: &[Uid], view: View)
     }
     session.selection.time = Some(TimeSelection { start, end });
     session.selection.time_tracks = chosen.iter().filter_map(|id| project.clip_track(*id)).map(|t| t.id).collect();
-    match crate::ops::join_time(project, &mut session.selection) {
-        Ok(label) => {
+    match crate::ops::join_time(project, session) {
+        Ok(None) => {}
+        Ok(Some(label)) => {
             if view == View::Alone {
                 session.selection.editor_clip = session.selection.clips.first().copied();
             }
@@ -349,7 +352,7 @@ mod tests {
         if let ClipContent::Midi(m) = &mut clip.content {
             let notes = [(49, 0.0, 1.0), (50, 4.0, 1.0), (49, 8.0, 1.0), (51, 8.0, 12.0), (52, 20.0, 2.0), (51, 22.0, 1.0), (50, 23.0, 1.0)];
             m.notes = notes.iter().enumerate().map(|(i, (p, s, l))| Note { id: i as u32 + 1, ..Note::new(*p, *s, *l, 0.8) }).collect();
-            let slice = |id, start, source| Slice { id, start, length: 8.0, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 };
+            let slice = |id, start, source| Slice { id, start, length: 8.0, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 };
             m.slices = Slices::from_saved(vec![slice(1, 0.0, 0.0), slice(7, 8.0, 9.0), slice(10, 16.0, 16.0), slice(11, 24.0, 16.0)], (0.0, 32.0), Vec::new());
         }
         let id = clip.id;

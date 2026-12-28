@@ -107,10 +107,16 @@ impl Editor {
         }
     }
 
+    /// The time across the timeline mode.
+    #[cfg(test)]
+    pub fn timeline_axis(&self) -> &super::axis::TimeAxis {
+        self.timeline.axis()
+    }
+
     /// `arranger`: the arranger's time, which the timeline mode follows.
-    pub fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, arranger: &mut super::axis::TimeAxis) {
+    pub fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, arranger: &mut super::arranger::Arranger) {
         if Self::timeline(project, session) {
-            self.timeline.show_timeline(ui, project, session, media, arranger);
+            self.timeline.show_timeline(ui, project, session, media, &mut arranger.axis, arranger.content_rect);
             return;
         }
         if let Some(id) = session.selection.editor_clip {

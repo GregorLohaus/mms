@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::Color32;
 
-use super::{Melody, PitchEdits, PitchNote, Uid, ids};
+use super::{Melody, PitchEdits, PitchNote, Uid, gain, ids};
 use super::automation::{AutomationPoint, AutomationShape, segment as automation_segment, value_at as automation_value};
 use super::device::Param;
-use super::slices::Slices;
+use super::slices::{Slices, slipped};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum ClipKind {
@@ -1216,12 +1216,6 @@ impl MediaRef {
         self.slices.play(c).map(|p| self.source_at(p, seconds_per_beat))
     }
 
-    /// What sounds at `c` of the content: each slice playing there, as the second of the file and
-    /// its gain from its fades and crossfades.
-    pub fn sounding_at(&self, c: f64, seconds_per_beat: f64) -> Vec<(f64, f32)> {
-        self.slices.sounding(c).into_iter().map(|(p, g)| (self.source_at(p, seconds_per_beat), g)).collect()
-    }
-
     pub fn next_take_id(&self) -> u32 {
         ids::past(self.takes.iter().map(|t| t.id))
     }
@@ -1304,12 +1298,11 @@ impl MediaRef {
         if self.takes.is_empty() { 0.0 } else { comp::CROSSFADE * 0.5 / self.pace(seconds_per_beat).max(1e-9) }
     }
 
-    /// What sounds at `c` of the content, comped: each slice playing there, and each take the comp
-    /// plays there (two where it switches), as the take, the second of its file and the gain.
-    pub fn sounding_takes(&self, c: f64, seconds_per_beat: f64) -> Vec<(u32, f64, f32)> {
+    /// See `Clip::sounding`; `edges`, the clip's own.
+    fn sounding(&self, c: f64, edges: (f64, f64), seconds_per_beat: f64) -> Vec<(u32, f64, f32)> {
         let half = self.comp_half(seconds_per_beat);
         let mut out = Vec::new();
-        for (p, g) in self.slices.sounding(c) {
+        for (p, g) in self.slices.sounding(c, edges) {
             let source = self.source_at(p, seconds_per_beat);
             for (take, gain) in comp::sounding(&self.comp, p, half) {
                 if let Some((_, shift)) = self.take_file(take) {
@@ -1506,7 +1499,10 @@ pub struct Clip {
     pub muted: bool,
     pub content: ClipContent,
     pub loop_region: Option<(f64, f64)>,
-    /// See `fades`.
+    /// How long it fades in and out in every pass of its loop; nothing without one. `fades` says how
+    /// what it plays fades, and `set_fades` sets it.
+    pub loop_fades: (f64, f64),
+    /// How long it fades in and out at its own ends, whatever it loops (see `end_fades`).
     pub fade_in: f64,
     pub fade_out: f64,
 }
@@ -1537,6 +1533,7 @@ impl Clip {
             muted: false,
             content,
             loop_region: None,
+            loop_fades: (0.0, 0.0),
             fade_in: 0.0,
             fade_out: 0.0,
         }
@@ -1551,31 +1548,149 @@ impl Clip {
         }
     }
 
-    /// How long it fades in and out: at its edges or, looped, at its loop's, in every pass.
+    /// How long what it plays fades in and out: at its edges or, looped, at its loop's, in every pass,
+    /// under the fades at its own ends (see `end_fades`). An edge has one fade: where a slice starts or ends there, that slice's is the clip's too, the longer
+    /// of the two where both have one.
     pub fn fades(&self) -> (f64, f64) {
         let (a, b) = self.visible_content();
-        let fin = self.fade_in.clamp(0.0, b - a);
-        (fin, self.fade_out.clamp(0.0, b - a - fin))
+        let (first, last) = self.content.slices().at_edges((a, b));
+        let own = if self.active_loop().is_some() { self.loop_fades } else { (self.fade_in, self.fade_out) };
+        let fin = own.0.max(first.map_or(0.0, |s| s.fade_in)).clamp(0.0, b - a);
+        (fin, own.1.max(last.map_or(0.0, |s| s.fade_out)).clamp(0.0, b - a - fin))
     }
 
-    /// How loud its fades leave the moment `content` of its content: as it is outside what it plays.
+    /// How long it fades in and out at its ends: over all its passes where it is looped, and else as
+    /// what it plays does, which is the same edge.
+    pub fn end_fades(&self) -> (f64, f64) {
+        if self.active_loop().is_none() {
+            return self.fades();
+        }
+        let fin = self.fade_in.clamp(0.0, self.length);
+        (fin, self.fade_out.clamp(0.0, self.length - fin))
+    }
+
+    /// Has it fade at its ends for so long (see `end_fades`), neither into the other.
+    pub fn set_end_fades(&mut self, fade_in: Option<f64>, fade_out: Option<f64>) {
+        if self.active_loop().is_none() {
+            return self.set_fades(fade_in, fade_out);
+        }
+        let (length, out) = (self.length, if fade_out.is_some() { 0.0 } else { self.end_fades().1 });
+        self.fade_in = fade_in.map_or(self.fade_in, |f| f.clamp(0.0, length - out));
+        let fin = self.end_fades().0;
+        self.fade_out = fade_out.map_or(self.fade_out, |f| f.clamp(0.0, length - fin));
+    }
+
+    /// Loops `region` of its content, or nothing (`set_looping` says which where nobody else does). Looped, its fades stay at its ends; no longer
+    /// looped, it keeps those of its loop where it has none there.
+    pub fn set_loop(&mut self, region: Option<(f64, f64)>) {
+        let looped = self.active_loop().is_some();
+        self.loop_region = region;
+        if looped && self.active_loop().is_none() {
+            let (fin, fout) = std::mem::take(&mut self.loop_fades);
+            self.fade_in = if self.fade_in > 0.0 { self.fade_in } else { fin };
+            self.fade_out = if self.fade_out > 0.0 { self.fade_out } else { fout };
+        }
+    }
+
+    /// The file it plays (take 0), if it plays one.
+    pub fn file(&self) -> Option<PathBuf> {
+        match &self.content {
+            ClipContent::Audio(m) | ClipContent::Video(m) => m.path.clone(),
+            ClipContent::Midi(_) | ClipContent::Animation(_) => None,
+        }
+    }
+
+    /// Whether what it plays is its file, of `duration` seconds, as that is: from its start to its
+    /// end (within a hundredth of a second, as a clip's length is rounded), with nothing changed.
+    pub fn plays_all_of(&self, duration: f64, seconds_per_beat: f64) -> bool {
+        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &self.content else { return false };
+        let plain = m.playback() == StretchMode::Off && m.slices.is_empty() && m.takes.is_empty() && m.pitch == PitchEdits::default() && m.gain == 1.0;
+        let whole = self.active_loop().is_none() && self.offset.abs() * seconds_per_beat < 0.01 && (self.offset + self.length) * seconds_per_beat > duration - 0.01;
+        plain && whole && self.fades() == (0.0, 0.0)
+    }
+
+    /// Has what it plays fade in and out for so long (see `fades`), neither into the other: the one
+    /// fade there is at that edge.
+    pub fn set_fades(&mut self, fade_in: Option<f64>, fade_out: Option<f64>) {
+        let ((a, b), now, looped) = (self.visible_content(), self.fades(), self.active_loop().is_some());
+        let (first, last) = self.content.slices().at_edges((a, b));
+        let (first, last) = (first.map(|s| s.id), last.map(|s| s.id));
+        if let Some(f) = fade_in {
+            *(if looped { &mut self.loop_fades.0 } else { &mut self.fade_in }) = f.clamp(0.0, b - a - if fade_out.is_some() { 0.0 } else { now.1 });
+            if let Some(id) = first {
+                self.content.slices_mut().set_fades(id, Some(0.0), None);
+            }
+        }
+        let fin = self.fades().0;
+        if let Some(f) = fade_out {
+            *(if looped { &mut self.loop_fades.1 } else { &mut self.fade_out }) = f.clamp(0.0, b - a - fin);
+            if let Some(id) = last {
+                self.content.slices_mut().set_fades(id, None, Some(0.0));
+            }
+        }
+    }
+
+    /// How loud it is of its own, or slice `slice` of it is on top of that, in dB (see `gain`); none
+    /// where it plays no file or has no such slice.
+    pub fn gain_db(&self, slice: Option<u32>) -> Option<f32> {
+        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &self.content else { return None };
+        slice.map_or(Some(m.gain), |id| m.slices.get(id).map(|s| s.gain)).map(gain::db)
+    }
+
+    /// Sets what `gain_db` gives. Says whether there is such a slice.
+    pub fn set_gain_db(&mut self, slice: Option<u32>, db: f32) -> bool {
+        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut self.content else { return false };
+        match slice {
+            Some(id) => m.slices.set_gain(id, gain::of_db(db)),
+            None => {
+                m.gain = gain::of_db(db);
+                true
+            }
+        }
+    }
+
+    /// Has slice `id` fade in and out for so long: at the clip's own edge, the clip. Says whether
+    /// there is such a slice.
+    pub fn set_slice_fades(&mut self, id: u32, fade_in: Option<f64>, fade_out: Option<f64>) -> bool {
+        let slices = self.content.slices();
+        let Some(length) = slices.get(id).map(|s| s.length) else { return false };
+        let (first, last) = slices.at_edges(self.visible_content());
+        let is = |edge: Option<&super::Slice>| edge.is_some_and(|s| s.id == id);
+        let (first, last) = (is(first), is(last));
+        let clips = |fade: Option<f64>, there: bool| fade.filter(|_| there).map(|f| f.min(length));
+        self.set_fades(clips(fade_in, first), clips(fade_out, last));
+        self.content.slices_mut().set_fades(id, fade_in.filter(|_| !first), fade_out.filter(|_| !last))
+    }
+
+    /// What of its files sounds at `c` of its content, as it is heard: in each slice playing there
+    /// each take the comp plays there (two where it switches), as the take, the second of its file
+    /// and the gain that its own, its fades, its slices' and their crossfades leave it.
+    pub fn sounding(&self, c: f64, seconds_per_beat: f64) -> Vec<(u32, f64, f32)> {
+        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &self.content else { return Vec::new() };
+        let loud = self.content_gain(c) * m.gain;
+        m.sounding(c, self.visible_content(), seconds_per_beat).into_iter().map(|(take, at, g)| (take, at, g * loud)).collect()
+    }
+
+    /// What sounds at `beat` of the song (see `sounding`), as the fades at its ends leave it.
+    pub fn sounding_at(&self, beat: f64, seconds_per_beat: f64) -> Vec<(u32, f64, f32)> {
+        let ends = self.ends_gain(beat);
+        self.sounding(self.content_at(beat - self.start), seconds_per_beat).into_iter().map(|(take, at, g)| (take, at, g * ends)).collect()
+    }
+
+    /// How loud the fades of what it plays leave the moment `content` of it: as it is outside that.
     pub fn content_gain(&self, content: f64) -> f32 {
-        let ((a, b), (fin, fout)) = (self.visible_content(), self.fades());
-        if content < a || content > b {
-            return 1.0;
-        }
-        let mut g = 1.0;
-        if fin > 1e-9 && content < a + fin {
-            g *= fade_curve((content - a) / fin);
-        }
-        if fout > 1e-9 && content > b - fout {
-            g *= fade_curve((b - content) / fout);
-        }
-        g as f32
+        gain_between(content, self.visible_content(), self.fades())
     }
 
+    /// How loud the fades at a looped clip's ends leave `beat` of the song, on top of those of what
+    /// it plays; without a loop they are those.
+    fn ends_gain(&self, beat: f64) -> f32 {
+        if self.active_loop().is_none() { 1.0 } else { gain_between(beat, (self.start, self.end()), self.end_fades()) }
+    }
+
+    /// How loud, or how much there, its fades leave it at `beat` of the song.
     pub fn fade_gain(&self, beat: f64) -> f32 {
-        self.content_gain(self.content_at(beat - self.start))
+        self.content_gain(self.content_at(beat - self.start)) * self.ends_gain(beat)
     }
 
     /// Where in the song the whole of what `piece` is a part of would be, from where it fades in to
@@ -1643,11 +1758,11 @@ impl Clip {
     /// that is shorter, or the start of another pass would be heard there.
     pub fn set_looping(&mut self, on: bool, bar: Option<f64>) {
         if !on {
-            self.loop_region = None;
+            self.set_loop(None);
         } else if self.active_loop().is_none() {
             let (a, b) = self.natural_loop(bar);
             self.length = self.length.min(b - a);
-            self.loop_region = Some((a, b));
+            self.set_loop(Some((a, b)));
         }
     }
 
@@ -1712,8 +1827,9 @@ impl Clip {
         self.offset *= k;
         self.length = length;
         self.loop_region = self.loop_region.map(|(a, b)| (a * k, b * k));
-        self.fade_in *= k;
-        self.fade_out *= k;
+        for fade in [&mut self.fade_in, &mut self.fade_out, &mut self.loop_fades.0, &mut self.loop_fades.1] {
+            *fade *= k;
+        }
     }
 
     pub fn content_at(&self, t: f64) -> f64 {
@@ -1791,26 +1907,50 @@ impl Clip {
         }
     }
 
+    /// From where to where in its content there is something to play: all of a sliced one's slices,
+    /// a file of `seconds`, or its notes or drawings. What it shows now counts, also where nothing is.
+    fn material(&self, seconds: Option<f64>, seconds_per_beat: f64) -> (f64, f64) {
+        let (a, b) = (self.offset, self.offset + self.length);
+        let (from, to) = match (&self.content.slices()[..], &self.content) {
+            ([first, .., last], _) => (first.start, last.end()),
+            ([one], _) => (one.start, one.end()),
+            (_, ClipContent::Audio(m) | ClipContent::Video(m)) => (0.0, seconds.map_or(b, |s| m.beat_at(s, seconds_per_beat))),
+            (_, content) => (0.0, content.material_end()),
+        };
+        (from.min(a), to.max(b))
+    }
+
+    /// Plays its content from `offset` on, where it is and for as long, as far as there is content to
+    /// play (see `Slices::slip`; its file is `seconds` long). A loop stays what it is: the clip starts
+    /// elsewhere in it.
+    pub fn slip(&mut self, offset: f64, seconds: Option<f64>, seconds_per_beat: f64) {
+        self.offset = match self.active_loop() {
+            Some((a, b)) => a + (offset - a).rem_euclid(b - a),
+            None => slipped(offset, self.length, self.material(seconds, seconds_per_beat)),
+        };
+    }
+
     pub fn allows_negative_offset(&self) -> bool {
         matches!(self.content, ClipContent::Midi(_)) || self.active_loop().is_some()
     }
 
-    /// What linked clones have in common. Where each one sits (start, length, offset), its fades and
+    /// What linked clones have in common. Where each one sits (start, length, offset), the fades at its ends and
     /// whether it's muted stay its own, so trimming one placement doesn't trim the others.
     pub fn shared(&self) -> Shared {
-        Shared { name: self.name.clone(), color: self.color, content: self.content.clone(), loop_region: self.loop_region }
+        Shared { name: self.name.clone(), color: self.color, content: self.content.clone(), loop_region: self.loop_region, loop_fades: self.loop_fades }
     }
 
     pub fn set_shared(&mut self, shared: &Shared) {
         self.name = shared.name.clone();
         self.color = shared.color;
         self.content = shared.content.clone();
-        self.loop_region = shared.loop_region;
+        self.set_loop(shared.loop_region);
+        self.loop_fades = shared.loop_fades;
     }
 
     /// Same content, loop and placement window: what "identical" means when linking clips.
     pub fn identical(&self, other: &Clip) -> bool {
-        self.content == other.content && self.loop_region == other.loop_region && (self.length - other.length).abs() < 1e-9 && (self.offset - other.offset).abs() < 1e-9
+        self.content == other.content && self.loop_region == other.loop_region && self.loop_fades == other.loop_fades && (self.length - other.length).abs() < 1e-9 && (self.offset - other.offset).abs() < 1e-9
     }
 
     pub fn trimmed(&self, start: f64, end: f64) -> Option<Clip> {
@@ -1823,14 +1963,12 @@ impl Clip {
         clip.offset += s - self.start;
         clip.start = s;
         clip.length = e - s;
-        // A loop's fades are where it comes round, not at the clip's edges.
-        if self.active_loop().is_none() {
-            if s > self.start + 1e-9 {
-                clip.fade_in = 0.0;
-            }
-            if e < self.end() - 1e-9 {
-                clip.fade_out = 0.0;
-            }
+        // The fades at its ends stay with them; a loop's are where it comes round.
+        if s > self.start + 1e-9 {
+            clip.fade_in = 0.0;
+        }
+        if e < self.end() - 1e-9 {
+            clip.fade_out = 0.0;
         }
         Some(clip)
     }
@@ -1842,6 +1980,7 @@ pub struct Shared {
     pub color: Option<Color32>,
     pub content: ClipContent,
     pub loop_region: Option<(f64, f64)>,
+    pub loop_fades: (f64, f64),
 }
 
 /// How long a loop of what is `length` beats long goes round, to come in time each pass: as long as it
@@ -1865,6 +2004,16 @@ pub fn round_length(length: f64, bar: f64) -> f64 {
         return near(1.0);
     }
     (0..=5).map(|k| 0.5f64.powi(k)).min_by(|a, b| (length - a).abs().total_cmp(&(length - b).abs())).unwrap_or(1.0)
+}
+
+/// How loud `at` is in what goes from `a` to `b` and fades in and out for `fin` and `fout` there: as it
+/// is outside.
+fn gain_between(at: f64, (a, b): (f64, f64), (fin, fout): (f64, f64)) -> f32 {
+    if at < a || at > b {
+        return 1.0;
+    }
+    let rise = |from: f64, length: f64| if length > 1e-9 { fade_curve((from / length).min(1.0)) } else { 1.0 };
+    (rise(at - a, fin) * rise(b - at, fout)) as f32
 }
 
 pub fn fade_curve(x: f64) -> f64 {

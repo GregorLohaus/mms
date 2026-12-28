@@ -1551,7 +1551,7 @@ fn a_looped_clips_fades_are_heard_in_every_pass() {
     if let ClipContent::Audio(m) = &mut clip.content {
         m.path = Some(path.clone());
     }
-    (clip.loop_region, clip.fade_out) = (Some((0.0, 2.0)), 1.0);
+    (clip.loop_region, clip.loop_fades) = (Some((0.0, 2.0)), (0.0, 1.0));
     project.track_mut(t).unwrap().clips.push(clip);
     let mut rig = Rig::new();
     let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
@@ -1679,6 +1679,99 @@ fn fades_around_a_cut_dip_the_audio_there() {
     let before = rms(&out[(1.0 * SR) as usize..(1.4 * SR) as usize]);
     let after = rms(&out[(2.6 * SR) as usize..(2.9 * SR) as usize]);
     assert!(at_cut < before * 0.15 && before > 0.2 && after > 0.2, "cut {at_cut} before {before} after {after}");
+}
+
+/// How loud a clip of a file that is as loud all along is heard at each hundredth of a second, and how
+/// loud it is drawn there.
+fn heard_and_drawn(edit: impl FnOnce(&mut crate::model::Clip), seconds: f32) -> Vec<(f32, f32)> {
+    use crate::model::ClipContent;
+    let mut project = Project::empty();
+    project.tempo = 60.0;
+    let t = project.add_track("Audio");
+    let path = std::path::PathBuf::from("/virtual/level.wav");
+    let mut clip = project.new_clip(crate::model::ClipKind::Audio, 0.0, seconds as f64);
+    if let ClipContent::Audio(m) = &mut clip.content {
+        m.path = Some(path.clone());
+    }
+    edit(&mut clip);
+    project.track_mut(t).unwrap().clips.push(clip.clone());
+    let mut rig = Rig::new();
+    let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+    let level = vec![0.2; (SR * 8.0) as usize];
+    media.insert_audio(&path, crate::audio_data::AudioBuffer::new(SR as u32, level.clone(), level));
+    rig.media = Some(media);
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let out = capture(&mut rig, seconds);
+    (2..(seconds * 100.0) as usize - 2)
+        .map(|k| {
+            let at = k as f64 / 100.0;
+            let drawn = clip.sounding_at(at, 1.0).iter().map(|s| s.2).sum();
+            (out[(at * SR as f64) as usize].abs() / 0.2, drawn)
+        })
+        .collect()
+}
+
+#[test]
+fn a_clip_and_the_slice_at_its_edge_fade_once_and_as_drawn() {
+    // As joining and trimming left one: the clip fades in, and so does the slice that starts with it;
+    // and at its end one whose own end lies past the clip's.
+    let faded = |clip: &mut crate::model::Clip| {
+        let slices = clip.content.slices_mut();
+        let after = slices.cut(2.0, (0.0, 4.0)).unwrap();
+        let first = slices.at(1.0).unwrap().id;
+        slices.set_fades(first, Some(0.5), Some(0.5));
+        slices.set_fades(after, None, Some(1.0));
+        clip.fade_in = 1.0;
+        clip.length = 3.5;
+        assert_eq!(clip.fades(), (1.0, 0.0));
+    };
+    let levels = heard_and_drawn(faded, 3.5);
+    // But for the moment where a slice starts, which is eased into.
+    for (k, (heard, drawn)) in levels.iter().enumerate().filter(|(k, _)| *k != 198) {
+        assert!((heard - drawn).abs() < 0.03, "at {}: {heard} heard, {drawn} drawn", (k + 2) as f64 / 100.0);
+    }
+    let half = levels[48].0;
+    assert!((half - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.02, "one fade, not two: {half}");
+}
+
+#[test]
+fn a_looped_clip_fades_at_its_ends_over_the_fades_of_its_passes_as_drawn() {
+    let set = |clip: &mut crate::model::Clip| {
+        clip.set_loop(Some((0.0, 1.0)));
+        clip.set_fades(Some(0.25), Some(0.25));
+        clip.set_end_fades(Some(2.0), Some(1.5));
+    };
+    let levels = heard_and_drawn(set, 4.0);
+    for (k, (heard, drawn)) in levels.iter().enumerate().filter(|(k, _)| !(k + 2).is_multiple_of(100)) {
+        assert!((heard - drawn).abs() < 0.03, "at {}: {heard} heard, {drawn} drawn", (k + 2) as f64 / 100.0);
+    }
+    let rise = |x: f64| crate::model::fade_curve(x) as f32;
+    let near = |at: usize, level: f32| assert!((levels[at - 2].0 - level).abs() < 0.03, "at {at}: {} for {level}", levels[at - 2].0);
+    near(50, rise(0.25));
+    near(110, rise(0.55) * rise(0.4));
+    near(225, 1.0);
+    near(350, rise(1.0 / 3.0));
+}
+
+#[test]
+fn a_slices_gain_is_heard_and_drawn_on_top_of_its_clips_through_crossfades_and_loops() {
+    let set = |clip: &mut crate::model::Clip| {
+        let slices = clip.content.slices_mut();
+        let after = slices.cut(1.0, (0.0, 2.0)).unwrap();
+        let first = slices.at(0.5).unwrap().id;
+        slices.crossfade(first, after, 0.5);
+        slices.slip(after, 0.5);
+        slices.crossfade(first, after, 0.5);
+        clip.loop_region = Some((0.0, 2.0));
+        assert!(clip.set_gain_db(None, 6.0) && clip.set_gain_db(Some(after), -12.0));
+    };
+    let levels = heard_and_drawn(set, 4.0);
+    for (k, (heard, drawn)) in levels.iter().enumerate().filter(|(k, _)| (*k as i32 - 198).abs() > 2) {
+        assert!((heard - drawn).abs() < 0.04, "at {}: {heard} heard, {drawn} drawn", (k + 2) as f64 / 100.0);
+    }
+    let near = |at: usize, db: f32| (levels[at - 2].0 - crate::model::gain::of_db(db)).abs() < 0.02;
+    assert!(near(50, 6.0) && near(150, -6.0) && near(250, 6.0) && near(350, -6.0));
 }
 
 #[test]

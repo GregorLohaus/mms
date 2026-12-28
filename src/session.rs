@@ -10,7 +10,12 @@ pub struct FileDrag(pub PathBuf);
 /// A folder dragged out of the browser, for what takes all the files in one.
 pub struct FolderDrag(pub PathBuf);
 
-pub struct ClipDrag(pub Vec<Uid>);
+/// Clips dragged in the arranger.
+pub struct ClipDrag {
+    pub clips: Vec<Uid>,
+    /// Those that can be samples (see `clip_sample`).
+    pub sounding: Vec<Uid>,
+}
 
 pub struct TrackDrag(pub Vec<Uid>);
 
@@ -680,6 +685,10 @@ pub struct Session {
     pub show_render: bool,
     pub render_request: Option<PathBuf>,
     pub bounce_request: bool,
+    /// Clips to make samples of and say the files of (see `clip_sample`).
+    pub sample_requests: Vec<Uid>,
+    /// Slices to join that take a file for it (see `joining`).
+    pub join_request: Option<crate::joining::Join>,
     pub clipboard: Option<crate::ops::Clipboard>,
     /// Devices copied in the device panel, for pasting onto a track.
     pub device_clipboard: Option<crate::model::DeviceBoard>,
@@ -922,6 +931,8 @@ impl Default for Session {
             show_render: false,
             render_request: None,
             bounce_request: false,
+            sample_requests: Vec::new(),
+            join_request: None,
             clipboard: None,
             device_clipboard: None,
             synth_editors: Default::default(),

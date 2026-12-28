@@ -276,7 +276,7 @@ impl PitchView {
                     takes.into_iter().filter_map(|t| m.pitch_of_mut(t).map(PitchEdits::clear)).count();
                     label = Some("Reset Pitch");
                 }
-                table.note("Finds one voice at a time: a singer, a bass, a lead. Chords and drums have no notes here.");
+                table.explain("Finds one voice at a time: a singer, a bass, a lead. Chords and drums have no notes here.");
             });
         });
         if let Some(label) = label {

@@ -372,6 +372,45 @@ fn a_clips_changed_notes_are_heard_however_it_is_played() {
 }
 
 #[test]
+fn a_clips_changed_notes_are_heard_looped_copied_at_another_tempo_and_from_the_launcher() {
+    use crate::model::{ClipKind, StretchMode};
+    let higher = 440.0 * 2f32.powf(3.0 / 12.0);
+    let (mut project, mut rig) = audio_project(StretchMode::Off, None, ClipKind::Audio);
+    sing_higher(&mut project, &mut rig, 3.0);
+    let part = |out: &[f32], a: f32, b: f32| crossings(&out[(a * SR) as usize..(b * SR) as usize]);
+    // Round and round over a beat of it, at 90 bpm, with a copy right after.
+    let mut looped = project.clone();
+    looped.tempo = 90.0;
+    let id = looped.tracks[0].clips[0].id;
+    looped.tracks[0].clips[0].loop_region = Some((0.0, 1.0));
+    assert_eq!(looped.duplicate_clips(&[id]).len(), 1);
+    rig.sync(&looped, false);
+    let out = capture(&mut rig, 6.6);
+    for (a, b) in [(1.5, 3.8), (4.1, 6.4)] {
+        let f = part(&out, a, b);
+        assert!((f - higher).abs() < 5.0, "looped, from {a} s: {f} Hz");
+    }
+    // In a slot of the Clip Launcher, launched with nothing on the timeline.
+    let track = project.tracks[0].id;
+    let mut clip = project.tracks[0].clips.pop().unwrap();
+    (clip.start, clip.length) = (0.0, 2.0);
+    project.set_slot(track, 0, clip);
+    let (mut launch, mut transport) = (crate::launch::Launch::default(), crate::session::Transport::default());
+    transport.playing = true;
+    launch.advance(&project, &transport);
+    launch.launch(&project, &mut transport, track, 0);
+    transport.playhead = 4.5;
+    launch.advance(&project, &transport);
+    let heard = crate::launch::heard(&project, &launch.heard_clips(&project, &transport));
+    let mut fresh = Rig::new();
+    fresh.media = rig.media.take();
+    fresh.sync(&heard, false);
+    fresh.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let f = part(&capture(&mut fresh, 4.0), 2.1, 3.9);
+    assert!((f - higher).abs() < 5.0, "launched: {f} Hz");
+}
+
+#[test]
 fn a_note_changed_and_changed_back_is_played_as_the_file_has_it() {
     let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
     let (_, mut plain) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);

@@ -49,6 +49,7 @@ mod hilbert;
 pub mod fm;
 pub mod gate;
 pub mod input;
+mod outputs;
 mod capture;
 #[cfg(target_os = "macos")]
 mod system_mac;

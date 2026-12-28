@@ -252,6 +252,7 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
             let several = |lines: &mut [DelayLine], before: &mut [DelayLine]| lines.iter_mut().zip(before).for_each(|(line, before)| line.go_on(before));
             several(&mut slot.output_delays, &mut previous.output_delays);
             several(&mut slot.own, &mut previous.own);
+            slot.switches = std::mem::take(&mut previous.switches);
             if let (Some(projector), Some(previous)) = (&mut slot.projector, &previous.projector) {
                 projector.showed = previous.showed;
             }
@@ -1303,6 +1304,9 @@ fn play_track(ti: usize, track: &mut TrackSnapshot, tracks: &Others, slice: &Sli
                         _ => {}
                     }
                     tap::give(taps, At::Output(j, k), block);
+                    if let Some(mix) = slot.mix {
+                        slot.switches.weigh(len, k, super::outputs::switch(mix, &slot.values, k), block);
+                    }
                     delay.process(block, len);
                     mix(if slot.apart { &mut own } else { &mut state.block }, block, len);
                 }

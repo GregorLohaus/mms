@@ -364,8 +364,8 @@ impl Instrument for DrumMachine {
 /// Pad `pad`'s gain on each side: its level and the volume, panned as a track is, as loud all told
 /// wherever it is.
 fn gains(params: &[f32], pad: usize) -> [f64; 2] {
-    let level = param(params, dm::level(pad), 80.0) / 100.0 * db_to_gain(param(params, dm::VOLUME, 0.0));
-    stereo::pan(param(params, dm::pan(pad), 0.0) / 100.0).map(|side| side * level)
+    let level = param(params, dm::MIX.level(pad), 80.0) / 100.0 * db_to_gain(param(params, dm::VOLUME, 0.0));
+    stereo::pan(param(params, dm::MIX.pan(pad), 0.0) / 100.0).map(|side| side * level)
 }
 
 impl DrumMachine {
@@ -433,7 +433,9 @@ impl DrumMachine {
         }
         let step_beats = crate::model::note_value(param(params, dm::RATE, 4.0) as f32, param(params, dm::FEEL, 0.0) as f32).max(1e-3);
         // The volume and each pad's level and pan glide from where they were.
-        let to: [[f64; 2]; PADS] = std::array::from_fn(|pad| gains(params, pad));
+        // Each in its own output, whether it is heard is up to who mixes them.
+        let split = outs.len() >= PADS;
+        let to: [[f64; 2]; PADS] = std::array::from_fn(|pad| if split || dm::MIX.heard(params, pad) { gains(params, pad) } else { [0.0; 2] });
         let from = if self.gains[0][0].is_nan() { to } else { self.gains };
         self.gains = to;
         // Up to each step that falls in the block and on from it, so it sounds on its sample.
@@ -456,7 +458,6 @@ impl DrumMachine {
                     Source::Kick => self.kicks[pad].render(&part, v, samples.get(pad..pad + 1).unwrap_or(&[]), &mut self.scratch),
                     Source::Sample => self.samplers[pad].render(&part, v, sample(samples, pad), &mut self.scratch),
                 }
-                let split = outs.len() >= PADS;
                 let Some(out) = outs.get_mut(if split { pad } else { 0 }) else { return };
                 for i in 0..part.len {
                     let share = (pos + i + 1) as f64 / ctx.len as f64;
@@ -613,7 +614,7 @@ mod tests {
         let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.8).collect();
         let mut samples: Vec<Option<Arc<AudioBuffer>>> = vec![None; PADS];
         samples[15] = Some(Arc::new(AudioBuffer::new(48000, tone.clone(), tone)));
-        let left = values(&[(dm::pan(15), -100.0)]);
+        let left = values(&[(dm::MIX.pan(15), -100.0)]);
         let (l, r) = play(&mut DrumMachine::new(), &left, &samples, &[(0.0, NoteOn::held(40, 1.0))], 0.2);
         assert!(rms(&l[..at(0.09)]) > 0.1, "the sample plays");
         assert!(r.iter().all(|v| v.abs() < 1e-6), "panned hard left");
@@ -687,7 +688,7 @@ mod tests {
             let mut d = Device::create("Drum Machine", Uid(1)).unwrap();
             preset.apply(&mut d);
             let kit = d.kit.unwrap();
-            let params = values(&(0..PADS).flat_map(|pad| [(dm::level(pad), 100.0), (dm::pan(pad), 0.0)]).collect::<Vec<_>>());
+            let params = values(&(0..PADS).flat_map(|pad| [(dm::MIX.level(pad), 100.0), (dm::MIX.pan(pad), 0.0)]).collect::<Vec<_>>());
             for (i, pad) in kit.pads.iter().enumerate() {
                 let Some(alone) = pad.as_device(Uid(2), None) else { continue };
                 let note = NoteOn { beat: 1.0, ..NoteOn::held(pad.note, 0.6) };
@@ -867,7 +868,7 @@ mod tests {
         // Panned, it only lost a side: 3 dB down at either end, 2 halfway, where a track or a layer
         // keeps its loudness.
         let power = |pan: f32| {
-            let (l, r) = play(&mut DrumMachine::new(), &values(&[(dm::pan(7), pan)]), &[], &[(0.0, NoteOn::held(41, 1.0))], 0.2);
+            let (l, r) = play(&mut DrumMachine::new(), &values(&[(dm::MIX.pan(7), pan)]), &[], &[(0.0, NoteOn::held(41, 1.0))], 0.2);
             10.0 * (rms(&l).powi(2) + rms(&r).powi(2)).log10()
         };
         for pan in [-100.0, -50.0, 50.0, 100.0] {

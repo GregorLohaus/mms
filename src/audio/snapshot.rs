@@ -143,6 +143,9 @@ pub struct DeviceSlot {
     pub turns: Vec<Turn>,
     /// Holds each of those outputs back to line up with the slowest of their chains.
     pub output_delays: Vec<DelayLine>,
+    /// Where the device has what they are mixed at, and which of them are heard, as gains.
+    pub mix: Option<crate::model::OutputMix>,
+    pub switches: super::outputs::Gains,
     /// Samples left in which the device still reports what it hears (probes, taps) with the song
     /// stopped: sound in or out starts them again.
     pub hearing: u32,
@@ -792,6 +795,8 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                 outputs: Vec::new(),
                 turns: Vec::new(),
                 output_delays: Vec::new(),
+                mix: d.output_mix(),
+                switches: Default::default(),
                 hearing: 0,
                 rest: Default::default(),
                 params,

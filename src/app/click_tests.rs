@@ -314,6 +314,117 @@ fn a_devices_editor_opens_when_its_button_is_clicked() {
     assert_eq!(pads(&desk), 1, "clicked twice");
 }
 
+/// The devices on the first track, by their names.
+fn chain(desk: &Desk) -> Vec<String> {
+    desk.app.project.tracks[0].devices.iter().map(|d| d.name.clone()).collect()
+}
+
+fn with_devices(names: &[&str]) -> Desk {
+    let mut desk = Desk::new(View::Devices);
+    for name in names {
+        let id = desk.app.project.new_id();
+        desk.app.project.tracks[0].devices.push(Device::create(name, id).unwrap());
+    }
+    desk.app.session.selection.track = Some(desk.app.project.tracks[0].id);
+    desk.frame(vec![]);
+    desk
+}
+
+#[test]
+fn a_devices_name_clicked_puts_another_in_its_place_and_dragged_moves_it() {
+    let mut desk = with_devices(&["EQ", "Limiter"]);
+    let title = |desk: &mut Desk, k: usize| {
+        desk.frame(vec![]);
+        desk.frame(vec![]);
+        desk.named.iter().filter(|(name, _)| name == "Title").nth(k).unwrap().1.center()
+    };
+    let first = title(&mut desk, 0);
+    let was = desk.app.project.tracks[0].devices.clone();
+    desk.click(first);
+    assert_eq!(desk.app.session.selection.devices, [was[0].id].into(), "it is picked too");
+    for key in "Gate".chars() {
+        desk.frame(vec![Event::Text(key.to_string())]);
+    }
+    let enter = |pressed| Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    let steps = desk.app.history.entries().len();
+    desk.frame(vec![enter(true)]);
+    desk.frame(vec![enter(false)]);
+    desk.frame(vec![]);
+    assert_eq!(chain(&desk), ["Gate", "Limiter"]);
+    assert_eq!(desk.app.history.entries()[steps..].iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), ["Replace EQ with Gate"]);
+    desk.app.call_tool(&desk.ctx.clone(), "edit", serde_json::from_str("{\"action\": \"undo\"}").unwrap(), "tester").unwrap();
+    desk.frame(vec![]);
+    assert!(desk.app.project.tracks[0].devices == was, "and undone it is as it was");
+    desk.rest();
+
+    // Dragged past the other one it moves there, and nothing opens.
+    let (from, to) = (title(&mut desk, 0), desk.find("Limiter"));
+    desk.drag(from, pos2(to.right() + 4.0, to.center().y));
+    assert_eq!(chain(&desk), ["Limiter", "EQ"]);
+    assert!(!crate::ui::widgets::popup_open(&desk.ctx));
+}
+
+#[test]
+fn an_empty_chain_has_a_card_to_add_to_and_one_with_devices_a_line_at_its_end() {
+    use crate::model::Branch;
+    let mut desk = with_devices(&["Band Split"]);
+    let split = desk.app.project.tracks[0].devices[0].id;
+    desk.app.session.show_output(Branch { source: split, output: 1 });
+    let add = |desk: &mut Desk, at: Pos2, name: &str| {
+        desk.click(at);
+        desk.frame(name.chars().map(|c| Event::Text(c.to_string())).collect());
+        desk.frame(vec![Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        desk.frame(vec![]);
+        desk.rest();
+    };
+    let empty = desk.find("Place for a chain's first device").center();
+    add(&mut desk, empty, "Gate");
+    let gate = desk.find("Gate");
+    assert!(!desk.named.iter().any(|(name, _)| name == "Place for a chain's first device"), "it has one now");
+    add(&mut desk, gate.right_center() - vec2(1.0, 0.0), "Limiter");
+    let track = &desk.app.project.tracks[0];
+    let on_mid: Vec<&str> = track.chain(Some(Branch { source: split, output: 1 })).iter().map(|i| track.devices[*i].name.as_str()).collect();
+    assert_eq!(on_mid, ["Gate", "Limiter"]);
+}
+
+#[test]
+fn a_devices_outputs_are_mixed_on_their_card_whose_question_mark_answers() {
+    let mut desk = with_devices(&["Band Split", "Limiter"]);
+    let mix = crate::model::split::MIX;
+    let mute = desk.find("Band 1 Mute").center();
+    desk.click(mute);
+    let on = |desk: &Desk, param: usize| desk.app.project.tracks[0].devices[0].params[param].value >= 0.5;
+    assert!(on(&desk, mix.mute(0)) && !on(&desk, mix.mute(1)));
+    desk.rest();
+    let solo = desk.find("Band 1 Solo").center();
+    desk.click(solo);
+    assert!(on(&desk, mix.solo(0)));
+    desk.rest();
+    // Pointed at or clicked, also near the line where another device is added.
+    let mark = desk.find("What this does");
+    let says = |desk: &Desk| desk.ctx.memory(|m| m.layer_ids().any(|l| l.order == egui::Order::Tooltip && m.areas().is_visible(&l)));
+    let places = [mark.center(), pos2(mark.right() - 6.0, mark.center().y)];
+    let leave = |desk: &mut Desk| {
+        desk.frame(vec![Event::PointerMoved(pos2(5.0, 5.0))]);
+        desk.rest();
+        assert!(!says(desk), "left");
+    };
+    for at in places {
+        desk.frame(vec![Event::PointerMoved(at)]);
+        assert!(!says(&desk));
+        for _ in 0..60 {
+            desk.frame(vec![]);
+        }
+        assert!(says(&desk), "pointed at {at:?} for a while");
+        leave(&mut desk);
+    }
+    for at in places {
+        desk.click(at);
+        assert!(says(&desk), "clicked at {at:?}");
+        leave(&mut desk);
+    }
+}
+
 #[test]
 fn a_view_moves_to_another_panel_that_has_it_when_that_is_clicked() {
     let mut desk = Desk::new(View::Arranger);

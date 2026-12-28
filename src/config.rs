@@ -331,6 +331,9 @@ pub fn settings() -> Settings {
 
 /// Changes the settings and saves them when that changed anything.
 pub fn edit_settings(edit: impl FnOnce(&mut Settings)) {
+    // One after another, or of two at once the first would be lost.
+    static EDITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _editing = EDITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = settings();
     let before = s.clone();
     edit(&mut s);

@@ -273,6 +273,8 @@ fn a_streak_turning_as_it_plays_fills_no_memory() {
     for i in 0..180 {
         let effects = vec![glow(&[("Stretch", 30.0 + 20.0 * (i as f32 / 20.0).sin()), ("Angle", i as f32 - 90.0)])];
         c.render(&scene([640, 360], vec![Layer { effects, ..layer(picture.clone()) }]));
+        // Drawn without a graphics card, frames nobody waits for pile up, and wgpu gives up on them at the end.
+        c.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         most = most.max(c.passes.pooled());
     }
     assert!(most < 60, "{most} textures at once");

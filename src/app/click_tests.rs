@@ -380,7 +380,11 @@ impl Sky {
 
 impl Drop for Sky {
     fn drop(&mut self) {
-        crate::config::set_settings(self.before.clone());
+        // Only what these tests change: others, running beside them, have settings of theirs.
+        crate::config::edit_settings(|s| {
+            s.browser_folders.clone_from(&self.before.browser_folders);
+            s.preview_autoplay = self.before.preview_autoplay;
+        });
         let _ = std::fs::remove_dir_all(&self.folder);
     }
 }

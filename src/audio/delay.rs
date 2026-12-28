@@ -2,12 +2,15 @@
 //! They are on a tape's line (see `echo_line`), which keeps an echo to the beat it was due on whatever the
 //! time and the tempo do. What its heads read is rounded off (Saturation) and cut below and above,
 //! and heard and sent round again like that, each time round a little more.
+//! While one of the first echoes has a level of its own, each of them is kept apart beside that too (see
+//! `Rounds`), and what its level makes more or less of it is added to what is heard, not to what goes
+//! round: the echoes after it stay as they are.
 
 use std::f64::consts::TAU;
 
 use super::dsp::{Block, Context, Effect, Glides, param, peak};
 use super::stereo;
-use super::echo_line::{Cuts, EchoLine, HIGHEST, LOWEST, SETTLE, contain};
+use super::echo_line::{Cuts, EchoLine, HIGHEST, LOWEST, Rounds, SETTLE, contain};
 use crate::model::delay as d;
 
 /// How long switching Ping-Pong on or off takes to get most of the way, in seconds.
@@ -22,6 +25,8 @@ const DRIVE: f64 = 2.5;
 pub struct Delay {
     rate: f64,
     tape: EchoLine,
+    /// The first echoes by themselves.
+    rounds: Rounds<{ d::ECHOES }>,
     /// How far Ping-Pong is on.
     bounce: f64,
     /// The wobble's depth as it settles, in samples, and its phase.
@@ -39,9 +44,11 @@ pub struct Delay {
 
 impl Delay {
     pub fn new(rate: f64) -> Self {
+        let tape = EchoLine::new(d::MAX_SECONDS as f64, rate);
         Self {
             rate,
-            tape: EchoLine::new(d::MAX_SECONDS as f64, rate),
+            rounds: Rounds::new(&tape),
+            tape,
             bounce: 0.0,
             depth: 0.0,
             phase: 0.0,
@@ -60,11 +67,20 @@ impl Delay {
     }
 }
 
+/// How many times `was` each side `is`.
+fn gains(is: [f64; 2], was: [f64; 2]) -> [f64; 2] {
+    std::array::from_fn(|side| if was[side].abs() > 1e-12 { is[side] / was[side] } else { 1.0 })
+}
+
 impl Effect for Delay {
     fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
-        let feedback = (param(params, d::FEEDBACK, 35.0) / 100.0).clamp(0.0, 0.98);
+        let feedback = (param(params, d::FEEDBACK, 35.0) / 100.0).clamp(0.0, d::MOST_FEEDBACK);
         let turn = d::lasts(d::TIMING.beats(params), param(params, d::TIME, 375.0), _ctx.tempo) * 1.5 + param(params, d::MOD_DEPTH, 0.0) / 1000.0;
-        Some(super::rest::After::echoes(turn, feedback).or_silent(turn, param(params, d::MIX, 25.0) / 100.0))
+        // Echoes with a level of their own sound whatever the feedback, and there may be nothing to hear
+        // until the last of them.
+        let own = d::last_moved(params) as f64;
+        let after = super::rest::After::echoes(turn, feedback).and(super::rest::After::fed(0.5 + turn * (own + 1.0)));
+        Some(after.or_silent(turn * (own + 1.0), param(params, d::MIX, 25.0) / 100.0))
     }
 
     fn rested(&mut self, samples: u32) {
@@ -78,6 +94,9 @@ impl Effect for Delay {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let input = peak(buf, ctx.len);
         let first = self.tape.fresh();
+        let glide = self.glides.begin(params, ctx.len);
+        let levels = d::ECHO..d::ECHO + d::ECHOES;
+        let own = self.rounds.runs(&self.tape, d::last_moved(params) > 0 || glide.moved(levels), ctx.len);
         let offset = (param(params, d::OFFSET, 0.0) / 100.0).clamp(-0.5, 0.5);
         let ms = param(params, d::TIME, 375.0);
         // The right side's is later by the Offset.
@@ -87,7 +106,6 @@ impl Effect for Delay {
         if first {
             (self.bounce, self.depth) = (ping_pong, depth);
         }
-        let glide = self.glides.begin(params, ctx.len);
         let (settle, switch, duck_attack) = (self.settle(SETTLE), self.settle(SWITCH), self.settle(DUCK_ATTACK));
         let duck_release = 1.0 - self.settle(DUCK_RELEASE);
         let rate = param(params, d::MOD_RATE, 0.5);
@@ -96,7 +114,7 @@ impl Effect for Delay {
             if self.tape.run() {
                 self.cuts.set(glide.at(d::LOW_CUT, i, LOWEST), glide.at(d::HIGH_CUT, i, HIGHEST), self.rate);
             }
-            let feedback = (glide.at(d::FEEDBACK, i, 35.0) / 100.0).clamp(0.0, 0.98);
+            let feedback = (glide.at(d::FEEDBACK, i, 35.0) / 100.0).clamp(0.0, d::MOST_FEEDBACK);
             let mix = (glide.at(d::MIX, i, 25.0) / 100.0).clamp(0.0, 1.0);
             let width = (glide.at(d::WIDTH, i, 100.0) / 100.0).clamp(0.0, 1.0);
             let duck = (glide.at(d::DUCK, i, 0.0) / 100.0).clamp(0.0, 1.0);
@@ -107,20 +125,31 @@ impl Effect for Delay {
             // Both sides wobble a quarter turn apart.
             let wobble = if self.depth > 1e-3 { [0.0, 0.25].map(|turn| self.depth * (TAU * (self.phase + turn)).sin()) } else { [0.0; 2] };
             let mut wet = self.tape.read(wobble);
+            let read = wet;
+            if drive > 0.0 {
+                wet = wet.map(|x| (x * drive).tanh() / drive);
+            }
+            let bent = wet;
             for (side, x) in wet.iter_mut().enumerate() {
-                if drive > 0.0 {
-                    *x = (*x * drive).tanh() / drive;
-                }
                 *x = self.cuts.run(*x, side);
             }
             let dry = [buf.l[i] as f64, buf.r[i] as f64];
             let fed = wet.map(|x| contain(x * feedback));
             // Bouncing, all of it goes in on the left and each side sends its echo to the other.
             let bounce = self.bounce;
-            self.tape.write([
-                dry[0] + ((dry[0] + dry[1]) * 0.5 - dry[0]) * bounce + fed[0] + (fed[1] - fed[0]) * bounce,
-                dry[1] * (1.0 - bounce) + fed[1] + (fed[0] - fed[1]) * bounce,
-            ]);
+            let sent = [dry[0] + ((dry[0] + dry[1]) * 0.5 - dry[0]) * bounce, dry[1] * (1.0 - bounce)];
+            if own {
+                self.rounds.read(&self.tape, gains(bent, read), &self.cuts);
+                self.rounds.write(&self.tape, sent, gains(fed, wet.map(|x| x * feedback)), bounce, feedback);
+                for k in 0..d::ECHOES {
+                    let level = glide.at(d::ECHO + k, i, 0.0) / 100.0;
+                    for (side, x) in wet.iter_mut().enumerate() {
+                        let left = self.rounds.left[side][k];
+                        *x += self.rounds.heard[side][k] * (d::heard(level, left) - left);
+                    }
+                }
+            }
+            self.tape.write([sent[0] + fed[0] + (fed[1] - fed[0]) * bounce, sent[1] + fed[1] + (fed[0] - fed[1]) * bounce]);
             // The echoes duck under the dry while it plays.
             self.env = (self.env * duck_release).max(dry[0].abs()).max(dry[1].abs());
             let heard = 1.0 - duck * ((20.0 * self.env.max(1e-6).log10() + 40.0) / 30.0).clamp(0.0, 1.0);
@@ -431,5 +460,108 @@ mod tests {
         let [l, r] = through(&params, 7.5, tone(3000.0, 0.5, 1.0));
         let left = top(cut(&l, 5.0, 7.5)).max(top(cut(&r, 5.0, 7.5)));
         assert!(left < 1e-9, "{:.1} dB of it", db(left));
+    }
+
+    /// Percent levels of the echoes from the first on.
+    fn own(levels: &[f32]) -> Vec<(usize, f32)> {
+        levels.iter().enumerate().map(|(k, v)| (d::ECHO + k, *v)).collect()
+    }
+
+    /// Settings with something of everything the echoes go through, `which` of them.
+    fn varied(which: usize) -> Vec<(usize, f32)> {
+        let all = [
+            vec![],
+            vec![(d::MODE, 1.0), (d::OFFSET, 20.0), (d::WIDTH, 60.0)],
+            vec![(d::SATURATION, 80.0), (d::FEEDBACK, 95.0), (d::HIGH_CUT, 4000.0), (d::LOW_CUT, 150.0)],
+            vec![(d::MOD_DEPTH, 3.0), (d::MOD_RATE, 2.0), (d::DUCK, 70.0), (d::MIX, 40.0)],
+            vec![(d::MODE, 1.0), (d::MOD_DEPTH, 2.0), (d::SATURATION, 40.0), (d::FEEDBACK, 100.0), (d::HIGH_CUT, 8000.0)],
+        ];
+        all[which % all.len()].clone()
+    }
+
+    /// Hits and a held chord, loud, another on each side.
+    fn busy(t: f64) -> [f64; 2] {
+        let since = t % 0.17;
+        let hit = 0.7 * (TAU * 90.0 * since).sin() * (-20.0 * since).exp();
+        [hit + 0.3 * (TAU * 331.0 * t).sin(), hit * 0.5 + 0.3 * (TAU * 1507.0 * t).sin()]
+    }
+
+    #[test]
+    fn each_echo_is_as_loud_as_its_level_says_and_leaves_the_others() {
+        let plain = through(&echoes_only(&[]), 2.4, click)[0].clone();
+        let level = |x: &[f64], k: usize| echo(x, 0.2 * k as f64 - 0.05, 0.2 * k as f64 + 0.05).1;
+        for k in 1..=d::ECHOES {
+            for (set, times) in [(-100.0, 0.0), (-50.0, 0.5), (50.0, f64::NAN), (100.0, f64::NAN)] {
+                let mut levels = [0.0; d::ECHOES];
+                levels[k - 1] = set;
+                let one = through(&echoes_only(&own(&levels)), 2.4, click)[0].clone();
+                for j in 1..=11 {
+                    let was = level(&plain, j);
+                    // Over the feedback's 60%, on the way to four times the sound. The low cut has a click dip a
+                    // little under nothing after it, which the next is in.
+                    let given = 0.6f64.powi(j as i32 - 1);
+                    let should = match j == k {
+                        false => was,
+                        true if times.is_nan() => was * d::heard(set as f64 / 100.0, given) / given,
+                        true => was * times,
+                    };
+                    assert!((level(&one, j) - should).abs() < 2e-3, "echo {k} at {set}%: the {j}th at {:.5}, not {should:.5}", level(&one, j));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn with_no_feedback_an_echo_turned_up_is_heard() {
+        let params = echoes_only(&[vec![(d::FEEDBACK, 0.0)], own(&[-100.0, 0.0, 50.0])].concat());
+        let l = &through(&params, 2.0, click)[0];
+        let level = |k: usize| echo(l, 0.2 * k as f64 - 0.05, 0.2 * k as f64 + 0.05).1;
+        assert!(level(1) < 1e-3 && level(2) < 1e-3 && level(4) < 1e-3, "only the third");
+        assert!((level(3) - 1.0).abs() < 0.05, "half way up as loud as the sound: {:.3}", level(3));
+    }
+
+    #[test]
+    fn all_echoes_turned_down_leave_nothing_whatever_they_go_through() {
+        // For as long as nothing has gone round more than eight times, all of them kept apart are what is on
+        // the line, bent, bounced, cut, wobbling and moved in time together.
+        for which in 0..5 {
+            for moves in [false, true] {
+                let at = |levels: &[f32]| {
+                    let edits = [varied(which), own(levels), vec![(d::DUCK, 0.0)]].concat();
+                    move |t: f64| (echoes_only(&[edits.clone(), vec![(d::TIME, if moves && t > 0.5 { 230.0 } else { 200.0 }), (d::FEEDBACK, if moves && t > 0.6 { 80.0 } else { 90.0 })]].concat()), 120.0)
+                };
+                let wet = |levels: &[f32]| {
+                    let [l, _] = moving(RATE, 1.55, |t| if t < 1.0 { busy(t) } else { [0.0; 2] }, at(levels));
+                    let mix = if which == 3 { 0.4 } else { 1.0 };
+                    l.iter().enumerate().map(|(i, x)| x - (1.0 - mix) * if i < RATE as usize { busy(i as f64 / RATE)[0] } else { 0.0 }).collect::<Vec<_>>()
+                };
+                let left = db(rms(&wet(&[-100.0; d::ECHOES])) / rms(&wet(&[])));
+                println!("{which} {moves}: {left:.1} dB left");
+                assert!(left < if moves { -45.0 } else { -80.0 }, "settings {which}, moving {moves}: {left:.1} dB left");
+            }
+        }
+    }
+
+    #[test]
+    fn levels_moved_while_it_plays_dont_click() {
+        for (from, to) in [(0.0, -100.0), (-100.0, 0.0), (0.0, 60.0), (60.0, -100.0)] {
+            let at = |t: f64| {
+                // Over 50 ms, as a dragged handle or automation moves it.
+                let level = from + (to - from) * ((t - 1.5) / 0.05).clamp(0.0, 1.0) as f32;
+                (echoes_only(&own(&[level, 0.0, level])), 120.0)
+            };
+            let [l, r] = moving(RATE, 3.0, |t| [0.2 * (TAU * 330.0 * t).sin(), 0.2 * (TAU * 330.0 * t).cos() * (t * 100.0).min(1.0)], at);
+            let worst = clicks(&l, 1.4, 2.9).max(clicks(&r, 1.4, 2.9));
+            println!("{from} to {to}: {worst:.1} dB");
+            assert!(worst < -60.0, "{from} to {to}: {worst:.1} dB");
+        }
+    }
+
+    #[test]
+    fn put_back_the_echoes_are_the_very_ones_they_were() {
+        let at = |own_level: f32| move |t: f64| (echoes_only(&own(&[0.0, if t < 0.5 { own_level } else { 0.0 }])), 120.0);
+        let (was, is) = (moving(RATE, 5.0, busy, at(0.0)), moving(RATE, 5.0, busy, at(-100.0)));
+        assert_ne!(was[0][..24000], is[0][..24000]);
+        assert_eq!(was[0][24064..], is[0][24064..]);
     }
 }

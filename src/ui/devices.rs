@@ -266,15 +266,17 @@ pub fn card_params(device: &Device) -> Vec<usize> {
 
 /// Whether a parameter belongs on the device's card: not one that does nothing in the device's state
 /// (a Band Split's crossovers above its bands, what a Visualizer draws otherwise by, what a Ducker's
-/// other Mode goes by), nor what its outputs are mixed at, which is on the card of their mix.
+/// other Mode goes by, the levels of a Delay's echoes that are as they were), nor what its outputs are
+/// mixed at, which is on the card of their mix.
 fn in_use(device: &Device, param: usize) -> bool {
-    use crate::model::{displace, duck, mask, split, visualizer};
+    use crate::model::{delay, displace, duck, mask, split, visualizer};
     match device.name.as_str() {
         _ if device.plugin.is_some() => true,
         _ if device.output_mix().is_some_and(|mix| mix.holds(param)) => false,
         "Band Split" => param == split::BANDS || param < split::crossover(device.bands() - 1),
         "Visualizer" => visualizer::used(|index| device.choice(index), param),
         "Ducker" => duck::in_use(device.choice(duck::MODE), device.choice(duck::SYNC) == 1, param),
+        "Delay" => param < delay::ECHO || device.params[param].value != device.params[param].default,
         "Displace" => displace::in_use(device.choice(displace::SOURCE), device.choice(displace::FORM), param),
         "Mask" => mask::in_use(device.choice(mask::SHAPE), device.choice(mask::POINTS) + mask::LEAST, param),
         _ => true,
@@ -438,13 +440,18 @@ fn param_list(table: &mut Table<'_>, track: &mut Track, index: usize, accent: Co
         d.insert_temp(inactive_id, show_inactive);
     });
     let needle = search.to_lowercase();
+    // An echo of a Delay nothing has moved is found by its name.
+    let moves = |param: usize| {
+        let target = ParamTarget::Device { device: id, param };
+        track.automated_value(target, 0.0).is_some() || track.modulations(target).next().is_some()
+    };
     let rows: Vec<usize> = track.devices[index]
         .params
         .iter()
         .enumerate()
         .filter(|(_, p)| needle.is_empty() || p.name.to_lowercase().contains(&needle))
         .filter(|(_, p)| show_inactive || !disabled.contains(&p.id))
-        .filter(|(i, _)| in_use(&track.devices[index], *i))
+        .filter(|(i, _)| in_use(&track.devices[index], *i) || (track.devices[index].name == "Delay" && (!needle.is_empty() || moves(*i))))
         .map(|(i, _)| i)
         .collect();
     flow.list(("plugin_params", id), LIST_MAX_H).rows(table, rows.len(), |table, row| {

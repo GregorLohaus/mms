@@ -409,19 +409,21 @@ fn delay(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
     let playhead = session.transport.playhead;
     let color = theme::solo();
     let right = theme::accent();
-    table.title("Echoes", "drag the first echo for the time, the second for the feedback");
+    table.heading("Echoes");
+    table.explain(format!("Drag an echo's top for how loud it is by itself, whatever the feedback makes of it: the others stay as they are. {} The fine line across is as loud as the sound itself. A double-click on a handle puts it back.", echoes::TIME_TOLD));
     let values: Vec<f32> = (0..=d::WIDTH).map(|i| value(track, device, i, playhead)).collect();
     let time = d::seconds(&values, tempo) * 1000.0;
     let synced = values[d::SYNC] >= 0.5;
     let ping_pong = values[d::MODE].round() as usize == d::PING_PONG;
-    let shape = Echoes { label: "Delay", timing: d::TIMING, feedback: d::FEEDBACK, first: time, every: time, level: values[d::FEEDBACK] / 100.0, mix: values[d::MIX] / 100.0 };
+    let shape = Echoes { label: "Delay", timing: d::TIMING, feedback: d::FEEDBACK, first: time, every: time, level: values[d::FEEDBACK] / 100.0, mix: values[d::MIX] / 100.0, own: d::ECHO..d::ECHO + d::ECHOES };
     // Ping-pong echoes start on the left and take turns.
     echoes(table, track, device, session, tempo, echoes::HEIGHT, &shape, |k| match (ping_pong, k % 2 == 1) {
         (false, _) => (color, None),
         (true, true) => (color, Some("L".into())),
         (true, false) => (right, Some("R".into())),
     });
-    table.title("Signal", "the dry input and what comes out with the echoes");
+    table.heading("Signal");
+    table.explain("The dry input, and what comes out with the echoes");
     scope(table, device, session, SCOPE_H, false, false);
     table.heading_with("Sync", |ui| choice(ui, track, device, d::SYNC, &["Off", "On"], color));
     table.heading_with("Mode", |ui| {
@@ -429,7 +431,8 @@ fn delay(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
         widgets::explain_cell(ui, if ping_pong { "echoes bounce left and right" } else { "each side echoes itself" });
     });
     let timing: &[(usize, &str)] = if synced { &[(d::DIVISION, "Division"), (d::FEEL, "Feel")] } else { &[(d::TIME, "Time")] };
-    let list: Vec<(usize, &str)> = timing.iter().copied().chain([(d::FEEDBACK, "Feedback"), (d::MIX, "Mix"), (d::WIDTH, "Width"), (d::OFFSET, "Offset"), (d::LOW_CUT, "Low Cut"), (d::HIGH_CUT, "High Cut"), (d::SATURATION, "Saturation"), (d::MOD_DEPTH, "Mod Depth"), (d::MOD_RATE, "Mod Rate"), (d::DUCK, "Duck")]).collect();
+    let own: [String; d::ECHOES] = std::array::from_fn(|k| format!("Echo {}", k + 1));
+    let list: Vec<(usize, &str)> = timing.iter().copied().chain([(d::FEEDBACK, "Feedback"), (d::MIX, "Mix"), (d::WIDTH, "Width"), (d::OFFSET, "Offset"), (d::LOW_CUT, "Low Cut"), (d::HIGH_CUT, "High Cut"), (d::SATURATION, "Saturation"), (d::MOD_DEPTH, "Mod Depth"), (d::MOD_RATE, "Mod Rate"), (d::DUCK, "Duck")]).chain((d::ECHO..).zip(own.iter().map(String::as_str))).collect();
     knobs(table, track, device, session, color, &list);
 }
 

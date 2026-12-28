@@ -18,10 +18,12 @@ use clap_sys::ext::log::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::posix_fd_support::*;
+use clap_sys::ext::preset_load::*;
 use clap_sys::ext::state::*;
 use clap_sys::ext::thread_check::*;
 use clap_sys::ext::timer_support::*;
 use clap_sys::factory::plugin_factory::*;
+use clap_sys::factory::preset_discovery::*;
 use clap_sys::fixedpoint::CLAP_BEATTIME_FACTOR;
 use clap_sys::host::clap_host;
 use clap_sys::id::clap_id;
@@ -29,8 +31,11 @@ use clap_sys::plugin::clap_plugin;
 use clap_sys::plugin_features::CLAP_PLUGIN_FEATURE_INSTRUMENT;
 use clap_sys::process::clap_process;
 use clap_sys::stream::{clap_istream, clap_ostream};
+use clap_sys::timestamp::clap_timestamp;
+use clap_sys::universal_plugin_id::clap_universal_plugin_id;
 use clap_sys::version::CLAP_VERSION;
 
+use super::offered::{self, Offered, Origin};
 use super::window::{self, Desktop};
 use super::{Editor, Instance, NoteTracker, ParamInfo, ParamTracker, PluginEvent, PluginInfo, Port, Waker};
 use crate::audio::dsp::{Block, Context, Expression, ExpressionBuffer, ExpressionKind, NoteOn, PluginProcessor, SLICE};
@@ -151,6 +156,195 @@ pub fn scan(path: &Path) -> Result<Vec<PluginInfo>, String> {
     Ok(infos)
 }
 
+/// The presets there are for the plugin `id`, asked of the plugins' preset discovery in `path`.
+/// Runs their code: see `offered::ask`.
+pub fn presets(path: &Path, id: &str) -> Result<Vec<Offered>, String> {
+    let module = load_module(path)?;
+    unsafe {
+        let Some(get) = (*module.entry).get_factory else { return Ok(Vec::new()) };
+        let factory = [CLAP_PRESET_DISCOVERY_FACTORY_ID, CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT].iter().find_map(|f| get(f.as_ptr()).cast::<clap_preset_discovery_factory>().as_ref());
+        Ok(factory.map_or_else(Vec::new, |f| discover(f, id)))
+    }
+}
+
+/// Where a provider says presets are, and in files of which extensions: any, without one.
+#[derive(Default)]
+struct Declared {
+    extensions: Vec<String>,
+    locations: Vec<(String, Option<PathBuf>)>,
+}
+
+unsafe extern "C" fn declare_filetype(indexer: *const clap_preset_discovery_indexer, filetype: *const clap_preset_discovery_filetype) -> bool {
+    let extension = cstr(unsafe { (*filetype).file_extension });
+    unsafe { &mut *(*indexer).indexer_data.cast::<Declared>() }.extensions.push(extension);
+    true
+}
+
+unsafe extern "C" fn declare_location(indexer: *const clap_preset_discovery_indexer, location: *const clap_preset_discovery_location) -> bool {
+    let location = unsafe { &*location };
+    let file = match location.kind {
+        CLAP_PRESET_DISCOVERY_LOCATION_FILE if !location.location.is_null() => Some(cstr(location.location).into()),
+        CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN => None,
+        _ => return false,
+    };
+    unsafe { &mut *(*indexer).indexer_data.cast::<Declared>() }.locations.push((cstr(location.name), file));
+    true
+}
+
+unsafe extern "C" fn declare_soundpack(_indexer: *const clap_preset_discovery_indexer, _soundpack: *const clap_preset_discovery_soundpack) -> bool {
+    true
+}
+
+unsafe extern "C" fn indexer_extension(_indexer: *const clap_preset_discovery_indexer, _id: *const c_char) -> *const c_void {
+    ptr::null()
+}
+
+/// A preset as a provider tells of it.
+#[derive(Default)]
+struct Told {
+    name: String,
+    key: Option<String>,
+    plugins: Vec<String>,
+    about: Vec<String>,
+    features: Vec<String>,
+}
+
+/// What a provider tells goes to the preset it began last.
+unsafe fn told<'a>(receiver: *const clap_preset_discovery_metadata_receiver) -> &'a mut Vec<Told> {
+    unsafe { &mut *(*receiver).receiver_data.cast() }
+}
+
+unsafe extern "C" fn told_error(_receiver: *const clap_preset_discovery_metadata_receiver, _os: i32, message: *const c_char) {
+    eprintln!("[clap] {}", cstr(message));
+}
+
+unsafe extern "C" fn told_preset(receiver: *const clap_preset_discovery_metadata_receiver, name: *const c_char, key: *const c_char) -> bool {
+    let key = (!key.is_null()).then(|| cstr(key));
+    unsafe { told(receiver) }.push(Told { name: cstr(name), key, ..Default::default() });
+    true
+}
+
+unsafe extern "C" fn told_plugin(receiver: *const clap_preset_discovery_metadata_receiver, id: *const clap_universal_plugin_id) {
+    let (abi, id) = unsafe { (cstr((*id).abi), cstr((*id).id)) };
+    if let Some(preset) = unsafe { told(receiver) }.last_mut().filter(|_| abi == "clap") {
+        preset.plugins.push(id);
+    }
+}
+
+unsafe extern "C" fn told_about(receiver: *const clap_preset_discovery_metadata_receiver, text: *const c_char) {
+    if let Some(preset) = unsafe { told(receiver) }.last_mut() {
+        preset.about.push(cstr(text));
+    }
+}
+
+unsafe extern "C" fn told_feature(receiver: *const clap_preset_discovery_metadata_receiver, feature: *const c_char) {
+    if let Some(preset) = unsafe { told(receiver) }.last_mut() {
+        preset.features.push(cstr(feature));
+    }
+}
+
+unsafe extern "C" fn told_id(_receiver: *const clap_preset_discovery_metadata_receiver, _id: *const c_char) {}
+unsafe extern "C" fn told_flags(_receiver: *const clap_preset_discovery_metadata_receiver, _flags: u32) {}
+unsafe extern "C" fn told_times(_receiver: *const clap_preset_discovery_metadata_receiver, _made: clap_timestamp, _changed: clap_timestamp) {}
+unsafe extern "C" fn told_extra(_receiver: *const clap_preset_discovery_metadata_receiver, _key: *const c_char, _value: *const c_char) {}
+
+unsafe fn discover(factory: &clap_preset_discovery_factory, id: &str) -> Vec<Offered> {
+    let mut presets = Vec::new();
+    let mut declared = Declared::default();
+    let mut indexer = clap_preset_discovery_indexer {
+        clap_version: CLAP_VERSION,
+        name: HOST_NAME.as_ptr(),
+        vendor: HOST_VENDOR.as_ptr(),
+        url: HOST_URL.as_ptr(),
+        version: HOST_VERSION.as_ptr(),
+        indexer_data: ptr::null_mut(),
+        declare_filetype: Some(declare_filetype),
+        declare_location: Some(declare_location),
+        declare_soundpack: Some(declare_soundpack),
+        get_extension: Some(indexer_extension),
+    };
+    indexer.indexer_data = (&raw mut declared).cast();
+    let (Some(count), Some(descriptor), Some(create)) = (factory.count, factory.get_descriptor, factory.create) else { return presets };
+    unsafe {
+        for i in 0..count(factory) {
+            let Some(d) = descriptor(factory, i).as_ref() else { continue };
+            let Some(provider) = create(factory, &indexer, d.id).as_ref() else { continue };
+            *indexer.indexer_data.cast::<Declared>() = Declared::default();
+            if provider.init.is_some_and(|init| init(provider)) {
+                let Declared { extensions, locations } = std::mem::take(&mut *indexer.indexer_data.cast::<Declared>());
+                for (name, root) in &locations {
+                    // Told apart by where they are, where they are in more than one place.
+                    let place = if locations.len() > 1 { name.as_str() } else { "" };
+                    presets.extend(presets_in(provider, root.as_deref(), &extensions, place, id));
+                }
+            }
+            if let Some(destroy) = provider.destroy {
+                destroy(provider);
+            }
+        }
+    }
+    offered::in_order(presets)
+}
+
+/// The presets for the plugin `id` a provider knows in `root`, or in the plugin without one.
+unsafe fn presets_in(provider: &clap_preset_discovery_provider, root: Option<&Path>, extensions: &[String], place: &str, id: &str) -> Vec<Offered> {
+    let Some(ask) = provider.get_metadata else { return Vec::new() };
+    let mut files = Vec::new();
+    match root {
+        None => files.push(None),
+        Some(root) if root.is_dir() => {
+            let any = extensions.iter().all(|e| e.is_empty());
+            let wanted = |p: &Path| p.is_file() && (any || extensions.iter().any(|e| e.eq_ignore_ascii_case(super::scan::extension(p))));
+            let mut found = Vec::new();
+            super::scan::collect(root, &wanted, offered::DEPTH, &mut found);
+            files.extend(found.into_iter().map(Some));
+        }
+        Some(root) => files.push(Some(root.to_path_buf())),
+    }
+    let mut presets = Vec::new();
+    for file in files {
+        let Ok(location) = file.as_ref().map(|f| CString::new(f.to_string_lossy().as_bytes())).transpose() else { continue };
+        let mut all: Vec<Told> = Vec::new();
+        let receiver = clap_preset_discovery_metadata_receiver {
+            receiver_data: (&raw mut all).cast(),
+            on_error: Some(told_error),
+            begin_preset: Some(told_preset),
+            add_plugin_id: Some(told_plugin),
+            set_soundpack_id: Some(told_id),
+            set_flags: Some(told_flags),
+            add_creator: Some(told_about),
+            set_description: Some(told_about),
+            set_timestamps: Some(told_times),
+            add_feature: Some(told_feature),
+            add_extra_info: Some(told_extra),
+        };
+        let kind = if location.is_some() { CLAP_PRESET_DISCOVERY_LOCATION_FILE } else { CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN };
+        if !unsafe { ask(provider, kind, location.as_ref().map_or(ptr::null(), |l| l.as_ptr()), &receiver) } {
+            continue;
+        }
+        let mut group = vec![place.to_string()];
+        if let (Some(file), Some(root)) = (&file, root) {
+            group.push(offered::grouped(file, root, 0));
+            if all.len() > 1 {
+                group.push(offered::stem(file));
+            }
+        }
+        group.retain(|g| !g.is_empty());
+        let group = group.join("/");
+        presets.extend(all.into_iter().filter(|t| t.plugins.iter().any(|p| p == id)).map(|mut t| {
+            t.about.push(t.features.join(", "));
+            t.about.retain(|a| !a.trim().is_empty());
+            Offered {
+                name: if t.name.trim().is_empty() { file.as_deref().map_or_else(|| "Untitled".into(), offered::stem) } else { t.name },
+                group: group.clone(),
+                about: t.about.join("\n"),
+                origin: Origin::Clap { file: file.as_ref().map(|f| f.to_string_lossy().into_owned()), key: t.key },
+            }
+        }));
+    }
+    presets
+}
+
 struct Timer {
     id: clap_id,
     period: Duration,
@@ -169,6 +363,10 @@ struct HostData {
     fds: Mutex<Vec<(i32, clap_posix_fd_flags)>>,
     timers: Mutex<Vec<Timer>>,
     next_timer: AtomicU32,
+    /// Why the last preset didn't load.
+    refused: Mutex<Option<String>>,
+    /// The preset it says it has loaded.
+    preset: Mutex<Option<Origin>>,
     waker: Waker,
 }
 
@@ -203,6 +401,8 @@ unsafe extern "C" fn get_extension(_host: *const clap_host, id: *const c_char) -
         &HOST_NOTE_PORTS as *const _ as *const c_void
     } else if id == CLAP_EXT_LATENCY {
         &HOST_LATENCY as *const _ as *const c_void
+    } else if id == CLAP_EXT_PRESET_LOAD || id == CLAP_EXT_PRESET_LOAD_COMPAT {
+        &HOST_PRESET_LOAD as *const _ as *const c_void
     } else {
         ptr::null()
     }
@@ -219,6 +419,20 @@ unsafe extern "C" fn request_restart(host: *const clap_host) {
 unsafe extern "C" fn latency_changed(_host: *const clap_host) {}
 
 static HOST_LATENCY: clap_host_latency = clap_host_latency { changed: Some(latency_changed) };
+
+unsafe extern "C" fn preset_refused(host: *const clap_host, _kind: clap_preset_discovery_location_kind, _location: *const c_char, _key: *const c_char, _os: i32, message: *const c_char) {
+    *unsafe { host_data(host) }.refused.lock().unwrap() = Some(cstr(message));
+}
+
+unsafe extern "C" fn preset_loaded(host: *const clap_host, kind: clap_preset_discovery_location_kind, location: *const c_char, key: *const c_char) {
+    let data = unsafe { host_data(host) };
+    let text = |s: *const c_char| Some(cstr(s)).filter(|s| !s.is_empty());
+    let file = text(location).filter(|_| kind == CLAP_PRESET_DISCOVERY_LOCATION_FILE);
+    *data.preset.lock().unwrap() = Some(Origin::Clap { file, key: text(key) });
+    (data.waker)();
+}
+
+static HOST_PRESET_LOAD: clap_host_preset_load = clap_host_preset_load { on_error: Some(preset_refused), loaded: Some(preset_loaded) };
 
 unsafe extern "C" fn request_process(_host: *const clap_host) {}
 
@@ -463,6 +677,8 @@ impl Loader {
                 fds: Mutex::new(Vec::new()),
                 timers: Mutex::new(Vec::new()),
                 next_timer: AtomicU32::new(1),
+                refused: Mutex::new(None),
+                preset: Mutex::new(None),
                 waker,
             },
         });
@@ -699,6 +915,22 @@ impl Instance for ClapInstance {
         unsafe { state.load.is_some_and(|l| l(self.inner.plugin, &stream)) }
     }
 
+    fn load_offered(&mut self, preset: &Origin) -> Result<(), String> {
+        let Origin::Clap { file, key } = preset else { return Err("Not a preset of a CLAP plugin".into()) };
+        let ext = self.inner.ext::<clap_plugin_preset_load>(CLAP_EXT_PRESET_LOAD).or_else(|| self.inner.ext(CLAP_EXT_PRESET_LOAD_COMPAT));
+        let load = ext.and_then(|e| e.from_location).ok_or("The plugin takes no presets from mms")?;
+        let text = |s: &Option<String>| s.as_deref().map(CString::new).transpose().map_err(|e| e.to_string());
+        let (location, key) = (text(file)?, text(key)?);
+        let at = |s: &Option<CString>| s.as_ref().map_or(ptr::null(), |s| s.as_ptr());
+        let kind = if location.is_some() { CLAP_PRESET_DISCOVERY_LOCATION_FILE } else { CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN };
+        let refused = &self.inner.host.data.refused;
+        refused.lock().unwrap().take();
+        if unsafe { load(self.inner.plugin, kind, at(&location), at(&key)) } {
+            return Ok(());
+        }
+        Err(refused.lock().unwrap().take().filter(|why| !why.is_empty()).unwrap_or_else(|| "The plugin didn't take the preset".into()))
+    }
+
     fn has_editor(&mut self) -> bool {
         let Some(gui) = self.gui_ext() else { return false };
         unsafe {
@@ -791,6 +1023,7 @@ impl Instance for ClapInstance {
         if data.restart.swap(false, Ordering::AcqRel) {
             events.push(PluginEvent::Restart);
         }
+        events.extend(data.preset.lock().unwrap().take().map(|preset| PluginEvent::Preset(Some(preset))));
         if data.flush.swap(false, Ordering::AcqRel) && !self.inner.active.load(Ordering::Acquire) {
             self.flush(events);
         }
@@ -1280,5 +1513,130 @@ impl Drop for ClapProcessor {
         if AUDIO_THREAD.with(|a| a.get()) {
             self.stop();
         }
+    }
+}
+
+/// The presets of a plugin of the tests' own, some in it and some in files, found and loaded as those
+/// of any are.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::OnceLock;
+
+    static FOLDER: OnceLock<CString> = OnceLock::new();
+    static LOADED: Mutex<Vec<(u32, String, String)>> = Mutex::new(Vec::new());
+
+    static PROVIDER: clap_preset_discovery_provider_descriptor = clap_preset_discovery_provider_descriptor { clap_version: CLAP_VERSION, id: c"presets".as_ptr(), name: c"Presets".as_ptr(), vendor: c"mms".as_ptr() };
+
+    unsafe extern "C" fn count(_: *const clap_preset_discovery_factory) -> u32 {
+        1
+    }
+
+    unsafe extern "C" fn descriptor(_: *const clap_preset_discovery_factory, _: u32) -> *const clap_preset_discovery_provider_descriptor {
+        &PROVIDER
+    }
+
+    unsafe extern "C" fn create(_: *const clap_preset_discovery_factory, indexer: *const clap_preset_discovery_indexer, _: *const c_char) -> *const clap_preset_discovery_provider {
+        let provider = clap_preset_discovery_provider { desc: &PROVIDER, provider_data: indexer.cast_mut().cast(), init: Some(init), destroy: Some(destroy), get_metadata: Some(metadata), get_extension: None };
+        Box::into_raw(Box::new(provider))
+    }
+
+    unsafe extern "C" fn destroy(provider: *const clap_preset_discovery_provider) {
+        drop(unsafe { Box::from_raw(provider.cast_mut()) });
+    }
+
+    unsafe extern "C" fn init(provider: *const clap_preset_discovery_provider) -> bool {
+        unsafe {
+            let indexer = (*provider).provider_data.cast::<clap_preset_discovery_indexer>();
+            let filetype = clap_preset_discovery_filetype { name: c"Sound".as_ptr(), description: ptr::null(), file_extension: c"snd".as_ptr() };
+            let inside = clap_preset_discovery_location { flags: 0, name: c"Factory".as_ptr(), kind: CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, location: ptr::null() };
+            let folder = clap_preset_discovery_location { flags: 0, name: c"Library".as_ptr(), kind: CLAP_PRESET_DISCOVERY_LOCATION_FILE, location: FOLDER.get().unwrap().as_ptr() };
+            let indexer: *const clap_preset_discovery_indexer = indexer;
+            (*indexer).declare_filetype.unwrap()(indexer, &filetype) && (*indexer).declare_location.unwrap()(indexer, &inside) && (*indexer).declare_location.unwrap()(indexer, &folder)
+        }
+    }
+
+    unsafe extern "C" fn metadata(_: *const clap_preset_discovery_provider, kind: u32, location: *const c_char, to: *const clap_preset_discovery_metadata_receiver) -> bool {
+        let r = unsafe { &*to };
+        let id = |id: &'static CStr| clap_universal_plugin_id { abi: c"clap".as_ptr(), id: id.as_ptr() };
+        unsafe {
+            if kind == CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN {
+                for (name, key, of) in [(c"Init", c"0", c"mms.synth"), (c"Lead", c"1", c"mms.synth"), (c"Not Ours", c"2", c"mms.other")] {
+                    r.begin_preset.unwrap()(to, name.as_ptr(), key.as_ptr());
+                    r.add_plugin_id.unwrap()(to, &id(of));
+                }
+                return true;
+            }
+            // Its name is the file's, where the file says none.
+            assert!(cstr(location).ends_with(".snd"), "only files of the type it declared");
+            r.begin_preset.unwrap()(to, ptr::null(), ptr::null());
+            r.add_plugin_id.unwrap()(to, &id(c"mms.synth"));
+            r.add_creator.unwrap()(to, c"Someone".as_ptr());
+            r.add_feature.unwrap()(to, c"bass".as_ptr());
+            r.add_feature.unwrap()(to, c"mono".as_ptr());
+        }
+        true
+    }
+
+    unsafe extern "C" fn from_location(plugin: *const clap_plugin, kind: u32, location: *const c_char, key: *const c_char) -> bool {
+        LOADED.lock().unwrap().push((kind, cstr(location), cstr(key)));
+        if cstr(key) == "broken" {
+            unsafe {
+                let host = (*plugin).plugin_data.cast::<clap_host>().cast_const();
+                let ext = (*host).get_extension.unwrap()(host, CLAP_EXT_PRESET_LOAD.as_ptr()).cast::<clap_host_preset_load>();
+                (*ext).on_error.unwrap()(host, kind, location, key, 0, c"It is broken".as_ptr());
+            }
+            return false;
+        }
+        true
+    }
+
+    static LOAD: clap_plugin_preset_load = clap_plugin_preset_load { from_location: Some(from_location) };
+
+    unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *const c_void {
+        if unsafe { CStr::from_ptr(id) } == CLAP_EXT_PRESET_LOAD { (&raw const LOAD).cast() } else { ptr::null() }
+    }
+
+    unsafe extern "C" fn create_plugin(_: *const clap_plugin_factory, host: *const clap_host, _: *const c_char) -> *const clap_plugin {
+        unsafe extern "C" fn start(_: *const clap_plugin) -> bool {
+            true
+        }
+        unsafe extern "C" fn end(plugin: *const clap_plugin) {
+            drop(unsafe { Box::from_raw(plugin.cast_mut()) });
+        }
+        let plugin = clap_plugin { plugin_data: host.cast_mut().cast(), init: Some(start), destroy: Some(end), get_extension: Some(extension), ..unsafe { std::mem::zeroed() } };
+        Box::into_raw(Box::new(plugin))
+    }
+
+    static PRESETS: clap_preset_discovery_factory = clap_preset_discovery_factory { count: Some(count), get_descriptor: Some(descriptor), create: Some(create) };
+    static PLUGINS: clap_plugin_factory = clap_plugin_factory { get_plugin_count: None, get_plugin_descriptor: None, create_plugin: Some(create_plugin) };
+    static ENTRY: clap_plugin_entry = clap_plugin_entry { clap_version: CLAP_VERSION, init: None, deinit: None, get_factory: None };
+
+    #[cfg(unix)]
+    #[test]
+    fn presets_are_found_in_a_plugin_and_in_its_files_and_loaded() {
+        let dir = std::env::temp_dir().join(format!("mms-clap-presets-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Bass/Deep")).unwrap();
+        for file in ["Top.snd", "Bass/Deep/Rumble.snd", "Bass/Deep/readme.txt"] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        FOLDER.set(CString::new(dir.to_str().unwrap()).unwrap()).unwrap();
+        let found = unsafe { discover(&PRESETS, "mms.synth") };
+        let names: Vec<String> = found.iter().map(|o| format!("{}: {}", o.group, o.name)).collect();
+        assert_eq!(names, ["Factory: Init", "Factory: Lead", "Library: Top", "Library/Bass/Deep: Rumble"]);
+        assert_eq!(found[3].about, "Someone\nbass, mono");
+        assert!(unsafe { discover(&PRESETS, "mms.none") }.is_empty());
+
+        let module = Module { _lib: libloading::os::unix::Library::this().into(), entry: &ENTRY, factory: &PLUGINS };
+        let mut loader = Loader::default();
+        loader.modules.insert("/fake".into(), Arc::new(module));
+        let mut plugin = loader.instantiate(Path::new("/fake"), "mms.synth", Arc::new(|| {})).unwrap();
+        plugin.load_offered(&found[1].origin).unwrap();
+        plugin.load_offered(&found[3].origin).unwrap();
+        let path = dir.join("Bass/Deep/Rumble.snd").to_str().unwrap().to_string();
+        assert_eq!(*LOADED.lock().unwrap(), [(CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, String::new(), "1".into()), (CLAP_PRESET_DISCOVERY_LOCATION_FILE, path, String::new())]);
+        let broken = Origin::Clap { file: None, key: Some("broken".into()) };
+        assert_eq!(plugin.load_offered(&broken), Err("It is broken".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

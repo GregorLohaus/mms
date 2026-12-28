@@ -1,5 +1,5 @@
-//! Presets for built-in devices: how one is set, kept in a file of its own with the samples it plays
-//! (a `.mmsd`, see `file::preset`).
+//! Presets for devices: how one is set, kept in a file of its own with the samples it plays (a
+//! `.mmsd`, see `file::preset`).
 //!
 //! Built-in presets come from `presets/` in the source; yours are kept in
 //! `presets/devices/audio/<device>/` (instruments and audio and note effects) or
@@ -8,28 +8,104 @@
 //! and the Audio modulators moving the device's own parameters become the preset's, listening to what
 //! those there did.
 //!
+//! A plugin's are kept in `presets/plugins/<format>/<id>/`. One has the state the plugin saves itself
+//! in, so it is for that plugin in that format alone: only its maker knows what a state means, and
+//! whether its other formats' are the same. An OFX plugin has nearly all of itself in its parameters,
+//! which its presets have by name as a built-in device's do. The presets a plugin offers itself (see
+//! `plugin::offered`) are listed with yours, where they are left.
+//!
 //! A built-in preset is made or changed in the app: saved, then its file copied to where it goes
 //! under `presets/`. What it says it is (its `description`) stays with one saved over it.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::file::preset::{self as file, EXTENSION};
 use crate::media_store;
+use crate::plugin::offered::{self, Offered, Origin};
 use crate::model::drum_machine::{self as dm, Kit, Source};
 use crate::model::sampler::Sampler;
-use crate::model::{Cycle, Device, DeviceKind, Follow, MediaRef, ModSource, Modulation, Modulator, ParamTarget, Pattern, Tuning};
+use crate::model::{Cycle, Device, DeviceKind, Extra, Follow, MediaRef, ModSource, Modulation, Modulator, ParamTarget, Pattern, PluginFormat, Tuning};
 
 /// A built-in preset: where it is under `presets/`, and its file.
 type BuiltIn = (&'static str, &'static [u8]);
 
 const BUILT_IN: &[BuiltIn] = include!(concat!(env!("OUT_DIR"), "/presets.rs"));
 
+/// What presets are for: a built-in device, by its name, or a plugin, by its format and id.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Owner {
+    Device(String, DeviceKind),
+    Plugin(PluginFormat, String),
+}
+
+impl Owner {
+    pub fn of(device: &Device) -> Self {
+        match &device.plugin {
+            Some(plugin) => Self::Plugin(plugin.format, plugin.id.clone()),
+            None => Self::Device(device.name.clone(), device.kind),
+        }
+    }
+
+    /// Whether `preset` is for this.
+    fn has(&self, preset: &Preset) -> bool {
+        match self {
+            Self::Device(name, _) => preset.plugin.is_none() && preset.device == *name,
+            Self::Plugin(format, id) => preset.plugin.as_ref().is_some_and(|(f, i)| f == format && i == id),
+        }
+    }
+
+    fn built_in(&self) -> Vec<&'static Preset> {
+        match self {
+            Self::Device(name, _) => built_in(name),
+            Self::Plugin(..) => Vec::new(),
+        }
+    }
+
+    /// The folder your presets for it are kept in, under the config directory's `presets/`: for a
+    /// device `devices/audio/` or `devices/video/` and its name in lower case with dashes, for a
+    /// plugin `plugins/`, its format and its id.
+    fn folder(&self) -> Option<PathBuf> {
+        let presets = home()?.join("presets");
+        Some(match self {
+            Self::Device(name, kind) => presets.join("devices").join(if *kind == DeviceKind::VideoFx { "video" } else { "audio" }).join(slug(name)),
+            Self::Plugin(format, id) => presets.join("plugins").join(format.key()).join(slug(id)),
+        })
+    }
+}
+
+/// The folder yours are kept in: the config directory, or in a test one of its own.
+fn home() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = HOME.with_borrow(Clone::clone) {
+        return Some(dir);
+    }
+    crate::config::dir()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Preset {
     pub name: String,
+    /// What its device is called.
     pub device: String,
+    /// The plugin it is for, by format and id, when it is for one.
+    pub plugin: Option<(PluginFormat, String)>,
+    /// The state the plugin is in, as it was captured; one read from a file leaves it there (see
+    /// `state`).
+    pub(crate) state: Option<Arc<[u8]>>,
+    /// Where it is, for one that a plugin offers itself.
+    pub origin: Option<Origin>,
+    /// What it is among there, which `name` starts with; empty for one in no group.
+    pub group: String,
+    /// An OFX plugin's settings that aren't numbers.
+    pub(crate) extras: Vec<Extra>,
     /// What it is, in a sentence; empty for one that doesn't say.
     pub description: String,
     /// By name, each as `Param::written` has it.
@@ -199,13 +275,22 @@ fn set_followers(device: &mut Device, wanted: &[Follower]) {
 }
 
 impl Preset {
-    /// A preset of how `device` is set now.
+    /// A preset of how `device` is set now, a plugin with the state it is in.
     pub fn capture(device: &Device, name: &str) -> Self {
+        let plugin = device.plugin.as_ref();
+        let state = plugin.and_then(|p| p.state.clone());
+        // A state has them in it, but for an OFX plugin's.
+        let told = plugin.is_none_or(|p| p.format == PluginFormat::Ofx) || state.is_none();
         Self {
             name: name.to_string(),
             device: device.name.clone(),
+            plugin: plugin.map(|p| (p.format, p.id.clone())),
+            state,
+            origin: None,
+            group: String::new(),
+            extras: device.extras.clone(),
             description: String::new(),
-            params: device.params.iter().map(|p| (p.name.clone(), p.written())).collect(),
+            params: device.params.iter().filter(|_| told).map(|p| (p.name.clone(), p.written())).collect(),
             samples: device.media().into_iter().enumerate().filter_map(|(slot, media)| Some((slot, Sample::of(media?)?))).collect(),
             cycle: device.cycle.clone(),
             tuning: device.tuning.clone(),
@@ -213,10 +298,52 @@ impl Preset {
             script: device.script.clone(),
             kit: device.kit.clone(),
             sampler: device.sampler.as_ref().map(bare),
-            expressions: device.takes_expression().then(|| expressions(device)),
-            followers: followers(device),
+            expressions: (plugin.is_none() && device.takes_expression()).then(|| expressions(device)),
+            followers: if plugin.is_none() { followers(device) } else { Vec::new() },
             path: None,
             built_in: None,
+        }
+    }
+
+    /// One that the plugin of `owner` offers.
+    fn offered(offered: &Offered, format: PluginFormat, id: &str) -> Self {
+        let name = if offered.group.is_empty() { offered.name.clone() } else { format!("{}/{}", offered.group, offered.name) };
+        Self {
+            name,
+            device: String::new(),
+            plugin: Some((format, id.to_string())),
+            state: None,
+            origin: Some(offered.origin.clone()),
+            group: offered.group.clone(),
+            extras: Vec::new(),
+            description: offered.about.clone(),
+            params: Vec::new(),
+            samples: Vec::new(),
+            cycle: None,
+            tuning: None,
+            pattern: None,
+            script: None,
+            kit: None,
+            sampler: None,
+            expressions: None,
+            followers: Vec::new(),
+            path: None,
+            built_in: None,
+        }
+    }
+
+    /// What it is called in its group.
+    pub fn title(&self) -> &str {
+        self.name.strip_prefix(self.group.as_str()).map_or(&self.name, |rest| rest.trim_start_matches('/'))
+    }
+
+    /// The state it puts its plugin into, if it has one: a preset that only the plugin can read
+    /// hasn't.
+    pub fn state(&self) -> Result<Option<Arc<[u8]>>, String> {
+        match (&self.state, &self.path, &self.origin, &self.plugin) {
+            (None, Some(path), _, Some(_)) => file::load_state(path),
+            (None, _, Some(Origin::File(path)), Some((format, id))) => Ok(Some(offered::state_in(*format, id, path)?.into())),
+            _ => Ok(self.state.clone()),
         }
     }
 
@@ -266,8 +393,9 @@ impl Preset {
             let script = self.script.clone().unwrap_or_else(|| crate::model::Script::new(was.language));
             device.set_script(script);
         }
-        for p in &mut device.params {
-            p.value = p.default;
+        // What a plugin's state sets it says itself, once it is in it.
+        if self.plugin.is_none() || !self.params.is_empty() {
+            device.params.iter_mut().for_each(|p| p.value = p.default);
         }
         let mut unknown = Vec::new();
         let count = device.params.len();
@@ -284,6 +412,14 @@ impl Preset {
                 Some(value) => p.value = value,
                 None => unknown.push(format!("{name} {text}")),
             }
+        }
+        if self.plugin.is_some() {
+            for extra in &mut device.extras {
+                if let Some(wanted) = self.extras.iter().find(|x| x.name == extra.name) {
+                    *extra = wanted.clone();
+                }
+            }
+            return unknown;
         }
         // A drum machine takes the preset's kit, a device playing a pattern its pattern, and one
         // drawing over a cycle its shape, or the one it starts with where the preset has none.
@@ -355,23 +491,16 @@ fn bare(sampler: &Sampler) -> Sampler {
     bare
 }
 
-/// The folder your presets for a device are kept in: `audio` or `video`, then the device's name in
-/// lower case with dashes.
-fn folder(device: &str, kind: DeviceKind) -> Option<PathBuf> {
-    let media = if kind == DeviceKind::VideoFx { "video" } else { "audio" };
-    Some(crate::config::dir()?.join("presets").join("devices").join(media).join(slug(device)))
-}
-
 fn slug(name: &str) -> String {
     let slug: String = name.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
     let slug = slug.trim_matches('-').to_string();
     if slug.is_empty() { "preset".into() } else { slug }
 }
 
-/// Whether a device takes presets: every built-in one that has something to set (the Scope hasn't),
-/// not plugins, which keep their own.
+/// Whether a device takes presets: every plugin, and every built-in one that has something to set
+/// (the Scope hasn't).
 pub fn supported(device: &Device) -> bool {
-    device.plugin.is_none() && (!device.params.is_empty() || device.script.is_some())
+    device.plugin.is_some() || !device.params.is_empty() || device.script.is_some()
 }
 
 /// Every built-in preset, by device and then by name, read once.
@@ -394,21 +523,49 @@ pub(crate) fn built_in_named(device: &str, name: &str) -> Option<&'static Preset
     all_built_in().iter().find(|p| p.device == device && p.name == name)
 }
 
-fn read_folder(dir: &Path, device: &str) -> Vec<Preset> {
+/// A preset file as it was read, with when it was changed and its size then.
+type OnDisk = (Option<std::time::SystemTime>, u64, Option<Preset>);
+
+/// The files read so far: only those changed since are again.
+static FILES: LazyLock<Mutex<HashMap<PathBuf, OnDisk>>> = LazyLock::new(Default::default);
+
+fn read_file(path: &Path) -> Option<Preset> {
+    let meta = std::fs::metadata(path).ok()?;
+    let (changed, size) = (meta.modified().ok(), meta.len());
+    let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    match files.get(path) {
+        Some((at, was, preset)) if (*at, *was) == (changed, size) => preset.clone(),
+        _ => {
+            let preset = file::load(path).ok();
+            files.insert(path.to_path_buf(), (changed, size, preset.clone()));
+            preset
+        }
+    }
+}
+
+fn read_folder(dir: &Path, owner: &Owner) -> Vec<Preset> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == EXTENSION)).collect();
     files.sort();
-    files.iter().filter_map(|path| file::load(path).ok()).filter(|p| p.device == device).collect()
+    files.iter().filter_map(|path| read_file(path)).filter(|p| owner.has(p)).collect()
 }
 
 /// Every preset for a device: the built-in ones, then yours, which replace a built-in one of the
-/// same name.
-pub fn list(device: &str, kind: DeviceKind) -> Vec<Preset> {
-    let yours = folder(device, kind).map_or_else(Vec::new, |dir| read_folder(&dir, device));
-    built_in(device).into_iter().filter(|p| !yours.iter().any(|y| y.name == p.name)).cloned().chain(yours.iter().cloned()).collect()
+/// same name. For a plugin yours come first, before those it offers, which can be thousands.
+pub fn list(owner: &Owner) -> Vec<Preset> {
+    let yours = owner.folder().map_or_else(Vec::new, |dir| read_folder(&dir, owner));
+    if let Owner::Plugin(format, id) = owner {
+        let own = offered::of(*format, id).0;
+        let names: std::collections::HashSet<String> = yours.iter().map(|y| y.name.clone()).collect();
+        let own = own.iter().map(|o| Preset::offered(o, *format, id)).filter(|p| !names.contains(&p.name));
+        return yours.into_iter().chain(own).collect();
+    }
+    owner.built_in().into_iter().filter(|p| !yours.iter().any(|y| y.name == p.name)).cloned().chain(yours.iter().cloned()).collect()
 }
 
-pub fn find(device: &str, kind: DeviceKind, name: &str) -> Option<Preset> {
-    list(device, kind).into_iter().find(|p| p.name.eq_ignore_ascii_case(name))
+/// The preset called `name`: whole, or as it is in its group.
+pub fn find(owner: &Owner, name: &str) -> Option<Preset> {
+    let all = listed(owner);
+    all.iter().find(|p| p.name.eq_ignore_ascii_case(name)).or_else(|| all.iter().find(|p| p.title().eq_ignore_ascii_case(name))).cloned()
 }
 
 /// A device's presets as read, and when.
@@ -416,32 +573,31 @@ type Read = (std::time::Instant, Arc<Vec<Preset>>);
 
 /// The presets read last, by device: `list` reads your folder, too slow for a window's header to do
 /// each frame.
-static READ: LazyLock<Mutex<std::collections::HashMap<String, Read>>> = LazyLock::new(Default::default);
+static READ: LazyLock<Mutex<HashMap<Owner, Read>>> = LazyLock::new(Default::default);
 
 /// How long a device's presets are kept before they are read again, for files added by hand.
 const KEPT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `list`, read again at most every couple of seconds and at once after saving or deleting one.
-pub fn listed(device: &str, kind: DeviceKind) -> Arc<Vec<Preset>> {
-    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
-    match read.get(device) {
-        Some((at, presets)) if at.elapsed() < KEPT => presets.clone(),
-        _ => {
-            let presets = Arc::new(list(device, kind));
-            read.insert(device.to_string(), (std::time::Instant::now(), presets.clone()));
-            presets
-        }
+pub fn listed(owner: &Owner) -> Arc<Vec<Preset>> {
+    let kept = |read: &HashMap<Owner, Read>| read.get(owner).filter(|(at, _)| at.elapsed() < KEPT).map(|(_, presets)| presets.clone());
+    if let Some(presets) = kept(&READ.lock().unwrap_or_else(|e| e.into_inner())) {
+        return presets;
     }
+    // Not while it is locked: what a plugin offers is noted by other threads, which have it forgotten.
+    let presets = Arc::new(list(owner));
+    READ.lock().unwrap_or_else(|e| e.into_inner()).insert(owner.clone(), (std::time::Instant::now(), presets.clone()));
+    presets
 }
 
-fn forget_listed() {
+pub(crate) fn forget_listed() {
     READ.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// The preset `by` places on from the one `device` is on, round the list's ends; from none, the
 /// first going on and the last going back.
 pub fn step(device: &Device, by: i32) -> Option<Preset> {
-    let presets = listed(&device.name, device.kind);
+    let presets = listed(&Owner::of(device));
     let count = presets.len() as i32;
     if count == 0 {
         return None;
@@ -456,14 +612,16 @@ pub fn step(device: &Device, by: i32) -> Option<Preset> {
 }
 
 /// Whether `device` has been changed from the preset it is on: set from it again, it would differ.
+/// Of a plugin that can't be said, as one may write down the same state otherwise each time.
 pub fn edited(device: &Device) -> bool {
-    let Some(name) = device.preset.as_deref() else { return false };
-    listed(&device.name, device.kind).iter().find(|p| p.name == name).is_none_or(|p| p.differs(device))
+    let Some(name) = device.preset.as_deref().filter(|_| device.plugin.is_none()) else { return false };
+    listed(&Owner::of(device)).iter().find(|p| p.name == name).is_none_or(|p| p.differs(device))
 }
 
-/// Saves how `device` is set now as one of your presets, replacing one of the same name.
+/// Saves how `device` is set now as one of your presets, replacing one of the same name. A plugin has
+/// the state it is in with it.
 pub fn save(device: &Device, name: &str) -> Result<PathBuf, String> {
-    let dir = folder(&device.name, device.kind).ok_or("there is no config folder to keep presets in")?;
+    let dir = Owner::of(device).folder().ok_or("there is no config folder to keep presets in")?;
     let path = save_in(&dir, device, name)?;
     forget_listed();
     Ok(path)
@@ -475,8 +633,9 @@ fn save_in(dir: &Path, device: &Device, name: &str) -> Result<PathBuf, String> {
         return Err("a preset needs a name".into());
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let existing = read_folder(dir, &device.name).into_iter().find(|p| p.name == name);
-    let description = existing.as_ref().or(built_in_named(&device.name, name)).map_or_else(String::new, |p| p.description.clone());
+    let owner = Owner::of(device);
+    let existing = read_folder(dir, &owner).into_iter().find(|p| p.name == name);
+    let description = existing.as_ref().or(owner.built_in().into_iter().find(|p| p.name == name)).map_or_else(String::new, |p| p.description.clone());
     // Names that differ only in what a file's can't have get files of their own.
     let slug = slug(name);
     let free = || (1..).map(|n| dir.join(if n == 1 { format!("{slug}.{EXTENSION}") } else { format!("{slug}-{n}.{EXTENSION}") })).find(|p| !p.exists());
@@ -486,9 +645,9 @@ fn save_in(dir: &Path, device: &Device, name: &str) -> Result<PathBuf, String> {
 }
 
 /// Deletes one of your presets. Built-in ones can't be.
-pub fn delete(device: &str, kind: DeviceKind, name: &str) -> Result<(), String> {
-    let dir = folder(device, kind).ok_or("there is no config folder")?;
-    let path = read_folder(&dir, device).into_iter().find(|p| p.name == name).and_then(|p| p.path).ok_or_else(|| format!("{name} is not one of your presets"))?;
+pub fn delete(owner: &Owner, name: &str) -> Result<(), String> {
+    let dir = owner.folder().ok_or("there is no config folder")?;
+    let path = read_folder(&dir, owner).into_iter().find(|p| p.name == name).and_then(|p| p.path).ok_or_else(|| format!("{name} is not one of your presets"))?;
     std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     forget_listed();
     Ok(())
@@ -504,9 +663,13 @@ mod tests {
         Device::create(name, Uid(1)).unwrap_or_else(|| panic!("{name} is not a device"))
     }
 
+    fn owner(name: &str) -> Owner {
+        Owner::of(&device(name))
+    }
+
     /// A preset of `device` that says nothing.
     fn bare(device: &str) -> Preset {
-        Preset { name: "Bare".into(), device: device.into(), description: String::new(), params: Vec::new(), samples: Vec::new(), cycle: None, tuning: None, pattern: None, script: None, kit: None, sampler: None, expressions: None, followers: Vec::new(), path: None, built_in: None }
+        Preset { name: "Bare".into(), device: device.into(), plugin: None, state: None, origin: None, group: String::new(), extras: Vec::new(), description: String::new(), params: Vec::new(), samples: Vec::new(), cycle: None, tuning: None, pattern: None, script: None, kit: None, sampler: None, expressions: None, followers: Vec::new(), path: None, built_in: None }
     }
 
     fn bytes(preset: &Preset) -> Vec<u8> {
@@ -656,7 +819,7 @@ mod tests {
     fn a_device_knows_its_preset_steps_round_them_and_tells_when_it_is_changed() {
         let mut device = device("Polysynth");
         assert_eq!(device.preset, None);
-        let presets = listed("Polysynth", device.kind);
+        let presets = listed(&owner("Polysynth"));
         assert!(presets.len() > 2);
         // From none, on to the first and back to the last.
         assert_eq!(step(&device, 1).unwrap().name, presets[0].name);
@@ -730,7 +893,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "one file holds it all");
         let packed = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
         assert_eq!(packed.file_names().filter(|n| n.as_ref().is_ok_and(|n| n.starts_with("media/"))).count(), 2, "the same sample once");
-        let preset = read_folder(&dir, "Polysynth").remove(0);
+        let preset = read_folder(&dir, &owner("Polysynth")).remove(0);
         d.preset = Some("Hits".into());
         assert!(!preset.differs(&d), "just saved");
         // It plays what it was saved with, whatever becomes of the files that came from.
@@ -747,7 +910,7 @@ mod tests {
         // Saved from what it plays now, the samples written out of the file go back into one.
         save_in(&dir, &fresh, "Hits").unwrap();
         let kept = |p: &Preset| p.samples.iter().map(|(slot, s)| (*slot, s.id.clone())).collect::<Vec<_>>();
-        assert_eq!(kept(&read_folder(&dir, "Polysynth")[0]), kept(&preset));
+        assert_eq!(kept(&read_folder(&dir, &owner("Polysynth"))[0]), kept(&preset));
     }
 
     #[test]
@@ -810,7 +973,7 @@ mod tests {
         assert_ne!(save(&d, "Kick!"), save(&d, "Kick?"));
         d.params[0].value = 0.75;
         let path = save(&d, " Kick? ");
-        let read = read_folder(&folder.0, "Drum Synth");
+        let read = read_folder(&folder.0, &owner("Drum Synth"));
         let mut names: Vec<&str> = read.iter().map(|p| p.name.as_str()).collect();
         names.sort();
         assert_eq!(names, ["Kick!", "Kick?"]);
@@ -825,10 +988,10 @@ mod tests {
         save(&d, "Snare");
         folder.file("broken.mmsd", b"no zip");
         folder.file("old.toml", b"name = \"Old\"\ndevice = \"Drum Synth\"\n");
-        let read = read_folder(&folder.0, "Drum Synth");
+        let read = read_folder(&folder.0, &owner("Drum Synth"));
         assert_eq!(read.len(), 3);
         assert!(read.iter().any(|p| p.name == "Snare" && !p.description.is_empty() && p.description == snare.description));
-        assert!(read_folder(&folder.0, "Kick Synth").is_empty(), "another device's aren't its");
+        assert!(read_folder(&folder.0, &owner("Kick Synth")).is_empty(), "another device's aren't its");
     }
 
     #[test]

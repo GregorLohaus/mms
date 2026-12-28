@@ -4,6 +4,7 @@
 //! ```text
 //! mimetype             application/x-mms-device-preset
 //! preset.xml
+//! plugin.state         the state a plugin is in, as it saves itself
 //! media/<id>/<name>    each sample, its id made from what is in it
 //! ```
 //!
@@ -14,6 +15,8 @@
 //!     <param name="Noise Filter" value="High-pass"/>  a choice by its label
 //!     <sample slot="0" media="…" file="hit.wav"/>     in the slot of the device that plays it
 //!     <cycle …/> <tuning …/> <pattern …/>             as a project's device has them
+//!     <plugin format="vst3" id="…"/> <extra …/>       the plugin it is for, whose parameters are in
+//!                                                     its state, and an OFX plugin's other settings
 //!     <kit>                                           a drum machine's pads, each its whole sound
 //!       <pad name="Kick" note="36" source="kick" choke="0" preset="House"><param …/></pad>
 //!       <drumPattern …/>
@@ -37,16 +40,18 @@
 
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::xml::Element;
 use super::{Archive, GENERATOR};
-use crate::model::ModSource;
+use crate::model::{ModSource, PluginFormat};
 use crate::model::drum_machine::{CHOKES, Kit, PADS, PATTERNS, Pad, Source};
 use crate::presets::{Expression, Follower, Preset, Sample};
 
 pub const EXTENSION: &str = "mmsd";
 const MIMETYPE: &str = "application/x-mms-device-preset";
 const VERSION: u32 = 1;
+const STATE: &str = "plugin.state";
 
 fn param_element(name: &str, value: &str) -> Element {
     Element::new("param").attr("name", name).attr("value", value)
@@ -126,7 +131,9 @@ fn to_element(preset: &Preset) -> Element {
         .attr("name", &preset.name)
         .attr("device", &preset.device)
         .attr_opt("description", Some(&preset.description).filter(|d| !d.is_empty()))
+        .children(preset.plugin.iter().map(|(format, id)| Element::new("plugin").attr("format", format.key()).attr("id", id)))
         .children(preset.params.iter().map(|(name, value)| param_element(name, value)))
+        .children(preset.extras.iter().map(super::extra_element))
         .children(preset.samples.iter().map(|(slot, sample)| sample_element(*slot, sample)))
         .children(preset.cycle.iter().map(super::cycle_element))
         .children(preset.tuning.iter().map(super::tuning_element))
@@ -153,6 +160,11 @@ fn from_element(root: &Element) -> Result<Preset, String> {
     Ok(Preset {
         name: el.req("name")?.to_string(),
         device: el.req("device")?.to_string(),
+        plugin: el.find("plugin").map(|p| Ok::<_, String>((PluginFormat::from_key(p.req("format")?).ok_or("a plugin of no format known")?, p.req("id")?.to_string()))).transpose()?,
+        state: None,
+        origin: None,
+        group: String::new(),
+        extras: el.all("extra").map(super::read_extra).collect::<Result<_, _>>()?,
         description: el.get("description").unwrap_or_default().to_string(),
         params: el.all("param").map(|p| read_param(p).map(|(name, value)| (name.to_string(), value.to_string()))).collect::<Result<_, _>>()?,
         samples: el.all("sample").map(|s| Ok((s.parse("slot")?, Sample { id: s.get("media").map(str::to_string), file: PathBuf::from(s.req("file")?) }))).collect::<Result<_, String>>()?,
@@ -173,6 +185,9 @@ fn from_element(root: &Element) -> Result<Preset, String> {
 pub fn write<W: Write + Seek>(out: W, preset: &Preset) -> Result<W, String> {
     let mut archive = Archive::new(out, MIMETYPE)?;
     archive.xml("preset.xml", &to_element(preset))?;
+    if let Some(state) = &preset.state {
+        archive.deflated(STATE, state)?;
+    }
     let mut kept = std::collections::HashSet::new();
     for (_, sample) in &preset.samples {
         if let Some(id) = sample.id.as_ref().filter(|id| kept.insert(*id)) {
@@ -182,7 +197,7 @@ pub fn write<W: Write + Seek>(out: W, preset: &Preset) -> Result<W, String> {
     archive.finish()
 }
 
-/// Reads a preset, leaving its samples in the file.
+/// Reads a preset, leaving its samples and its plugin's state in the file.
 pub fn read<R: Read + Seek>(reader: R) -> Result<Preset, String> {
     let mut archive = super::open_archive(reader, EXTENSION)?;
     from_element(&super::read_xml(&mut archive, "preset.xml")?.ok_or("Archive has no preset.xml")?)
@@ -201,6 +216,12 @@ pub fn save(preset: &Preset, path: &Path) -> Result<(), String> {
 pub fn load(path: &Path) -> Result<Preset, String> {
     let preset = read(open(path)?)?;
     Ok(Preset { path: Some(path.to_path_buf()), ..preset })
+}
+
+/// The state the plugin is in, in the preset at `path`.
+pub fn load_state(path: &Path) -> Result<Option<Arc<[u8]>>, String> {
+    let mut archive = super::open_archive(open(path)?, EXTENSION)?;
+    Ok(super::read_bytes(&mut archive, STATE)?.map(Into::into))
 }
 
 pub fn open(path: &Path) -> Result<std::io::BufReader<std::fs::File>, String> {

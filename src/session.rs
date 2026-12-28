@@ -789,6 +789,8 @@ pub struct Session {
     pub projects: Vec<ProjectTab>,
     pub front_project: usize,
     pub project_request: Option<ProjectRequest>,
+    /// What the preset menu of a plugin asked for.
+    pub preset_request: Option<(Uid, crate::app::presets::PresetRequest)>,
     /// The windows for editing together, and what they asked for.
     pub multiplayer: crate::ui::multiplayer::Windows,
     /// The others in the session of the project in front, and their cursors.
@@ -977,6 +979,7 @@ impl Default for Session {
             projects: Vec::new(),
             front_project: 0,
             project_request: None,
+            preset_request: None,
             multiplayer: Default::default(),
             people: Default::default(),
         }

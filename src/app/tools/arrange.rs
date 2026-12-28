@@ -758,17 +758,15 @@ pub static EDIT: Tool<Run> = Tool {
     open: false,
     actions: &[
         changes("undo", "takes the last step back", &[], |app, _, _| {
-            app.history.undo(&mut app.project, &mut app.session.selection);
-            app.session.selection.prune(&app.project);
+            app.undo();
             done()
         }),
         changes("redo", "takes a step again that was taken back", &[], |app, _, _| {
-            app.history.redo(&mut app.project, &mut app.session.selection);
-            app.session.selection.prune(&app.project);
+            app.redo();
             done()
         }),
         changes("go_to_step", "has the project as it was after that step", &[STEP], |app, _, args| {
-            app.history.jump(args.need("step")?, &mut app.project, &mut app.session.selection)?;
+            app.go_to_step(args.need("step")?)?;
             done()
         }),
         changes("select_time", "selects a time on tracks", &[START, END, TIME_TRACKS], |app, _, args| {

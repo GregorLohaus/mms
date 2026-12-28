@@ -193,6 +193,21 @@ fn read_script(el: &Element, language: crate::script::Language) -> Result<crate:
     Ok(crate::model::Script { language, plays: el.get("plays").map_or_else(|| text.clone(), |plays| plays.into()), text })
 }
 
+fn extra_element(x: &crate::model::Extra) -> Element {
+    Element::new("extra")
+        .attr("name", &x.name)
+        .attr("label", &x.label)
+        .attr("mode", &x.mode)
+        .attr("text", &x.text)
+        .attr("range", format!("{} {}", x.range.0, x.range.1))
+        .children(x.curves.iter().map(|c| {
+            Element::new("curve")
+                .attr("label", &c.label)
+                .attr("colour", format!("{} {} {}", c.colour[0], c.colour[1], c.colour[2]))
+                .attr("points", c.points.iter().map(|(x, y)| format!("{x}:{y}")).collect::<Vec<_>>().join(" "))
+        }))
+}
+
 fn device_element(d: &Device, with_state: bool) -> Element {
     let el = Element::new("device")
         .attr("id", d.id.0)
@@ -213,20 +228,7 @@ fn device_element(d: &Device, with_state: bool) -> Element {
                 .attr("main", i.main)
                 .attr_opt("track", i.source.map(|s| s.0))
         }))
-        .children(d.extras.iter().map(|x| {
-            Element::new("extra")
-                .attr("name", &x.name)
-                .attr("label", &x.label)
-                .attr("mode", &x.mode)
-                .attr("text", &x.text)
-                .attr("range", format!("{} {}", x.range.0, x.range.1))
-                .children(x.curves.iter().map(|c| {
-                    Element::new("curve")
-                        .attr("label", &c.label)
-                        .attr("colour", format!("{} {} {}", c.colour[0], c.colour[1], c.colour[2]))
-                        .attr("points", c.points.iter().map(|(x, y)| format!("{x}:{y}")).collect::<Vec<_>>().join(" "))
-                }))
-        }))
+        .children(d.extras.iter().map(extra_element))
         .children(d.cycle.iter().map(cycle_element))
         .children(d.tuning.iter().map(tuning_element))
         .children(d.kit.iter().map(|kit| {
@@ -273,6 +275,30 @@ fn device_element(d: &Device, with_state: bool) -> Element {
     }
 }
 
+fn read_extra(x: &Element) -> Result<crate::model::Extra, String> {
+    let range: Vec<f64> = x.get("range").unwrap_or("0 1").split_whitespace().filter_map(|v| v.parse().ok()).collect();
+    let mut curves = Vec::new();
+    for c in x.all("curve") {
+        let colour: Vec<u8> = c.get("colour").unwrap_or("200 200 200").split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        let points = c
+            .get("points")
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter_map(|p| p.split_once(':'))
+            .filter_map(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+            .collect();
+        curves.push(crate::model::ExtraCurve { label: c.get("label").unwrap_or_default().to_string(), colour: [colour.first().copied().unwrap_or(200), colour.get(1).copied().unwrap_or(200), colour.get(2).copied().unwrap_or(200)], points });
+    }
+    Ok(crate::model::Extra {
+        name: x.req("name")?.to_string(),
+        label: x.get("label").unwrap_or_default().to_string(),
+        mode: x.get("mode").unwrap_or("line").to_string(),
+        text: x.get("text").unwrap_or_default().to_string(),
+        curves,
+        range: (range.first().copied().unwrap_or(0.0), range.get(1).copied().unwrap_or(1.0)),
+    })
+}
+
 fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<Option<Device>, String> {
     let id = ids.read(d)?;
     let mut inputs = Vec::new();
@@ -286,30 +312,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             source: i.get("track").and_then(|v| v.parse().ok()).map(Uid),
         });
     }
-    let mut extras = Vec::new();
-    for x in d.all("extra") {
-        let range: Vec<f64> = x.get("range").unwrap_or("0 1").split_whitespace().filter_map(|v| v.parse().ok()).collect();
-        let mut curves = Vec::new();
-        for c in x.all("curve") {
-            let colour: Vec<u8> = c.get("colour").unwrap_or("200 200 200").split_whitespace().filter_map(|v| v.parse().ok()).collect();
-            let points = c
-                .get("points")
-                .unwrap_or_default()
-                .split_whitespace()
-                .filter_map(|p| p.split_once(':'))
-                .filter_map(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
-                .collect();
-            curves.push(crate::model::ExtraCurve { label: c.get("label").unwrap_or_default().to_string(), colour: [colour.first().copied().unwrap_or(200), colour.get(1).copied().unwrap_or(200), colour.get(2).copied().unwrap_or(200)], points });
-        }
-        extras.push(crate::model::Extra {
-            name: x.req("name")?.to_string(),
-            label: x.get("label").unwrap_or_default().to_string(),
-            mode: x.get("mode").unwrap_or("line").to_string(),
-            text: x.get("text").unwrap_or_default().to_string(),
-            curves,
-            range: (range.first().copied().unwrap_or(0.0), range.get(1).copied().unwrap_or(1.0)),
-        });
-    }
+    let extras = d.all("extra").map(read_extra).collect::<Result<Vec<_>, _>>()?;
 
     let branch = d.get("branch").and_then(|v| {
         let (source, output) = v.split_once(' ')?;
@@ -1135,9 +1138,13 @@ impl<W: Write + Seek> Archive<W> {
         self.0.write_all(bytes).map_err(|e| e.to_string())
     }
 
-    fn xml(&mut self, name: &str, el: &Element) -> Result<(), String> {
+    fn deflated(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
         self.start(name, CompressionMethod::Deflated)?;
-        self.0.write_all(&el.to_xml()).map_err(|e| e.to_string())
+        self.0.write_all(bytes).map_err(|e| e.to_string())
+    }
+
+    fn xml(&mut self, name: &str, el: &Element) -> Result<(), String> {
+        self.deflated(name, &el.to_xml())
     }
 
     /// The file at `path` as the media `id`, under the name `extract_media` gives it back.
@@ -1158,12 +1165,18 @@ fn open_archive<R: Read + Seek>(reader: R, extension: &str) -> Result<ZipArchive
     ZipArchive::new(reader).map_err(|e| format!("Not a valid .{extension} file: {e}"))
 }
 
+/// What is in the entry `name`; None when the archive has none.
+fn read_bytes<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Result<Option<Vec<u8>>, String> {
+    let Ok(mut entry) = archive.by_name(name) else { return Ok(None) };
+    let mut data = Vec::new();
+    entry.read_to_end(&mut data).map_err(|e| e.to_string())?;
+    Ok(Some(data))
+}
+
 /// The XML of the entry `name`; None when the archive has none.
 fn read_xml<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Result<Option<Element>, String> {
-    let Ok(mut entry) = archive.by_name(name) else { return Ok(None) };
-    let mut text = String::new();
-    entry.read_to_string(&mut text).map_err(|e| e.to_string())?;
-    Element::from_xml(&text).map(Some)
+    let Some(data) = read_bytes(archive, name)? else { return Ok(None) };
+    Element::from_xml(&String::from_utf8(data).map_err(|e| e.to_string())?).map(Some)
 }
 
 /// Writes the file at `path` whole or not at all: beside it first, then in its place. In the sandbox
@@ -1193,6 +1206,9 @@ fn write_archive<W: Write + Seek>(out: W, project: &Project, selection: &Selecti
         let el = history::to_element(history);
         collect_media(&el, &mut media);
         archive.xml("history.xml", &el)?;
+        for (name, state) in history::states(history) {
+            archive.deflated(&name, state)?;
+        }
     }
     for device in project.tracks.iter().chain(std::iter::once(&project.master)).flat_map(|t| &t.devices) {
         if let Some(state) = device.plugin.as_ref().and_then(|p| p.state.as_ref()) {
@@ -1247,12 +1263,8 @@ fn read_archive<R: Read + Seek>(reader: R) -> Result<Loaded, String> {
     let mut archive = open_archive(reader, EXTENSION)?;
     extract_media(&mut archive)?;
     let document = read_xml(&mut archive, "project.xml")?.ok_or("Archive has no project.xml")?;
-    let (project, selection) = read_document_with(&document, &mut |name| {
-        let mut data = Vec::new();
-        archive.by_name(name).ok()?.read_to_end(&mut data).ok()?;
-        Some(data)
-    })?;
-    let history = read_xml(&mut archive, "history.xml")?.map(|el| history::from_element(&el)).transpose()?.flatten();
+    let (project, selection) = read_document_with(&document, &mut |name| read_bytes(&mut archive, name).ok().flatten())?;
+    let history = read_xml(&mut archive, "history.xml")?.map(|el| history::from_element(&el, &mut |name| read_bytes(&mut archive, name).ok().flatten())).transpose()?.flatten();
     Ok(Loaded { project, selection, history })
 }
 

@@ -52,7 +52,7 @@ pub static DEVICE: Tool<Run> = Tool {
     actions: &[
         reads("params", "its parameters: each one's index, value from 0 to 1, and what that means", &[super::DEVICE, FIND], params),
         reads("modulators", "its modulators, their curves and what they move", &[super::DEVICE], modulators),
-        reads("presets", "the presets there are for it, and the one it is on", &[super::DEVICE], presets),
+        reads("presets", "the presets there are for it, and the one it is on", &[super::DEVICE, FIND], presets),
         reads("outputs", "what a device with several outputs has on each", &[super::DEVICE], outputs),
         reads("pattern", "the steps of an Acid Synth or an Arpeggiator", &[super::DEVICE], pattern),
         reads("script", "what is written in a Script, what is wrong in it, and its knobs", &[super::DEVICE], script),
@@ -462,13 +462,18 @@ fn modulators(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     Ok(json!({ "modulators": list.collect::<Vec<_>>() }).into())
 }
 
+/// The most presets told of at once: a plugin can have thousands.
+const MOST_PRESETS: usize = 200;
+
 fn presets(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let (_, owner) = super::sound::presets_of(app, args)?;
     let (_, d) = app.device_at(args)?;
-    if !crate::presets::supported(d) {
-        return Err(if d.plugin.is_some() { "a plugin keeps its own presets" } else { "it has nothing to set" }.into());
-    }
-    let list: Vec<Value> = crate::presets::list(&d.name, d.kind).iter().map(|p| told(json!({ "name": p.name, "about": p.description, "file": p.path }))).collect();
-    Ok(told(json!({ "on": d.preset, "changed_since": d.preset.is_some() && crate::presets::edited(d), "presets": list })).into())
+    let find = args.get::<String>("find").unwrap_or_default().to_lowercase();
+    let all = crate::presets::listed(&owner);
+    let found: Vec<&crate::presets::Preset> = all.iter().filter(|p| p.name.to_lowercase().contains(&find)).collect();
+    let looking = if let crate::presets::Owner::Plugin(format, id) = &owner { crate::plugin::offered::of(*format, id).1 } else { false };
+    let list: Vec<Value> = found.iter().take(MOST_PRESETS).map(|p| told(json!({ "name": p.name, "about": p.description, "file": p.path }))).collect();
+    Ok(told(json!({ "on": d.preset, "changed_since": (d.preset.is_some() && d.plugin.is_none()).then(|| crate::presets::edited(d)), "presets": list, "more": (found.len() > MOST_PRESETS).then(|| found.len() - MOST_PRESETS), "still_looking_for_the_plugins": looking.then_some(true) })).into())
 }
 
 /// Which kind of script is asked about.
@@ -481,7 +486,7 @@ fn written_in(args: &Args) -> Result<Language, String> {
 fn script_examples(_: &mut App, _: &egui::Context, args: &Args) -> Did {
     let find = args.get::<String>("find").unwrap_or_default().to_lowercase();
     let device = written_in(args)?.device();
-    let all = crate::presets::list(device, crate::model::Device::create(device, crate::model::Uid(0)).ok_or("there is no such device")?.kind);
+    let all = crate::presets::list(&crate::presets::Owner::of(&crate::model::Device::create(device, crate::model::Uid(0)).ok_or("there is no such device")?));
     let found = all.iter().filter(|p| p.name.to_lowercase().contains(&find));
     Ok(json!({ "examples": found.map(|p| told(json!({ "name": p.name, "about": p.description, "script": p.script.as_ref().map(|s| &*s.text) }))).collect::<Vec<_>>() }).into())
 }
@@ -659,6 +664,7 @@ fn value(app: &mut App, _: &egui::Context, args: &Args) -> Did {
 }
 
 fn history(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    app.settle_preset();
     let (mine, theirs) = (app.history.entries(), app.history.theirs());
     if let Some(n) = args.get::<usize>("entry") {
         let entry = mine.get(n - 1).ok_or_else(|| format!("no step {n}: there are {}", mine.len()))?;

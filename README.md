@@ -94,7 +94,7 @@ Tells of one device of a track, by its id.
 | --- | --- |
 | `params device [find]` | its parameters: each one's index, value from 0 to 1, and what that means |
 | `modulators device` | its modulators, their curves and what they move |
-| `presets device` | the presets there are for it, and the one it is on |
+| `presets device [find]` | the presets there are for it, and the one it is on |
 | `outputs device` | what a device with several outputs has on each |
 | `pattern device` | the steps of an Acid Synth or an Arpeggiator |
 | `script device` | what is written in a Script, what is wrong in it, and its knobs |
@@ -571,7 +571,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 
 ### `presets`
 
-Loads and keeps presets of mms's own devices. get_device presets lists them.
+Loads and keeps presets of devices, plugins as well as mms's own. get_device presets lists them.
 
 | Action | What it does |
 | --- | --- |
@@ -1734,9 +1734,22 @@ Its presets: All the Same, Even Out, Firm Lows, Hard Hits Only, Heavier Touch, L
 
 ### Presets
 
-Loading a preset sets every parameter: those it doesn't name go back to what they start at. Saving one under the name of another of yours replaces that; the built-in ones can't be deleted. Plugins keep presets of their own.
+A device's card says which preset it is on, between arrows to the one before and after, with a • once a built-in device is changed from it; a click on the name opens the menu. Loading a preset sets every parameter: those it doesn't name go back to what they start at. Saving one under the name of another of yours replaces that; the built-in ones can't be deleted.
 
-Your presets are `.mmsd` files in `presets/devices/audio/<device>/` (instruments, note and audio effects) or `presets/devices/video/<device>/` in the config folder, where `<device>` is the device's name in lower case with dashes (`drum-synth`). One with a built-in preset's name replaces it. Like a project's `.mmsp`, each is a zip: `preset.xml`, and under `media/` the samples the device plays, so the one file can be moved or shared. `preset.xml` gives the device's parameters by name, in their own units, a choice by its label:
+Plugins (CLAP, VST3, Audio Units and OFX) have the same on theirs. A preset of yours for one keeps the whole state the plugin is in, also what its parameters don't show; loading it is a step to undo, and in a shared project the others get the state, not the file. It is for that plugin in that format: what is in a state only the plugin knows, and its other formats needn't write it the same. Yours are in `presets/plugins/<format>/<id>/` (`clap`, `vst3`, `au` or `ofx`, and the plugin's id in lower case with dashes).
+
+Under yours the menu has the presets the plugin offers itself, in the groups it has them in, where it has any:
+
+- CLAP: those the plugin's preset discovery finds, in the plugin or in its files.
+- VST3: the programs of its program lists, and the `.vstpreset` files for it in the standard folders (macOS: `Library/Audio/Presets` in the home folder and at the top; Windows: `VST3 Presets` in Documents, `%APPDATA%` and `%PROGRAMDATA%`; Linux: `~/.vst3/presets`, `/usr/share/vst3/presets` and `/usr/local/share/vst3/presets`). A program is picked as a preset, so the parameter that picks one isn't among those to automate.
+- Audio Units: factory presets, and `.aupreset` files in the same two folders.
+- OFX has no way for a plugin to offer any.
+
+They are looked for in the background from when the plugin's card is first seen, and again when the menu is opened after a minute; a CLAP plugin is asked in a process of its own, so one that crashes then does no harm. A plugin's • isn't shown, as one can write the same state down differently each time. Picking a preset in the plugin's own window changes the name too: to the one the plugin says it went to, or to none once many of its parameters move at once.
+
+Presets a plugin keeps only in a browser of its own, as Serum 2 does, are not among them: save those you want at hand as yours.
+
+Your presets for mms's own devices are `.mmsd` files in `presets/devices/audio/<device>/` (instruments, note and audio effects) or `presets/devices/video/<device>/` in the config folder, where `<device>` is the device's name in lower case with dashes (`drum-synth`). One with a built-in preset's name replaces it. Like a project's `.mmsp`, each is a zip: `preset.xml`, and under `media/` the samples the device plays, so the one file can be moved or shared. `preset.xml` gives the device's parameters by name, in their own units, a choice by its label:
 
 ```xml
 <mmsd version="1">
@@ -1751,7 +1764,7 @@ Its `description` shows when it is pointed at in a Presets menu. What else a dev
 
 Loading a preset writes the samples in it out to the media store, as opening a project does. A sample that wasn't there when the preset was saved is looked for where it was, and loading the preset says which are missing. A Kick Synth preset taken as a Drum Machine pad's sound brings its click as the pad's sample. The built-in presets are the `.mmsd` files under the source's `presets/`, built into the program; to make or change one, save it in the app and copy its file there.
 
-The editor windows and device cards have a Presets menu for the same. An editor window is pinned and collapsed as a panel's is; one that is neither closes when a panel other than the one with the devices is clicked. A note effect's editor, where it has no picture of its own, shows under its parameters the notes that went into it (outlined) and came out of it (filled) over the last eight beats, moving on as they play.
+The editor windows and device cards have a Presets menu for the same, with a field to search it once there are more than a dozen. An editor window is pinned and collapsed as a panel's is; one that is neither closes when a panel other than the one with the devices is clicked. A note effect's editor, where it has no picture of its own, shows under its parameters the notes that went into it (outlined) and came out of it (filled) over the last eight beats, moving on as they play.
 
 Sources: [device catalog and normalization](src/model/device.rs), [insertion and removal](src/model/mod.rs), [audio DSP](src/audio/dsp.rs), [video preview](src/ui/preview.rs), [audio snapshot/automation](src/audio/snapshot.rs).
 

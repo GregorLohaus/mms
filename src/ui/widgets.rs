@@ -64,18 +64,13 @@ fn warning_text(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text).size(NOTE_TEXT).color(theme::arm())
 }
 
-/// A caption beside a control: dim, small, and cut short with "…" (its whole text on hover)
-/// where there is no room for it.
-pub fn caption(ui: &mut Ui, text: impl Into<String>) -> Response {
-    ui.add(egui::Label::new(note_text(text)).truncate())
-}
-
-/// A `caption` saying something is wrong.
+/// Beside a control, that something is wrong: small, and cut short with "…" (its whole text on
+/// hover) where there is no room for it.
 pub fn warning(ui: &mut Ui, text: impl Into<String>) -> Response {
     ui.add(egui::Label::new(warning_text(text)).truncate())
 }
 
-/// A value shown in figures beside what sets it (a fader's level, a time): a `caption` whose
+/// A value shown in figures beside what sets it (a fader's level, a time): dim text whose
 /// digits keep their places as it changes.
 pub fn readout(ui: &mut Ui, text: impl Into<String>) -> Response {
     readout_in(ui, text, theme::text_dim())
@@ -1076,19 +1071,6 @@ pub fn menu_item(ui: &mut Ui, text: impl Into<String>) -> Response {
     menu_row(ui, text.into().into(), false, false, MenuEnd::Nothing)
 }
 
-/// A `menu_choice` with the buttons `end` adds `at_end` of its row (what deletes it).
-pub fn menu_choice_with(ui: &mut Ui, selected: bool, text: impl Into<String>, end: impl FnOnce(&mut Ui)) -> Response {
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let row = vec2(ui.available_width(), theme::ROW_H);
-    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = -1.0;
-        mark_row(ui);
-        at_end(ui, end);
-        menu_choice(ui, selected, text)
-    })
-    .inner
-}
-
 /// An action in a menu with its shortcut at the end of the row.
 pub fn menu_item_shortcut(ui: &mut Ui, text: impl Into<String>, shortcut: &str) -> Response {
     menu_row(ui, text.into().into(), false, false, MenuEnd::Shortcut(shortcut))
@@ -1251,7 +1233,11 @@ impl<'a> ListRow<'a> {
     }
 
     pub fn show(self, table: &mut Table<'_>) -> Response {
-        let ui = table.ui();
+        self.cell(table.ui())
+    }
+
+    /// The same in what is left of a table's line, beside the buttons `at_end` of it.
+    pub fn cell(self, ui: &mut Ui) -> Response {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), self.sense);
         response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), self.selected, self.label));
         let painter = ui.painter_at(rect);
@@ -1636,6 +1622,20 @@ pub fn dropdown_arrow(painter: &egui::Painter, rect: Rect, color: Color32) -> f3
 
 fn text_width(ui: &Ui, text: &str) -> f32 {
     width_in(ui, text, egui::TextStyle::Button.resolve(ui.style()))
+}
+
+/// `text` and then `end`, `text` cut short with "…" where a `fill_segment` as wide as `width` hasn't
+/// room for both.
+pub fn shortened(ui: &Ui, text: &str, end: &str, width: f32) -> String {
+    let room = width - BUTTON_PAD;
+    let whole = format!("{text}{end}");
+    if text_width(ui, &whole) <= room {
+        return whole;
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let cut = |chars: usize| format!("{}…{end}", text[..ends[chars]].trim_end());
+    let fits = ends.partition_point(|at| text_width(ui, &format!("{}…{end}", text[..*at].trim_end())) <= room);
+    cut(fits.saturating_sub(1))
 }
 
 fn width_in(ui: &Ui, text: &str, font: FontId) -> f32 {
@@ -2654,7 +2654,7 @@ fn cell_of(ui: &mut Ui, label: egui::Label) -> Response {
     .inner
 }
 
-/// A `caption` in a cell as wide as it: what the cells after it in the row set, or what they are.
+/// Dim text in a cell as wide as it: what the cells after it in the row set, or what they are.
 pub fn caption_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
     let room = ui.available_width();
     fitted_cell(ui, note_text(text).into(), INDENT, room)

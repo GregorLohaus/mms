@@ -1273,36 +1273,31 @@ pub mod glow {
 }
 
 /// The Audio Layer and the Instrument Layer: up to `MOST` layers, each an output with a parallel
-/// chain, mixed back at each layer's level and pan. The Audio Layer gives every layer its input;
+/// chain, mixed back as its `MIX` says. The Audio Layer gives every layer its input;
 /// the Instrument Layer gives every layer's chain the track's notes, for the instrument it starts with.
 pub mod layer {
     use super::Param;
+    use crate::model::OutputMix;
 
     pub const LAYERS: usize = 0;
     /// The choices of how many layers, from 2.
     pub const COUNTS: [&str; 5] = ["2", "3", "4", "5", "6"];
     pub const MOST: usize = 6;
-
-    pub fn level(k: usize) -> usize {
-        1 + 2 * k
-    }
-
-    pub fn pan(k: usize) -> usize {
-        2 + 2 * k
-    }
+    pub const MIX: OutputMix = OutputMix::new(LAYERS + 1, MOST, Some(LAYERS));
 
     pub(super) fn params() -> Vec<Param> {
         let mut params = vec![Param::choice("Layers", &COUNTS, 0)];
-        for k in 1..=MOST {
-            params.push(Param::new(&format!("Layer {k} Level"), -60.0, 6.0, 0.0, "dB"));
-            params.push(Param::new(&format!("Layer {k} Pan"), -100.0, 100.0, 0.0, "%"));
-        }
+        params.extend(MIX.params("Layer", |level, _| (Param::new(level, -60.0, 6.0, 0.0, "dB"), 0.0)));
         params
     }
 }
 
-/// The Band Split: how many bands, how steeply they part, and the frequencies between them.
+/// The Band Split: how many bands, how steeply they part, the frequencies between them, and what
+/// they are mixed at.
 pub mod split {
+    use super::{Curve, Param};
+    use crate::model::OutputMix;
+
     pub const BANDS: usize = 0;
     pub const SLOPE: usize = 1;
     /// The choices of how many bands, from 2.
@@ -1313,10 +1308,18 @@ pub mod split {
     /// The most bands there can be.
     pub const MOST: usize = 5;
     pub const DEFAULTS: [f32; MOST - 1] = [200.0, 2500.0, 6000.0, 12000.0];
+    pub const MIX: OutputMix = OutputMix::new(crossover(MOST - 1), MOST, Some(BANDS));
 
     /// The parameter of the crossover above band `k`.
-    pub fn crossover(k: usize) -> usize {
+    pub const fn crossover(k: usize) -> usize {
         2 + k
+    }
+
+    pub(super) fn params() -> Vec<Param> {
+        let mut params = vec![Param::choice("Bands", &COUNTS, 1), Param::choice("Slope", &SLOPES, 1)];
+        params.extend(DEFAULTS.iter().enumerate().map(|(k, f)| Param::with_curve(&format!("Crossover {}", k + 1), 30.0, 18000.0, *f, "Hz", Curve::Log)));
+        params.extend(MIX.params("Band", |level, _| (Param::new(level, -60.0, 6.0, 0.0, "dB"), 0.0)));
+        params
     }
 
     /// The bands' names, low to high, when there are `bands`.
@@ -1982,6 +1985,22 @@ impl Device {
         Vec::new()
     }
 
+    /// What its output `output` is called among them; one it has no more, by its number.
+    pub fn output_name(&self, output: usize) -> String {
+        self.outputs().into_iter().nth(output).unwrap_or_else(|| format!("{} {}", self.output_word(), output + 1))
+    }
+
+    /// Where among its parameters what its outputs are mixed at is, for a device that has several.
+    pub fn output_mix(&self) -> Option<super::OutputMix> {
+        if self.kit.is_some() {
+            Some(super::drum_machine::MIX)
+        } else if self.is_split() {
+            Some(split::MIX)
+        } else {
+            self.is_layer().then_some(layer::MIX)
+        }
+    }
+
     /// Whether it listens to a key, so a sidechain can be picked for it: an audio plugin may (what
     /// it does with one is its own affair), of the built-in devices those here do.
     pub fn takes_key(&self) -> bool {
@@ -2426,11 +2445,7 @@ impl Device {
             ),
             "Audio Layer" => (DeviceKind::AudioFx, layer::params()),
             "Instrument Layer" => (DeviceKind::Instrument, layer::params()),
-            "Band Split" => (DeviceKind::AudioFx, {
-                let mut params = vec![Param::choice("Bands", &split::COUNTS, 1), Param::choice("Slope", &split::SLOPES, 1)];
-                params.extend(split::DEFAULTS.iter().enumerate().map(|(k, f)| Param::with_curve(&format!("Crossover {}", k + 1), 30.0, 18000.0, *f, "Hz", Curve::Log)));
-                params
-            }),
+            "Band Split" => (DeviceKind::AudioFx, split::params()),
             "Delay" => (
                 DeviceKind::AudioFx,
                 vec![

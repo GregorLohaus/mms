@@ -18,7 +18,7 @@ pub enum AudioSource {
     /// beside it; an effect's, what it makes of all that comes into it.
     Device(Uid),
     /// An output of a device with several (a pad, a band, a layer), after the chain on it and its
-    /// level and pan.
+    /// level and pan: before its mute, and whichever is soloed.
     Output(Branch),
 }
 
@@ -100,11 +100,10 @@ impl Outlet {
         let mut within: Vec<Outlet> = track
             .listed_outputs(index)
             .into_iter()
-            .map(|(output, name, _)| {
+            .map(|(output, ..)| {
                 let branch = Branch { source: device.id, output };
-                // Layers are called by what plays in them, which is what comes next here.
-                let name = if device.is_layer() { format!("{} {}", device.output_word(), output + 1) } else { name };
-                Outlet { name, source: AudioSource::Output(branch), within: Self::chain(track, Some(branch)) }
+                // Not by what plays in it, as a layer is listed: that is what comes next here.
+                Outlet { name: device.output_name(output), source: AudioSource::Output(branch), within: Self::chain(track, Some(branch)) }
             })
             .collect();
         tell_apart(&mut within);
@@ -259,6 +258,16 @@ impl Project {
         let Some(kept) = track.stand_in(device).map(|d| d.id) else { return };
         track.keep_stand_in(device);
         self.sources_follow(&HashMap::from([(device, kept)]));
+    }
+
+    /// Puts `device` in the place of the one at `old` (see `Track::replace_device`), for what takes
+    /// its sound too.
+    pub fn replace_device(&mut self, old: Uid, device: Device) -> Result<(), String> {
+        let new = device.id;
+        let track = self.tracks.iter_mut().chain(std::iter::once(&mut self.master)).find(|t| t.devices.iter().any(|d| d.id == old)).ok_or("no such device")?;
+        track.replace_device(old, device)?;
+        self.sources_follow(&HashMap::from([(old, new)]));
+        Ok(())
     }
 
     fn sources_follow(&mut self, now: &HashMap<Uid, Uid>) {

@@ -1,5 +1,6 @@
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Response, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 
+use super::device_list::{self, Choice, Offer};
 use super::theme;
 use super::widgets::{self, Handle, List, Pick, Table};
 use crate::audio::heard::Heard;
@@ -7,7 +8,7 @@ use crate::keymap;
 use super::automation::Span;
 use crate::model::{AutomationPoint, Branch, Device, DeviceBoard, DeviceKind, Outlet, Param, ParamTarget, Project, Track, Uid};
 use crate::multiplayer::On;
-use crate::plugin::{PluginHost, PluginInfo};
+use crate::plugin::PluginHost;
 use crate::session::{Focus, Selection, Session};
 
 fn kind_color(kind: DeviceKind) -> Color32 {
@@ -263,15 +264,15 @@ pub fn card_params(device: &Device) -> Vec<usize> {
     (0..own).filter(|p| in_use(device, *p)).collect()
 }
 
-/// Whether a parameter does anything in the device's state: a Band Split's crossovers above its
-/// bands, a layer device's levels and pans past its layers, what a Visualizer draws otherwise by, or
-/// what a Ducker's other Mode goes by, do not.
+/// Whether a parameter belongs on the device's card: not one that does nothing in the device's state
+/// (a Band Split's crossovers above its bands, what a Visualizer draws otherwise by, what a Ducker's
+/// other Mode goes by), nor what its outputs are mixed at, which is on the card of their mix.
 fn in_use(device: &Device, param: usize) -> bool {
-    use crate::model::{displace, duck, layer, mask, split, visualizer};
+    use crate::model::{displace, duck, mask, split, visualizer};
     match device.name.as_str() {
         _ if device.plugin.is_some() => true,
+        _ if device.output_mix().is_some_and(|mix| mix.holds(param)) => false,
         "Band Split" => param == split::BANDS || param < split::crossover(device.bands() - 1),
-        _ if device.is_layer() => param < layer::level(device.layers()),
         "Visualizer" => visualizer::used(|index| device.choice(index), param),
         "Ducker" => duck::in_use(device.choice(duck::MODE), device.choice(duck::SYNC) == 1, param),
         "Displace" => displace::in_use(device.choice(displace::SOURCE), device.choice(displace::FORM), param),
@@ -419,7 +420,8 @@ fn param_list(table: &mut Table<'_>, track: &mut Track, index: usize, accent: Co
     let (search_id, inactive_id) = (egui::Id::new(("plugin_search", id)), egui::Id::new(("plugin_inactive", id)));
     let (mut search, mut show_inactive) = table.ui().data(|d| (d.get_temp::<String>(search_id).unwrap_or_default(), d.get_temp::<bool>(inactive_id).unwrap_or(false)));
     let disabled = session.plugin_disabled.get(&id).cloned().unwrap_or_default();
-    if track.devices[index].params.len() > SEARCH_FROM || !disabled.is_empty() {
+    let shown = (0..track.devices[index].params.len()).filter(|i| in_use(&track.devices[index], *i)).count();
+    if shown > SEARCH_FROM || !disabled.is_empty() {
         table.line(|ui| {
             let switch = |ui: &mut Ui| {
                 let off = format!("{} parameters are switched off by the plugin in its current mode", disabled.len());
@@ -458,7 +460,6 @@ fn param_list(table: &mut Table<'_>, track: &mut Track, index: usize, accent: Co
 }
 
 const CARD_MIN_H: f32 = 176.0;
-const SLOT_W: f32 = 18.0;
 /// The tallest a plugin's list of parameters gets down a tall panel before it scrolls.
 const LIST_MAX_H: f32 = 360.0;
 /// A knob's cell, less the line it shares with the next.
@@ -486,8 +487,9 @@ enum Action {
     Remove(Uid),
     /// The device at a place in `devices`, to a slot.
     Move(usize, Slot),
-    Add(&'static str, Slot),
-    AddPlugin(PluginInfo, Slot),
+    Add(Choice, Slot),
+    /// Puts another in the place of a device.
+    Replace(Uid, Choice),
     Editor(Uid, bool),
     Reload(Uid),
 }
@@ -495,18 +497,24 @@ enum Action {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Item {
     Track,
-    Gap(Slot),
     Device(usize),
-    /// Where the parallel chains on a device's outputs are mixed, ahead of the track's chain.
+    /// Where the first device of a chain that has none goes.
+    Empty(Option<Branch>),
+    /// Where a device's outputs are mixed, past the parallel chains on them, ahead of the track's chain.
     Mix(usize),
 }
 
-/// The card marking where parallel chains are mixed.
-const MIX_W: f32 = 96.0;
+/// The card of a device's outputs as they are mixed, and that of a chain with nothing in it.
+const MIX_W: f32 = 340.0;
+const EMPTY_W: f32 = 96.0;
 /// How far either side of the line between two cards adding or dropping a device there reaches,
-/// and while a device is dragged.
+/// and while a device is dragged. Where one chain ends at that line and another starts, each has a
+/// side of it to itself, reaching so far.
 const SEAM: f32 = 4.0;
 const SEAM_DRAGGING: f32 = 14.0;
+const SEAM_SHARED: f32 = 10.0;
+/// The room after the last card, for adding a device at the end.
+const END_ROOM: f32 = 24.0;
 
 /// The most outputs in the list on a device's card; more scroll.
 const OUTPUTS_SHOWN: usize = 6;
@@ -571,8 +579,8 @@ impl Flow {
 }
 
 /// The cards in chain order, each with its width across: a device, the chains unfolded on its
-/// outputs (`open`) and where they are mixed, one after another; a folded device alone, with none
-/// of those. A chain's + is at its end.
+/// outputs (`open`) and where those are mixed, one after another; a folded device alone, with none
+/// of those. A chain with nothing in it has a card to add to it at.
 /// `bars`: built-in devices list their parameters as bars rather than knobs.
 fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, card_h: f32, bars: bool) -> Vec<(Item, f32)> {
     let devices = &track.devices;
@@ -590,25 +598,103 @@ fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, card_h: f32, 
             for &j in &chain {
                 out.push((Item::Device(j), card_width(&devices[j], 0, card_h, bars)));
             }
-            out.push((Item::Gap((Some(branch), chain.len())), SLOT_W));
+            if chain.is_empty() {
+                out.push((Item::Empty(Some(branch)), EMPTY_W));
+            }
         }
-        if !unfolded.is_empty() {
+        if devices[i].output_mix().is_some() {
             out.push((Item::Mix(i), MIX_W));
         }
     }
-    out.push((Item::Gap((None, main.len())), SLOT_W));
+    if main.is_empty() {
+        out.push((Item::Empty(None), EMPTY_W));
+    }
     out
 }
 
+/// The line before a card or after it, where a device is added to a chain or dropped in it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Seam {
+    slot: Slot,
+    card: Rect,
+    /// Whether it is after the card.
+    after: bool,
+    reach: Reach,
+}
+
+/// Which sides of its line a seam reaches to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Reach {
+    Both,
+    /// Only its own card's, as the other side is another chain's.
+    Own,
+    /// Past the last card too.
+    Rest,
+}
+
+/// The seams among `cards`: before each device, and after the last of each chain.
+fn seams(track: &Track, cards: &[(Item, Rect)]) -> Vec<Seam> {
+    let chain_of = |item: Item| match item {
+        Item::Device(i) => Some(track.devices[i].branch),
+        _ => None,
+    };
+    let mut seams = Vec::new();
+    for (k, &(item, card)) in cards.iter().enumerate() {
+        let Item::Device(i) = item else { continue };
+        let chain = track.devices[i].branch;
+        let places = track.chain(chain);
+        let Some(at) = places.iter().position(|j| *j == i) else { continue };
+        // Another parallel chain that ends or starts at the line there.
+        let other = |item: Option<&(Item, Rect)>| item.and_then(|(item, _)| chain_of(*item)).is_some_and(|c| c.is_some() && chain.is_some() && c != chain);
+        let side = |other: bool| if other { Reach::Own } else { Reach::Both };
+        seams.push(Seam { slot: (chain, at), card, after: false, reach: side(other(k.checked_sub(1).and_then(|k| cards.get(k)))) });
+        if chain.is_some() && at + 1 == places.len() {
+            seams.push(Seam { slot: (chain, at + 1), card, after: true, reach: side(other(cards.get(k + 1))) });
+        }
+    }
+    // The track's own chain ends after all that comes with its last device.
+    if let (count @ 1.., Some((_, card))) = (track.chain(None).len(), cards.last()) {
+        seams.push(Seam { slot: (None, count), card: *card, after: true, reach: Reach::Rest });
+    }
+    seams
+}
+
+impl Seam {
+    /// Its line, across the flow (an x, or down a y), and what of the flow around it is its own.
+    fn span(&self, flow: Flow, dragging: bool) -> (f32, egui::Rangef) {
+        let (start, end) = match flow {
+            Flow::Across => (self.card.left(), self.card.right()),
+            Flow::Down => (self.card.top(), self.card.bottom()),
+        };
+        // Cards lie a point over one another.
+        let line = if self.after { end - 1.0 } else { start };
+        let reach = if dragging { SEAM_DRAGGING } else { SEAM };
+        let (before, past) = match (self.reach, self.after) {
+            (Reach::Both, _) => (reach, reach),
+            (Reach::Own, true) => (SEAM_SHARED, 0.0),
+            (Reach::Own, false) => (0.0, SEAM_SHARED),
+            (Reach::Rest, _) => (reach, END_ROOM),
+        };
+        (line, egui::Rangef::new(line - before, line + past))
+    }
+
+    fn zone(&self, flow: Flow, dragging: bool) -> Rect {
+        match (flow, self.span(flow, dragging).1) {
+            (Flow::Across, along) => Rect::from_x_y_ranges(along, self.card.y_range()),
+            (Flow::Down, along) => Rect::from_x_y_ranges(self.card.x_range(), along),
+        }
+    }
+}
+
 /// Where each card goes from `origin`, sharing its line with the next: across, each `size.y` tall at
-/// its width; down, each `size.x` wide and as tall as `height` says (a + a row's height).
+/// its width; down, each `size.x` wide and as tall as `height` says.
 fn place(list: &[(Item, f32)], flow: Flow, origin: egui::Pos2, size: egui::Vec2, height: &dyn Fn(Item) -> f32) -> Vec<(Item, Rect)> {
     let mut at = origin;
     list.iter()
         .map(|&(item, w)| {
             let rect = match flow {
                 Flow::Across => Rect::from_min_size(at, vec2(w, size.y)),
-                Flow::Down => Rect::from_min_size(at, vec2(size.x, if matches!(item, Item::Gap(_)) { theme::ROW_H } else { height(item) })),
+                Flow::Down => Rect::from_min_size(at, vec2(size.x, height(item))),
             };
             match flow {
                 Flow::Across => at.x += rect.width() - 1.0,
@@ -623,7 +709,7 @@ fn place(list: &[(Item, f32)], flow: Flow, origin: egui::Pos2, size: egui::Vec2,
 fn first_height(item: Item) -> f32 {
     match item {
         Item::Track => theme::ROW_H * 2.0 + KNOB_H,
-        Item::Mix(_) => theme::ROW_H * 2.0,
+        Item::Mix(_) | Item::Empty(_) => theme::ROW_H * 2.0,
         _ => CARD_MIN_H,
     }
 }
@@ -657,6 +743,33 @@ fn output_rows(table: &mut Table<'_>, track: &Track, index: usize, accent: Color
                 session.show_output(branch);
             }
         }
+    });
+}
+
+/// The rows of the card where the outputs of the device at `index` are mixed: each one's level and pan,
+/// and whether it is muted or soloed.
+fn mix_rows(table: &mut Table<'_>, track: &mut Track, index: usize, accent: Color32, session: &mut Session, flow: Flow) {
+    let device = track.devices[index].id;
+    let Some(mix) = track.devices[index].output_mix() else { return };
+    table.heading("Mix");
+    table.explain("What comes out of each chain goes on through the track's chain at its level and pan. M mutes it, S solos it among these");
+    let outputs: Vec<(usize, String)> = track.listed_outputs(index).into_iter().filter(|o| o.2).map(|(output, name, _)| (output, format!("{} {name}", output + 1))).collect();
+    flow.list(("mix", device), f32::INFINITY).rows(table, outputs.len(), |table, row| {
+        let (output, name) = &outputs[row];
+        let of = |param: usize| ParamTarget::Device { device, param };
+        table.line(|ui| {
+            widgets::at_end(ui, |ui| {
+                ui.add_space(4.0);
+                for (param, label, color) in [(mix.solo(*output), "S", theme::solo()), (mix.mute(*output), "M", theme::mute())] {
+                    param_control(ui, track, of(param), session, |ui, param, automated, _, editable| widgets::param_chip(ui, param, automated, label, color, editable));
+                    ui.add_space(4.0);
+                }
+            });
+            widgets::columns(ui, 2, |ui, k| match k {
+                0 => param_cell(ui, track, of(mix.level(*output)), name, accent, session),
+                _ => param_cell(ui, track, of(mix.pan(*output)), "Pan", accent, session),
+            });
+        });
     });
 }
 
@@ -706,25 +819,61 @@ fn insert_point(ui: &Ui, track: &Track, slot: Slot, response: &Response, draggin
             if hot {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
+            let of = chain.map_or(String::new(), |branch| output_name(track, branch));
             let hint = match (track.chain_kind(chain), places.get(at).map(|i| track.devices[*i].kind)) {
-                (ChainKind::Instruments, _) => "Add an instrument or audio effect to this layer",
-                (ChainKind::Effects, _) if chain.is_none() => "Add an audio effect for what is sent here",
-                (ChainKind::Effects, _) => "Add an audio effect to this output's chain",
-                (_, Some(DeviceKind::Instrument)) => "Add a note effect or instrument here",
-                (_, None) => "Add a device at the end",
-                _ => "Insert a device here",
+                (ChainKind::Instruments, _) => format!("Add an instrument or audio effect to {of}"),
+                (ChainKind::Effects, _) if chain.is_none() => "Add an audio effect for what is sent here".into(),
+                (ChainKind::Effects, _) => format!("Add an audio effect to {of}"),
+                (_, Some(DeviceKind::Instrument)) => "Add a note effect or instrument here".into(),
+                (_, None) => "Add a device at the end".into(),
+                _ => "Insert a device here".into(),
             };
             let response = response.clone().on_hover_text(hint);
-            let offer = super::device_list::Offer { kinds: &kinds, chain: track.chain_kind(chain), slot, master };
-            let picked = widgets::panel(&response, response.id.with("devices"), widgets::Opener::AtPointer(egui::PointerButton::Primary), |ui| super::device_list::show(ui, &offer, response.clicked(), session));
-            match picked.flatten() {
-                Some(super::device_list::Choice::Own(name)) => *action = Some(Action::Add(name, slot)),
-                Some(super::device_list::Choice::Plugin(info)) => *action = Some(Action::AddPlugin(info, slot)),
-                None => {}
+            let offer = Offer { kinds: &kinds, chain: track.chain_kind(chain), slot, instead: None, master };
+            let picked = widgets::panel(&response, response.id.with("devices"), widgets::Opener::AtPointer(egui::PointerButton::Primary), |ui| device_list::show(ui, &offer, response.clicked(), session));
+            if let Some(choice) = picked.flatten() {
+                *action = Some(Action::Add(choice, slot));
             }
         }
     }
     Some(hot)
+}
+
+/// What the output a parallel chain is on is called.
+fn output_name(track: &Track, branch: Branch) -> String {
+    track.devices.iter().find(|d| d.id == branch.source).map_or(String::new(), |d| d.output_name(branch.output))
+}
+
+/// The list of what can take the place of the device at `index`, which a click on its `title` opens.
+fn replacement(ui: &Ui, track: &Track, index: usize, title: &Response, master: bool, session: &mut Session) -> Option<Choice> {
+    let device = &track.devices[index];
+    let offer = Offer { kinds: &[], chain: track.chain_kind(device.branch), slot: (device.branch, 0), instead: Some(device), master };
+    widgets::panel(title, ui.id().with(("replace", device.id)), widgets::Opener::Below, |ui| device_list::show(ui, &offer, title.clicked(), session)).flatten()
+}
+
+/// The device `choice` is, as `id`.
+fn made(choice: &Choice, id: Uid, plugins: &mut PluginHost) -> Result<Device, String> {
+    match choice {
+        Choice::Own(name) => Device::create(name, id).ok_or_else(|| format!("no device {name}")),
+        Choice::Plugin(info) => plugins.create_device(id, info).map_err(|e| format!("Could not load {}: {e}", info.name)),
+    }
+}
+
+/// Puts what was picked in the place of the device `old`, as a step of the history, and picks it.
+pub fn replace(project: &mut Project, session: &mut Session, plugins: &mut PluginHost, old: Uid, choice: &Choice) -> Result<Uid, String> {
+    let device = made(choice, project.new_id(), plugins)?;
+    let (id, placed) = (device.id, device.is_placed());
+    let label = format!("Replace {} with {}", project.tracks.iter().chain(std::iter::once(&project.master)).flat_map(|t| &t.devices).find(|d| d.id == old).map_or("Device", |d| &d.name), device.name);
+    project.replace_device(old, device)?;
+    // The chains it has of the old one stay in sight.
+    session.open_outputs = session.open_outputs.iter().map(|b| if b.source == old { Branch { source: id, ..*b } } else { *b }).collect();
+    if placed {
+        session.placing = Some(id);
+    }
+    session.selection.prune(project);
+    session.selection.devices = std::iter::once(id).collect();
+    session.action_label = Some(label);
+    Ok(id)
 }
 
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: &mut PluginHost, heard: &Heard) {
@@ -766,23 +915,22 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
             widgets::drag_label(ui.ctx(), &device.name, kind_color(device.kind));
         }
         ScrollArea::new([flow == Flow::Across, flow == Flow::Down]).auto_shrink([false, false]).show(ui, |ui| {
-            let (frame, _) = ui.allocate_exact_size(vec2(content.width().max(ui.available_width()), content.height()), Sense::hover());
+            let end = match flow {
+                Flow::Across => vec2(END_ROOM, 0.0),
+                Flow::Down => vec2(0.0, END_ROOM),
+            };
+            let (frame, _) = ui.allocate_exact_size(vec2((content.width() + end.x).max(ui.available_width()), content.height() + end.y), Sense::hover());
             // The lines between devices, each the place to add one there, taken once every card is
             // in place so they come before the cards' own controls along their edges.
-            let mut seams: Vec<(Rect, Slot)> = Vec::new();
+            let seams = seams(track, &cards.iter().map(|(item, rect)| (*item, rect.translate(frame.min.to_vec2()))).collect::<Vec<_>>());
             {
                 for &(item, rect) in &cards {
                     let rect = rect.translate(frame.min.to_vec2());
                     let branch = match item {
-                        Item::Gap((Some(b), _)) => Some(b),
+                        Item::Empty(branch) => branch,
                         Item::Device(i) => track.devices[i].branch,
                         _ => None,
                     };
-                    if let Item::Device(i) = item {
-                        let chain = track.devices[i].branch;
-                        let at = track.chain(chain).iter().position(|j| *j == i).unwrap_or(0);
-                        seams.push((rect, (chain, at)));
-                    }
                     // Each card's content, where it ends: down a tall panel, the card is as tall as that.
                     let bottom = match item {
                         Item::Track => {
@@ -799,23 +947,24 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 }
                             })).0)
                         }
-                        Item::Gap(slot) => {
-                            widgets::add_card(ui, ("device_slot", track_id, slot.0, slot.1), rect, "Place for a device", |response| {
-                                let hot = insert_point(ui, track, slot, response, dragging, master, session, &mut action)?;
+                        Item::Empty(branch) => {
+                            widgets::add_card(ui, ("empty_chain", track_id, branch), rect, "Place for a chain's first device", |response| {
+                                let hot = insert_point(ui, track, (branch, 0), response, dragging, master, session, &mut action)?;
                                 Some(match (dragging.is_some(), hot) {
                                     (true, true) => theme::accent(),
                                     (true, false) => theme::accent().gamma_multiply(0.6),
                                     (false, hot) => widgets::add_color(hot),
                                 })
                             });
+                            if let Some(branch) = branch.filter(|_| flow == Flow::Across) {
+                                widgets::placeholder(ui.painter(), rect.with_min_y(rect.center().y + 12.0).with_max_y(rect.center().y + 60.0).shrink2(vec2(4.0, 0.0)), &output_name(track, branch));
+                            }
                             None
                         }
                         Item::Mix(index) => {
                             let name = format!("Mix of {}", track.devices[index].name);
-                            Some(widgets::card(ui, item, rect, &name, kind_color(track.devices[index].kind), Pick::No, |ui| card(ui, rect, flow, item, &name, |table| {
-                                table.heading("Mix");
-                                table.explain("The outputs, mixed, go on through the track's chain");
-                            })).0)
+                            let accent = kind_color(track.devices[index].kind);
+                            Some(widgets::card(ui, item, rect, &name, accent, Pick::No, |ui| card(ui, rect, flow, item, &name, |table| mix_rows(table, track, index, accent, session, flow))).0)
                         }
                         Item::Device(index) => {
                             let (id, kind, name, format) = {
@@ -885,7 +1034,14 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                 }
                                             }
                                         });
-                                        named |= widgets::title_handle(ui, &name, enabled, DeviceDrag(index)).on_hover_text("Click to pick, Shift-click to pick more; drag to reorder").clicked();
+                                        let title = widgets::title_handle(ui, &name, enabled, DeviceDrag(index)).on_hover_text("Click to put another in its place, Shift-click to pick more; drag to reorder");
+                                        named |= title.clicked();
+                                        // Picking several, it opens nothing over them.
+                                        if !(title.clicked() && adds)
+                                            && let Some(choice) = replacement(ui, track, index, &title, master, session)
+                                        {
+                                            action = Some(Action::Replace(id, choice));
+                                        }
                                     });
                                     if folded {
                                         return;
@@ -1020,35 +1176,34 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                     // A parallel chain's cards are underlined in the colour of the device it follows,
                     // over each card's last line so it runs unbroken from one to the next.
                     if let Some(source) = branch.and_then(|b| track.devices.iter().find(|d| d.id == b.source)) {
-                        let y = rect.bottom() - 1.5;
-                        ui.painter().line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(2.0_f32, kind_color(source.kind)));
+                        widgets::edge(ui.painter(), rect.with_max_y(rect.bottom() - 0.5), widgets::Edge::Bottom, kind_color(source.kind));
                     }
                 }
             }
-            // Across, the line before each card; down, the line above it.
-            for (card, slot) in seams {
-                let reach = if dragging.is_some() { SEAM_DRAGGING } else { SEAM };
-                let zone = match flow {
-                    Flow::Across => Rect::from_x_y_ranges(card.left() - reach..=card.left() + reach, card.y_range()),
-                    Flow::Down => Rect::from_x_y_ranges(card.x_range(), card.top() - reach..=card.top() + reach),
-                };
-                let response = ui.interact(zone, ui.id().with(("device_seam", track_id, slot.0, slot.1)), Sense::click());
+            for seam in seams {
+                let slot = seam.slot;
+                let response = ui.interact(seam.zone(flow, dragging.is_some()), ui.id().with(("device_seam", track_id, slot.0, slot.1)), Sense::click());
                 widgets::name_area(&response, "Place for a device");
                 let Some(hot) = insert_point(ui, track, slot, &response, dragging, master, session, &mut action) else { continue };
                 // The line between the cards marks the place: under the pointer, and while a device
                 // is dragged, every place it can go.
                 if hot || dragging.is_some() {
                     let color = if hot { theme::accent() } else { theme::accent().gamma_multiply(0.45) };
+                    let line = seam.span(flow, false).0 + 0.5;
+                    // Where the line is two chains', the + is on the side of the one it adds to.
+                    let aside = match (seam.reach, seam.after) {
+                        (Reach::Own, true) => -SEAM_SHARED,
+                        (Reach::Own, false) => SEAM_SHARED,
+                        _ => 0.0,
+                    };
                     let center = match flow {
                         Flow::Across => {
-                            let x = card.left() + 0.5;
-                            ui.painter().vline(x, card.y_range(), Stroke::new(2.0_f32, color));
-                            pos2(x, card.center().y)
+                            ui.painter().vline(line, seam.card.y_range(), Stroke::new(2.0_f32, color));
+                            pos2(line + aside, seam.card.center().y)
                         }
                         Flow::Down => {
-                            let y = card.top() + 0.5;
-                            ui.painter().hline(card.x_range(), y, Stroke::new(2.0_f32, color));
-                            pos2(card.center().x, y)
+                            ui.painter().hline(seam.card.x_range(), line, Stroke::new(2.0_f32, color));
+                            pos2(seam.card.center().x, line + aside)
                         }
                     };
                     if hot {
@@ -1081,15 +1236,22 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                 session.action_label = Some("Move Device".into());
             }
         }
-        Some(Action::AddPlugin(info, slot)) => {
+        Some(Action::Add(choice, slot)) => {
             let id = project.new_id();
-            match plugins.create_device(id, &info) {
-                Ok(device) => {
-                    if let Some(t) = project.track_mut(track_id) {
-                        t.insert_in_chain(device, slot.0, slot.1);
+            match (made(&choice, id, plugins), project.track_mut(track_id)) {
+                (Ok(device), Some(t)) => {
+                    if device.is_placed() {
+                        session.placing = Some(id);
                     }
+                    t.insert_in_chain(device, slot.0, slot.1);
                 }
-                Err(e) => session.plugin_error = Some(format!("Could not load {}: {e}", info.name)),
+                (Err(e), _) => session.plugin_error = Some(e),
+                _ => {}
+            }
+        }
+        Some(Action::Replace(old, choice)) => {
+            if let Err(e) = replace(project, session, plugins, old, &choice) {
+                session.plugin_error = Some(e);
             }
         }
         Some(Action::Reload(id)) => plugins.reload(id),
@@ -1104,15 +1266,6 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                 }
             } else {
                 plugins.close_editor(id);
-            }
-        }
-        Some(Action::Add(name, slot)) => {
-            let id = project.new_id();
-            if let (Some(device), Some(t)) = (Device::create(name, id), project.track_mut(track_id)) {
-                if device.is_placed() {
-                    session.placing = Some(id);
-                }
-                t.insert_in_chain(device, slot.0, slot.1);
             }
         }
         None => {}
@@ -1220,14 +1373,41 @@ mod tests {
     }
 
     #[test]
-    fn cards_follow_the_chain_each_chain_ending_in_its_plus() {
-        let (track, open, branch) = kit();
+    fn cards_follow_the_chain() {
+        let (track, open, _) = kit();
         let order: Vec<Item> = items(&track, &open, CARD_MIN_H, true).into_iter().map(|i| i.0).collect();
-        // The Drum Machine, the chain shown on one of its outputs and where they are mixed, then on.
+        // The Drum Machine, the chain shown on one of its outputs and where they are all mixed, then on.
         assert_eq!(
             order,
-            vec![Item::Track, Item::Device(0), Item::Device(1), Item::Device(2), Item::Gap((Some(branch), 1)), Item::Mix(1), Item::Device(3), Item::Gap((None, 3))]
+            vec![Item::Track, Item::Device(0), Item::Device(1), Item::Device(2), Item::Mix(1), Item::Device(3)]
         );
+    }
+
+    #[test]
+    fn every_place_in_a_chain_has_a_line_or_a_card_of_its_own() {
+        let (mut track, mut open, kick) = kit();
+        let (snare, hat) = (Branch { output: 1, ..kick }, Branch { output: 2, ..kick });
+        track.insert_in_chain(Device::create("Delay", Uid(9)).unwrap(), Some(snare), 0);
+        open.extend([snare, hat]);
+        for flow in [Flow::Across, Flow::Down] {
+            let cards = place(&items(&track, &open, CARD_MIN_H, true), flow, pos2(0.0, 0.0), vec2(300.0, 300.0), &|_| 200.0);
+            assert_eq!(cards.iter().filter(|c| matches!(c.0, Item::Empty(_))).map(|c| c.0).collect::<Vec<_>>(), [Item::Empty(Some(hat))], "only where there is nothing");
+            let seams = seams(&track, &cards);
+            let mut slots: Vec<Slot> = seams.iter().map(|s| s.slot).collect();
+            slots.sort();
+            assert_eq!(slots, [(None, 0), (None, 1), (None, 2), (None, 3), (Some(kick), 0), (Some(kick), 1), (Some(snare), 0), (Some(snare), 1)]);
+            // Where the kick's chain ends and the snare's starts, each has its own side.
+            for (k, a) in seams.iter().enumerate() {
+                for b in &seams[k + 1..] {
+                    let both = a.zone(flow, false).intersect(b.zone(flow, false));
+                    assert!(both.width() <= 0.0 || both.height() <= 0.0, "{:?} and {:?} both take {both:?}", a.slot, b.slot);
+                }
+            }
+            let end = seams.iter().find(|s| s.slot == (None, 3)).unwrap();
+            assert_eq!(end.card, cards.last().unwrap().1, "the end of the track's chain is after the last card");
+        }
+        track.devices.clear();
+        assert_eq!(items(&track, &open, CARD_MIN_H, true).last().unwrap().0, Item::Empty(None), "a track with nothing on it");
     }
 
     #[test]
@@ -1236,7 +1416,7 @@ mod tests {
         track.devices[1].folded = true;
         let list = items(&track, &open, CARD_MIN_H, true);
         let order: Vec<Item> = list.iter().map(|i| i.0).collect();
-        assert_eq!(order, vec![Item::Track, Item::Device(0), Item::Device(1), Item::Device(3), Item::Gap((None, 3))]);
+        assert_eq!(order, vec![Item::Track, Item::Device(0), Item::Device(1), Item::Device(3)]);
         assert_eq!(list[2].1, widgets::FOLDED_W, "only its strip is left");
     }
 
@@ -1252,7 +1432,6 @@ mod tests {
         assert!(down.iter().all(|c| c.1.width() == size.x), "every card the panel's width");
         assert!(down.windows(2).all(|w| w[1].1.top() == w[0].1.bottom() - 1.0), "one under another, sharing a line");
         assert_eq!(down[0].1.height(), 80.0, "as tall as it measured");
-        assert!(down.iter().filter(|c| matches!(c.0, Item::Gap(_))).all(|c| c.1.height() == theme::ROW_H), "a chain's + a row");
         assert_eq!(Flow::of(vec2(900.0, 300.0)), Flow::Across);
         assert_eq!(Flow::of(vec2(300.0, 900.0)), Flow::Down);
     }

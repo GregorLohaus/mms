@@ -67,6 +67,21 @@ impl Quiet {
 }
 
 #[test]
+fn a_device_is_replaced_by_another_of_its_kind() {
+    let mut mms = Quiet::new();
+    let track = mms.app.project.tracks[0].id.0;
+    let split = mms.get("devices", json!({ "action": "add", "track": track, "name": "Band Split" }))["device"].clone();
+    let delay = mms.get("devices", json!({ "action": "add", "track": track, "name": "Delay", "output_of": split, "output": 1 }))["device"].clone();
+    assert!(mms.call("devices", json!({ "action": "replace", "device": split, "name": "Polysynth" })).unwrap_err().contains("kind"));
+    assert!(mms.call("devices", json!({ "action": "replace", "device": delay, "name": "Audio Layer" })).is_err());
+    assert!(mms.call("devices", json!({ "action": "replace_with_plugin", "device": delay, "plugin": "Nowhere" })).is_err());
+    let layer = mms.step("devices", json!({ "action": "replace", "device": split, "name": "Audio Layer" }), "Replace Band Split with Audio Layer")["device"].clone();
+    let devices = &mms.app.project.tracks[0].devices;
+    assert_eq!((json!(devices[0].id.0), devices[0].name.as_str()), (layer, "Audio Layer"));
+    assert_eq!((json!(devices[1].id.0), devices[1].branch), (delay, Some(crate::model::Branch { source: devices[0].id, output: 0 })));
+}
+
+#[test]
 fn every_tool_is_as_agents_and_their_makers_want_it() {
     let names: BTreeSet<&str> = TOOLS.iter().map(|t| t.name).collect();
     assert_eq!(names.len(), TOOLS.len());

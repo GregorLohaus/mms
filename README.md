@@ -153,14 +153,14 @@ Tells what there is on this computer to make music with, and how mms is set up.
 | `plugins [find]` | the plugins found here |
 | `missing_plugins` | the plugins the project has that aren't here, and what plays in their place |
 | `files [path]` | the folders and media files in a folder |
-| `sounds [kind] [find] [count]` | the samples and videos in the browser's folders, all their subfolders too, by what they sound like, as the Nebula panel shows them: each one's kind, and a sound's length in seconds, hits, pitch in Hz, brightness (the middle of its spectrum in Hz) and noisiness (0 to 1) |
-| `similar_files path [count]` | the files in the browser's folders that sound most like a sample there, or for a video look most like it, the most alike first; `off` is how far off they are, under about 0.5 much the same |
+| `sounds [kind] [find] [count]` | the samples and videos in the browser's folders and their subfolders by what they sound like, as in the Nebula panel: each one's kind, and a sound's length in seconds, hits, pitch in Hz, brightness (the middle of its spectrum in Hz) and noisiness (0-1) |
+| `similar_files path [count]` | the files in the browser's folders that sound most like a sample there, or look most like a video, the most alike first; `off` is how far off they are, under about 0.5 much the same |
 | `dx7_voices path` | the voices in a DX7's file (.syx), for device_content fm_voice |
 | `script_language [of]` | how a Script (notes), an Audio Script (an effect on a sound) or an Instrument Script (what a note sounds like) is written, and all that may be used in one, declared and told of |
-| `script_examples [of] [find]` | whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with, the presets there are |
+| `script_examples [of] [find]` | whole scripts to learn from and start with: the presets there are |
 | `projects` | the projects that are open, a tab each |
 | `audio_inputs` | the device mms records from and what a track's input can be |
-| `audio_sources [track] [device]` | what in the project sound can be taken from, for a track's input or a device's key: the tracks, and within each what goes into its devices, what comes after its fader, its devices, their outputs and the chains on those. What has no key is there for what is in it |
+| `audio_sources [track] [device]` | what in the project sound can be taken from, for a track's input or a device's key: the tracks, and in each what goes into its devices, what comes after its fader, its devices, their outputs and chains. What has no key is there for what is in it |
 | `midi_inputs` | the MIDI devices, and whether mms listens to them |
 | `settings` | mms's settings, and those of the project |
 | `themes` | the colour themes |
@@ -252,7 +252,7 @@ Makes, groups and sets up tracks, and what they send to returns, tracks whose ef
 - `solo`: Only it and other soloed ones are heard
 - `inverted`: The phase of what comes out of it is turned
 - `armed`: Its input is recorded when the song is
-- `input`: What it records and lets through: none, a channel of the input device from 1, two side by side as 1+2, system for what the computer plays (get_library audio_inputs), or what another track or a device on it plays, by its key (get_library audio_sources)
+- `input`: What it records and lets through: none, a channel of the input device from 1, two as 1+2, system for what the computer plays (get_library audio_inputs), or another track or a device on it, by its key (get_library audio_sources)
 - `monitor`: When its input is heard: auto is while it is armed, unless the song plays without recording
 - `collapsed`: A group's tracks are hidden in the arrangement
 - `own_process`: Its plugins run in a process of their own, so that one that crashes takes nothing with it
@@ -683,7 +683,7 @@ Writes the steps an Acid Synth plays, or those an Arpeggiator plays its keys by.
 
 ### `script`
 
-Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect or a generator of notes. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them. An Instrument Script says what a note sounds like: waves, FM, strings, things struck, samples, filters, envelopes. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample.
+Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect or a generator of notes. An Audio Script is an effect on a sound. An Instrument Script says what a note sounds like. A script is typed Luau and returns its notes, sound or instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample.
 
 | Action | What it does |
 | --- | --- |
@@ -807,7 +807,7 @@ Loads samples, wavetables, voices and impulse responses into mms's own devices, 
 | `fm_voice device path voice` | has an FM Synth sound as a voice from a DX7's file (.syx); gives its name |
 | `impulse device path` | gives a Reverb, or an Amp as its cabinet, a sound file as its impulse response |
 | `cycle_length device length` | sets how long the Time device's cycle is |
-| `add_cycle_point device beat value` | adds a point to the Time device's cycle (a `value` of 1 plays the input as it comes, 0.5 from a cycle back, 0 from two) or to a Ducker's curve (`beat` from 0, the hit, to 1, the end of its Length; a `value` of 1 is the sound as it comes, 0 down by the Amount); gives its index |
+| `add_cycle_point device beat value` | adds a point to the Time device's cycle (`value` 1 plays the input as it comes, 0.5 from a cycle back, 0 from two) or to a Ducker's curve (`beat` from 0, the hit, to 1, the end of its Length; `value` 1 is the sound as it comes, 0 down by the Amount); gives its index |
 | `set_cycle_point device point [beat] [value] [shape] [tension] [handles]` | changes what is given of a point of the cycle or curve |
 | `remove_cycle_point device point` | takes a point of the cycle or curve away |
 | `add_mask_point device number x y [curve]` | adds a point to a Mask's path after that one; gives its number |

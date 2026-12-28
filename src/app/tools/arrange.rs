@@ -91,7 +91,7 @@ const TRACK_NAME: Param = Param::new("name", Kind::Text, "What the track is call
 const GROUP: Param = Param::new("group", Kind::Id, "The group it goes into, by its id; without it, out of its group");
 const VOLUME: Param = Param::new("volume", Kind::Number { least: -60.0, most: 6.0, unit: "dB" }, "How loud it is: -60 is silence");
 const PAN: Param = Param::new("pan", Kind::within(-100.0, 100.0), "From left (-100) to right (100)");
-const INPUT: Param = Param::new("input", Kind::Text, "What it records and lets through: none, a channel of the input device from 1, two side by side as 1+2, system for what the computer plays (get_library audio_inputs), or what another track or a device on it plays, by its key (get_library audio_sources)");
+const INPUT: Param = Param::new("input", Kind::Text, "What it records and lets through: none, a channel of the input device from 1, two as 1+2, system for what the computer plays (get_library audio_inputs), or another track or a device on it, by its key (get_library audio_sources)");
 const MONITOR: Param = Param::new("monitor", Kind::Choice(|| Monitor::ALL.into_iter().map(|m| m.key()).collect()), "When its input is heard: auto is while it is armed, unless the song plays without recording");
 /// What a track has set, the master only the first two.
 const SET_TRACK: &[Param] = &[

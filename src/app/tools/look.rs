@@ -107,8 +107,8 @@ pub static LIBRARY: Tool<Run> = Tool {
         reads("plugins", "the plugins found here", &[FIND], plugins),
         reads("missing_plugins", "the plugins the project has that aren't here, and what plays in their place", &[], missing_plugins),
         reads("files", "the folders and media files in a folder", &[IN_FOLDER], files),
-        reads("sounds", "the samples and videos in the browser's folders, all their subfolders too, by what they sound like, as the Nebula panel shows them: each one's kind, and a sound's length in seconds, hits, pitch in Hz, brightness (the middle of its spectrum in Hz) and noisiness (0 to 1)", &[SOUND_KIND, FIND, MOST], sounds),
-        reads("similar_files", "the files in the browser's folders that sound most like a sample there, or for a video look most like it, the most alike first; `off` is how far off they are, under about 0.5 much the same", &[SIMILAR_TO, MOST], similar_files),
+        reads("sounds", "the samples and videos in the browser's folders and their subfolders by what they sound like, as in the Nebula panel: each one's kind, and a sound's length in seconds, hits, pitch in Hz, brightness (the middle of its spectrum in Hz) and noisiness (0-1)", &[SOUND_KIND, FIND, MOST], sounds),
+        reads("similar_files", "the files in the browser's folders that sound most like a sample there, or look most like a video, the most alike first; `off` is how far off they are, under about 0.5 much the same", &[SIMILAR_TO, MOST], similar_files),
         reads("dx7_voices", "the voices in a DX7's file (.syx), for device_content fm_voice", &[super::PATH], |_, _, args| {
             Ok(json!({ "voices": voices(args)?.iter().map(|v| v.name.trim()).collect::<Vec<_>>() }).into())
         }),
@@ -116,10 +116,10 @@ pub static LIBRARY: Tool<Run> = Tool {
             let language = written_in(args)?;
             Ok(json!({ "language": "Luau", "device": language.device(), "guide": language.guide(), "definitions": language.definitions() }).into())
         }),
-        reads("script_examples", "whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with, the presets there are", &[SCRIPT_OF, FIND], script_examples),
+        reads("script_examples", "whole scripts to learn from and start with: the presets there are", &[SCRIPT_OF, FIND], script_examples),
         reads("projects", "the projects that are open, a tab each", &[], projects),
         reads("audio_inputs", "the device mms records from and what a track's input can be", &[], audio_inputs),
-        reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device's key: the tracks, and within each what goes into its devices, what comes after its fader, its devices, their outputs and the chains on those. What has no key is there for what is in it", &[INPUT_OF, KEY_OF], audio_sources),
+        reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device's key: the tracks, and in each what goes into its devices, what comes after its fader, its devices, their outputs and chains. What has no key is there for what is in it", &[INPUT_OF, KEY_OF], audio_sources),
         reads("midi_inputs", "the MIDI devices, and whether mms listens to them", &[], midi_inputs),
         reads("settings", "mms's settings, and those of the project", &[], settings),
         reads("themes", "the colour themes", &[], themes),

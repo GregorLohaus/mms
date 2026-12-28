@@ -590,7 +590,7 @@ pub(super) fn stretch(args: &Args) -> Result<Option<(f64, f64)>, String> {
 pub static SCRIPT: Tool<Run> = Tool {
     name: "script",
     title: "Scripts",
-    about: "Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect or a generator of notes. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them. An Instrument Script says what a note sounds like: waves, FM, strings, things struck, samples, filters, envelopes. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample.",
+    about: "Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect or a generator of notes. An Audio Script is an effect on a sound. An Instrument Script says what a note sounds like. A script is typed Luau and returns its notes, sound or instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample.",
     open: false,
     actions: &[
         changes("write", "writes the whole script; tells what is wrong in it, where what was right before plays on, and its knobs", &[DEVICE, SCRIPT_TEXT], |app, ctx, args| {
@@ -1062,7 +1062,7 @@ pub static CONTENT: Tool<Run> = Tool {
             cycle_mut(app, args)?.set_length(length);
             app.did("Time Length")
         }),
-        changes("add_cycle_point", "adds a point to the Time device's cycle (a `value` of 1 plays the input as it comes, 0.5 from a cycle back, 0 from two) or to a Ducker's curve (`beat` from 0, the hit, to 1, the end of its Length; a `value` of 1 is the sound as it comes, 0 down by the Amount); gives its index", &[DEVICE, POINT_BEAT.needed(), POINT_VALUE.needed()], |app, _, args| {
+        changes("add_cycle_point", "adds a point to the Time device's cycle (`value` 1 plays the input as it comes, 0.5 from a cycle back, 0 from two) or to a Ducker's curve (`beat` from 0, the hit, to 1, the end of its Length; `value` 1 is the sound as it comes, 0 down by the Amount); gives its index", &[DEVICE, POINT_BEAT.needed(), POINT_VALUE.needed()], |app, _, args| {
             let (cycle, mut point) = (cycle_mut(app, args)?, new_point(args)?);
             point.beat = point.beat.min(cycle.length);
             let at = crate::model::insert_point(&mut cycle.points, point);

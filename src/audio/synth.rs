@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
-use super::dsp::{Block, Context, Expression, Glides, Instrument, NoteBuffer, NoteOn, Ramp, Route, SLICE, midi_hz, param};
+use super::dsp::{Block, Context, db_to_gain, Expression, Glides, Instrument, NoteBuffer, NoteOn, Ramp, Route, SLICE, midi_hz, param};
 use super::filter::{self, Drive, Filter, FilterState};
 use super::oversample::{self, Decimator, hermite};
 use super::grains::{GrainSettings, GrainView, Granulator};
@@ -361,6 +361,8 @@ struct Moving {
     morph: Ramp,
     warp: Ramp,
     drive: Ramp,
+    /// How loud its sample is.
+    gain: Ramp,
     /// How many times over its cycle is read under a formant shift, and how much of the window.
     times: Ramp,
     window: Ramp,
@@ -480,6 +482,8 @@ struct Osc {
     width: f64,
     blend: f64,
     drive: f64,
+    /// Its sample's own gain.
+    gain: f64,
     to: usize,
     root: f64,
     looping: bool,
@@ -512,6 +516,7 @@ fn read_osc(value: &dyn Fn(usize, f64) -> f64, i: usize) -> Osc {
         width: (p(poly::WIDTH, 70.0) / 100.0).clamp(0.0, 1.0),
         blend: (p(poly::BLEND, 100.0) / 100.0).clamp(0.0, 1.0),
         drive: (p(poly::OSC_DRIVE, 0.0) / 100.0).clamp(0.0, 1.0),
+        gain: db_to_gain(p(poly::SAMPLE_GAIN, 0.0)),
         to: (p(poly::TO, 0.0).round() as usize).min(poly::TO_DIRECT),
         root: p(poly::ROOT, 60.0).round(),
         looping: p(poly::LOOP_SAMPLE, 0.0) >= 0.5,
@@ -901,7 +906,7 @@ impl Polysynth {
         let unmoved = |i: usize, fallback: f64| param(params, i, fallback);
         let still = shapes_of(&unmoved);
         // The knobs that glide across the block; the rest are where the block has them.
-        let glides = |i: usize| (poly::OSC_BASE..PARAMS).contains(&i) && matches!((i - poly::OSC_BASE) % poly::OSC_PARAMS, poly::LEVEL | poly::POSITION | poly::WARP_AMOUNT | poly::PAN | poly::MORPH | poly::FORMANT)
+        let glides = |i: usize| (poly::OSC_BASE..PARAMS).contains(&i) && matches!((i - poly::OSC_BASE) % poly::OSC_PARAMS, poly::LEVEL | poly::SAMPLE_GAIN | poly::POSITION | poly::WARP_AMOUNT | poly::PAN | poly::MORPH | poly::FORMANT)
             || matches!(i, poly::VOLUME | poly::CUTOFF | poly::RESONANCE | poly::CUTOFF2 | poly::RESONANCE2 | poly::DRIVE | poly::FILTER_ENV | poly::KEY_TRACK | poly::NOISE_LEVEL | poly::SUB_LEVEL)
             || (poly::MACRO_BASE..poly::MACRO_BASE + poly::MACRO_COUNT).contains(&i);
         let fade_step = 1.0 / (STEAL_FADE * fast);
@@ -1096,7 +1101,7 @@ impl Polysynth {
                     // The LFOs move a Classic or Wavetable oscillator's position (a pulse's width).
                     let position = (osc.position + if osc.mode < poly::SAMPLE { lfo_position } else { 0.0 }).clamp(0.0, 1.0);
                     let moving = &mut v.moving[o];
-                    for (ramp, to) in [(&mut moving.position, position), (&mut moving.morph, osc.morph), (&mut moving.warp, osc.warp_amount.clamp(0.0, 1.0)), (&mut moving.drive, osc.drive), (&mut moving.times, times), (&mut moving.window, formant)] {
+                    for (ramp, to) in [(&mut moving.position, position), (&mut moving.morph, osc.morph), (&mut moving.warp, osc.warp_amount.clamp(0.0, 1.0)), (&mut moving.drive, osc.drive), (&mut moving.gain, osc.gain), (&mut moving.times, times), (&mut moving.window, formant)] {
                         ramp.aim(to, glide);
                     }
                     // The unison voices: spread by the width, the middle one (two of an even number)
@@ -1178,6 +1183,7 @@ impl Polysynth {
                         let (position, drive) = (moving.position.next(), moving.drive.next());
                         let (mut l, mut r) = (0f64, 0f64);
                         let mut first = 0f64;
+                        let gain = moving.gain.next();
                         match osc.mode {
                             poly::SAMPLE => {
                                 let Some(Some(buffer)) = samples.get(o) else { continue };
@@ -1207,6 +1213,7 @@ impl Polysynth {
                                         Some(h) => h.read(sample::quick(), *pos, step),
                                         None => read_frames(sample::quick(), [&buffer.left, &buffer.right], *pos),
                                     };
+                                    let (sl, sr2) = (sl * gain, sr2 * gain);
                                     *pos += step;
                                     if u == 0 {
                                         first = (sl + sr2) * 0.5;
@@ -1220,6 +1227,7 @@ impl Polysynth {
                                 let ratio = centers[o] / roots[o];
                                 let (gl, gr) = pans[o];
                                 let (sl, sr2) = v.grains[o].next(buffer, halvings[o].as_deref(), [0.0, buffer.len() as f64], osc.grain, ratio, position, osc.unison, osc.detune, fast, &mut v.noise);
+                                let (sl, sr2) = (sl * gain, sr2 * gain);
                                 first = (sl + sr2) * 0.5;
                                 let level = if osc.on { osc.level } else { 0.0 };
                                 l += saturate(sl, drive) * gl * level;
@@ -2546,6 +2554,30 @@ mod quality_tests {
                 voices.iter().map(|(pitch, pan)| pitch * power(*pan)).sum::<f64>() / voices.iter().map(|(_, pan)| power(*pan)).sum::<f64>()
             };
             assert!((side(true) - side(false)).abs() * 15.0 < 1.5, "{count} voices: {} and {}", side(false), side(true));
+        }
+    }
+
+    #[test]
+    fn a_quiet_sample_is_brought_up_by_its_own_gain() {
+        // A sample at -46 dBFS, as a sample and in grains: as loud as its gain says, up to well above
+        // where the oscillator's level stops, and the same sound otherwise; its saturation hears it so.
+        let tone: Vec<f32> = (0..96000).map(|i| (TAU * 220.0 * i as f32 / 48000.0).sin() * 0.005).collect();
+        let buffer = Arc::new(AudioBuffer::new(48000, tone.clone(), tone));
+        ensure_sample_mips(&buffer);
+        for mode in [poly::SAMPLE, poly::GRANULAR] {
+            let sound = |gain: f32, drive: f32| {
+                let osc = [(poly::MODE, mode as f32), (poly::ROOT, 57.0), (poly::GRAIN_SPRAY, 0.0), (poly::SAMPLE_GAIN, gain), (poly::OSC_DRIVE, drive)];
+                render(&plain(&osc, &[]), &[Some(buffer.clone())], &[(0, 57)], 900)[9600..].to_vec()
+            };
+            let db = |x: &[f32]| 20.0 * rms(x).log10();
+            let as_it_is = sound(0.0, 0.0);
+            for gain in [-12.0, 12.0, 36.0] {
+                let turned = db(&sound(gain, 0.0)) - db(&as_it_is);
+                assert!((turned - gain).abs() < 0.1, "{}: {gain} dB made it {turned:.2} dB louder", poly::MODES[mode]);
+            }
+            // Next to nothing of a quiet one is bent by the drive, much of a loud one.
+            let bent = |gain: f32| share(&sound(gain, 60.0), 500.0, 24000.0);
+            assert!(bent(40.0) > bent(0.0) + 20.0, "{}: {:.1} dB of it bent, {:.1} turned up", poly::MODES[mode], bent(0.0), bent(40.0));
         }
     }
 

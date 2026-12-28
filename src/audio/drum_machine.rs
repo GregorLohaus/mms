@@ -93,6 +93,8 @@ struct Hit {
     active: bool,
     pos: f64,
     gain: f64,
+    /// The sample's own gain where the last block left it, which the next glides from.
+    loud: f64,
     env: f64,
     /// 0 to 1 over the first moment of a hit that starts inside its sample.
     rise: f64,
@@ -112,6 +114,7 @@ impl Hit {
         // Down 40 dB over the decay; at its longest the sample plays as it is.
         let decay = param(values, dm::sample::DECAY, dm::sample::WHOLE as f64);
         let fall = if decay >= dm::sample::WHOLE as f64 { 1.0 } else { (-100f64.ln() / (decay.max(1.0) / 1000.0 * rate)).exp() };
+        let glide = (db_to_gain(param(values, dm::sample::GAIN, 0.0)) - self.loud) / ctx.len.max(1) as f64;
         let len = buffer.len();
         // How much of the sample its end fades over, never much of a short one.
         let tail = (TAIL * buffer.rate as f64).min(len as f64 / 8.0);
@@ -123,7 +126,8 @@ impl Hit {
             // Between its samples as clips are read, lowpassed when tuned up, so neither its top end
             // nor what it holds above the output's Nyquist frequency is lost or folds back.
             let [l, r] = super::stretch::sinc(self.pos, step, |k| super::stretch::frame(buffer, k));
-            let g = self.gain * self.env * self.fade * self.rise * ((len as f64 - self.pos) / tail).min(1.0);
+            self.loud += glide;
+            let g = self.gain * self.loud * self.env * self.fade * self.rise * ((len as f64 - self.pos) / tail).min(1.0);
             out.l[i] += (l * g) as f32;
             out.r[i] += (r * g) as f32;
             self.pos += step;
@@ -154,6 +158,7 @@ impl Sampler {
             active: true,
             pos: start * buffer.len() as f64,
             gain: 1.0 - sensitivity + sensitivity * velocity,
+            loud: db_to_gain(param(values, dm::sample::GAIN, 0.0)),
             env: 1.0,
             rise: if start > 0.0 { 0.0 } else { 1.0 },
             fade: 1.0,
@@ -820,6 +825,19 @@ mod tests {
         assert!(level(&mut sampler(&[])).abs() < 0.1, "as it is");
         let falling = level(&mut sampler(&[(dm::sample::DECAY, 2000.0)]));
         assert!((falling + 16.0).abs() < 0.2, "40 dB in its decay: {falling} dB over 800 ms of 2 s");
+    }
+
+    #[test]
+    fn a_sample_pad_is_as_loud_as_its_gain_says() {
+        let tone: Vec<f32> = (0..48000).map(|i| (i as f32 * 0.05).sin() * 0.005).collect();
+        let level = |gain: f32| {
+            let (l, _) = play(&mut sampler(&[(dm::sample::GAIN, gain)]), &values(&[]), &sampled(tone.clone()), &[(0.0, NoteOn::held(40, 1.0))], 0.5);
+            20.0 * rms(&l[at(0.1)..at(0.4)]).log10()
+        };
+        for gain in [-12.0, 12.0, 36.0] {
+            let turned = level(gain) - level(0.0);
+            assert!((turned - gain).abs() < 0.05, "{gain} dB made it {turned:.2} dB louder");
+        }
     }
 
     #[test]

@@ -98,6 +98,7 @@ pub mod sample {
     pub const START: usize = 1;
     pub const DECAY: usize = 2;
     pub const VELOCITY: usize = 3;
+    pub const GAIN: usize = 4;
     /// The longest decay, at which the sample plays as it is.
     pub const WHOLE: f32 = 5000.0;
 }
@@ -112,6 +113,7 @@ pub fn template(source: Source) -> Vec<Param> {
             Param::new("Start", 0.0, 100.0, 0.0, "%"),
             Param::with_curve("Decay", 10.0, sample::WHOLE, sample::WHOLE, "ms", Curve::Square),
             Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
+            Param::sample_gain("Gain"),
         ],
     }
 }

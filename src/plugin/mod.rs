@@ -176,12 +176,12 @@ pub fn isolated(plugin: &PluginRef) -> bool {
 
 pub fn set_isolated(plugin: &PluginRef, own: bool) {
     let key = plugin_key(plugin);
-    let mut settings = crate::config::settings();
-    settings.isolated_plugins.retain(|k| *k != key);
-    if own {
-        settings.isolated_plugins.push(key);
-    }
-    crate::config::set_settings(settings);
+    crate::config::edit_settings(|s| {
+        s.isolated_plugins.retain(|k| *k != key);
+        if own {
+            s.isolated_plugins.push(key);
+        }
+    });
 }
 
 /// Where each plugin device of `project` should run, by its settings and its track's.

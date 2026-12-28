@@ -166,6 +166,15 @@ impl Param {
     /// The dB a `level` is off at.
     pub const OFF: f32 = -60.0;
 
+    /// How far up or down, in dB, a sample itself can be turned wherever one is played: far enough that
+    /// a quiet one is as loud as the rest.
+    pub const SAMPLE_GAIN: f32 = 48.0;
+
+    /// The gain of a sample itself, before all that is done with it.
+    pub fn sample_gain(name: &str) -> Self {
+        Self::new(name, -Self::SAMPLE_GAIN, Self::SAMPLE_GAIN, 0.0, "dB")
+    }
+
     /// How loud a track is or what it sends, from off to +6 dB.
     pub fn level(name: &str, default: f32) -> Self {
         Self { level: true, ..Self::new(name, Self::OFF, 6.0, default, "dB") }
@@ -1765,7 +1774,9 @@ pub mod poly {
     pub const TILT: usize = 31;
     pub const ODD_EVEN: usize = 32;
     pub const STRETCH: usize = 33;
-    pub const OSC_PARAMS: usize = 34;
+    /// How loud a Sample or Granular oscillator's sample itself is, before its saturation.
+    pub const SAMPLE_GAIN: usize = 34;
+    pub const OSC_PARAMS: usize = 35;
     pub const MODES: [&str; 5] = ["Classic", "Wavetable", "Sample", "Granular", "Additive"];
     pub const SAMPLE: usize = 2;
     pub const GRANULAR: usize = 3;
@@ -3118,6 +3129,7 @@ fn polysynth_params() -> Vec<Param> {
         params.push(Param::new(&n("Tilt"), -24.0, 12.0, 0.0, "dB/oct"));
         params.push(Param::new(&n("Odd/Even"), -100.0, 100.0, 0.0, "%"));
         params.push(Param::new(&n("Stretch"), 0.0, 100.0, 0.0, "%"));
+        params.push(Param::sample_gain(&n("Sample Gain")));
     }
     params
 }
@@ -3136,7 +3148,7 @@ mod tests {
         assert_eq!((d.params[poly::CHORUS].name.as_str(), d.params[poly::CHORUS_RATE].name.as_str()), ("Chorus", "Chorus Rate"));
         assert_eq!(d.params[poly::osc(1, poly::LOOP_SAMPLE)].name, "Osc2 Loop");
         assert_eq!((d.params[poly::VOICES].name.as_str(), d.params[poly::lfo(2, poly::LFO_LEVEL)].name.as_str(), d.params[poly::ENV_PITCH].name.as_str()), ("Voices", "LFO3 Level", "Env Pitch"));
-        assert_eq!((d.params[poly::MACRO_BASE + 3].name.as_str(), d.params[poly::slot(7, poly::MOD_AMOUNT)].name.as_str(), d.params[poly::osc(3, poly::STRETCH)].name.as_str()), ("Macro 4", "Mod8 Amount", "Osc4 Stretch"));
+        assert_eq!((d.params[poly::MACRO_BASE + 3].name.as_str(), d.params[poly::slot(7, poly::MOD_AMOUNT)].name.as_str(), d.params[poly::osc(3, poly::SAMPLE_GAIN)].name.as_str()), ("Macro 4", "Mod8 Amount", "Osc4 Sample Gain"));
         assert_eq!(d.params[poly::OSC_BASE - 1].name, "LFO3 Level");
         assert_eq!(poly::mod_target_names().len(), d.params[poly::slot(0, poly::MOD_TARGET)].labels.len());
         assert!(matches!(poly::mod_target(0), poly::Target::Pitch));

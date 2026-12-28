@@ -7,7 +7,7 @@ use super::duck_editor::{Lane, legend, scope_over};
 use super::fx_editor::{PLOT_H, SCOPE_H, SIDE_W, latest, load_impulse, makeup_row, set};
 use super::response::Response;
 use super::spectrum;
-use super::synth_editor::{choice, knobs, load_row, value, waveform};
+use super::synth_editor::{choice, knobs, load_row, sample_picture, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles};
 use crate::audio::convolve::{Prompt, Response as _};
@@ -144,7 +144,7 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
                 if loaded {
                     table.title("Impulse response", "a cabinet as recorded");
                     let (painter, graph) = table.graph("Impulse response", PLOT_H, Sense::hover());
-                    waveform(&painter, graph.rect.shrink(4.0), buffer.as_deref(), cabinet, "Load one, or drop an audio file here");
+                    sample_picture(&painter, graph.rect.shrink(4.0), buffer.as_deref(), 0.0, cabinet, "Load one, or drop an audio file here");
                 } else {
                     table.title("Microphone", "drag it, and its foot to turn it");
                     microphone(table, track, device, session, &params);

@@ -10,7 +10,8 @@ use super::axis::{SongTime, TimeAxis};
 use super::response::Response;
 use super::synth_editor::{choice, combo, knob, value};
 use super::widgets::{Handle, Table, handles, note_cell, on_off};
-use super::{theme, waveform};
+use super::waveform::{self, Column, Tint};
+use super::theme;
 use crate::audio::Probe;
 use crate::audio::filter::response;
 use crate::model::beat_repeat::{self as b, Settings};
@@ -197,18 +198,20 @@ fn bar(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Sess
         Arc::make_mut(&mut heard).take(history, session.probes_seen.get(&device).copied().unwrap_or(0), span, columns);
         ui.data_mut(|d| d.insert_temp(id, heard.clone()));
         let top = heard.levels.iter().flatten().fold(0.05f32, |m, v| m.max(*v));
-        let side = |k: usize| {
-            (0..columns)
-                .map(|c| {
-                    let along = axis.written(rect.left() + (c as f32 + 0.5) / columns as f32 * rect.width());
-                    let at = (along - span.0) / (span.1 - span.0) * columns as f64;
-                    let v = heard.levels[(at.max(0.0) as usize).min(columns - 1)][k] / top * 0.92;
-                    [-v, v]
+        let wave = |lane: Rect, side: usize, color: Color32| {
+            waveform::trace(&painter, lane, Tint::Flat(color), |across| {
+                across.map(|x| {
+                    let along = (axis.written(x) - span.0) / (span.1 - span.0) * columns as f64;
+                    if !(0.0..columns as f64).contains(&along) {
+                        return Column::GAP;
+                    }
+                    let v = heard.levels[along as usize][side] / top * 0.92;
+                    Column::of([-v, v])
                 })
-                .collect::<Vec<_>>()
+            });
         };
-        waveform::paint(&painter, above, side(0), theme::text_dim().gamma_multiply(0.8));
-        waveform::paint(&painter, below, side(1), theme::solo().gamma_multiply(0.75));
+        wave(above, 0, theme::text_dim().gamma_multiply(0.8));
+        wave(below, 1, theme::solo().gamma_multiply(0.75));
     }
     let small = FontId::proportional(9.0);
     painter.text(above.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, "IN", small.clone(), theme::text_dim());

@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::devices::param_knob_labeled;
 use super::filter_plot::{Drawn, RANGE, dropped};
 use super::fx_editor::set;
 use super::response::Response;
 use super::theme;
+use super::waveform;
 use super::widgets::{self, Blocks, Handle, Table, handles};
 use crate::audio::voices::EnvShape;
 use crate::media_cache::MediaCache;
@@ -58,20 +59,12 @@ pub(super) fn toggle(ui: &mut Ui, track: &mut Track, device: Uid, index: usize, 
     }
 }
 
-fn line(painter: &egui::Painter, rect: Rect, values: &[f32], stroke: Stroke) {
-    let n = values.len().max(2);
-    let points: Vec<Pos2> = values
-        .iter()
-        .enumerate()
-        .map(|(i, v)| pos2(rect.left() + i as f32 / (n - 1) as f32 * rect.width(), rect.center().y - v.clamp(-1.0, 1.0) * rect.height() * 0.42))
-        .collect();
-    painter.add(Shape::line(points, stroke));
-}
-
 /// An oscillator's cycle as its warp makes it; Sync's spans its source's cycle, which it says.
 fn wave_preview(painter: &egui::Painter, rect: Rect, picture: &crate::audio::synth::Picture, osc: usize, position: f32, color: Color32) {
     painter.line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0_f32, theme::grid_beat()));
-    line(painter, rect.shrink2(vec2(10.0, 6.0)), &picture.cycle(osc, position as f64, 400), Stroke::new(1.8_f32, color));
+    let plot = rect.shrink2(vec2(10.0, 6.0));
+    let cycle: Vec<f32> = picture.cycle(osc, position as f64, 400).iter().map(|v| v.clamp(-1.0, 1.0) * 0.84).collect();
+    waveform::curve(painter, plot, &cycle, color);
     if let Some(source) = picture.synced_to(osc) {
         painter.text(rect.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, format!("a cycle of Osc {}", source + 1), FontId::proportional(9.5), theme::text_dim());
     }

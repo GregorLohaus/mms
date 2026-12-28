@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 
 use super::theme;
+use super::waveform::{self, Column, Tint};
 use crate::model::Param;
 use crate::model::division::{self, Feel, Value};
 use crate::session::{FileDrag, FolderDrag};
@@ -3099,27 +3100,18 @@ pub fn band_waveform(painter: &egui::Painter, rect: Rect, columns: &std::collect
         painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], faint);
     }
     let ppp = painter.ctx().pixels_per_point();
-    let step = 1.0 / ppp;
-    let count = ((rect.width() / step) as usize).min(columns.len());
-    let colors = [theme::wave_low(), theme::wave_mid(), theme::wave_high()];
-    let mut mesh = egui::Mesh::default();
-    for (k, column) in columns.iter().rev().take(count).enumerate() {
-        let x = rect.right() - (k + 1) as f32 * step;
-        let weights = column.bands.map(|p| p.max(0.0).sqrt());
-        let total: f32 = weights.iter().sum();
-        let color = if total <= 1e-9 {
-            theme::wave_quiet()
-        } else {
-            let mix = |c: fn(Color32) -> u8| (0..3).map(|b| c(colors[b]) as f32 * weights[b] / total).sum::<f32>().round() as u8;
-            Color32::from_rgb(mix(|c| c.r()), mix(|c| c.g()), mix(|c| c.b()))
-        };
-        let up = column.peak[0].min(1.0) * half;
-        let down = column.peak[1].min(1.0) * half;
-        if up + down > 0.25 {
-            mesh.add_colored_rect(Rect::from_min_max(pos2(x, mid - up), pos2(x + step, mid + down)), color);
-        }
-    }
-    painter.add(Shape::mesh(mesh));
+    // The middle on a pixel's edge, as the line there is.
+    let plot = Rect::from_x_y_ranges(rect.x_range(), mid - half..=mid + half);
+    waveform::trace(painter, plot, Tint::Spectrum(1.0), |across| {
+        across.map(|x| {
+            let back = ((rect.right() - x) * ppp).floor();
+            let column = if back < 0.0 { None } else { columns.iter().rev().nth(back as usize) };
+            let Some(column) = column.filter(|c| (c.peak[0] + c.peak[1]) * half > 0.25) else { return Column::GAP };
+            let shares = column.bands.map(|p| p.max(0.0).sqrt());
+            let total = shares.iter().sum::<f32>().max(1e-9);
+            Column { weights: [shares[0] / total, shares[2] / total], ..Column::of([-column.peak[1].min(1.0), column.peak[0].min(1.0)]) }
+        })
+    });
     painter.line_segment([pos2(rect.left(), mid + 0.5), pos2(rect.right(), mid + 0.5)], Stroke::new(1.0_f32, theme::grid_beat()));
 }
 

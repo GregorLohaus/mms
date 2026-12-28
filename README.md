@@ -1979,13 +1979,13 @@ Sources: [what it measures](src/audio/meter.rs), [the panel](src/ui/meters.rs), 
 
 ## Scope
 
-The Scope panel draws what the project's `Scope` devices hear over a window of the song (a 1/16 to 4 bars) that repeats with it, so a part that repeats stands still: each device's sound in its track's colour (**Layers**), all of them added up (**Sum**), or **Both**. It is for seeing whether sounds move together or take each other away: a kick against the bass, or against its own echo.
+The Scope panel draws what the project's `Scope` devices hear over a window of the song (a 1/16 to 4 bars) that repeats with it, so a part that repeats stands still: each device's sound in its track's colour (**Layers**), all of them added up (**Sum**), or **Both**. It is for seeing whether sounds move together or take each other away: a kick against the bass, or against its own echo. Its trace is that of every waveform in mms: one smooth line along the highest and the lowest from the whole song to single samples, over a fill that is the more solid the denser the wave is.
 
 - **Closer**: pinch or Cmd/Ctrl-scroll goes closer where the pointer is, down to 5 ms across; scrolling or a middle drag goes along, and a double-click shows the whole window again. Every sound and the sum are looked at together, so they stay lined up. Stopping the song leaves what was played there to be looked at, until something new sounds. The grid gets finer the closer it is, and the times along the foot are since the window's start: the distance from one top of a slow wave to the next is how long its cycle is.
 - **Band**: Full, or the **Low** (under 150 Hz), **Mid** (up to 2 kHz) or **High** part alone, cut at 24 dB an octave; the three add up to the whole. The filter runs over the window forwards and backwards, so nothing in a band is moved in time: where two lows cross zero in the picture is where they do in the sound. Every sound goes through the same one, and the sum's band is that of its layers added up. Only the picture changes.
 - **Level**: how many times larger the level is drawn, for each band on its own.
 
-Sources: [what it keeps, and the bands](src/audio/scope.rs), [the panel](src/ui/scope.rs), [how close a view is](src/ui/axis.rs).
+Sources: [what it keeps, and the bands](src/audio/scope.rs), [the panel](src/ui/scope.rs), [how waves are drawn](src/ui/waveform.rs), [how close a view is](src/ui/axis.rs).
 
 ## Browser, import, and preview
 

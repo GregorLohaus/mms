@@ -1,68 +1,200 @@
-// Each column is (low, high, a, b): its band, plus colour weights. Spectrum columns carry the bass
-// and high shares in a and b (mids are the rest); loudness columns carry the level in a.
-// Draws one filled min/max band per pixel column, inside egui's own render pass. The viewport is the
-// widget's rectangle, so uv spans it; +1 is the top edge and -1 the bottom.
+// A sound's wave, inside egui's own render pass (see waveform.rs). `columns` holds, for all the waves of a
+// frame, a texel for each column of pixels: how low and how high the wave gets in it, its colour's two weights in one number,
+// and how solid its fill is, from 0 to 1. A column with nothing in it has its low above its high.
+//
+// The trace joins the columns' middles by straight segments, so it is one smooth trace however close:
+// a line along the highest and the lowest, anti-aliased by its distance from the pixel with a faint
+// halo around it, over a fill between them. Each column is a strip of its own, one pixel wide and no
+// higher than what is drawn in it. All the columns beside it have to do with it is found once for the strip,
+// in the vertex shader: from where to where each line goes in it, as the line is a graph and so covers
+// one stretch of each column. A pixel only has to see where between those it is, which costs the same
+// however dense the wave is.
+//
+// Bars fill each column on its own, for levels and meters.
 
 struct Wave {
-    // premultiplied, already in the framebuffer's encoding
+    // premultiplied, in the framebuffer's encoding; the colours the weights mix: spectrum: bass, mids,
+    // highs; loudness: quiet, unused, loud
     color: vec4<f32>,
-    // column count, height in pixels, tint (0 flat, 1 spectrum, 2 loudness), opacity of a tinted one
-    info: vec4<f32>,
-    // spectrum: bass, mids, highs; loudness: quiet, unused, loud
     c1: vec4<f32>,
     c2: vec4<f32>,
     c3: vec4<f32>,
+    // width and height in pixels, columns across the width, columns before the first of them
+    size: vec4<f32>,
+    // columns in all, tint (0 flat, 1 spectrum, 2 loudness), where in `columns` the first is, unused
+    count: vec4<f32>,
+    // half the line's width in pixels, how strong its halo is, how far that goes, unused
+    line: vec4<f32>,
+    // how opaque the fill is where it is the least and the most solid, and all of it, unused
+    fill: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> wave: Wave;
 @group(0) @binding(1) var columns: texture_2d<f32>;
 
 const ROW: i32 = 1024;
+// How many columns on either side a line's edge is looked for in: as far as the widest reaches.
+const NEAR: i32 = 3;
 
-struct Varying {
+fn column(i: i32) -> vec4<f32> {
+    let k = i32(wave.count.z) + clamp(i, 0, i32(wave.count.x) - 1);
+    return textureLoad(columns, vec2<i32>(k % ROW, k / ROW), 0);
+}
+
+// A level's height in pixels from the top.
+fn height(v: f32) -> f32 {
+    return (0.5 - v * 0.5) * wave.size.y;
+}
+
+// The colour of a column by its weights.
+fn tinted(weights: f32) -> vec4<f32> {
+    let first = floor(weights) / 4095.0;
+    if wave.count.y > 1.5 {
+        return mix(wave.c1, wave.c3, first);
+    } else if wave.count.y > 0.5 {
+        let last = min(fract(weights) / 0.999, 1.0 - first);
+        return wave.c1 * first + wave.c2 * (1.0 - first - last) + wave.c3 * last;
+    }
+    return wave.color;
+}
+
+fn place(across: f32, y: f32) -> vec4<f32> {
+    return vec4<f32>(across / wave.size.z * 2.0 - 1.0, 1.0 - y / wave.size.y * 2.0, 0.0, 1.0);
+}
+
+struct Strip {
     @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
+    // in pixels from the top
+    @location(0) y: f32,
+    // for the line along the highest and the one along the lowest: from where, and until where, it is
+    // whole (x), it is fainter by a third and by two, and it is gone (w)
+    @location(1) @interpolate(flat) high_top: vec4<f32>,
+    @location(2) @interpolate(flat) high_foot: vec4<f32>,
+    @location(3) @interpolate(flat) low_top: vec4<f32>,
+    @location(4) @interpolate(flat) low_foot: vec4<f32>,
+    // from where to where it is filled, and how opaque
+    @location(5) @interpolate(flat) fill: vec3<f32>,
+    @location(6) @interpolate(flat) color: vec4<f32>,
 };
 
+// From where to where what is within `r` of the segment from `a` to `b` reaches in the column at 0,
+// taken together with `reach`.
+fn within(reach: vec2<f32>, a: vec2<f32>, b: vec2<f32>, r: f32) -> vec2<f32> {
+    let start = max(a.x, -r);
+    let end = min(b.x, r);
+    if start > end {
+        return reach;
+    }
+    // A circle as large going along the segment gets the furthest up and down in the column where the
+    // segment is square to the way there, or at an end.
+    let slope = (b.y - a.y) / max(b.x - a.x, 1.0);
+    let square = slope * r / sqrt(1.0 + slope * slope);
+    let up = clamp(-square, start, end);
+    let down = clamp(square, start, end);
+    return vec2<f32>(
+        min(reach.x, a.y + (up - a.x) * slope - sqrt(max(r * r - up * up, 0.0))),
+        max(reach.y, a.y + (down - a.x) * slope + sqrt(max(r * r - down * down, 0.0))),
+    );
+}
+
+// From where to where what is within `r` of the line along the highest reaches in the column `here`,
+// which is `own`, and what is within it of the one along the lowest.
+fn edges(here: i32, own: vec4<f32>, r: f32) -> vec4<f32> {
+    var high = vec2<f32>(1e9, -1e9);
+    var low = high;
+    let near = min(i32(ceil(r)), NEAR);
+    // To the right, and to the left as in a mirror.
+    for (var side = -1; side <= 1; side += 2) {
+        var a = own;
+        for (var k = 1; k <= max(near, 1); k++) {
+            var b = column(here + side * k);
+            // At a gap the trace ends in the column before it.
+            let there = b.x <= b.y;
+            b = select(a, b, there);
+            let x = vec2<f32>(f32(k - 1), select(f32(k - 1), f32(k), there));
+            high = within(high, vec2<f32>(x.x, height(a.y)), vec2<f32>(x.y, height(b.y)), r);
+            low = within(low, vec2<f32>(x.x, height(a.x)), vec2<f32>(x.y, height(b.x)), r);
+            if !there {
+                break;
+            }
+            a = b;
+        }
+    }
+    return vec4<f32>(high, low);
+}
+
 @vertex
-fn vs_wave(@builtin(vertex_index) i: u32) -> Varying {
-    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
-    var out: Varying;
-    out.position = vec4<f32>(p, 0.0, 1.0);
-    out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
+fn vs_trace(@builtin(vertex_index) corner: u32, @builtin(instance_index) strip: u32) -> Strip {
+    let here = i32(strip) + i32(wave.size.w);
+    let own = column(here);
+    var out: Strip;
+    if own.x > own.y {
+        // A gap: no strip.
+        out.position = vec4<f32>(-1.0, 1.0, 0.0, 1.0);
+        return out;
+    }
+    let whole = max(wave.line.x - 0.5, 0.0);
+    let gone = wave.line.x + 0.5;
+    let first = edges(here, own, whole);
+    let second = edges(here, own, mix(whole, gone, 1.0 / 3.0));
+    let third = edges(here, own, mix(whole, gone, 2.0 / 3.0));
+    let last = edges(here, own, gone);
+    out.high_top = vec4<f32>(first.x, second.x, third.x, last.x);
+    out.high_foot = vec4<f32>(first.y, second.y, third.y, last.y);
+    out.low_top = vec4<f32>(first.z, second.z, third.z, last.z);
+    out.low_foot = vec4<f32>(first.w, second.w, third.w, last.w);
+    let middle = vec2<f32>(height(own.y), height(own.x));
+    out.fill = vec3<f32>(middle, mix(wave.fill.x, wave.fill.y, own.w));
+    out.color = tinted(own.z) * wave.fill.z;
+    // As high as what is drawn, with the halo until it has died away.
+    let past = 1.0 + select(0.0, 6.0 * wave.line.z, wave.line.y > 0.0);
+    let top = max(min(out.high_top.w, out.low_top.w) - past, 0.0);
+    let bottom = min(max(out.high_foot.w, out.low_foot.w) + past, wave.size.y);
+    out.y = select(top, bottom, corner > 1u);
+    out.position = place(f32(strip) + f32(corner & 1u), out.y);
+    return out;
+}
+
+// How far a pixel is from the middle of a line, `past` saying how far it is past where the line is
+// whole, fainter by a third and by two, and gone. Past that it is as far as it looks, up or down.
+fn away(past: vec4<f32>, whole: f32, gone: f32) -> f32 {
+    let share = clamp(past.xyz / max(past.xyz - past.yzw, vec3<f32>(1e-3)), vec3<f32>(0.0), vec3<f32>(1.0));
+    return whole + (share.x + share.y + share.z) * (gone - whole) / 3.0 + max(past.w, 0.0);
+}
+
+// How much of a line covers a pixel at `y`, and its halo.
+fn line(y: f32, top: vec4<f32>, foot: vec4<f32>) -> f32 {
+    let whole = max(wave.line.x - 0.5, 0.0);
+    let gone = wave.line.x + 0.5;
+    let d = max(away(top - y, whole, gone), away(y - foot, whole, gone));
+    return clamp(gone - d, 0.0, 1.0) + wave.line.y * exp(-d / wave.line.z);
+}
+
+@fragment
+fn fs_trace(in: Strip) -> @location(0) vec4<f32> {
+    let fill = in.fill.z * clamp(in.y - in.fill.x + 0.5, 0.0, 1.0) * clamp(in.fill.y - in.y + 0.5, 0.0, 1.0);
+    return in.color * min(fill + line(in.y, in.high_top, in.high_foot) + line(in.y, in.low_top, in.low_foot), 1.0);
+}
+
+@vertex
+fn vs_bars(@builtin(vertex_index) corner: u32, @builtin(instance_index) strip: u32) -> Strip {
+    let own = column(i32(strip) + i32(wave.size.w));
+    var out: Strip;
+    if own.x > own.y {
+        out.position = vec4<f32>(-1.0, 1.0, 0.0, 1.0);
+        return out;
+    }
+    // A pixel high at least.
+    let middle = height((own.x + own.y) * 0.5);
+    let half = max((own.y - own.x) * 0.25 * wave.size.y, 0.5);
+    out.fill = vec3<f32>(middle - half, middle + half, 1.0);
+    out.color = tinted(own.z) * wave.fill.z;
+    out.y = clamp(middle + select(-half - 1.0, half + 1.0, corner > 1u), 0.0, wave.size.y);
+    out.position = place(f32(strip) + f32(corner & 1u), out.y);
     return out;
 }
 
 @fragment
-fn fs_wave(in: Varying) -> @location(0) vec4<f32> {
-    let n = i32(wave.info.x);
-    let i = clamp(i32(floor(in.uv.x * f32(n))), 0, n - 1);
-    let column = textureLoad(columns, vec2<i32>(i % ROW, i / ROW), 0);
-    let v = column.xy;
-    // An empty column is stored with its bottom above its top.
-    if v.x > v.y {
-        discard;
-    }
-    let y = 1.0 - in.uv.y * 2.0;
-    let px = 2.0 / max(wave.info.y, 1.0);
-    var lo = v.x;
-    var hi = v.y;
-    if hi - lo < px {
-        let c = (lo + hi) * 0.5;
-        lo = c - px * 0.5;
-        hi = c + px * 0.5;
-    }
-    let coverage = clamp((hi - y) / px + 0.5, 0.0, 1.0) * clamp((y - lo) / px + 0.5, 0.0, 1.0);
-    if coverage <= 0.0 {
-        discard;
-    }
-    var color = wave.color;
-    if wave.info.z > 1.5 {
-        color = mix(wave.c1, wave.c3, clamp(column.z, 0.0, 1.0));
-    } else if wave.info.z > 0.5 {
-        let low = clamp(column.z, 0.0, 1.0);
-        let high = clamp(column.w, 0.0, 1.0 - low);
-        color = wave.c1 * low + wave.c2 * (1.0 - low - high) + wave.c3 * high;
-    }
-    return color * coverage * wave.info.w;
+fn fs_bars(in: Strip) -> @location(0) vec4<f32> {
+    return in.color * clamp(in.y - in.fill.x + 0.5, 0.0, 1.0) * clamp(in.fill.y - in.y + 0.5, 0.0, 1.0);
 }

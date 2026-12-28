@@ -10,6 +10,7 @@ use super::devices::param_cell;
 use super::fx_editor::set;
 use super::synth_editor::{choice, combo, knobs, mpe, toggle, tuning, value};
 use super::theme;
+use super::waveform;
 use super::widgets::{self, Handle, Table};
 use crate::audio::fm::{NOTE, preview};
 use crate::audio::voices::points_between;
@@ -336,8 +337,8 @@ fn sound_picture(table: &mut Table<'_>, track: &Track, device: Uid) {
     let peak = sound.waves.iter().flatten().fold(1e-4f32, |m, v| m.max(v.abs()));
     let colors = [theme::accent(), theme::text_dim()];
     for (wave, color) in sound.waves.iter().zip(colors).rev() {
-        let x = |i: usize| plot.left() + i as f32 / (wave.len() - 1) as f32 * plot.width();
-        painter.add(Shape::line(wave.iter().enumerate().map(|(i, v)| pos2(x(i), plot.center().y - v / peak * plot.height() / 2.0)).collect(), Stroke::new(1.5_f32, color)));
+        let level: Vec<f32> = wave.iter().map(|v| v / peak * 0.96).collect();
+        waveform::curve(&painter, plot, &level, color);
     }
     let below = below.shrink2(vec2(1.0, 1.0));
     super::spectrum::frequency_grid(&painter, below);

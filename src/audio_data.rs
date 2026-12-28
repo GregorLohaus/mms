@@ -88,16 +88,25 @@ impl AudioBuffer {
         Self { rate, left, right, levels: Vec::new(), bands: Vec::new() }
     }
 
-    /// Mean energy of the bass, mids and highs between two sample positions, at block resolution.
+    /// Mean energy of the bass, mids and highs between two sample positions; of two blocks at least,
+    /// so that it changes evenly from one sample to the next.
     pub fn bands(&self, from: f64, to: f64) -> Option<[f32; 3]> {
         let last = self.bands.len().checked_sub(1)?;
-        let a = ((from.max(0.0) as usize) / BAND_BLOCK).min(last);
-        let b = ((to.max(0.0) as usize).div_ceil(BAND_BLOCK)).clamp(a + 1, last.max(a + 1)).min(last);
-        if b <= a {
+        let len = self.len() as f64;
+        if from >= len || to < 0.0 {
             return None;
         }
-        let n = ((b - a) * BAND_BLOCK) as f64;
-        Some([0, 1, 2].map(|k| ((self.bands[b][k] - self.bands[a][k]) / n) as f32))
+        let wider = ((2 * BAND_BLOCK) as f64 - (to - from)).max(0.0) * 0.5;
+        let (a, b) = ((from - wider).max(0.0), (to + wider).min(len));
+        // The totals up to a sample, evenly through its block.
+        let total = |at: f64| {
+            let i = (at as usize / BAND_BLOCK).min(last);
+            let (next, start) = ((i + 1).min(last), i * BAND_BLOCK);
+            let share = (at - start as f64) / (len - start as f64).clamp(1.0, BAND_BLOCK as f64);
+            [0, 1, 2].map(|k| self.bands[i][k] + (self.bands[next][k] - self.bands[i][k]) * share)
+        };
+        let (before, after) = (total(a), total(b));
+        (b > a).then(|| [0, 1, 2].map(|k| ((after[k] - before[k]) / (b - a)) as f32))
     }
 
     pub fn len(&self) -> usize {

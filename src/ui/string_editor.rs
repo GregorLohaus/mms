@@ -58,7 +58,7 @@ fn graph(table: &mut Table<'_>, track: &Track, device: Uid) {
     let t_at = |px: f32| ((px - plot.left()) / plot.width()).powi(2) * span;
     let buffer = cached_note(table.ui(), device, &params, span);
     let samples_at = |px: f32| if (plot.left()..=plot.right()).contains(&px) { (t_at(px) * RATE) as f64 } else { f64::NAN };
-    super::preview::paint_columns(&painter, plot, &buffer, &samples_at, track.color);
+    super::preview::paint_samples(&painter, plot, &buffer, &samples_at, 0.0, track.color);
     painter.line_segment([pos2(plot.left(), plot.center().y), pos2(plot.right(), plot.center().y)], Stroke::new(1.0_f32, theme::grid_beat()));
     let bowed = params.get(s::EXCITER).is_some_and(|e| e.round() as usize == s::BOW);
     if bowed {

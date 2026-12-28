@@ -75,7 +75,7 @@ fn graph(table: &mut Table<'_>, track: &Track, device: Uid) {
     // Drawn by the GPU in waveforms' colours, as clips are, at whatever zoom square-root time puts
     // each part of it.
     let samples_at = |x: f32| if (plot.left()..=plot.right()).contains(&x) { (t_at(x) * RATE) as f64 } else { f64::NAN };
-    super::preview::paint_columns(&painter, plot, &buffer, &samples_at, track.color);
+    super::preview::paint_samples(&painter, plot, &buffer, &samples_at, 0.0, track.color);
     painter.line_segment([pos2(plot.left(), mid), pos2(plot.right(), mid)], Stroke::new(1.0_f32, theme::grid_beat()));
     for (k, color) in [tone_color(), noise_color(), metal_color(), model_color()].into_iter().enumerate() {
         if envelopes(&params, 0.001)[k] <= 0.0 {

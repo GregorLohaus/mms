@@ -55,7 +55,7 @@ fn graph(table: &mut Table<'_>, track: &Track, device: Uid, color: Color32) {
     let x = |t: f32| plot.left() + (t / span).min(1.0) * plot.width();
     let buffer = cached_note(table.ui(), device, &params, span);
     let samples_at = |px: f32| if (plot.left()..=plot.right()).contains(&px) { ((px - plot.left()) / plot.width() * span * RATE) as f64 } else { f64::NAN };
-    super::preview::paint_columns(&painter, plot, &buffer, &samples_at, track.color);
+    super::preview::paint_samples(&painter, plot, &buffer, &samples_at, 0.0, track.color);
     painter.line_segment([pos2(plot.left(), plot.center().y), pos2(plot.right(), plot.center().y)], Stroke::new(1.0_f32, theme::grid_beat()));
     // The breath: up over the Attack, held, down over the Release once let go at a second.
     let get = |i: usize, fallback: f32| params.get(i).copied().unwrap_or(fallback);

@@ -5,6 +5,7 @@ use super::devices::{duck_graph, sidechain_row};
 use super::fx_editor::lookahead_row;
 use super::synth_editor::{choice, knobs, value};
 use super::theme;
+use super::waveform::{self, Column, Tint};
 use super::widgets::{self, Table};
 use crate::audio::Probe;
 use crate::model::{Track, Uid, duck};
@@ -35,7 +36,7 @@ impl Lane<'_> {
         ((db - self.range[0]) / (self.range[1] - self.range[0])).clamp(0.0, 1.0)
     }
 
-    /// The same as `waveform::paint` takes it, from -1 at its foot to 1 at its top.
+    /// The same as `waveform::bars` takes it, from -1 at its foot to 1 at its top.
     fn reach(&self, db: f32) -> f32 {
         2.0 * self.share(db) - 1.0
     }
@@ -100,11 +101,14 @@ impl Clock {
     }
 }
 
+/// A bar that isn't there.
+const NOTHING: [f32; 2] = [1.0, -1.0];
+
 /// What a device's probes said over the last while, in columns across a plot that scroll by as it plays.
 struct Columns {
     /// Each the furthest its probes went, none where there weren't any.
     probes: Vec<Option<Probe>>,
-    /// Where `waveform::paint` puts them.
+    /// Where they are.
     rect: Rect,
     /// Where the first one's middle is, and how far apart they are.
     first: f32,
@@ -125,7 +129,7 @@ impl Columns {
         // Columns hold a fixed number of probes counted from the very first one, so a column's contents
         // never change as the picture scrolls; only the newest column fills up.
         let px = 1.0 / ui.ctx().pixels_per_point();
-        let columns = super::waveform::columns_for(painter, plot);
+        let columns = waveform::columns_for(painter, plot);
         let per = (crate::audio::PROBE_HISTORY / columns).max(1) as u64;
         let oldest = seen.saturating_sub(history.len() as u64);
         let end = position / per as f64;
@@ -153,9 +157,20 @@ impl Columns {
         Some(Self { probes, rect: Rect::from_min_max(pos2(left, plot.top()), pos2(left + (columns + 1) as f32 * px, plot.bottom())), first: left + 0.5 * px, apart: px })
     }
 
-    /// A bar for each from and to where `f` says, as `waveform::paint` takes them.
+    /// How loud a sound was, as a wave as far up as down, `f` saying how far.
+    fn wave(&self, painter: &Painter, f: impl Fn(&Probe) -> f32, color: Color32) {
+        waveform::trace(painter, self.rect, Tint::Flat(color), |across| {
+            across.map(|x| {
+                let k = ((x - self.rect.left()) / self.apart).floor();
+                let probe = if k >= 0.0 { self.probes.get(k as usize) } else { None };
+                probe.and_then(Option::as_ref).map_or(Column::GAP, |p| Column::of([-f(p), f(p)]))
+            })
+        });
+    }
+
+    /// A bar for each from and to where `f` says, as `waveform::bars` takes them.
     fn bars(&self, f: impl Fn(&Probe) -> [f32; 2]) -> Vec<[f32; 2]> {
-        self.probes.iter().map(|b| b.as_ref().map_or(super::waveform::GAP, &f)).collect()
+        self.probes.iter().map(|b| b.as_ref().map_or(NOTHING, &f)).collect()
     }
 
     /// A line through each `y` gives a height for.
@@ -202,10 +217,10 @@ pub(super) fn detector<'a>(table: &mut Table<'_>, device: Uid, session: &Session
         return graph;
     };
     let clipped = graph.painter.with_clip_rect(plot);
-    super::waveform::paint(&clipped, columns.rect, columns.bars(|p| [-1.0, lane.reach(heard_db(p))]), theme::text_dim().gamma_multiply(0.6));
+    waveform::bars(&clipped, columns.rect, columns.bars(|p| [-1.0, lane.reach(heard_db(p))]), theme::text_dim().gamma_multiply(0.6));
     for (level, color) in lane.marks {
-        let lit = |p: &Probe| if heard_db(p) > *level { [lane.reach(*level), lane.reach(heard_db(p))] } else { super::waveform::GAP };
-        super::waveform::paint(&clipped, columns.rect, columns.bars(lit), *color);
+        let lit = |p: &Probe| if heard_db(p) > *level { [lane.reach(*level), lane.reach(heard_db(p))] } else { NOTHING };
+        waveform::bars(&clipped, columns.rect, columns.bars(lit), *color);
     }
     lane.mark(&graph.painter, plot);
     graph
@@ -243,16 +258,16 @@ pub(super) fn scope_over(table: &mut Table<'_>, device: Uid, session: &Session, 
     ui.data_mut(|d| d.insert_temp(id.with("scale"), scale));
     let lin = |v: f32| (v / scale).clamp(0.0, 1.0) * 0.96;
     let clipped = painter.with_clip_rect(plot);
-    super::waveform::paint(&clipped, columns.rect, columns.bars(|p| [-lin(p.input), lin(p.input)]), theme::text_dim().gamma_multiply(0.7));
-    super::waveform::paint(&clipped, columns.rect, columns.bars(|p| [-lin(p.output), lin(p.output)]), theme::solo().gamma_multiply(0.9));
+    columns.wave(&clipped, |p| lin(p.input), theme::text_dim().gamma_multiply(0.7));
+    columns.wave(&clipped, |p| lin(p.output), theme::solo().gamma_multiply(0.9));
     if let Some(heard) = &heard {
         let whole = Rect::from_x_y_ranges(columns.rect.x_range(), lane.y_range());
-        super::waveform::paint(&painter.with_clip_rect(lane), whole, columns.bars(|p| [-1.0, heard.reach(heard_db(p))]), theme::arm().gamma_multiply(0.8));
+        waveform::bars(&painter.with_clip_rect(lane), whole, columns.bars(|p| [-1.0, heard.reach(heard_db(p))]), theme::arm().gamma_multiply(0.8));
         heard.mark(&painter, lane);
     }
     if gain_line {
         // Where it follows a waveform it goes up and down within a column: all of the way it goes.
-        super::waveform::paint(&clipped, columns.rect, columns.bars(|p| if p.most > 0.0 { [p.gain, p.most].map(|g| 2.0 * g - 1.0) } else { super::waveform::GAP }), theme::text().gamma_multiply(0.45));
+        waveform::bars(&clipped, columns.rect, columns.bars(|p| if p.most > 0.0 { [p.gain, p.most].map(|g| 2.0 * g - 1.0) } else { NOTHING }), theme::text().gamma_multiply(0.45));
         clipped.add(columns.line(|p| (p.most == 0.0).then(|| plot.top() + (1.0 - p.gain) * plot.height()), Stroke::new(1.6_f32, theme::text())));
     }
     painter.line_segment([pos2(inner.right(), inner.top()), pos2(inner.right(), inner.bottom())], Stroke::new(1.0_f32, theme::playhead().gamma_multiply(0.5)));

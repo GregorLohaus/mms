@@ -3,20 +3,21 @@
 
 use std::collections::BTreeSet;
 
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2};
 
 use super::axis::TimeAxis;
+use super::fades::paint_fade;
 use super::gain_drag::GainDrag;
 use super::slip_drag::SlipDrag;
 use super::clip_editor::Span;
 use super::theme;
 use crate::keymap::{self, Action};
-use crate::model::{Clip, ClipKind, Project, Slice, Slices, Uid, fade_curve};
+use crate::model::{Clip, ClipKind, Project, Slice, Slices, Uid};
 use crate::session::{Focus, Session};
 
 /// A clip's slices from `from` to `to` of its content: a line where each starts and ends, with
 /// `fades`, the clip's own edges, their fades and crossfades (an X across each) but for those at
-/// these edges, which are the clip's (see `paint_fades`), and the parts played backwards marked.
+/// these edges, which are the clip's (see `fades`), and the parts played backwards marked.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_segments(painter: &Painter, rect: Rect, slices: &Slices, from: f64, to: f64, x: &dyn Fn(f64) -> f32, color: Color32, fades: Option<(f64, f64)>) {
     let visible = painter.clip_rect().intersect(rect);
@@ -46,44 +47,6 @@ pub fn paint_segments(painter: &Painter, rect: Rect, slices: &Slices, from: f64,
         if stretch.fade_out > 1e-9 {
             paint_fade(&inside, rect, x(stretch.to - stretch.fade_out), x(stretch.to), false, color);
         }
-    }
-}
-
-pub fn paint_fade(painter: &Painter, rect: Rect, x0: f32, x1: f32, rising: bool, color: Color32) {
-    if x1 - x0 < 0.5 || x1 < painter.clip_rect().left() || x0 > painter.clip_rect().right() {
-        return;
-    }
-    let steps = ((x1 - x0) / 3.0).clamp(4.0, 64.0) as usize;
-    let mut line = Vec::with_capacity(steps + 1);
-    let mut shade = Mesh::default();
-    let dark = Color32::from_black_alpha(80);
-    for k in 0..=steps {
-        let t = k as f64 / steps as f64;
-        let px = x0 + (x1 - x0) * t as f32;
-        let gain = fade_curve(if rising { t } else { 1.0 - t }) as f32;
-        let y = rect.bottom() - gain * rect.height();
-        line.push(pos2(px, y));
-        shade.colored_vertex(pos2(px, rect.top()), dark);
-        shade.colored_vertex(pos2(px, y), dark);
-        if k > 0 {
-            let i = (k as u32) * 2;
-            shade.add_triangle(i - 2, i - 1, i);
-            shade.add_triangle(i - 1, i, i + 1);
-        }
-    }
-    painter.add(shade);
-    painter.add(Shape::line(line, Stroke::new(1.2_f32, color)));
-}
-
-/// The fades of `clip` over `rect`, a stretch of it in which `x` says where each moment of its content is.
-pub fn paint_fades(painter: &Painter, rect: Rect, clip: &Clip, x: &dyn Fn(f64) -> f32, color: Color32) {
-    let ((fin, fout), (a, b)) = (clip.fades(), clip.visible_content());
-    let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    if fin > 1e-9 {
-        paint_fade(&inside, rect, x(a), x(a + fin), true, color);
-    }
-    if fout > 1e-9 {
-        paint_fade(&inside, rect, x(b - fout), x(b), false, color);
     }
 }
 

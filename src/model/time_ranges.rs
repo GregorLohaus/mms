@@ -68,7 +68,7 @@ impl Clip {
 
     /// What `view` shows of it from `start` to `end` of the song, copied, `start` at 0.
     fn heard_parts(&self, start: f64, end: f64, view: View) -> Vec<Clip> {
-        let part = |s: Stretch| Clip { start: s.at - start, offset: s.content, length: s.length, loop_region: None, link: None, fade_in: 0.0, fade_out: 0.0, ..self.clone() };
+        let part = |s: Stretch| Clip { start: s.at - start, offset: s.content, length: s.length, loop_region: None, loop_fades: (0.0, 0.0), link: None, fade_in: 0.0, fade_out: 0.0, ..self.clone() };
         self.stretches(start, end, view).into_iter().map(part).collect()
     }
 
@@ -93,6 +93,7 @@ impl Clip {
         let (a, b) = self.visible_content();
         self.reverse_content(a, b);
         std::mem::swap(&mut self.fade_in, &mut self.fade_out);
+        self.loop_fades = (self.loop_fades.1, self.loop_fades.0);
         if let ClipContent::Midi(m) = &mut self.content {
             for l in &mut m.layers {
                 (l.start, l.end) = (a + b - l.end, a + b - l.start);
@@ -238,7 +239,9 @@ impl Project {
                             made.push(id);
                             let ((fade_in, fade_out), (a, b)) = (clip.fades(), clip.visible_content());
                             let edge = |a: f64, b: f64, fade: f64| if (a - b).abs() < 1e-9 { fade } else { 0.0 };
-                            let (fade_in, fade_out) = (edge(part.offset, a, fade_in), edge(part.offset + part.length, b, fade_out));
+                            let ends = clip.end_fades();
+                            let fade_in = edge(part.offset, a, fade_in).max(edge(start + part.start, clip.start, ends.0));
+                            let fade_out = edge(part.offset + part.length, b, fade_out).max(edge(start + part.end(), clip.end(), ends.1));
                             let part = Clip { id, start: end - part.end(), fade_in, fade_out, ..part };
                             if let Some(t) = self.track_mut(track) {
                                 t.clips.push(part);

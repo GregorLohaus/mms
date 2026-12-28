@@ -585,6 +585,8 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
         let heard = media.retuned(path, &m.pitch).unwrap_or_else(|| buffer.clone());
         let reversed_buffer = if any_reversed { media.retuned_reversed(path, &m.pitch) } else { None };
         let (fin, fout) = clip.fades();
+        // At a looped clip's ends it fades too, over all its passes.
+        let ends = clip.active_loop().map(|_| clip.end_fades()).unwrap_or_default();
         // A comped clip plays each take where the comp picks it, crossfading where it switches.
         let half = m.comp_half(spb);
         let takes: Vec<TakeBuffers> = if m.takes.is_empty() {
@@ -646,6 +648,7 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
                     let mut fades = vec![(swing.heard(pass.0), fin, true), (swing.heard(pass.1), fout, false)];
                     fades.push((swing.heard(piece.start + (stretch.from - piece.content)), stretch.fade_in, true));
                     fades.push((swing.heard(piece.start + (stretch.to - piece.content)), stretch.fade_out, false));
+                    fades.extend([(swing.heard(clip.start), ends.0, true), (swing.heard(clip.end()), ends.1, false)]);
                     if inner_a {
                         fades.push((start, 2.0 * half, true));
                     }

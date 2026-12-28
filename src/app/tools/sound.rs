@@ -590,7 +590,7 @@ pub(super) fn stretch(args: &Args) -> Result<Option<(f64, f64)>, String> {
 pub static SCRIPT: Tool<Run> = Tool {
     name: "script",
     title: "Scripts",
-    about: "Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect: patterns, generators that need no notes coming in, and what is done to notes that do. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them, put together as you like. An Instrument Script is an instrument: it says what a note sounds like, of waves, FM, strings, samples, filters and envelopes. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample.",
+    about: "Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect: patterns, generators and what is done to notes. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them. An Instrument Script is an instrument: it says what a note sounds like, of waves, FM, strings, samples, filters and envelopes. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample.",
     open: false,
     actions: &[
         changes("write", "writes the whole script; tells what is wrong in it, where what was right before plays on, and its knobs", &[DEVICE, SCRIPT_TEXT], |app, ctx, args| {
@@ -877,7 +877,7 @@ pub static SAMPLER: Tool<Run> = Tool {
     about: "Lays samples out over the keys and velocities of a Sampler, or cuts one loop into slices, a key each. get_device zones tells them.",
     open: false,
     actions: &[
-        changes("add", "adds samples as zones, videos too, whose picture the track shows as they play: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are", &[DEVICE, FILES, FROM_KEY], |app, _, args| {
+        changes("add", "adds samples as zones, or videos, whose picture shows as they play: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are", &[DEVICE, FILES, FROM_KEY], |app, _, args| {
             let key = args.get::<String>("key").map(|k| key(&k)).transpose()?;
             load(app, args, args.need("paths")?, key)
         }),

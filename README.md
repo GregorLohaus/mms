@@ -252,7 +252,7 @@ Makes, groups and sets up tracks, and what they send to returns, tracks whose ef
 - `solo`: Only it and other soloed ones are heard
 - `inverted`: The phase of what comes out of it is turned
 - `armed`: Its input is recorded when the song is
-- `input`: What it records and, as its monitor says, lets through: none, a channel of the input device from 1, two side by side as 1+2, system for what the computer plays (get_library audio_inputs), or what another track or a device on it plays, by its key (get_library audio_sources)
+- `input`: What it records and lets through: none, a channel of the input device from 1, two side by side as 1+2, system for what the computer plays (get_library audio_inputs), or what another track or a device on it plays, by its key (get_library audio_sources)
 - `monitor`: When its input is heard: auto is while it is armed, unless the song plays without recording
 - `collapsed`: A group's tracks are hidden in the arrangement
 - `own_process`: Its plugins run in a process of their own, so that one that crashes takes nothing with it
@@ -264,33 +264,35 @@ Makes, groups and sets up tracks, and what they send to returns, tracks whose ef
 
 ### `clips`
 
-Makes, moves, opens, links and fills clips of the arrangement. get_clips tells of them, and the notes tool writes what is in one.
+Makes and changes clips. get_clips tells of them; the notes tool writes notes.
 
 | Action | What it does |
 | --- | --- |
 | `add track kind start length` | adds an empty clip to a track; gives its id |
-| `set clip [name] [start] [length] [muted] [gain] [track]` | changes what is given of a clip: renames, moves, trims or mutes it, sets how loud it is |
+| `set clip [name] [start] [length] [muted] [gain] [fade_in] [fade_out] [track]` | changes what is given of a clip: renames, moves, trims or mutes it, sets how loud it is and how it fades |
 | `remove clips` | deletes clips |
 | `import path beat [track]` | adds a media or MIDI file as a clip; gives its id |
 | `place entry beat [track]` | adds a clip from the clip bank; gives its id |
 | `remove_from_bank entries` | takes clips out of the clip bank; gives how many |
 | `open clip` | shows a clip in the editor, one on the timeline or in the Clip Launcher |
 | `select clips` | selects clips and no others |
-| `link clips` | makes clips of the same content one another's: what is changed in one changes in all; gives how many |
+| `link clips` | has clips of the same content share it: what is changed in one changes in all; gives how many |
 | `unlink clips` | gives clips a content of their own again |
 | `link_identical track` | links all clips of a track that are the same |
 | `set_file clip path` | has an audio or video clip play another file; gives its new length |
 | `loop clip [range] [on]` | has a clip repeat a range, or with `on` all it plays, fitted to whole beats; else nothing |
 | `choose_take clip take start end` | has a part of a clip play one of its takes |
 
-- `track`: For add, link_identical: A track's id. For set, import, place: A track's id; without it, a new track or, for a clip there is, the one it is on
+- `track`: For add, link_identical: A track's id. For set, import, place: A track's id; else a new track, or the one it is on
 - `kind`: What it holds
 - `start`: For add, set: Where it starts (in beats). For choose_take: From where (in beats of the content)
-- `length`: For add: How long it is (in beats). For set: How long it is: what it holds isn't stretched but cut off or shown (in beats)
+- `length`: For add: How long it is (in beats). For set: How long it is, by trimming (in beats)
 - `clip`: A clip's id
-- `name`: What the clip is called; those linked to it too
+- `name`: Its name, and that of those linked to it
 - `muted`: It is there but not heard or seen
 - `gain`: How loud it is of its own; -60 is off (in dB)
+- `fade_in`: How long it fades in at its start, over a loop's passes (in beats)
+- `fade_out`: How long it fades out at its end (in beats)
 - `clips`: The ids of clips
 - `path`: A file's whole path
 - `beat`: Where in the song (in beats)
@@ -315,7 +317,7 @@ Copies, cuts, pastes and duplicates a range of time inside one clip.
 - `clip`: A clip's id
 - `start`: From where (in beats of the content)
 - `end`: To where (in beats of the content)
-- `sliced`: By cutting the clip into slices, which leaves what it is made of as it is. Without it, its notes or frames themselves change
+- `sliced`: By cutting it into slices, not changing its notes or frames
 - `at`: Where in the clip (in beats of the content)
 
 ### `clip_slices`
@@ -334,7 +336,7 @@ Cuts a clip's content into slices and arranges them. Times are in beats of the c
 | `reverse clip slice` | plays a slice backwards, or forwards again |
 | `reverse_range clip start end` | plays a range of the clip backwards |
 | `crossfade clip slice right length` | fades a slice into the one after it |
-| `fade clip slice fade length` | sets how long a slice fades in or out |
+| `fade clip [slice] fade length` | sets how long a slice fades in or out; without one, what the clip plays, in every pass of its loop |
 | `gain clip slices gain` | sets how loud slices of a sound are, on top of the clip |
 | `join clip slices` | makes slices one; gives its id |
 | `link clip slice slices` | has slices play the same part of the original as `slice` |
@@ -395,7 +397,7 @@ Edits the pitch of the notes sung or played, one at a time, in an audio clip's f
 | `reset clip [notes] [take]` | has notes be as they were sung and found again |
 
 - `clip`: A clip's id
-- `notes`: For set, join: Which notes, each by a moment in it in seconds of the file, as its start (get_clips sung) (in seconds). For correct, reset: Which notes, each by a moment in it in seconds of the file, as its start (get_clips sung); all without it (in seconds)
+- `notes`: For set, join: Which notes, each by a moment in it, as its start (get_clips sung) (in seconds). For correct, reset: Which notes, each by a moment in it, as its start (get_clips sung); all without it (in seconds)
 - `take`: The take whose file it is (get_clips takes); the clip's own file without it
 - `pitch`: The MIDI note number to sing it at, between notes too: 60.5 is a quarter tone over middle C
 - `shift`: Instead of pitch: how far from where it was sung (in semitones)
@@ -681,7 +683,7 @@ Writes the steps an Acid Synth plays, or those an Arpeggiator plays its keys by.
 
 ### `script`
 
-Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect: patterns, generators that need no notes coming in, and what is done to notes that do. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them, put together as you like. An Instrument Script is an instrument: it says what a note sounds like, of waves, FM, strings, samples, filters and envelopes. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample.
+Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect: patterns, generators and what is done to notes. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them. An Instrument Script is an instrument: it says what a note sounds like, of waves, FM, strings, samples, filters and envelopes. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample.
 
 | Action | What it does |
 | --- | --- |
@@ -745,7 +747,7 @@ Lays samples out over the keys and velocities of a Sampler, or cuts one loop int
 
 | Action | What it does |
 | --- | --- |
-| `add device paths [key]` | adds samples as zones, videos too, whose picture the track shows as they play: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are |
+| `add device paths [key]` | adds samples as zones, or videos, whose picture shows as they play: each at the note in its name, or a key each; they are gone through in the background, and get_device zones says while they are |
 | `import device path` | takes an SFZ instrument in the place of the zones |
 | `plays device plays` | sets which of the two it plays; the other is kept |
 | `set_zone device zone [sample] [root] [keys] [key_fade] [velocities] [velocity_fade] [tune] [tracking] [gain] [pan] [start] [end] [loop] [loop_start] [loop_end] [loop_fade] [robin] [choke] [play]` | changes what is given of a zone |
@@ -1806,7 +1808,7 @@ Sources: [device catalog and normalization](src/model/device.rs), [insertion and
 A clip plays its own timeline, its **content**, from its offset, and may loop a region of it. Every kind of clip is made of the same things:
 
 - **Slices** cut the content into pieces. Each plays a stretch of the clip's **material**, forwards or backwards, with fades or crossfades. Where no slice is, the clip is silent. An unsliced clip is one slice playing all of its material as it is.
-- **Fades** of the clip itself are at its edges. Looped, they are at its loop's: every pass fades in and out, wherever the clip is cut or made longer.
+- **Fades** of the clip itself are at its edges. Looped, they go over all of its passes, and its loop has others, at which every pass fades in and out, wherever the clip is cut or made longer.
 - A **loop** turned on (by the clip's edge in the arranger, the Loop switch, an agent, or the launcher, which plays a clip round and round) goes round in whole musical steps, so that each pass comes in time whatever the length of a sample: a kick of 1.0054 beats every beat. A length that is a note value, dotted and triplets too, stays as it is. Else it is the bars that fit where less than a quarter of one is left over, as a tail is, the nearest beat, or under a beat the nearest half, quarter, eighth and so on. A loop longer than the file has silence at its end, a shorter one cuts its tail. With Option held, or the grid off, it is just as long as what the clip plays, and the loop's own edges and lengths can be anything.
 - **Material** is what slices play: a MIDI clip's notes, a drawing's frames, a stretch of an audio or video file. A clip keeps its material on one timeline, and each slice points at a stretch of it.
 - Placing a slice over others cuts them back or splits them, as clips do on a track. **Duplicate** makes a slice sharing the original's material: editing a note heard through either changes both. **Copy and paste** sliced into the clip they came from makes linked slices too, playing the same material; pasted into another clip, which can't share it, they get a copy of their own. For a file the copy is the same stretch of the file, so a file's slices paste only into a clip of that file. **Unlink** gives a slice (or every one picked) a copy of its own; **Link** makes the picked slices play what the right-clicked one plays, sharing its material from then on. A note drawn where no slice is, or a frame painted there, gets a new slice filling the gap, with material of its own. **Join** (Cmd+J) makes the picked slices one slice: slices that play on from each other (each the next stretch of the same material, the same way) as they are; a MIDI clip's others as what they play, set down as material of its own; a drawing's only when they play on from each other. A sound's that don't are written to a file when all of the clip's are picked, or when the time they are in is selected (see Join Range).
@@ -1814,6 +1816,8 @@ A clip plays its own timeline, its **content**, from its offset, and may loop a 
 **How loud** an audio or video clip is of its own, from off to +48 dB: Cmd+Shift-drag its middle up or down, in the arranger or the audio editor, by tenths of a dB, which show beside the pointer while the wave follows. In a sliced clip it is the slice under the pointer that changes, on top of the clip's gain; of several clips or slices picked all change by as much. The clip's settings have a row for each.
 
 **Which part** a clip plays: Shift-drag its middle, in the arranger or the audio editor, and what it plays moves under it while the clip stays where it is and as long as it is, as far as there is more of its file, notes or drawings, on the grid or with Option freely. A sliced clip's slices go along as one; a looped clip starts elsewhere in its loop, which stays. Several clips picked go together, each as far as it can. Over the sound of a sliced clip in the editor, and in the strip, it is the slice there that slips. Open on its own a clip's content stays in sight, and what the clip shows of it is what moves.
+
+**Fades** at a clip's ends are dragged in the arranger, by the dots under its title, which show in a clip selected or pointed at that has room for them: on the grid or with Option freely, as far as the other fade, and all clips picked by as much. They go over everything the clip plays, however often it loops. A looped clip has others for its loop, heard in every pass, which are the ones set in the audio editor's lane; the clip's settings have rows for both (**Clip fade** and **Loop fade**). Without a loop they are the same fades, wherever they are set. A clip that starts to loop keeps its fades at its ends; one that stops keeps its loop's where it has none there. Splitting or trimming leaves no fade at the cut.
 
 At a clip's own start and end there is one fade, the clip's, also where a slice starts or ends there: it is set in the lane, and the slice's in the strip are those at its other edges.
 

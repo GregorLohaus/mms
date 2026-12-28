@@ -738,6 +738,51 @@ fn a_clip_slips_over_what_it_plays_with_shift_held_and_stays_where_it_is() {
 }
 
 #[test]
+fn a_clips_ends_have_fade_handles_in_the_arranger_that_leave_its_edges_free() {
+    let file = tone("fades");
+    let mut desk = Desk::new(View::Arranger);
+    let (id, other) = (desk.add_file(&file, 1.0), desk.add_file(&file, 5.0));
+    desk.app.arranger.axis.px_per_beat = 100.0;
+    desk.app.session.grid = crate::session::Grid::Fixed(0.25);
+    let looped = desk.app.project.clip_mut(id).unwrap();
+    looped.set_loop(Some((0.0, 1.0)));
+    desk.rest();
+    // Just inside of its ends, under its title: at the top of its row, `at` pixels from beat `beat`.
+    let handle = |desk: &Desk, beat: f64, at: f32| {
+        let middle = desk.at(0, beat);
+        let half = desk.app.project.tracks[0].height / 2.0;
+        pos2(middle.x + at, middle.y - half + 14.0 + 7.0)
+    };
+    let drag = |desk: &mut Desk, from: Pos2, by: f32| {
+        desk.drag(from, from + vec2(by, 0.0));
+        desk.rest();
+    };
+    let fades = |desk: &Desk, id: Uid| desk.app.project.clip(id).map(|c| (c.end_fades(), c.loop_fades)).unwrap();
+    let steps = desk.app.history.entries().len();
+    let from = handle(&desk, 1.0, 12.0);
+    drag(&mut desk, from, 48.0);
+    assert_eq!(fades(&desk, id), ((0.5, 0.0), (0.0, 0.0)), "on the grid, at its end and not in its loop");
+    assert_eq!(desk.app.history.entries()[steps..].iter().filter(|e| e.label == "Fade").count(), 1);
+    let clip = desk.app.project.clip(id).unwrap();
+    assert_eq!((clip.start, clip.length), (1.0, 2.0));
+
+    // Both picked: by as much each, and never into the other fade.
+    desk.app.session.selection.clips = [id, other].into();
+    let from = handle(&desk, 3.0, -12.0);
+    drag(&mut desk, from, -75.0);
+    assert_eq!((fades(&desk, id).0, fades(&desk, other).0), ((0.5, 0.75), (0.0, 0.75)));
+    let from = handle(&desk, 2.25, 0.0);
+    drag(&mut desk, from, -120.0);
+    assert_eq!((fades(&desk, id).0, fades(&desk, other).0), ((0.5, 1.5), (0.0, 2.0)));
+
+    // At the edge itself it is trimmed.
+    desk.app.session.selection.clips = [other].into();
+    let from = handle(&desk, 5.0, 2.0) + vec2(0.0, 30.0);
+    drag(&mut desk, from, 50.0);
+    assert_eq!(desk.app.project.clip(other).unwrap().start, 5.5);
+}
+
+#[test]
 fn the_editors_timeline_is_the_arrangers_time_wherever_its_window_is() {
     let mut desk = Desk::new(View::Arranger);
     let id = desk.add_clip(ClipKind::Midi, 0, 4.0);

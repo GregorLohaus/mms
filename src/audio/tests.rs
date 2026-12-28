@@ -1551,7 +1551,7 @@ fn a_looped_clips_fades_are_heard_in_every_pass() {
     if let ClipContent::Audio(m) = &mut clip.content {
         m.path = Some(path.clone());
     }
-    (clip.loop_region, clip.fade_out) = (Some((0.0, 2.0)), 1.0);
+    (clip.loop_region, clip.loop_fades) = (Some((0.0, 2.0)), (0.0, 1.0));
     project.track_mut(t).unwrap().clips.push(clip);
     let mut rig = Rig::new();
     let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
@@ -1706,7 +1706,7 @@ fn heard_and_drawn(edit: impl FnOnce(&mut crate::model::Clip), seconds: f32) -> 
     (2..(seconds * 100.0) as usize - 2)
         .map(|k| {
             let at = k as f64 / 100.0;
-            let drawn = clip.sounding(clip.content_at(at), 1.0).iter().map(|s| s.2).sum();
+            let drawn = clip.sounding_at(at, 1.0).iter().map(|s| s.2).sum();
             (out[(at * SR as f64) as usize].abs() / 0.2, drawn)
         })
         .collect()
@@ -1733,6 +1733,25 @@ fn a_clip_and_the_slice_at_its_edge_fade_once_and_as_drawn() {
     }
     let half = levels[48].0;
     assert!((half - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.02, "one fade, not two: {half}");
+}
+
+#[test]
+fn a_looped_clip_fades_at_its_ends_over_the_fades_of_its_passes_as_drawn() {
+    let set = |clip: &mut crate::model::Clip| {
+        clip.set_loop(Some((0.0, 1.0)));
+        clip.set_fades(Some(0.25), Some(0.25));
+        clip.set_end_fades(Some(2.0), Some(1.5));
+    };
+    let levels = heard_and_drawn(set, 4.0);
+    for (k, (heard, drawn)) in levels.iter().enumerate().filter(|(k, _)| !(k + 2).is_multiple_of(100)) {
+        assert!((heard - drawn).abs() < 0.03, "at {}: {heard} heard, {drawn} drawn", (k + 2) as f64 / 100.0);
+    }
+    let rise = |x: f64| crate::model::fade_curve(x) as f32;
+    let near = |at: usize, level: f32| assert!((levels[at - 2].0 - level).abs() < 0.03, "at {at}: {} for {level}", levels[at - 2].0);
+    near(50, rise(0.25));
+    near(110, rise(0.55) * rise(0.4));
+    near(225, 1.0);
+    near(350, rise(1.0 / 3.0));
 }
 
 #[test]

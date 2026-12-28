@@ -980,9 +980,7 @@ impl Project {
         right.id = self.new_id();
         let new = right.id;
         self.tracks[t].clips[c].length = beat - clip.start;
-        if clip.active_loop().is_none() {
-            self.tracks[t].clips[c].fade_out = 0.0;
-        }
+        self.tracks[t].clips[c].fade_out = 0.0;
         self.tracks[t].clips.insert(c + 1, right);
         Some(new)
     }
@@ -1872,9 +1870,13 @@ mod tests {
         let t = p.add_track("A");
         let mut clip = p.new_clip(ClipKind::Audio, 8.0, 10.0);
         (clip.offset, clip.fade_in, clip.fade_out) = (1.0, 1.0, 2.0);
+        // What the loop's pass has is nothing without a loop.
+        clip.loop_fades = (4.0, 4.0);
         let ends = |c: &Clip| [8.0, 9.0, 18.0].map(|b| c.fade_gain(b));
         assert_eq!(ends(&clip), [0.0, 1.0, 0.0], "without a loop, at its ends");
-        clip.loop_region = Some((0.0, 4.0));
+        clip.set_loop(Some((0.0, 4.0)));
+        (clip.fade_in, clip.fade_out) = (0.0, 0.0);
+        clip.loop_fades = (1.0, 2.0);
         let id = clip.id;
         p.track_mut(t).unwrap().clips.push(clip);
         // Passes start at 7, 11 and 15; it starts a beat into the first and ends within the last.

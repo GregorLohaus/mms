@@ -86,6 +86,7 @@ mod transfer;
 pub mod velocity_editor;
 pub mod time_tools;
 pub mod clip_drop;
+pub mod fades;
 pub mod gain_drag;
 pub mod slip_drag;
 pub mod clip_editor;

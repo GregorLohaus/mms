@@ -123,7 +123,7 @@ pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: Ti
             let slot = clips.first().filter(|id| project.slot_of(**id).is_some());
             if let Some(clip) = slot.and_then(|id| project.clip_mut(*id)) {
                 let origin = clip.start - clip.offset;
-                clip.loop_region = Some((time.start - origin, time.end - origin));
+                clip.set_loop(Some((time.start - origin, time.end - origin)));
             } else {
                 project.loop_range = (time.start, time.end);
                 session.transport.looping = true;

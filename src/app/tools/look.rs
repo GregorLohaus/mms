@@ -279,6 +279,7 @@ fn clips(app: &mut App, _: &egui::Context, args: &Args) -> Did {
             "linked_as": c.link.map(|l| l.0),
             "muted": c.muted,
             "fades": Some([round(c.fades().0), round(c.fades().1)]).filter(|f| *f != [0.0, 0.0]),
+            "end_fades": Some([round(c.end_fades().0), round(c.end_fades().1)]).filter(|f| c.active_loop().is_some() && *f != [0.0, 0.0]),
             "gain_db": c.gain_db(None).map(|db| round(db)).filter(|db| *db != 0.0),
             "holds": content(c),
         })

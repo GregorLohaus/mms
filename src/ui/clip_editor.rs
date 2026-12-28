@@ -762,7 +762,7 @@ impl ClipEditor {
                     if toggled {
                         c.set_looping(region.is_none(), steps);
                     } else {
-                        c.loop_region = region;
+                        c.set_loop(region);
                     }
                     session.action_label = Some("Clip Loop".into());
                 }

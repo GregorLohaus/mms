@@ -6,6 +6,7 @@ use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2,
 };
 
+use super::fades::{self, Handle};
 use super::gain_drag::GainDrag;
 use super::slip_drag::SlipDrag;
 use super::axis::{self, TimeAxis};
@@ -24,13 +25,6 @@ const HANDLE_H: f32 = 14.0;
 /// between them to grab.
 const STRIP_H: f32 = 22.0;
 const HIT: f32 = 6.0;
-const FADE_Y: f32 = 7.0;
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum FadeHandle {
-    ClipIn,
-    ClipOut,
-}
 
 fn within(s: &Span, content: f64) -> bool {
     content >= s.start - s.shift - 1e-9 && content <= s.end - s.shift + 1e-9
@@ -43,12 +37,12 @@ fn nearest<T>(found: Vec<(f32, T)>, x: f32) -> Option<T> {
 
 /// Where the clip's fade handles show: at its own edges or, looped, at its loop's in each pass there is
 /// room for them in. A slice's own fades, away from those edges, are in the strip.
-fn fade_points(clip: &Clip, spans: &[Span], axis: &TimeAxis) -> Vec<(FadeHandle, f64, f64)> {
+fn fade_points(clip: &Clip, spans: &[Span], axis: &TimeAxis) -> Vec<(Handle, f64, f64)> {
     let ((fin, fout), (a, b)) = (clip.fades(), clip.visible_content());
     if spans.len() > 1 && axis.x(b) - axis.x(a) < HIT * 4.0 {
         return Vec::new();
     }
-    let handles = [(FadeHandle::ClipIn, a + fin), (FadeHandle::ClipOut, b - fout)];
+    let handles = [(Handle::In, a + fin), (Handle::Out, b - fout)];
     spans.iter().flat_map(|s| handles.into_iter().filter(|(_, c)| within(s, *c)).map(|(handle, c)| (handle, c, s.shift))).collect()
 }
 
@@ -111,7 +105,7 @@ pub struct AudioEditor {
     /// there.
     marker: Option<(Uid, u32, f64, Option<u32>)>,
     strip: super::slices::Strip,
-    fade_drag: Option<(Uid, FadeHandle, f64)>,
+    fade_drag: Option<(Uid, Handle, f64)>,
     gain: Option<GainDrag>,
     slip: Option<SlipDrag>,
     moving: Option<(Uid, f64)>,
@@ -173,10 +167,8 @@ fn animation_controls(ui: &mut Ui, rect: Rect, project: &mut Project, session: &
                 }
                 widgets::note_cell(ui, drawing.markers.len().to_string());
             });
-            let (a, b) = clip.visible_content();
-            let [fade_in, fade_out] = fade_rows(table, clip.fades(), b - a);
-            clip.set_fades(fade_in, fade_out);
-            if fade_in.or(fade_out).is_some() {
+            let changed = fade_rows(table, clip);
+            if changed.set(clip) {
                 label = Some("Fade");
             }
         });
@@ -194,14 +186,38 @@ fn panel_heading(table: &mut widgets::Table<'_>, text: &str, closable: bool) -> 
     close
 }
 
-/// A clip's fade in and out, in beats, each a row, `length` what of it they are at the ends of.
-/// Gives what each was changed to.
-fn fade_rows(table: &mut widgets::Table<'_>, fades: (f64, f64), length: f64) -> [Option<f64>; 2] {
+/// What a clip's fades were changed to: those of what it plays, and those at its ends.
+#[derive(Default)]
+struct Fades {
+    pass: [Option<f64>; 2],
+    ends: [Option<f64>; 2],
+}
+
+impl Fades {
+    /// Sets them. Says whether there were any.
+    fn set(&self, clip: &mut Clip) -> bool {
+        clip.set_fades(self.pass[0], self.pass[1]);
+        clip.set_end_fades(self.ends[0], self.ends[1]);
+        self.pass.iter().chain(&self.ends).any(Option::is_some)
+    }
+}
+
+/// A clip's fades, in beats, each a row: in and out, and where it is looped those of each pass and
+/// those at the clip's ends apart. Gives what each was changed to.
+fn fade_rows(table: &mut widgets::Table<'_>, clip: &Clip) -> Fades {
     table.heading("Fades");
-    [("Fade in", fades.0), ("Fade out", fades.1)].map(|(name, mut fade)| {
-        let changed = table.row(name, |ui| widgets::fill(ui, egui::DragValue::new(&mut fade).range(0.0..=length).speed(0.01).fixed_decimals(2).suffix(" beats")).changed());
-        changed.then_some(fade)
-    })
+    let mut rows = |names: [&str; 2], fades: (f64, f64), length: f64| {
+        [(names[0], fades.0, length - fades.1), (names[1], fades.1, length - fades.0)].map(|(name, mut fade, most)| {
+            let changed = table.row(name, |ui| widgets::fill(ui, egui::DragValue::new(&mut fade).range(0.0..=most).speed(0.01).fixed_decimals(2).suffix(" beats")).changed());
+            changed.then_some(fade)
+        })
+    };
+    let (a, b) = clip.visible_content();
+    if clip.active_loop().is_none() {
+        return Fades { pass: rows(["Fade in", "Fade out"], clip.fades(), b - a), ..Default::default() };
+    }
+    let pass = rows(["Loop fade in", "Loop fade out"], clip.fades(), b - a);
+    Fades { pass, ends: rows(["Clip fade in", "Clip fade out"], clip.end_fades(), clip.length) }
 }
 
 /// A warped clip's markers in span `s`, `active` the one being dragged.
@@ -233,16 +249,18 @@ fn paint_markers(painter: &egui::Painter, handles: Rect, wave: Rect, clip: &Clip
 }
 /// A clip's fades over the lane and their handles, `hot` the one under the pointer or dragged.
 #[allow(clippy::too_many_arguments)]
-fn paint_fades(painter: &egui::Painter, wave: Rect, clip: &Clip, spans: &[Span], hot: Option<(Uid, FadeHandle, f64)>, ink: Color32, axis: &TimeAxis, fade_y: f32) {
+fn paint_fades(painter: &egui::Painter, wave: Rect, clip: &Clip, spans: &[Span], hot: Option<(Uid, Handle, f64)>, ink: Color32, axis: &TimeAxis, fade_y: f32, single: bool) {
     for s in spans {
         let part = Rect::from_x_y_ranges(axis.x(s.start).max(wave.left())..=axis.x(s.end).min(wave.right()), wave.y_range());
-        super::slices::paint_fades(painter, part, clip, &|c| axis.x(c + s.shift), ink);
+        fades::paint(painter, part, clip, &|c| axis.x(c + s.shift), ink);
+        if !single {
+            fades::paint_ends(painter, part, clip, &|beat| axis.x(beat), ink);
+        }
     }
     for (handle, c, shift) in fade_points(clip, spans, axis) {
         let p = pos2(axis.x(c + shift), fade_y);
         let lit = hot.is_some_and(|h| h.0 == clip.id && h.1 == handle && (h.2 - shift).abs() < 1e-9);
-        let r = if lit { 5.0 } else { 3.5 };
-        painter.circle_filled(p, r, if lit { theme::select() } else { ink });
+        handle.paint(painter, p, lit, ink);
     }
 }
 
@@ -349,8 +367,8 @@ impl AudioEditor {
         widgets::table_in(ui, ("audio_controls", clip_id), rect, |table| {
             let Some(clip) = project.clip_mut(clip_id) else { return };
             let clip_name = clip.name.clone();
-            let ((first, last), fades) = (clip.visible_content(), clip.fades());
-            let mut changed = [None; 2];
+            let before = clip.clone();
+            let mut changed = Fades::default();
             let mut looped = clip.loop_region.is_some();
             let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut clip.content else { return };
             widgets::List::new("rows").show(table, |table| {
@@ -543,15 +561,14 @@ impl AudioEditor {
                     }
                     widgets::note_cell(ui, count);
                 });
-                changed = fade_rows(table, fades, last - first);
-                if changed.iter().any(Option::is_some) {
-                    label = Some("Fade");
-                }
+                changed = fade_rows(table, &before);
             });
             if looped != clip.loop_region.is_some() {
                 clip.set_looping(looped, bar);
             }
-            clip.set_fades(changed[0], changed[1]);
+            if changed.set(clip) {
+                label = Some("Fade");
+            }
         });
 
         if let Some(apply) = apply.take()
@@ -680,7 +697,7 @@ impl AudioEditor {
         let sliced = !collapsed && ids.iter().any(|id| project.clip(*id).is_some_and(|c| c.kind() != crate::model::ClipKind::Midi && !c.content.slices().is_empty()));
         let strip = Rect::from_min_max(pos2(canvas.left(), handles.bottom()), pos2(canvas.right(), (handles.bottom() + if sliced { STRIP_H } else { 0.0 }).min(canvas.bottom())));
         let wave = Rect::from_min_max(pos2(canvas.left(), strip.bottom()), pos2(canvas.right(), (canvas.bottom() - 1.0).max(strip.bottom())));
-        let fade_y = wave.top() + FADE_Y;
+        let fade_y = wave.top() + fades::TOP;
 
         let track_color = project.track(track_id).map_or(theme::accent(), |t| t.color);
         let items: Vec<Item> = ids
@@ -712,19 +729,11 @@ impl AudioEditor {
             }
             nearest(found, x)
         };
-        let near_fade = |p: &Project, at: Pos2| -> Option<(Uid, FadeHandle, f64)> {
-            let rank = |h: FadeHandle, x: f32| {
-                let side = match h {
-                    FadeHandle::ClipIn => at.x < x,
-                    FadeHandle::ClipOut => at.x > x,
-                };
-                pos2(x, fade_y).distance(at) + if side { 0.5 } else { 0.0 }
-            };
+        let near_fade = |p: &Project, at: Pos2| -> Option<(Uid, Handle, f64)> {
             items
                 .iter()
                 .filter_map(|it| p.clip(it.id).map(|c| (it, c)))
-                .flat_map(|(it, c)| fade_points(c, &it.spans, axis).into_iter().map(move |(h, c, shift)| (it.id, h, shift, rank(h, axis.x(c + shift)))))
-                .filter(|f| f.3 <= 8.5)
+                .flat_map(|(it, c)| fade_points(c, &it.spans, axis).into_iter().filter_map(move |(h, c, shift)| Some((it.id, h, shift, h.reach(pos2(axis.x(c + shift), fade_y), at)?))))
                 .min_by(|a, b| a.3.total_cmp(&b.3))
                 .map(|f| (f.0, f.1, f.2))
         };
@@ -857,8 +866,8 @@ impl AudioEditor {
                 let at_content = content(shift);
                 let (first, last) = c.visible_content();
                 match handle {
-                    FadeHandle::ClipIn => c.set_fades(Some(at_content - first), None),
-                    FadeHandle::ClipOut => c.set_fades(None, Some(last - at_content)),
+                    Handle::In => c.set_fades(Some(at_content - first), None),
+                    Handle::Out => c.set_fades(None, Some(last - at_content)),
                 }
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                 label = Some("Fade");
@@ -1005,7 +1014,7 @@ impl AudioEditor {
                 if single {
                     painter.text(pos2(wave.left() + 6.0, wave.bottom() - 4.0), Align2::LEFT_BOTTOM, if drawing.warped() { "Warped" } else { "As drawn" }, FontId::proportional(10.5), theme::text_dim());
                 }
-                paint_fades(&painter, wave, clip, &item.spans, hot_fade, ink, axis, fade_y);
+                paint_fades(&painter, wave, clip, &item.spans, hot_fade, ink, axis, fade_y, single);
                 continue;
             };
             let video = matches!(clip.content, ClipContent::Video(_));
@@ -1032,6 +1041,8 @@ impl AudioEditor {
                     inside.line_segment([pos2(x0, header.top()), pos2(x0, wave.bottom())], Stroke::new(1.0_f32, Color32::from_black_alpha(140)));
                 }
                 let mut wave_rect = wave;
+                // In the song through the fades at its ends too, which its content on its own hasn't.
+                let sounds = |c: f64| if single { clip.sounding(c, spb) } else { clip.sounding_at(c + s.shift, spb) };
                 if let Some((frames, interval, aspect)) = film.as_ref().filter(|f| !f.0.is_empty()) {
                     let strip_h = if buffer.is_some() { (wave.height() * 0.5).min(46.0) } else { wave.height() };
                     let strip = Rect::from_min_max(wave.min, pos2(wave.right(), wave.top() + strip_h));
@@ -1052,7 +1063,7 @@ impl AudioEditor {
                     for (take, b) in &takes {
                         let rate = b.rate as f64;
                         let at = |x: f32| {
-                            clip.sounding(local.written(x), spb).into_iter().filter(|t| t.0 == *take).map(|(_, s, g)| (s * rate, g)).collect()
+                            sounds(local.written(x)).into_iter().filter(|t| t.0 == *take).map(|(_, s, g)| (s * rate, g)).collect()
                         };
                         super::preview::paint_mix(&inside, wave_rect, b, &at, ink);
                     }
@@ -1062,7 +1073,7 @@ impl AudioEditor {
                     let rate = b.rate as f64;
                     // As it sounds: through its slices' fades and crossfades and, inside the clip,
                     // its own fades.
-                    let at = |x: f32| clip.sounding(local.written(x), spb).into_iter().map(|(_, s, g)| (s * rate, g)).collect();
+                    let at = |x: f32| sounds(local.written(x)).into_iter().map(|(_, s, g)| (s * rate, g)).collect();
                     super::preview::paint_mix(&inside, wave_rect, b, &at, ink);
                 } else if single && buffer.is_none() {
                     let error = path.as_deref().and_then(|p| media.audio_error(p));
@@ -1107,7 +1118,7 @@ impl AudioEditor {
                 }
                 paint_markers(&inside, handles, wave, clip, s, &local, self.marker.filter(|m| m.0 == item.id).map(|m| m.1));
             }
-            paint_fades(&painter, wave, clip, &item.spans, hot_fade, ink, axis, fade_y);
+            paint_fades(&painter, wave, clip, &item.spans, hot_fade, ink, axis, fade_y, single);
             if !single {
                 super::clip_editor::paint_passes(&painter, wave, clip, axis, item.color);
             }

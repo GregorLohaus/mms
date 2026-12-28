@@ -1084,4 +1084,57 @@ mod tests {
         clip.slip(100.0, Some(10.0), 1.0);
         assert_eq!(clip.offset, 16.0, "ten seconds at 120 are twenty beats");
     }
+
+    #[test]
+    fn a_clip_has_fades_at_its_ends_and_others_in_its_loop() {
+        let mut p = crate::model::Project::empty();
+        let t = p.add_track("A");
+        let mut clip = p.new_clip(crate::model::ClipKind::Audio, 0.0, 8.0);
+        clip.set_end_fades(Some(1.0), Some(2.0));
+        assert_eq!((clip.fades(), clip.end_fades()), ((1.0, 2.0), (1.0, 2.0)), "without a loop there is one at each edge");
+        clip.set_fades(Some(7.0), None);
+        assert_eq!(clip.fades(), (6.0, 2.0), "neither goes into the other");
+        clip.set_fades(Some(1.0), None);
+        // Looped, they stay where they are; its passes have others.
+        clip.set_loop(Some((0.0, 2.0)));
+        assert_eq!((clip.fades(), clip.end_fades()), ((0.0, 0.0), (1.0, 2.0)));
+        clip.set_fades(Some(0.5), Some(0.25));
+        clip.set_end_fades(Some(5.0), Some(4.0));
+        assert_eq!((clip.fades(), clip.end_fades()), ((0.5, 0.25), (5.0, 3.0)));
+        let whole = clip.clone();
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(near(whole.fade_gain(1.0), crate::model::fade_curve(0.2) as f32) && near(whole.fade_gain(2.0), 0.0));
+        // Not looped any more, it has the loop's where it has none itself.
+        let mut off = clip.clone();
+        off.fade_in = 0.0;
+        off.set_loop(None);
+        assert_eq!((off.fades(), off.loop_fades), ((0.5, 3.0), (0.0, 0.0)));
+        // One linked to it does the same.
+        let mut linked = whole.clone();
+        linked.set_shared(&off.shared());
+        assert_eq!(linked.fades(), (5.0, 3.0));
+
+        // Split, each part keeps the fade at the end it has, and none is at the cut.
+        let id = clip.id;
+        p.track_mut(t).unwrap().clips.push(clip.clone());
+        let right = p.split_clip(id, 3.0).unwrap();
+        let ends = |p: &crate::model::Project, id| p.clip(id).map(|c| (c.end_fades(), c.loop_fades)).unwrap();
+        assert_eq!((ends(&p, id), ends(&p, right)), (((3.0, 0.0), (0.5, 0.25)), ((0.0, 3.0), (0.5, 0.25))));
+
+        // Joined, it sounds as it did: fades longer than a pass go over the whole. (At its very ends it
+        // has that one fade and not its first and last passes' under it.)
+        p.track_mut(t).unwrap().clips = vec![clip];
+        let made = p.join_range(0.0, 8.0, &[t]).unwrap();
+        let joined = p.clip(made[0]).unwrap();
+        let level = |c: &crate::model::Clip, b: f64| c.fade_gain(b) * c.content.slices().sounding(c.content_at(b - c.start), c.visible_content()).iter().map(|s| s.1).sum::<f32>();
+        for b in (6..77).map(|b| b as f64 / 10.0 + 0.01) {
+            assert!(near(level(joined, b), level(&whole, b)), "at {b}: {} for {}", level(joined, b), level(&whole, b));
+        }
+        // Stretched they stretch along; the launcher goes round without an end.
+        let mut long = whole.clone();
+        long.stretch_to(16.0, 0.5);
+        assert_eq!((long.end_fades(), long.loop_fades), ((10.0, 6.0), (1.0, 0.5)));
+        let round = crate::model::launcher::looped(&whole, 4.0, 0.0, 0.0, 20.0);
+        assert_eq!((round.end_fades(), round.fades()), ((5.0, 0.0), (0.5, 0.25)));
+    }
 }

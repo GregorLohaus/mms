@@ -403,6 +403,16 @@ impl Track {
             .collect()
     }
 
+    /// Which outputs of the device at `index` are heard in its mix at `beat`: not muted, nor another
+    /// soloed, as automation and modulators have it. None for one that mixes none.
+    pub fn heard_outputs(&self, index: usize, beat: f64) -> Option<Vec<bool>> {
+        let device = &self.devices[index];
+        let mix = device.output_mix()?;
+        let now = |param: usize| self.live_value(ParamTarget::Device { device: device.id, param }, beat).unwrap_or(device.params[param].value);
+        let values: Vec<f32> = device.params.iter().enumerate().map(|(i, p)| p.denormalize(if mix.holds(i) { now(i) } else { p.value })).collect();
+        Some((0..mix.most).map(|output| mix.heard(&values, output)).collect())
+    }
+
     /// Where in `devices` a device goes to be `at`th in the chain of `branch` (the end past its last).
     pub fn chain_slot(&self, branch: Option<Branch>, at: usize) -> usize {
         let chain = self.chain(branch);

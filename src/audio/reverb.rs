@@ -23,7 +23,7 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use super::convolve::{Convolver, Found, Impulse};
-use super::dsp::{Biquad, Block, Context, Effect, Glides, SLICE, param, peak};
+use super::dsp::{Biquad, Block, Context, Eased, Effect, Glides, SLICE, param, peak};
 use super::line::Line;
 use super::stereo;
 use crate::audio_data::AudioBuffer;
@@ -71,6 +71,8 @@ const BLUR: [[f64; 3]; 2] = [[67.0, 113.0, 179.0], [61.0, 127.0, 191.0]];
 /// seconds.
 const RESIZE: f64 = 0.08;
 const SETTLE: f64 = 0.03;
+/// How long each of the two stages takes that ease the Width, in seconds.
+const WIDEN: f64 = 0.004;
 
 /// An allpass: every frequency comes out as loud as it went in, spread out in time.
 struct Allpass {
@@ -360,6 +362,7 @@ pub struct Reverb {
     found: Found<Impulse>,
     high_cut: Cut,
     glides: Glides,
+    width: Eased<1>,
     last: Option<super::Probe>,
 }
 
@@ -376,6 +379,7 @@ impl Reverb {
             found: Found::default(),
             high_cut: Cut::new(Biquad::lowpass),
             glides: Glides::new(),
+            width: Eased::new(WIDEN, sample_rate),
             last: None,
         }
     }
@@ -428,8 +432,10 @@ impl Reverb {
             wet = self.hall.run(room, ctx.frame, len, &fed);
         }
         self.high_cut.run(&mut wet, len, high, high < 19999.0, rate);
+        self.width.ask([share(r::WIDTH, 100.0)]);
         for (i, (left, right)) in buf.l.iter_mut().zip(&mut buf.r).enumerate().take(len) {
-            let (mix, width) = ((glide.at(r::MIX, i, 20.0) / 100.0).clamp(0.0, 1.0), (glide.at(r::WIDTH, i, 100.0) / 100.0).clamp(0.0, 1.0));
+            self.width.step();
+            let (mix, [width]) = ((glide.at(r::MIX, i, 20.0) / 100.0).clamp(0.0, 1.0), self.width.at());
             let wet = stereo::widen([wet[0][i], wet[1][i]], width);
             *left = (*left as f64 * (1.0 - mix) + wet[0] * mix) as f32;
             *right = (*right as f64 * (1.0 - mix) + wet[1] * mix) as f32;
@@ -638,13 +644,88 @@ mod tests {
         }
     }
 
+    /// What two sides share and what sets them apart from `from` to `to` seconds (as a hump, so what
+    /// is outside doesn't count) and `low` to `high` Hz: how alike they are, and the energy of the
+    /// middle, of the side and of the two on average.
+    fn apart((l, r): &(Vec<f32>, Vec<f32>), rate: f32, (from, to): (f32, f32), (low, high): (f32, f32)) -> (f64, [f64; 3]) {
+        let size = 1 << 18;
+        let [l, r] = [l, r].map(|x| {
+            let x = &x[(from * rate) as usize..(to * rate) as usize];
+            let hump: Vec<f32> = x.iter().enumerate().map(|(i, v)| v * (std::f32::consts::PI * i as f32 / x.len() as f32).sin().powi(2)).collect();
+            spectrum(&hump, size)
+        });
+        let bin = |hz: f32| (hz * size as f32 / rate) as usize;
+        let (mut ll, mut lr, mut rr) = (0.0, 0.0, 0.0);
+        for (a, b) in l[bin(low)..bin(high)].iter().zip(&r[bin(low)..bin(high)]) {
+            (ll, lr, rr) = (ll + a.norm_sqr() as f64, lr + (a * b.conj()).re as f64, rr + b.norm_sqr() as f64);
+        }
+        (lr / (ll * rr).sqrt(), [(ll + rr + 2.0 * lr) / 4.0, (ll + rr - 2.0 * lr) / 4.0, (ll + rr) / 2.0])
+    }
+
+    /// The hall of a report that it added almost no width (the Amp and the Utility after it had
+    /// made it mono), all wet.
+    fn reported(width: f32) -> Vec<(usize, f32)> {
+        vec![(r::SIZE, 82.5), (r::DECAY, 5.0), (r::DAMPING, 80.0), (r::DIFFUSION, 62.1), (r::EARLY, 10.0), (r::MODULATION, 41.3), (r::LOW_CUT, 50.0), (r::HIGH_CUT, 10291.0), (r::WIDTH, width), (r::MIX, 100.0)]
+    }
+
+    #[test]
+    fn a_mono_sound_has_a_wide_hall_from_its_start_to_its_end() {
+        let rate = 48000.0;
+        let bands = [(60.0, 200.0), (200.0, 2000.0), (2000.0, 10000.0)];
+        let times = [(0.0, 0.2), (0.1, 0.5), (0.5, 1.5), (1.5, 3.5)];
+        let db = |power: f64| db(power) / 2.0;
+        let wet = |width: f32| ring(&values(&reported(width)), rate, 4.0, &[]);
+        let wide = wet(100.0);
+        for (width, share) in [(100.0, 0.0), (75.0, 2.5), (50.0, 6.0), (25.0, 12.0)] {
+            let wet = wet(width);
+            for time in times {
+                for band in bands {
+                    // Unrelated sides are as loud in what sets them apart as in what they share.
+                    let (alike, [mid, side, _]) = apart(&wet, rate, time, band);
+                    let side = db(side) - db(mid);
+                    assert!((side + share).abs() < 2.0, "Width {width}, {time:?} s, {band:?} Hz: the side at {side:.1} dB, alike {alike:.2}");
+                }
+            }
+        }
+        for time in times {
+            assert!(apart(&wet(0.0), rate, time, (20.0, 20000.0)).0 > 0.99999, "at Width 0 it is mono");
+        }
+        // Mixed to one it loses the 3 dB unrelated sides do, a third of an octave at a time.
+        for third in 0..20 {
+            let low = 100.0 * 2f32.powf(third as f32 / 3.0);
+            let (_, [mid, _, each]) = apart(&wide, rate, (0.0, 4.0), (low, low * 2f32.powf(1.0 / 3.0)));
+            let left = db(mid) - db(each);
+            assert!((left + 3.0).abs() < 1.5, "{low:.0} Hz: {left:.1} dB in mono");
+        }
+    }
+
+    #[test]
+    fn every_preset_makes_a_mono_sound_wide() {
+        let rate = 48000.0;
+        for preset in crate::presets::built_in("Reverb") {
+            let mut device = crate::model::Device::create("Reverb", crate::model::Uid(1)).unwrap();
+            preset.apply(&mut device);
+            device.params[r::MIX].value = 1.0;
+            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+            let response = device.samples[0].as_ref().and_then(|m| m.path.clone()).map(|path| {
+                let response = Arc::new(crate::audio_data::decode(&path, rate as u32).unwrap());
+                Impulse::ensure(&response, rate as u32);
+                response
+            });
+            let (l, r) = ring(&params, rate, 2.0, &[response]);
+            let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (*x * *y) as f64).sum::<f64>();
+            let alike = dot(&l, &r) / (dot(&l, &l) * dot(&r, &r)).sqrt();
+            assert!(alike.abs() < 0.1, "{}: {alike:.2}", preset.name);
+        }
+    }
+
     #[test]
     fn nothing_clicks_that_is_turned_while_it_sounds() {
         // A low note through the hall, and what is above 3 kHz as a parameter jumps, against the
         // note: Size was at -33 dB, Diffusion at -22, Freeze at -50, Decay at -45, Pre-delay at -20,
-        // the Low Cut at -59 and the High Cut, switched on, at -19.
+        // the Low Cut at -59, the High Cut, switched on, at -19 and the Width at -51.
         let rate = 48000.0;
-        for (index, from, to) in [(r::SIZE, 80.0, 30.0), (r::SIZE, 30.0, 80.0), (r::DIFFUSION, 0.0, 100.0), (r::FREEZE, 0.0, 1.0), (r::DECAY, 10.0, 1.0), (r::DECAY, 1.0, 10.0), (r::PRE_DELAY, 0.0, 100.0), (r::EARLY, 0.0, 100.0), (r::LOW_CUT, 60.0, 500.0), (r::HIGH_CUT, 20000.0, 2000.0), (r::MODULATION, 0.0, 100.0)] {
+        for (index, from, to) in [(r::SIZE, 80.0, 30.0), (r::SIZE, 30.0, 80.0), (r::DIFFUSION, 0.0, 100.0), (r::FREEZE, 0.0, 1.0), (r::DECAY, 10.0, 1.0), (r::DECAY, 1.0, 10.0), (r::PRE_DELAY, 0.0, 100.0), (r::EARLY, 0.0, 100.0), (r::LOW_CUT, 60.0, 500.0), (r::HIGH_CUT, 20000.0, 2000.0), (r::MODULATION, 0.0, 100.0), (r::WIDTH, 0.0, 100.0), (r::WIDTH, 100.0, 0.0)] {
             let (before, after) = (hall(&[(index, from)]), hall(&[(index, to)]));
             let note = |i: usize| ((TAU * 150.0 * i as f64 / rate as f64).sin() * 0.3 * (i as f64 / 4800.0).min(1.0)) as f32;
             let (mut l, _) = play(|t| if t < 1.0 { &before } else { &after }, note, rate, 1.4, &[]);

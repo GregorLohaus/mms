@@ -526,7 +526,7 @@ const END_ROOM: f32 = 24.0;
 /// The most outputs in the list on a device's card; more scroll.
 const OUTPUTS_SHOWN: usize = 6;
 
-use crate::model::{fits, ChainKind};
+use crate::model::{fits, ChainKind, OutputMix};
 
 /// A card's width, of a device that lists so many `outputs`: its own, and its modulators' column when
 /// that is open; folded, a strip's.
@@ -722,18 +722,21 @@ fn first_height(item: Item) -> f32 {
 }
 
 /// A device's outputs (a layer device's layers, a splitter's bands, a drum machine's pads) as rows of
-/// its card: a click on one unfolds the parallel chain on it after the card, and folds it again.
-fn output_rows(table: &mut Table<'_>, track: &Track, index: usize, accent: Color32, session: &mut Session) {
+/// its card: a click on one unfolds the parallel chain on it after the card, and folds it again. At
+/// its end it is muted and soloed.
+fn output_rows(table: &mut Table<'_>, track: &mut Track, index: usize, accent: Color32, session: &mut Session) {
     let listed = track.listed_outputs(index);
     if listed.is_empty() {
         return;
     }
     let device = &track.devices[index];
+    let (id, mix) = (device.id, device.output_mix());
     let word = device.output_word().to_lowercase();
     let adds = if device.chain_kind() == ChainKind::Instruments { "an instrument" } else { "effects" };
-    List::new(("outputs", device.id)).up_to(outputs_height(OUTPUTS_SHOWN)).rows(table, listed.len(), |table, row| {
+    let heard = track.heard_outputs(index, session.transport.playhead);
+    List::new(("outputs", id)).up_to(outputs_height(OUTPUTS_SHOWN)).rows(table, listed.len(), |table, row| {
         let (output, name, on) = &listed[row];
-        let branch = Branch { source: device.id, output: *output };
+        let branch = Branch { source: id, output: *output };
         let open = session.open_outputs.contains(&branch);
         let count = track.chain(Some(branch)).len();
         let label = format!("{} {name}{}", output + 1, if *on { "" } else { " (off)" });
@@ -743,12 +746,31 @@ fn output_rows(table: &mut Table<'_>, track: &Track, index: usize, accent: Color
             (false, 0) => format!("Show this {word}'s chain, to add {adds} to it"),
             (false, n) => format!("Show this {word}'s chain of {n}"),
         };
-        if widgets::ListRow::new(&label).selected(open).accent(accent).dim(count == 0).detail(detail).show(table).on_hover_text(tip).clicked() {
-            if open {
-                session.open_outputs.remove(&branch);
-            } else {
-                session.show_output(branch);
+        table.line(|ui| {
+            // One it has no more isn't mixed.
+            if let (Some(mix), Some(heard), true) = (mix, &heard, *on) {
+                output_switches(ui, track, id, mix, *output, session);
+                widgets::unheard(ui, !heard[*output]);
             }
+            if widgets::ListRow::new(&label).selected(open).accent(accent).dim(count == 0).detail(detail).cell(ui).on_hover_text(tip).clicked() {
+                if open {
+                    session.open_outputs.remove(&branch);
+                } else {
+                    session.show_output(branch);
+                }
+            }
+        });
+    });
+}
+
+/// The switches at the end of an output's row that mute and solo it among its device's, wherever it
+/// has one.
+pub(super) fn output_switches(ui: &mut Ui, track: &mut Track, device: Uid, mix: OutputMix, output: usize, session: &mut Session) {
+    widgets::at_end(ui, |ui| {
+        ui.add_space(4.0);
+        for (param, label, color) in [(mix.solo(output), "S", theme::solo()), (mix.mute(output), "M", theme::mute())] {
+            param_control(ui, track, ParamTarget::Device { device, param }, session, |ui, param, automated, _, editable| widgets::param_chip(ui, param, automated, label, color, editable));
+            ui.add_space(4.0);
         }
     });
 }
@@ -760,18 +782,14 @@ fn mix_rows(table: &mut Table<'_>, track: &mut Track, index: usize, accent: Colo
     let Some(mix) = track.devices[index].output_mix() else { return };
     table.heading("Mix");
     table.explain("What comes out of each chain goes on through the track's chain at its level and pan. M mutes it, S solos it among these");
+    let heard = track.heard_outputs(index, session.transport.playhead).unwrap_or_default();
     let outputs: Vec<(usize, String)> = track.listed_outputs(index).into_iter().filter(|o| o.2).map(|(output, name, _)| (output, format!("{} {name}", output + 1))).collect();
     flow.list(("mix", device), f32::INFINITY).rows(table, outputs.len(), |table, row| {
         let (output, name) = &outputs[row];
         let of = |param: usize| ParamTarget::Device { device, param };
         table.line(|ui| {
-            widgets::at_end(ui, |ui| {
-                ui.add_space(4.0);
-                for (param, label, color) in [(mix.solo(*output), "S", theme::solo()), (mix.mute(*output), "M", theme::mute())] {
-                    param_control(ui, track, of(param), session, |ui, param, automated, _, editable| widgets::param_chip(ui, param, automated, label, color, editable));
-                    ui.add_space(4.0);
-                }
-            });
+            output_switches(ui, track, device, mix, *output, session);
+            widgets::unheard(ui, !heard[*output]);
             widgets::columns(ui, 2, |ui, k| match k {
                 0 => param_cell(ui, track, of(mix.level(*output)), name, accent, session),
                 _ => param_cell(ui, track, of(mix.pan(*output)), "Pan", accent, session),

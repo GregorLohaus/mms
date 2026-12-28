@@ -1,56 +1,85 @@
 //! What a device's outputs are weighed by as they are mixed (see `model::OutputMix`): each at its
 //! level and pan, and not at all where it is muted or another is soloed.
 
-use super::dsp::{Block, db_to_gain, param};
+use super::dsp::{Block, Context, Eased, db_to_gain, param};
 use super::stereo;
 use crate::model::OutputMix;
 
 /// The most outputs a device's mix has: a Drum Machine's pads.
 const MOST: usize = crate::model::drum_machine::PADS;
 
-/// The outputs' gains on each side, each ramped over a block from the last; none yet, they start
-/// where they are.
-pub struct Gains([[f64; 2]; MOST]);
+/// How long each of the two stages takes in which an output comes and goes as it is muted and soloed,
+/// in seconds: cut off within a slice, a bass would tick.
+const SWITCH: f64 = 0.002;
 
-impl Default for Gains {
+/// An output's gain on each side: its level ramped over a slice from the last, and how much of it is
+/// heard. None yet, it starts where it is.
+#[derive(Clone, Copy)]
+pub struct Gain {
+    from: [f64; 2],
+    to: [f64; 2],
+    heard: Eased<1>,
+}
+
+impl Default for Gain {
     fn default() -> Self {
-        Self([[f64::NAN; 2]; MOST])
+        Self { from: [f64::NAN; 2], to: [f64::NAN; 2], heard: Eased::new(SWITCH, 48000.0) }
     }
 }
+
+impl Gain {
+    /// Sets off for `level` by the end of the slice, and for being `heard` or not.
+    pub fn ask(&mut self, ctx: &Context, level: [f64; 2], heard: bool) {
+        if self.to[0].is_nan() {
+            (self.to, self.heard) = (level, Eased::new(SWITCH, ctx.sample_rate as f64));
+        }
+        (self.from, self.to) = (self.to, level);
+        self.heard.ask([if heard { 1.0 } else { 0.0 }]);
+    }
+
+    /// What it is at sample `i` of a slice `len` long, asked for one after another.
+    #[inline]
+    pub fn step(&mut self, i: usize, len: usize) -> [f64; 2] {
+        self.heard.step();
+        let ([heard], share) = (self.heard.at(), (i + 1) as f64 / len as f64);
+        std::array::from_fn(|side| (self.from[side] + (self.to[side] - self.from[side]) * share) * heard)
+    }
+
+    /// Whether it leaves all of the slice as it is.
+    fn rests(&self) -> bool {
+        self.from == [1.0; 2] && self.to == self.from && self.heard.rests_at([1.0])
+    }
+}
+
+/// The gains of all a device's outputs.
+#[derive(Default)]
+pub struct Gains(pub [Gain; MOST]);
 
 impl Gains {
-    /// Where output `k` starts from on its way to `to`, which is where the next block does.
-    fn on_to(&mut self, k: usize, to: [f64; 2]) -> [f64; 2] {
-        let from = std::mem::replace(&mut self.0[k], to);
-        if from[0].is_nan() { to } else { from }
-    }
-
-    /// Adds the first `len` samples of `input`, output `k`, to `out`, at the gain `to` by their end.
-    pub fn add(&mut self, len: usize, k: usize, to: [f64; 2], input: &Block, out: &mut Block) {
-        let from = self.on_to(k, to);
-        for (side, (input, out)) in [(&input.l, &mut out.l), (&input.r, &mut out.r)].into_iter().enumerate() {
-            for i in 0..len {
-                out[i] += (input[i] as f64 * ramp(from[side], to[side], i, len)) as f32;
-            }
+    /// Adds the slice of `input`, output `k`, to `out`, at its `level` where it is `heard`.
+    pub fn add(&mut self, ctx: &Context, k: usize, level: [f64; 2], heard: bool, input: &Block, out: &mut Block) {
+        let gain = &mut self.0[k];
+        gain.ask(ctx, level, heard);
+        for i in 0..ctx.len {
+            let [l, r] = gain.step(i, ctx.len);
+            out.l[i] += (input.l[i] as f64 * l) as f32;
+            out.r[i] += (input.r[i] as f64 * r) as f32;
         }
     }
 
-    /// Weighs `block`, output `k`, by it.
-    pub fn weigh(&mut self, len: usize, k: usize, to: [f64; 2], block: &mut Block) {
-        let from = self.on_to(k, to);
-        if from == [1.0; 2] && to == from {
+    /// Weighs the slice of `block`, output `k`, by it.
+    pub fn weigh(&mut self, ctx: &Context, k: usize, level: [f64; 2], heard: bool, block: &mut Block) {
+        let gain = &mut self.0[k];
+        gain.ask(ctx, level, heard);
+        if gain.rests() {
             return;
         }
-        for (side, samples) in [&mut block.l, &mut block.r].into_iter().enumerate() {
-            for (i, x) in samples[..len].iter_mut().enumerate() {
-                *x = (*x as f64 * ramp(from[side], to[side], i, len)) as f32;
-            }
+        for i in 0..ctx.len {
+            let [l, r] = gain.step(i, ctx.len);
+            block.l[i] = (block.l[i] as f64 * l) as f32;
+            block.r[i] = (block.r[i] as f64 * r) as f32;
         }
     }
-}
-
-fn ramp(from: f64, to: f64, i: usize, len: usize) -> f64 {
-    from + (to - from) * (i + 1) as f64 / len as f64
 }
 
 /// Output `k`'s gain on each side: its level in dB, silent at the lowest, panned as a track is.
@@ -60,14 +89,4 @@ pub fn level(mix: OutputMix, values: &[f32], k: usize) -> [f64; 2] {
         return [0.0; 2];
     }
     stereo::pan(param(values, mix.pan(k), 0.0) / 100.0).map(|side| side * db_to_gain(db))
-}
-
-/// Whether output `k` is heard, as a gain.
-pub fn switch(mix: OutputMix, values: &[f32], k: usize) -> [f64; 2] {
-    [if mix.heard(values, k) { 1.0 } else { 0.0 }; 2]
-}
-
-/// Both at once, for a device that mixes its outputs itself.
-pub fn gain(mix: OutputMix, values: &[f32], k: usize) -> [f64; 2] {
-    if mix.heard(values, k) { level(mix, values, k) } else { [0.0; 2] }
 }

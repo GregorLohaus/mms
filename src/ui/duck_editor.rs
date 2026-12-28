@@ -277,7 +277,7 @@ pub(super) fn legend(ui: &mut Ui, heard: &str) {
     }
 }
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, tempo: f64, sources: &[crate::model::Outlet]) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, tempo: f64, sources: &crate::model::KeySources) {
     table.set_width(WIDTH);
     let playhead = session.transport.playhead;
     let color = theme::solo();

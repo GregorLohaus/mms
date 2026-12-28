@@ -5,6 +5,7 @@
 use rtrb::Producer;
 
 use super::dsp::{Block, Context, Effect};
+use super::snapshot::DelayLine;
 use crate::model::Uid;
 
 /// The most stretches a window is drawn in: the widest plot's pixels (and a texture's widest).
@@ -29,14 +30,22 @@ pub struct Point {
 }
 
 /// A device's sound being gathered into the stretch it is in.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub struct Gather {
+    /// Holds it back to be as late as the mix, wherever the device is: so what sounds together is
+    /// drawn, and added up, together.
+    pub line: DelayLine,
+    stretch: Stretch,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Stretch {
     bucket: Option<u16>,
     lo: f32,
     hi: f32,
 }
 
-impl Gather {
+impl Stretch {
     /// Takes `x` in stretch `bucket`, sending the stretch before once it is done.
     fn take(&mut self, id: Uid, x: f32, bucket: u16, tx: &mut Producer<Point>) {
         match self.bucket {
@@ -48,7 +57,7 @@ impl Gather {
                 if let Some(b) = last {
                     let _ = tx.push(Point { id, bucket: b, lo: self.lo, hi: self.hi });
                 }
-                *self = Gather { bucket: Some(bucket), lo: x, hi: x };
+                *self = Stretch { bucket: Some(bucket), lo: x, hi: x };
             }
         }
     }
@@ -63,7 +72,9 @@ pub struct Tap {
     buckets: usize,
     sum: Block,
     summed: bool,
-    sum_gather: Gather,
+    sum_gather: Stretch,
+    /// How late the mix is, in samples: what comes now is of so much earlier in the song.
+    late: u32,
 }
 
 impl Tap {
@@ -71,9 +82,11 @@ impl Tap {
         self.tx = Some(tx);
     }
 
-    /// Starts a block, with the window the panel shows (0 for none) and how many stretches it draws.
-    pub fn begin(&mut self, window: f64, buckets: usize) {
+    /// Starts a block, with the window the panel shows (0 for none), how many stretches it draws and
+    /// how late the mix is.
+    pub fn begin(&mut self, window: f64, buckets: usize, late: u32) {
         self.window = window;
+        self.late = late;
         self.buckets = buckets.clamp(1, MOST);
         if self.summed {
             self.sum.clear();
@@ -84,7 +97,8 @@ impl Tap {
     /// The stretch sample `i` of the block falls in: by the song's beat while it plays, else by the
     /// tempo from the renderer's frames, so a note played with the song stopped still draws.
     fn bucket(&self, ctx: &Context, i: usize) -> u16 {
-        let beat = if ctx.playing { ctx.beat + i as f64 * ctx.beats_per_sample } else { crate::model::seconds_to_beats((ctx.frame + i as u64) as f64 / ctx.sample_rate as f64, ctx.tempo) };
+        let i = i as f64 - self.late as f64;
+        let beat = if ctx.playing { ctx.beat + i * ctx.beats_per_sample } else { crate::model::seconds_to_beats((ctx.frame as f64 + i) / ctx.sample_rate as f64, ctx.tempo) };
         (((beat / self.window).rem_euclid(1.0) * self.buckets as f64) as usize).min(self.buckets - 1) as u16
     }
 
@@ -93,12 +107,14 @@ impl Tap {
         if self.window <= 0.0 {
             return;
         }
+        let mut block = block.clone();
+        gather.line.process(&mut block, ctx.len);
         for i in 0..ctx.len {
             let x = (block.l[i] + block.r[i]) * 0.5;
             self.sum.l[i] += x;
             let bucket = self.bucket(ctx, i);
             if let Some(tx) = &mut self.tx {
-                gather.take(id, x, bucket, tx);
+                gather.stretch.take(id, x, bucket, tx);
             }
         }
         self.summed = true;

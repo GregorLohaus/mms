@@ -86,17 +86,12 @@ impl Project {
     /// the chain takes and no device with chains of its own); else, and with no `after`, at the
     /// end of its kind in the track's own chain. What went along with each comes along. What the
     /// track doesn't take, as a return no instruments, is left out with that.
-    /// What a copy took from its track (a sidechain from it, for an Audio modulator too, or a video
-    /// input of its picture) and modulator mappings to devices not pasted with it are left off.
+    /// A video input of the track's own picture and modulator mappings to devices not pasted with it are left off.
     /// Gives the ids of the copies of the devices picked.
     pub fn paste_devices(&mut self, track: Uid, board: &DeviceBoard, after: Option<Uid>) -> Vec<Uid> {
-        let Some(on_track) = self.track(track).map(|t| t.devices.iter().map(|d| d.id).collect::<BTreeSet<Uid>>()) else {
-            return Vec::new();
-        };
-        let sends: Vec<Uid> = self.track(track).map_or(Vec::new(), |t| t.sends.iter().map(|s| s.to).collect());
+        let Some(sends) = self.track(track).map(|t| t.sends.iter().map(|s| s.to).collect::<Vec<Uid>>()) else { return Vec::new() };
         let fresh: HashMap<Uid, Uid> = board.devices.iter().map(|d| (d.id, self.new_id())).collect();
         let follow = |id: Uid| fresh.get(&id).copied();
-        let here = |id: Uid| id == track || on_track.contains(&id) || fresh.contains_key(&id);
         let copies: Vec<(bool, Device)> = board
             .devices
             .iter()
@@ -107,10 +102,10 @@ impl Project {
                 d.id = fresh[&original.id];
                 d.branch = if picked { None } else { d.branch.and_then(|b| Some(Branch { source: follow(b.source)?, ..b })) };
                 d.stands_in_for = if picked { None } else { d.stands_in_for.and_then(follow) };
-                // What it hears of a device copied with it, it hears of that one's copy. A key comes
-                // from another track, but what is only followed or drawn can be on its own.
+                // What it hears of a device copied with it, it hears of that one's copy. A key from this
+                // track that comes after where it is put is let go of.
                 let there = |s: AudioSource| s.following(|id| follow(id).unwrap_or(id));
-                d.sidechain = if d.draws_sound() { d.sidechain.map(there) } else { d.sidechain.filter(|s| !here(s.of())) };
+                d.sidechain = d.sidechain.map(there);
                 d.modulators.iter_mut().for_each(|m| m.follow.from = m.follow.from.map(there));
                 for input in &mut d.inputs {
                     input.source = input.source.filter(|t| *t != track);
@@ -168,6 +163,7 @@ impl Project {
             t.insert_in_chain(device, branch, at);
             pasted.push(id);
         }
+        t.fit_keys();
         pasted
     }
 }

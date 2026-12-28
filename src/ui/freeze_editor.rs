@@ -13,7 +13,7 @@ use super::synth_editor::{GrainPlace, choice, grain_picture, grains_of, knobs, v
 use super::theme;
 use super::widgets::{self, Handle, Table, handles};
 use crate::audio::freeze::{ready, tone};
-use crate::model::{Outlet, Track, Uid, freeze as f};
+use crate::model::{KeySources, Track, Uid, freeze as f};
 use crate::session::Session;
 
 /// From how far down to how far up the tone what is held goes through shows, in dB.
@@ -21,7 +21,7 @@ const RANGE: [f32; 2] = [-36.0, 18.0];
 /// The time round the switch, hit or note value the picture of the moment shows, in ms.
 const SHOWN: [f32; 2] = [-600.0, 1200.0];
 
-pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &[Outlet]) {
+pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &KeySources) {
     let playhead = session.transport.playhead;
     let color = theme::accent();
     let params: Vec<f32> = (0..=f::MIX).map(|i| value(track, device, i, playhead)).collect();

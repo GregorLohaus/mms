@@ -6,7 +6,7 @@ use super::widgets::{self, Handle, List, Pick, Table};
 use crate::audio::heard::Heard;
 use crate::keymap;
 use super::automation::Span;
-use crate::model::{AutomationPoint, Branch, Device, DeviceBoard, DeviceKind, Outlet, Param, ParamTarget, Project, Track, Uid};
+use crate::model::{AutomationPoint, Branch, Device, DeviceBoard, DeviceKind, KeySources, Param, ParamTarget, Project, Track, Uid};
 use crate::multiplayer::On;
 use crate::plugin::PluginHost;
 use crate::session::{Focus, Selection, Session};
@@ -68,14 +68,14 @@ pub fn param_control(ui: &mut Ui, track: &mut Track, target: ParamTarget, sessio
 }
 
 /// Picks a device's sidechain from `sources` (see `Project::key_sources`).
-pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &[Outlet]) {
-    let hint = "Sidechain source, sent to the device's key input: what another track plays, or what comes out of one of its devices";
-    super::sources::picker(ui, ("sidechain", device.id), &mut device.sidechain, "No sidechain", hint, sources);
+pub(super) fn sidechain_picker(ui: &mut Ui, device: &mut Device, sources: &KeySources) {
+    let hint = "Sidechain source, sent to the device's key input: what another track plays or what comes out of one of its devices, or what comes before this one on its own track";
+    super::sources::picker(ui, ("sidechain", device.id), &mut device.sidechain, "No sidechain", hint, sources.of(device.id));
 }
 
 /// A keyed device's row for its sidechain in its editor; `end` adds what goes at the row's end (see
 /// `at_end`).
-pub(super) fn sidechain_row(table: &mut Table<'_>, track: &mut Track, device: Uid, sources: &[Outlet], end: impl FnOnce(&mut Ui)) {
+pub(super) fn sidechain_row(table: &mut Table<'_>, track: &mut Track, device: Uid, sources: &KeySources, end: impl FnOnce(&mut Ui)) {
     table.heading_with("Sidechain", |ui| {
         end(ui);
         if let Some(d) = track.devices.iter_mut().find(|d| d.id == device) {

@@ -87,6 +87,7 @@ pub static SONG: Tool<Run> = Tool {
     ],
 };
 
+const KEY_OF: Param = Param { needed: false, about: "Only what can key this device", ..super::DEVICE };
 const INPUT_OF: Param = Param { needed: false, about: "Only what the track with this id can have for its input", ..super::TRACK };
 const IN_FOLDER: Param = Param { needed: false, about: "A folder's whole path; without it, the browser's folders", ..super::PATH };
 
@@ -118,7 +119,7 @@ pub static LIBRARY: Tool<Run> = Tool {
         reads("script_examples", "whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound; basses, pads, keys, bells, strings and drums", &[SCRIPT_OF, FIND], script_examples),
         reads("projects", "the projects that are open, a tab each", &[], projects),
         reads("audio_inputs", "the device mms records from and what a track's input can be", &[], audio_inputs),
-        reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those", &[INPUT_OF], audio_sources),
+        reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device's key: the tracks, and within each what goes into its devices, what comes after its fader, its devices, their outputs and the chains on those. What has no key is there for what is in it", &[INPUT_OF, KEY_OF], audio_sources),
         reads("midi_inputs", "the MIDI devices, and whether mms listens to them", &[], midi_inputs),
         reads("settings", "mms's settings, and those of the project", &[], settings),
         reads("themes", "the colour themes", &[], themes),
@@ -869,11 +870,16 @@ fn audio_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Did {
 
 fn audio_sources(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let outlets = match args.get::<u64>(INPUT_OF.name) {
+        _ if args.raw(KEY_OF.name).is_some() => {
+            let (track, device) = app.device_at(args)?;
+            app.project.key_sources(track.id).of(device.id).cloned().collect()
+        }
         Some(id) => app.project.input_sources(app.project.track_index(Uid(id)).ok_or_else(|| format!("no track {id} (get_state lists them)"))?),
         None => app.project.outlets(),
     };
+    // One that can't be picked itself is there for what is in it.
     fn listed(outlets: &[Outlet]) -> Value {
-        outlets.iter().map(|o| json!({ "name": o.name, "key": o.source.key(), "within": listed(&o.within) })).collect()
+        outlets.iter().map(|o| json!({ "name": o.name, "key": o.offered.then(|| o.source.key()), "within": listed(&o.within) })).collect()
     }
     Ok(json!({ "sources": told(listed(&outlets)) }).into())
 }

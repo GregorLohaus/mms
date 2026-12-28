@@ -12,7 +12,7 @@
 //! compositor are given in place of the project itself. So a slot goes through its track's
 //! instruments, effects and picture as the track's own clips do.
 
-use crate::model::{Clip, Project, Uid, looped};
+use crate::model::{Clip, Project, Uid, lap, looped};
 use crate::session::Transport;
 
 /// Where launches and stops land: on the next of these from when they are made.
@@ -139,6 +139,8 @@ pub struct Launch {
     next: u64,
     /// Where the song was last frame.
     last: Option<f64>,
+    /// The song's bar then, in beats: what is in a slot goes round in whole ones.
+    bar: f64,
     /// Whether the computer keyboard played notes, and launched slots, last frame: the one turned
     /// on turns the other off.
     seen: (bool, bool),
@@ -180,11 +182,6 @@ pub fn boundary(project: &Project, beat: f64, quantize: Quantize) -> f64 {
         index = bars.bar_at(start).0;
     }
     start
-}
-
-/// How long a slot's clip takes to come round: its loop, or the whole clip.
-pub fn lap(clip: &Clip) -> f64 {
-    clip.active_loop().map_or(clip.length, |(a, b)| b - a).max(1e-6)
 }
 
 impl Launch {
@@ -361,6 +358,7 @@ impl Launch {
     }
 
     fn follow(&mut self, project: &Project, transport: &Transport) {
+        self.bar = project.bar();
         let playhead = transport.playhead;
         if !transport.playing {
             if self.busy() {
@@ -464,14 +462,14 @@ impl Launch {
     /// the stretch of song it is heard in (see `heard`).
     pub fn heard_clips(&self, project: &Project, transport: &Transport) -> Vec<(Uid, Clip)> {
         let playhead = transport.playhead;
-        let song_loop = looping(project, transport);
+        let (song_loop, bar) = (looping(project, transport), project.bar());
         let mut out = Vec::new();
         let mut lay = |track: Uid, clip: &Clip, origin: f64, from: f64, to: f64, id: Uid| {
             // What plays on is laid out so far ahead, and what is long past no more, unless the song's
             // loop comes back to it.
             let (mut from, mut to) = (from, to);
             if to == f64::INFINITY {
-                let far = AHEAD.min(ROUNDS * lap(clip));
+                let far = AHEAD.min(ROUNDS * lap(clip, bar));
                 let gone = ((playhead - from).max(0.0) / far).floor();
                 to = from + (gone + 2.0) * far;
                 match song_loop {
@@ -480,7 +478,7 @@ impl Launch {
                 }
             }
             if to - from > 1e-9 {
-                out.push((track, Clip { id, ..looped(clip, origin, from, to) }));
+                out.push((track, Clip { id, ..looped(clip, bar, origin, from, to) }));
             }
         };
         let slot_clip = |q: &Queued| q.row.and_then(|row| project.slot(q.track, row)).map(|s| &s.clip);
@@ -522,7 +520,7 @@ impl Launch {
     pub fn state(&self, track: Uid, row: usize, playhead: f64) -> (State, Option<f32>) {
         let queued = self.queued.iter().find(|q| q.track == track);
         if let Some(p) = self.playing.iter().find(|p| p.track == track && p.row == row) {
-            let progress = ((playhead - p.at).rem_euclid(lap(&p.clip)) / lap(&p.clip)) as f32;
+            let progress = ((playhead - p.at).rem_euclid(lap(&p.clip, self.bar)) / lap(&p.clip, self.bar)) as f32;
             let state = if queued.is_some() {
                 State::Stopping
             } else if p.taken.is_some() {
@@ -543,8 +541,8 @@ impl Launch {
         let p = self.playing.iter().find(|p| p.clip.id == id)?;
         let since = playhead - p.at;
         // Before where it started, the song's loop has come round and it plays on.
-        let since = if since < 0.0 { since.rem_euclid(lap(&p.clip)) } else { since };
-        let content = looped(&p.clip, 0.0, 0.0, since + 1.0).content_at(since);
+        let since = if since < 0.0 { since.rem_euclid(lap(&p.clip, self.bar)) } else { since };
+        let content = looped(&p.clip, self.bar, 0.0, 0.0, since + 1.0).content_at(since);
         Some(p.clip.project_beat(content, 0.0))
     }
 
@@ -809,8 +807,9 @@ mod tests {
                     let at = beat + ahead;
                     let piece = pieces.iter().find(|p| p.start <= at + 1e-9 && at < p.end).unwrap_or_else(|| panic!("{length}: silent at {at}"));
                     let content = piece.content + at - piece.start;
-                    let round = (content - 44.0 - at).rem_euclid(length);
-                    assert!(round.min(length - round) < 1e-6, "{length}: out of step at {at} by {round}");
+                    let lap = lap(&project.slot(track, 0).unwrap().clip, 4.0);
+                    let round = (content - 44.0 - at).rem_euclid(lap);
+                    assert!(round.min(lap - round) < 1e-6, "{length}: out of step at {at} by {round}");
                 }
             }
         }

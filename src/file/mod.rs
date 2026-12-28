@@ -1570,6 +1570,10 @@ mod tests {
         let mut comp = Device::create("Compressor", project.new_id()).unwrap();
         comp.sidechain = Some(sources[3]);
         project.tracks[2].devices.push(comp);
+        // And from its own track.
+        let mut ducker = Device::create("Ducker", project.new_id()).unwrap();
+        ducker.sidechain = Some(AudioSource::Before(project.tracks[2].id));
+        project.tracks[2].devices.push(ducker);
         for source in sources {
             let track = project.add_track("Takes");
             project.track_mut(track).unwrap().input = TrackInput::Source(source);

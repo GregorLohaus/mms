@@ -792,7 +792,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                         "Organ" => super::organ_editor::body(table, track, device, session),
                         "Acid Synth" => super::acid_editor::body(table, track, device, session, &time, scale),
                         "Drum Machine" => super::drum_machine_editor::body(table, track, device, session, media, &time, tempo),
-                        "Instrument Script" => super::script_editor::body(table, track, device, session, &[], media),
+                        "Instrument Script" => super::script_editor::body(table, track, device, session, &Default::default(), media),
                         "Mask" => super::mask_editor::body(table, track, device, session, pictured.as_ref().expect("made for it")),
                         "Displace" => super::displace_editor::body(table, track, device, session, pictured.as_ref().expect("made for it")),
                         "Ducker" => super::duck_editor::body(table, track, device, session, &time, tempo, &keys),

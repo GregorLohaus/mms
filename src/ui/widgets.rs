@@ -1100,7 +1100,12 @@ fn menu_row(ui: &mut Ui, text: egui::WidgetText, selected: bool, keyed: bool, en
 
 /// A row in a menu that opens `content` beside it as a submenu while it is hovered (or clicked).
 pub fn submenu<R>(ui: &mut Ui, text: impl Into<String>, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    let response = menu_row(ui, text.into().into(), false, false, MenuEnd::Submenu);
+    submenu_holding(ui, false, text, content)
+}
+
+/// A `submenu` that is marked where it `holds` the one chosen.
+pub fn submenu_holding<R>(ui: &mut Ui, holds: bool, text: impl Into<String>, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let response = menu_row(ui, text.into().into(), holds, false, MenuEnd::Submenu);
     egui::containers::menu::SubMenu::new().show(ui, &response, content).map(|r| r.inner)
 }
 

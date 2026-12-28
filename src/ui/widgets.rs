@@ -2494,6 +2494,13 @@ pub fn title_cell(ui: &mut Ui, title: &str, on: bool) -> Response {
     cell_of(ui, egui::Label::new(text).selectable(false))
 }
 
+/// How wide a row is that has a fold arrow, a `title_cell` and `segment`s of `texts`, and no more.
+pub fn title_row_width(ui: &Ui, title: &str, texts: &[&str]) -> f32 {
+    let title = egui::WidgetText::from(egui::RichText::new(title).strong()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
+    let segments: f32 = texts.iter().map(|text| text_width(ui, text) + 20.0).sum();
+    (theme::ROW_H + title.size().x + 2.0 * INDENT + segments).ceil()
+}
+
 /// A `title_cell` that what it names is dragged by, as a `T` (see `dropped`): all of the cell takes
 /// hold of it. What is dragged shows by a `drag_label`. A click on it is the caller's (a device's
 /// title picks the device).

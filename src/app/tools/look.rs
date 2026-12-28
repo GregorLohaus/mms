@@ -149,6 +149,7 @@ impl App {
             "key_input": d.sidechain.map(|s| s.key()),
             "preset": d.preset,
             "editor_open": plugins.editor_open(d.id) || self.session.synth_editors.contains(&d.id),
+            "editor_window": self.session.standing.get(&(d.id, None)).filter(|s| s.stays()).map(|s| json!({ "pinned": s.pinned, "collapsed": s.collapsed })),
             "error": plugins.errors.get(&d.id),
             "latency_samples": Some(plugins.latency(d.id)).filter(|n| *n > 0),
             "process": match plugins.process(d.id) {
@@ -844,7 +845,7 @@ fn layouts(app: &mut App, _: &egui::Context, _: &Args) -> Did {
             "center": panels(&l.center),
             "sizes": { "left": round(l.left_width), "right": round(l.right_width), "top": round(l.top_height), "bottom": round(l.bottom_height) },
             "shares": shares,
-            "windows": l.windows.iter().map(|w| told(json!({ "panel": w.panel.key(), "hidden": w.hidden, "pinned": w.pinned }))).collect::<Vec<_>>(),
+            "windows": l.windows.iter().map(|w| told(json!({ "panel": w.panel.key(), "hidden": w.hidden, "pinned": w.standing.pinned, "collapsed": w.standing.collapsed }))).collect::<Vec<_>>(),
         }))
     });
     let tabbed = app.session.tabbed_panels.iter().map(|t| json!({ "name": t.name, "views": t.tabs.iter().map(|v| v.key()).collect::<Vec<_>>() }));

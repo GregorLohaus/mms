@@ -706,12 +706,11 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
         let (keys, sounds) = (project.key_sources(on), project.ear_sources(on));
         let midi = session.midi_device == Some(device);
         let id = egui::Id::new(("synth_editor", device));
-        let folded = egui::Id::new(("synth_editor_folded", device));
-        let mut collapsed = ctx.data(|d| d.get_temp::<bool>(folded)).unwrap_or(false);
-        super::window::fitted(ctx, id, &title, collapsed)
+        let mut standing = session.standing.get(&(device, None)).copied().unwrap_or_default();
+        super::window::fitted(ctx, id, &title, standing)
             .default_pos(ctx.content_rect().center() - vec2(470.0, 260.0))
             .show(ctx, |ui| widgets::table(ui, |table| {
-                let close = super::window::header(table, &title, Some(&mut collapsed), |ui| {
+                let close = super::window::header(table, &title, Some(&mut standing), |ui| {
                     let tip = if midi { "Live MIDI plays this device" } else { "Click to play this device from MIDI, as clicking the window does" };
                     // The master takes no notes.
                     if on != project.master.id && widgets::segment_in(ui, midi, "MIDI", theme::accent()).on_hover_text(tip).clicked() {
@@ -728,8 +727,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                 if ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed()) {
                     session.editor_focus = Some(device);
                 }
-                ctx.data_mut(|d| d.insert_temp(folded, collapsed));
-                if collapsed {
+                if standing.collapsed {
                     return;
                 }
                 let note_effect = kind == crate::model::DeviceKind::NoteFx;
@@ -775,8 +773,9 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                     }
                 });
             }));
+        session.stand_editor(device, None, standing);
         if !keep {
-            session.synth_editors.remove(&device);
+            session.close_editor(device, None);
         }
     }
     if let Some(screen) = media.screen.as_mut() {
@@ -808,16 +807,14 @@ fn pad_editors(ctx: &egui::Context, project: &mut Project, session: &mut Session
         let title = format!("{} · {name} · {}", sound.name, project.tracks[t].name);
         let mut keep = true;
         let window = egui::Id::new(("pad_editor", machine, pad));
-        let folded = egui::Id::new(("pad_editor_folded", machine, pad));
-        let mut collapsed = ctx.data(|d| d.get_temp::<bool>(folded)).unwrap_or(false);
-        super::window::fitted(ctx, window, &title, collapsed)
+        let mut standing = session.standing.get(&(machine, Some(pad))).copied().unwrap_or_default();
+        super::window::fitted(ctx, window, &title, standing)
             .default_pos(ctx.content_rect().center() - vec2(400.0, 240.0))
             .show(ctx, |ui| widgets::table(ui, |table| {
-                if super::window::header(table, &title, Some(&mut collapsed), |ui| super::presets::cycler(ui, &mut stand_in, id, session)) {
+                if super::window::header(table, &title, Some(&mut standing), |ui| super::presets::cycler(ui, &mut stand_in, id, session)) {
                     keep = false;
                 }
-                ctx.data_mut(|d| d.insert_temp(folded, collapsed));
-                if collapsed {
+                if standing.collapsed {
                     return;
                 }
                 super::window::fitted_body(table, window, |table| match sound.source {
@@ -825,8 +822,9 @@ fn pad_editors(ctx: &egui::Context, project: &mut Project, session: &mut Session
                     _ => super::drum_editor::body(table, &mut stand_in, id, session),
                 });
             }));
+        session.stand_editor(machine, Some(pad), standing);
         if !keep {
-            session.pad_editors.remove(&(machine, pad));
+            session.close_editor(machine, Some(pad));
         }
         // What changed goes back into the pad, and a kick's click sample into the pad's sample.
         let edited = &stand_in.devices[0];

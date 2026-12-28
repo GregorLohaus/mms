@@ -500,9 +500,9 @@ pub fn apply_layout_request(session: &mut Session, request: crate::ui::layout::R
         Request::Place(panel, dock) => session.layouts.current_mut().place(panel, dock, at),
         Request::Remove(panel) => session.layouts.current_mut().remove(&panel),
         Request::Show(panel, shown) => session.layouts.show_window(&panel, shown),
-        Request::Pin(panel, pinned) => {
+        Request::Stand(panel, standing) => {
             if let Some(window) = session.layouts.current_mut().window_mut(&panel) {
-                window.pinned = pinned;
+                window.standing = standing;
             }
         }
     }

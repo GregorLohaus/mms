@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::model::{Project, Uid};
+use crate::ui::window::Standing;
 
 pub struct FileDrag(pub PathBuf);
 
@@ -180,6 +181,9 @@ pub struct ProjectTab {
     pub dirty: bool,
 }
 
+/// What a device editor's window is of: a device, or the sound of one of a drum machine's pads.
+pub type EditorOf = (Uid, Option<usize>);
+
 /// The part of the session that belongs to one project, kept with it while another is in front.
 #[derive(Default)]
 pub struct ProjectView {
@@ -187,6 +191,7 @@ pub struct ProjectView {
     transport: Transport,
     synth_editors: BTreeSet<Uid>,
     pad_editors: BTreeSet<(Uid, usize)>,
+    standing: HashMap<EditorOf, Standing>,
     open_outputs: BTreeSet<crate::model::Branch>,
     editors_seen: BTreeSet<Uid>,
     editor_focus: Option<Uid>,
@@ -670,6 +675,8 @@ pub struct Session {
     pub synth_editors: std::collections::BTreeSet<Uid>,
     /// The drum machine pads whose sounds are open in their synth's editor: the machine and the pad.
     pub pad_editors: std::collections::BTreeSet<(Uid, usize)>,
+    /// How the windows of the devices' editors stand, also of those closed since.
+    pub standing: HashMap<EditorOf, Standing>,
     /// The device outputs whose parallel chains are unfolded in the device panel.
     pub open_outputs: std::collections::BTreeSet<crate::model::Branch>,
     /// The drum machine pattern played from its editor (the machine and the pattern), held as a
@@ -850,6 +857,7 @@ impl Session {
             transport,
             synth_editors: std::mem::take(&mut self.synth_editors),
             pad_editors: std::mem::take(&mut self.pad_editors),
+            standing: std::mem::take(&mut self.standing),
             open_outputs: std::mem::take(&mut self.open_outputs),
             editors_seen: std::mem::take(&mut self.editors_seen),
             editor_focus: self.editor_focus.take(),
@@ -863,6 +871,7 @@ impl Session {
         self.transport = view.transport;
         self.synth_editors = view.synth_editors;
         self.pad_editors = view.pad_editors;
+        self.standing = view.standing;
         self.open_outputs = view.open_outputs;
         self.editors_seen = view.editors_seen;
         self.editor_focus = view.editor_focus;
@@ -904,6 +913,7 @@ impl Default for Session {
             device_clipboard: None,
             synth_editors: Default::default(),
             pad_editors: Default::default(),
+            standing: Default::default(),
             open_outputs: Default::default(),
             pattern_play: None,
             pattern_play_since: None,
@@ -972,6 +982,42 @@ impl Default for Session {
 }
 
 impl Session {
+    /// Opens the editor of `device`, or of the sound of its `pad`, whole.
+    pub fn open_editor(&mut self, device: Uid, pad: Option<usize>) {
+        if let Some(standing) = self.standing.get_mut(&(device, pad)) {
+            standing.collapsed = false;
+        }
+        match pad {
+            Some(pad) => self.pad_editors.insert((device, pad)),
+            None => self.synth_editors.insert(device),
+        };
+    }
+
+    pub fn close_editor(&mut self, device: Uid, pad: Option<usize>) {
+        match pad {
+            Some(pad) => self.pad_editors.remove(&(device, pad)),
+            None => self.synth_editors.remove(&device),
+        };
+    }
+
+    /// Has the window of an editor stand as `standing` says.
+    pub fn stand_editor(&mut self, device: Uid, pad: Option<usize>, standing: Standing) {
+        if standing != self.standing.get(&(device, pad)).copied().unwrap_or_default() {
+            self.standing.insert((device, pad), standing);
+        }
+    }
+
+    /// Closes the editors whose windows are neither pinned nor collapsed, `clicked` being the panel a
+    /// click was in: any but the one of the devices, whose modulators are mapped onto an editor's knobs.
+    pub fn close_unpinned_editors(&mut self, clicked: &crate::ui::layout::Panel) {
+        if self.shown_in(clicked) == Some(crate::ui::layout::View::Devices) {
+            return;
+        }
+        let stays = |of: EditorOf| self.standing.get(&of).is_some_and(|s| s.stays());
+        self.synth_editors.retain(|device| stays((*device, None)));
+        self.pad_editors.retain(|(device, pad)| stays((*device, Some(*pad))));
+    }
+
     /// Opens clip `id` in the editor. `from`, the view it was opened from (a click there): the
     /// editor shows only in another panel, never in place of that view (see `show_view_beside`). An
     /// animation clip brings the window of the Paint panel up as well, where there is one.
@@ -1063,7 +1109,7 @@ impl Session {
     pub fn show_view_beside(&mut self, view: crate::ui::layout::View, from: crate::ui::layout::View) {
         use crate::ui::layout::Panel;
         let layout = self.layouts.current();
-        let hidden = |panel: &Panel| layout.window(panel).is_some_and(|w| w.hidden);
+        let hidden = |panel: &Panel| layout.window(panel).is_some_and(|w| !w.open());
         let others: Vec<Panel> = layout.panels().filter(|p| p.views(&self.tabbed_panels).contains(&view) && (hidden(p) || self.shown_in(p) != Some(from))).cloned().collect();
         self.bring_up(view, others);
     }
@@ -1073,8 +1119,8 @@ impl Session {
     fn bring_up(&mut self, view: crate::ui::layout::View, panels: Vec<crate::ui::layout::Panel>) {
         use crate::ui::layout::Panel;
         let layout = self.layouts.current();
-        // One in sight rather than one hidden.
-        let window = panels.iter().filter(|p| layout.window(p).is_some()).min_by_key(|p| layout.window(p).is_some_and(|w| w.hidden)).cloned();
+        // One in sight rather than one hidden or collapsed.
+        let window = panels.iter().filter(|p| layout.window(p).is_some()).min_by_key(|p| layout.window(p).is_some_and(|w| !w.open())).cloned();
         let docked = panels.iter().any(|p| layout.window(p).is_none());
         for panel in panels {
             if let Panel::Tabs(name) = panel {
@@ -1207,6 +1253,40 @@ mod panel_tests {
         assert!(!hidden(&session, &detail) && session.tabs["Detail"] == View::Automation);
         session.toggle_window(&detail);
         assert!(hidden(&session, &detail));
+    }
+
+    #[test]
+    fn a_collapsed_windows_title_bar_stays_and_it_opens_for_what_is_asked_of_it() {
+        let mut session = Session::default();
+        let paint = Panel::View(View::Paint);
+        session.layouts.current_mut().place(paint.clone(), Dock::Window, eframe::egui::pos2(0.0, 0.0));
+        session.layouts.current_mut().remove(&Panel::Tabs("Detail".into()));
+        let window = |s: &mut Session| s.layouts.current_mut().window_mut(&paint).unwrap().clone();
+        session.layouts.current_mut().window_mut(&paint).unwrap().standing.collapsed = true;
+        session.layouts.current_mut().hide_unpinned(&[]);
+        assert!(!window(&mut session).hidden && !session.view_homes().contains_key(&View::Paint));
+        session.show_view(View::Paint);
+        assert!(window(&mut session).open());
+    }
+
+    #[test]
+    fn a_click_in_a_panel_closes_the_editors_that_arent_pinned_or_collapsed() {
+        let mut session = Session::default();
+        let [pinned, collapsed, loose] = [Uid(1), Uid(2), Uid(3)];
+        for id in [pinned, collapsed, loose] {
+            session.open_editor(id, None);
+        }
+        session.open_editor(loose, Some(4));
+        session.stand_editor(pinned, None, Standing { pinned: true, ..Default::default() });
+        session.stand_editor(collapsed, None, Standing { collapsed: true, ..Default::default() });
+        session.close_unpinned_editors(&Panel::View(View::Devices));
+        assert_eq!((session.synth_editors.len(), session.pad_editors.len()), (3, 1), "modulators are mapped from there");
+        session.close_unpinned_editors(&Panel::View(View::Arranger));
+        assert!(session.synth_editors.iter().eq([&pinned, &collapsed]) && session.pad_editors.is_empty());
+        session.close_editor(pinned, None);
+        session.open_editor(pinned, None);
+        session.open_editor(collapsed, None);
+        assert!(session.standing[&(pinned, None)].pinned && !session.standing[&(collapsed, None)].collapsed);
     }
 
     #[test]

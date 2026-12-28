@@ -512,6 +512,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 | `paste track [after]` | adds the copied devices to a track; gives the new ones' ids |
 | `open_editor device` | opens a device's editor, a plugin's in a window of its own |
 | `close_editor device` | closes it |
+| `editor_window device [pinned] [collapsed]` | pins the window of a device's editor, so that it stays when the user clicks a panel, or collapses it to its title bar, which stays too; not a plugin's own |
 | `show_output device output on` | shows the parallel chain on an output in the device panel, or folds it |
 | `fold device what on` | folds a device in the device panel to its name, or hides its modulators |
 | `reload_plugin device` | starts a plugin that has crashed again |
@@ -534,6 +535,8 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 - `from_track`: The track whose picture it is, by its id
 - `devices`: The ids of devices of one track
 - `after`: The device they go after, by its id; without it, the last places they fit
+- `pinned`: It stays when the user clicks a panel, or not
+- `collapsed`: It shows only its title bar, or all of it
 - `what`: The device, or only its modulators
 
 ### `presets`
@@ -964,6 +967,7 @@ Arranges the panels of the window. What changes is the layout that is on.
 | `remove panel` | takes a panel out of the layout |
 | `show_window panel on` | shows a panel that is in a window of its own, or hides it, its window kept |
 | `pin_window panel on` | keeps a panel's window in sight when the user clicks another panel, which hides those not pinned |
+| `collapse_window panel on` | collapses a panel's window to its title bar, which stays when the user clicks another panel, or opens it again |
 | `side_size side size` | sets how wide or high a side is |
 | `share panel share` | sets how much of its side a panel has |
 | `add_layout [name]` | copies the layout as a new one, and goes to it |
@@ -1691,7 +1695,7 @@ Its `description` shows when it is pointed at in a Presets menu. What else a dev
 
 Loading a preset writes the samples in it out to the media store, as opening a project does. A sample that wasn't there when the preset was saved is looked for where it was, and loading the preset says which are missing. A Kick Synth preset taken as a Drum Machine pad's sound brings its click as the pad's sample. The built-in presets are the `.mmsd` files under the source's `presets/`, built into the program; to make or change one, save it in the app and copy its file there.
 
-The editor windows and device cards have a Presets menu for the same. A note effect's editor, where it has no picture of its own, shows under its parameters the notes that went into it (outlined) and came out of it (filled) over the last eight beats, moving on as they play.
+The editor windows and device cards have a Presets menu for the same. An editor window is pinned and collapsed as a panel's is; one that is neither closes when a panel other than the one with the devices is clicked. A note effect's editor, where it has no picture of its own, shows under its parameters the notes that went into it (outlined) and came out of it (filled) over the last eight beats, moving on as they play.
 
 Sources: [device catalog and normalization](src/model/device.rs), [insertion and removal](src/model/mod.rs), [audio DSP](src/audio/dsp.rs), [video preview](src/ui/preview.rs), [audio snapshot/automation](src/audio/snapshot.rs).
 
@@ -1886,7 +1890,7 @@ Sources: [settings model/defaults](src/model/settings.rs), [preview audio](src/a
 
 ## Panels and layouts
 
-Panels go in the docks at the window's sides, in its middle, or in windows of their own; a layout is where all of them are. The top dock is as the bottom one is, above the main area: as tall as it is dragged, its panels side by side.
+Panels go in the docks at the window's sides, in its middle, or in windows of their own; a layout is where all of them are. A click in a panel hides the windows that aren't pinned (📌), which come back when something in them is asked for: a clip opened brings up the Editor's, an animation clip the Paint panel's too. The arrow at a window's left collapses it to a small title bar, which stays where it is. The top dock is as the bottom one is, above the main area: as tall as it is dragged, its panels side by side.
 
 ## Clicks and keys from agents
 

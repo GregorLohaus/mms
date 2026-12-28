@@ -88,7 +88,7 @@ fn pads(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, selected: &m
             *selected = i;
         }
         if response.double_clicked() && dm::source_device(pad.source).is_some() {
-            session.pad_editors.insert((device, i));
+            session.open_editor(device, Some(i));
         }
         let response = response.on_hover_text(format!("{} on {}: click to pick it, double-click to open its synth's editor, drop audio or a video to sample it", pad.name, note_name(pad.note)));
         if let Some(path) = widgets::file_drop(&response, theme::violet()) {
@@ -199,9 +199,9 @@ fn pad_panel(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Ki
             let open = session.pad_editors.contains(&(device, pad));
             if widgets::segment(ui, open, "Editor").on_hover_text(format!("Open this pad's sound in the {device_name}'s editor")).clicked() {
                 if open {
-                    session.pad_editors.remove(&(device, pad));
+                    session.close_editor(device, Some(pad));
                 } else {
-                    session.pad_editors.insert((device, pad));
+                    session.open_editor(device, Some(pad));
                 }
             }
             let response = widgets::segment(ui, false, "Presets…").on_hover_text(format!("Take one of the {device_name} presets as this pad's sound"));

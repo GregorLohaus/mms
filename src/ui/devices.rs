@@ -940,9 +940,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                             let tip = if keyed { "Live view of the sidechain and the result" } else { "Open the editor window" };
                                             if widgets::segment(ui, open, "Editor").on_hover_text(tip).clicked() {
                                                 if open {
-                                                    session.synth_editors.remove(&id);
+                                                    session.close_editor(id, None);
                                                 } else {
-                                                    session.synth_editors.insert(id);
+                                                    session.open_editor(id, None);
                                                 }
                                             }
                                         }

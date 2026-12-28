@@ -149,6 +149,13 @@ fn an_agent_makes_a_song_with_the_tools() {
     // The master track is one like the others.
     assert_eq!(mms.get("automation", json!({ "action": "add_lane", "track": master, "target": "volume" }))["lane"], 0);
     assert!(mms.call("tracks", json!({ "action": "select", "track": master })).unwrap_err().contains("master track"));
+    let glue = mms.get("devices", json!({ "action": "add", "track": master, "name": "Compressor" }))["device"].clone();
+    let limit = mms.get("devices", json!({ "action": "add", "track": master, "name": "Limiter" }))["device"].clone();
+    mms.get("devices", json!({ "action": "move", "device": limit, "position": 1 }));
+    let on_master = |mms: &mut Quiet| -> Vec<Value> { mms.get("get_state", json!({}))["master"]["devices"].as_array().map_or(Vec::new(), |d| d.iter().map(|d| d["id"].clone()).collect()) };
+    assert_eq!(on_master(&mut mms), [limit.clone(), glue.clone()]);
+    mms.get("devices", json!({ "action": "remove", "device": limit }));
+    assert_eq!(on_master(&mut mms), [glue]);
 
     let reverb = mms.get("tracks", json!({ "action": "add_return", "name": "Room" }))["track"].clone();
     assert_eq!(mms.get("tracks", json!({ "action": "send", "track": track, "return": reverb, "amount": -12, "taken": "pre" }))["send"], "-12.0 dB pre");

@@ -6,7 +6,7 @@ use std::path::Path;
 use eframe::egui::{self, Color32, ColorImage};
 use serde_json::{Value, json};
 
-use super::{ANALYSING, App, BEAT, CLIP, Did, LANE_TRACK, PARAM, Reply, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, reads, round, told};
+use super::{ANALYSING, App, BEAT, CLIP, Did, ANY_TRACK, PARAM, Reply, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, reads, round, told};
 use crate::mcp::tool::{Answer, Args, Kind, Param, Tool};
 use crate::model::pattern::note_name;
 use crate::model::{AutomationPoint, AutomationShape, Clip, ClipContent, Device, DeviceKind, ExpressionKind, ModSource, Note, Outlet, PluginFormat, Track, Uid, WarpMarker};
@@ -75,8 +75,8 @@ pub static SONG: Tool<Run> = Tool {
     open: false,
     actions: &[
         reads("sections", "the song's sections: each one's time signature, swing and scale", &[], sections),
-        reads("automation", "a track's automation lanes with their points", &[LANE_TRACK], automation),
-        reads("value", "what a parameter is at a beat, with its automation and modulators", &[LANE_TRACK, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM, AT], value),
+        reads("automation", "a track's automation lanes with their points", &[ANY_TRACK], automation),
+        reads("value", "what a parameter is at a beat, with its automation and modulators", &[ANY_TRACK, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM, AT], value),
         reads("history", "the undo history: the steps there are, and the one the project is at", &[ENTRY], history),
         reads("bank", "the clip bank: every clip there was, to place again", &[], bank),
         reads("launcher", "the Clip Launcher's columns and slots, and what plays in it", &[], launcher),

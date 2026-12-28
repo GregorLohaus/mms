@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde_json::json;
 
-use super::{App, BEAT, CLIP, CLIPS as CLIP_IDS, Did, END, LANE_TRACK, LENGTH, NO_SEND, ON, PARAM, PATH, Run, START, TARGET, TARGET_DEVICE, TARGET_RETURN, TRACK, TRACKS as TRACK_IDS, changes, done, edit_point, new_point, remove_point, something};
+use super::{App, BEAT, CLIP, CLIPS as CLIP_IDS, Did, END, ANY_TRACK, LENGTH, NO_SEND, ON, PARAM, PATH, Run, START, TARGET, TARGET_DEVICE, TARGET_RETURN, TRACK, TRACKS as TRACK_IDS, changes, done, edit_point, new_point, remove_point, something};
 use crate::mcp::tool::{Args, Kind, Param, Tool};
 use crate::model::{AutomationLane, AutomationShape, Clip, ClipContent, ClipKind, MediaRef, Monitor, PictureMode, ScaleKind, Section, StretchMode, TrackInput, Uid, View};
 use crate::session::{Snap, TimeSelection};
@@ -93,7 +93,7 @@ const INPUT: Param = Param::new("input", Kind::Text, "What it records and, as it
 const MONITOR: Param = Param::new("monitor", Kind::Choice(|| Monitor::ALL.into_iter().map(|m| m.key()).collect()), "When its input is heard: auto is while it is armed, unless the song plays without recording");
 /// What a track has set, the master only the first two.
 const SET_TRACK: &[Param] = &[
-    LANE_TRACK,
+    ANY_TRACK,
     VOLUME,
     PAN,
     TRACK_NAME,
@@ -630,7 +630,7 @@ fn tempo(app: &mut App, _: &eframe::egui::Context, args: &Args) -> Did {
 }
 
 const TIME_TRACKS: Param = Param { about: "The tracks it takes the clips of, by their ids", ..TRACK_IDS };
-const LANES: Param = Param::new("lanes", Kind::List(&Kind::Fields(&[LANE_TRACK, LANE])), "The automation lanes it takes the curves of").needed();
+const LANES: Param = Param::new("lanes", Kind::List(&Kind::Fields(&[ANY_TRACK, LANE])), "The automation lanes it takes the curves of").needed();
 const LANE: Param = Param::new("lane", Kind::INDEX, "A lane's index in its track (get_song automation)").needed();
 const PASTE_AT: Param = Param { needed: false, about: "Where; without it at the time selection, else the playhead", ..BEAT };
 const TOOL: Param = Param::new("tool", Kind::Choice(|| crate::session::Tool::ALL.into_iter().map(|(t, _)| t.key()).collect()), "What the mouse does in the arrangement and the editors").needed();
@@ -797,21 +797,21 @@ pub static AUTOMATION: Tool<Run> = Tool {
     about: "Draws how a track's volume, pan and device parameters change over the song. get_song automation tells the lanes and points.",
     open: false,
     actions: &[
-        changes("add_lane", "gives a parameter a lane, or the one it has; gives its index", &[LANE_TRACK, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM], |app, _, args| {
+        changes("add_lane", "gives a parameter a lane, or the one it has; gives its index", &[ANY_TRACK, TARGET, TARGET_RETURN, TARGET_DEVICE, PARAM], |app, _, args| {
             let target = app.moving_target(args, app.any_track(args)?)?;
             let track = app.any_track_mut(args)?;
             let lane = track.ensure_lane(target);
             track.automation_open = true;
             Ok(json!({ "lane": lane }).into())
         }),
-        changes("add_point", "adds a point; gives its index", &[LANE_TRACK, LANE, BEAT, VALUE.needed()], |app, _, args| Ok(json!({ "point": lane_mut(app, args)?.insert(new_point(args)?) }).into())),
-        changes("set_point", "changes what is given of a point", &[LANE_TRACK, LANE, POINT, POINT_BEAT, POINT_VALUE, SHAPE, TENSION, HANDLES], |app, _, args| {
+        changes("add_point", "adds a point; gives its index", &[ANY_TRACK, LANE, BEAT, VALUE.needed()], |app, _, args| Ok(json!({ "point": lane_mut(app, args)?.insert(new_point(args)?) }).into())),
+        changes("set_point", "changes what is given of a point", &[ANY_TRACK, LANE, POINT, POINT_BEAT, POINT_VALUE, SHAPE, TENSION, HANDLES], |app, _, args| {
             let lane = lane_mut(app, args)?;
             edit_point(super::point_mut(&mut lane.points, args)?, args)?;
             lane.sort();
             done()
         }),
-        changes("remove_point", "takes a point away", &[LANE_TRACK, LANE, POINT], |app, _, args| {
+        changes("remove_point", "takes a point away", &[ANY_TRACK, LANE, POINT], |app, _, args| {
             remove_point(&mut lane_mut(app, args)?.points, args)?;
             done()
         }),

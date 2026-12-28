@@ -113,7 +113,7 @@ const fn loses(name: &'static str, about: &'static str, takes: &'static [Param],
 const TRACK: Param = Param::new("track", Kind::Id, "A track's id").needed();
 const TRACKS: Param = Param::new("tracks", Kind::List(&Kind::Id), "The ids of tracks").needed();
 /// The master track too.
-const LANE_TRACK: Param = Param::new("track", Kind::Id, "A track's id, or the master track's").needed();
+const ANY_TRACK: Param = Param::new("track", Kind::Id, "A track's id, or the master track's").needed();
 const CLIP: Param = Param::new("clip", Kind::Id, "A clip's id").needed();
 const CLIPS: Param = Param::new("clips", Kind::List(&Kind::Id), "The ids of clips").needed();
 const DEVICE: Param = Param::new("device", Kind::Id, "A device's id").needed();
@@ -317,15 +317,15 @@ impl App {
         self.project.track_mut(track).and_then(|t| t.devices.iter_mut().find(|d| d.id == id)).ok_or_else(|| "no such device".into())
     }
 
-    /// The device given as where its track is among the tracks and its id, for what is done to it
-    /// there.
-    fn device_place(&self, args: &Args) -> Result<(usize, Uid), String> {
+    /// The device given as the ids of its track, which can be the master, and its own, for what is
+    /// done to it there.
+    fn device_place(&self, args: &Args) -> Result<(Uid, Uid), String> {
         let (track, device) = self.device_at(args)?;
-        Ok((self.track_index(track.id)?, device.id))
+        Ok((track.id, device.id))
     }
 
     /// The same for a device that has to be mms's own `name`.
-    fn own_device(&self, args: &Args, name: &str) -> Result<(usize, Uid), String> {
+    fn own_device(&self, args: &Args, name: &str) -> Result<(Uid, Uid), String> {
         let (_, device) = self.device_at(args)?;
         if device.name != name || device.plugin.is_some() {
             return Err(format!("device {} is no {name} but {}", device.id.0, device.name));

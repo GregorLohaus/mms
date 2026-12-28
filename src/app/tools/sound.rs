@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use serde_json::json;
 
 use super::arrange::{HANDLES, POINT_BEAT, POINT_VALUE, SHAPE, TENSION};
-use super::{App, DEVICE, Did, ON, PARAM, PATH, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, TRACK, changes, done, edit_point, loses, new_point, no_param, remove_point, something, told};
+use super::{App, DEVICE, Did, ON, PARAM, PATH, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, ANY_TRACK, changes, done, edit_point, loses, new_point, no_param, remove_point, something, told};
 use crate::mcp::tool::{Args, Kind, Param, Tool};
 use crate::model::drum_machine::{self, Kit, Source};
 use crate::model::pattern::{Play, Row, note_name, parse_note};
 use crate::model::sampler::{Cuts, LoopMode, MOST_SLICES, Play as ZonePlay, Sampler};
-use crate::model::{Branch, ChainKind, Device, DeviceKind, MediaRef, ModSource, Modulator, ParamTarget, Pattern, Step, Uid, follow, mask, poly};
+use crate::model::{Branch, ChainKind, Device, DeviceKind, MediaRef, ModSource, Modulator, ParamTarget, Pattern, Step, Track, Uid, follow, mask, poly};
 use crate::ui;
 
 const NAME: Param = Param::new("name", Kind::Choice(|| DeviceKind::ALL.into_iter().flat_map(|k| Device::catalog(k)).copied().collect()), "Which of mms's own devices").needed();
@@ -35,17 +35,20 @@ pub static DEVICES: Tool<Run> = Tool {
     about: "Adds, moves and sets the devices of tracks: instruments, effects and plugins. get_state lists them, get_device tells of one.",
     open: false,
     actions: &[
-        changes("add", "adds one of mms's own devices; gives its id", &[TRACK, NAME, OUTPUT_OF, OUTPUT], add),
-        changes("add_plugin", "adds a plugin; gives its id", &[TRACK, PLUGIN, FORMAT], |app, _, args| {
-            let (at, name) = (app.track_at(args, "track")?, args.need::<String>("plugin")?);
+        changes("add", "adds one of mms's own devices; gives its id", &[ANY_TRACK, NAME, OUTPUT_OF, OUTPUT], add),
+        changes("add_plugin", "adds a plugin; gives its id", &[ANY_TRACK, PLUGIN, FORMAT], |app, _, args| {
+            let (at, name) = (app.any_track(args)?.id, args.need::<String>("plugin")?);
             let format = args.get::<String>("format").and_then(|f| crate::model::PluginFormat::from_key(&f));
             let found = app.session.plugin_list.iter().find(|p| p.name.eq_ignore_ascii_case(&name) && format.is_none_or(|f| f == p.format));
             let info = found.cloned().ok_or_else(|| format!("no plugin {name} (get_library plugins lists them)"))?;
-            takes(app, at, info.kind())?;
+            takes(app.any_track(args)?, info.kind())?;
+            if info.format == crate::model::PluginFormat::Ofx && at == app.project.master.id {
+                return Err("no OFX effect works on the master's picture".into());
+            }
             let id = app.project.new_id();
             let device = app.audio.plugins.create_device(id, &info)?;
-            app.project.tracks[at].insert_device(device);
-            app.session.selection.track = Some(app.project.tracks[at].id);
+            app.project.track_mut(at).ok_or("no such track")?.insert_device(device);
+            app.session.selection.track = Some(at);
             Ok(json!({ "device": id.0 }).into())
         }),
         changes("set_param", "sets a parameter; gives what it is then", &[DEVICE, PARAM.needed(), VALUE], |app, _, args| {
@@ -64,7 +67,7 @@ pub static DEVICES: Tool<Run> = Tool {
         }),
         changes("remove", "takes a device away", &[DEVICE], |app, _, args| {
             let (at, id) = app.device_place(args)?;
-            app.project.tracks[at].remove_device(id);
+            app.project.track_mut(at).ok_or("no such track")?.remove_device(id);
             app.session.selection.prune(&app.project);
             done()
         }),
@@ -100,8 +103,8 @@ pub static DEVICES: Tool<Run> = Tool {
             app.step(ui::devices::counted("Cut", gone));
             Ok(answer)
         }),
-        changes("paste", "adds the copied devices to a track; gives the new ones' ids", &[TRACK, AFTER], |app, _, args| {
-            let track = app.project.tracks[app.track_at(args, "track")?].id;
+        changes("paste", "adds the copied devices to a track; gives the new ones' ids", &[ANY_TRACK, AFTER], |app, _, args| {
+            let track = app.any_track(args)?.id;
             let after = args.get("after").map(|id| app.find_device(id)).transpose()?;
             if after.is_some_and(|(on, _)| on.id != track) {
                 return Err("the device they are to go after is on another track".into());
@@ -132,7 +135,7 @@ pub static DEVICES: Tool<Run> = Tool {
         }),
         changes("show_output", "shows the parallel chain on an output in the device panel, or folds it", &[DEVICE, WHICH_OUTPUT, ON.needed()], |app, _, args| {
             let (at, source) = app.device_place(args)?;
-            let (track, output) = (&app.project.tracks[at], args.need::<usize>("output")? - 1);
+            let (track, output) = (app.project.track(at).ok_or("no such track")?, args.need::<usize>("output")? - 1);
             let index = track.devices.iter().position(|d| d.id == source).ok_or("no such device")?;
             if !track.listed_outputs(index).iter().any(|o| o.0 == output) {
                 return Err("it has no such output (get_device outputs lists them)".into());
@@ -176,19 +179,19 @@ fn has_editor(device: &Device) -> bool {
 }
 
 /// Says why a device of `kind` can't go in the chain of the track at `at`, if it can't.
-fn takes(app: &App, at: usize, kind: DeviceKind) -> Result<(), String> {
-    if app.project.tracks[at].chain_kind(None).takes(kind) { Ok(()) } else { Err("a return takes audio effects only".into()) }
+fn takes(track: &Track, kind: DeviceKind) -> Result<(), String> {
+    if track.chain_kind(None).takes(kind) { Ok(()) } else { Err("a return takes audio effects only".into()) }
 }
 
-/// The parallel chain an action is about, if it is about one, which has to be on the track at `at`.
-fn branch(app: &App, at: usize, args: &Args) -> Result<Option<Branch>, String> {
+/// The parallel chain an action is about, if it is about one, which has to be on the track `on`.
+fn branch(app: &App, on: Uid, args: &Args) -> Result<Option<Branch>, String> {
     let (of, output) = match (args.get("output_of"), args.get::<usize>("output")) {
         (Some(of), Some(output)) => (of, output),
         (None, None) => return Ok(None),
         _ => return Err("`output_of` and `output` go together".into()),
     };
     let (track, source) = app.find_device(of)?;
-    if track.id != app.project.tracks[at].id {
+    if track.id != on {
         return Err("a parallel chain is on the same track as the device whose output it takes".into());
     }
     match source.outputs().len() {
@@ -207,12 +210,12 @@ fn nested(chain: ChainKind) -> String {
 }
 
 fn add(app: &mut App, _: &eframe::egui::Context, args: &Args) -> Did {
-    let (at, name) = (app.track_at(args, "track")?, args.need::<String>("name")?);
+    let (at, name) = (app.any_track(args)?.id, args.need::<String>("name")?);
     let id = app.project.new_id();
     let device = Device::create(&name, id).ok_or_else(|| format!("no device {name}"))?;
     match branch(app, at, args)? {
         Some(branch) => {
-            let track = &mut app.project.tracks[at];
+            let track = app.project.track_mut(at).ok_or("no such track")?;
             let (places, chain) = (track.chain(Some(branch)), track.chain_kind(Some(branch)));
             let kinds: Vec<_> = places.iter().map(|i| track.devices[*i].kind).collect();
             if device.output_capacity() > 0 || !crate::model::fits(&kinds, chain, places.len(), device.kind, None) {
@@ -222,8 +225,8 @@ fn add(app: &mut App, _: &eframe::egui::Context, args: &Args) -> Did {
             app.session.show_output(branch);
         }
         None => {
-            takes(app, at, device.kind)?;
-            app.project.tracks[at].insert_device(device);
+            takes(app.any_track(args)?, device.kind)?;
+            app.project.track_mut(at).ok_or("no such track")?.insert_device(device);
         }
     }
     Ok(json!({ "device": id.0 }).into())
@@ -232,7 +235,7 @@ fn add(app: &mut App, _: &eframe::egui::Context, args: &Args) -> Did {
 fn move_device(app: &mut App, _: &eframe::egui::Context, args: &Args) -> Did {
     let (at, id) = app.device_place(args)?;
     let branch = branch(app, at, args)?;
-    let track = &mut app.project.tracks[at];
+    let track = app.project.track_mut(at).ok_or("no such track")?;
     let from = track.devices.iter().position(|d| d.id == id).ok_or("no such device")?;
     let (device, chain) = (&track.devices[from], track.chain_kind(branch));
     let kind = device.kind;
@@ -1001,19 +1004,19 @@ pub static CONTENT: Tool<Run> = Tool {
         }),
         changes("click_sample", "gives a Kick Synth a sound file as its click", &[DEVICE, PATH], |app, _, args| {
             let (at, id) = app.own_device(args, "Kick Synth")?;
-            ui::kick_editor::load_click(&mut app.project.tracks[at], id, file(args)?);
+            ui::kick_editor::load_click(app.project.track_mut(at).ok_or("no such track")?, id, file(args)?);
             app.did("Load Click Sample")
         }),
         changes("fm_algorithm", "joins the operators of an FM Synth as one of the DX7's algorithms does", &[DEVICE, ALGORITHM], |app, _, args| {
             let (at, id) = app.own_device(args, "FM Synth")?;
-            ui::fm_editor::load_algorithm(&mut app.project.tracks[at], id, args.need::<usize>("algorithm")? - 1, &mut app.session);
+            ui::fm_editor::load_algorithm(app.project.track_mut(at).ok_or("no such track")?, id, args.need::<usize>("algorithm")? - 1, &mut app.session);
             done()
         }),
         changes("fm_voice", "has an FM Synth sound as a voice from a DX7's file (.syx); gives its name", &[DEVICE, PATH, VOICE], |app, _, args| {
             let (at, id) = app.own_device(args, "FM Synth")?;
             let voices = super::look::voices(args)?;
             let voice = voices.get(args.need::<usize>("voice")? - 1).ok_or_else(|| format!("there are {} voices in it", voices.len()))?;
-            ui::fm_editor::load_voice(&mut app.project.tracks[at], id, voice, &mut app.session);
+            ui::fm_editor::load_voice(app.project.track_mut(at).ok_or("no such track")?, id, voice, &mut app.session);
             Ok(json!({ "name": voice.name }).into())
         }),
         changes("impulse", "gives a Reverb, or an Amp as its cabinet, a sound file as its impulse response", &[DEVICE, PATH], |app, _, args| {
@@ -1043,7 +1046,7 @@ pub static CONTENT: Tool<Run> = Tool {
         changes("add_mask_point", "adds a point to a Mask's path after that one; gives its number", &[DEVICE, MASK_POINT, X, Y, ROUND], |app, _, args| {
             let (at, id, point) = mask_point(app, args)?;
             let part = |name: &str| args.get(name).unwrap_or(0.0) / 100.0;
-            if !app.project.tracks[at].add_mask_point(id, point + 1, mask::Point { x: part("x"), y: part("y"), curve: part("curve") }) {
+            if !app.project.track_mut(at).ok_or("no such track")?.add_mask_point(id, point + 1, mask::Point { x: part("x"), y: part("y"), curve: part("curve") }) {
                 return Err(format!("a path has {} points at most", mask::MOST));
             }
             app.step("Add Mask Point");
@@ -1053,14 +1056,14 @@ pub static CONTENT: Tool<Run> = Tool {
             let (at, device, point) = mask_point(app, args)?;
             for (field, name) in [(mask::POINT_X, "x"), (mask::POINT_Y, "y"), (mask::POINT_CURVE, "curve")] {
                 if let Some(value) = args.get(name) {
-                    app.project.tracks[at].place(ParamTarget::Device { device, param: mask::point(point, field) }, value, app.session.transport.playhead);
+                    app.project.track_mut(at).ok_or("no such track")?.place(ParamTarget::Device { device, param: mask::point(point, field) }, value, app.session.transport.playhead);
                 }
             }
             app.did("Move Mask Point")
         }),
         changes("remove_mask_point", "takes a point of a Mask's path away", &[DEVICE, MASK_POINT], |app, _, args| {
             let (at, id, point) = mask_point(app, args)?;
-            if !app.project.tracks[at].remove_mask_point(id, point) {
+            if !app.project.track_mut(at).ok_or("no such track")?.remove_mask_point(id, point) {
                 return Err(format!("a path keeps {} points", mask::LEAST));
             }
             app.did("Remove Mask Point")
@@ -1087,7 +1090,7 @@ fn cycle_mut<'a>(app: &'a mut App, args: &Args) -> Result<&'a mut crate::model::
 }
 
 /// Where the Mask given is, and which point of its path is given.
-fn mask_point(app: &App, args: &Args) -> Result<(usize, Uid, usize), String> {
+fn mask_point(app: &App, args: &Args) -> Result<(Uid, Uid, usize), String> {
     let (track, device) = app.device_at(args)?;
     if !device.is_mask() {
         return Err(format!("device {} is no Mask but {}", device.id.0, device.name));

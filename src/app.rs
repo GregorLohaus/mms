@@ -18,7 +18,7 @@ use crate::keymap::{Action, Scope, Taken};
 use crate::model::Project;
 use crate::plugin::PluginEvent;
 use crate::plugin::scan::Scanner;
-use crate::session::{FileAction, Focus, Session, TransportCommand};
+use crate::session::{FileAction, Focus, Keyboard, Session, TransportCommand};
 use crate::ui::arranger::Arranger;
 use crate::ui::editor::Editor;
 use crate::ui::{audio_settings, cursor, hints, inspector, mixer, theme, transport, widgets};
@@ -879,20 +879,31 @@ impl App {
         Some((device, crate::ui::drum_machine_editor::chosen_pattern(ctx, device).min(last)))
     }
 
-    /// Sends live notes where they go now, and the pattern played from its editor with them.
+    /// Sends live notes where they go now, and the pattern played from its editor with them. While a
+    /// note is played on a piano roll, that is its track, whichever device's editor is open.
     fn sync_live(&mut self) {
         let target = self.midi_target();
+        let target = match self.session.key_play {
+            Some((Keyboard::Track(track), ..)) => Some(track),
+            _ => target,
+        };
         self.audio.set_live_target(target);
         self.sync_pattern_play(target);
         self.sync_key_play(target);
     }
 
-    /// Plays the key the mouse holds down in a device's editor as a live note on its track, through
-    /// the track's devices.
+    /// Plays the key the mouse holds down in a device's editor or on a piano roll, or the note it
+    /// draws or drags there, as a live note on its track, through the track's devices.
     fn sync_key_play(&mut self, target: Option<crate::model::Uid>) {
-        let wanted = self.session.key_play.filter(|(device, ..)| self.session.synth_editors.contains(device)).and_then(|(device, pitch, velocity)| {
-            let track = self.project.tracks.iter().find(|t| t.devices.iter().any(|d| d.id == device))?;
-            (target == Some(track.id)).then_some((track.id, pitch, velocity))
+        let wanted = self.session.key_play.and_then(|(on, pitch, velocity)| {
+            let track = match on {
+                Keyboard::Device(device) => {
+                    let open = self.session.synth_editors.contains(&device);
+                    self.project.tracks.iter().find(|t| open && t.devices.iter().any(|d| d.id == device))?.id
+                }
+                Keyboard::Track(track) => self.project.track(track)?.id,
+            };
+            (target == Some(track)).then_some((track, pitch, velocity))
         });
         let key = wanted.map(|(track, pitch, _)| (track, pitch));
         if key == self.key_note {
@@ -1317,6 +1328,8 @@ impl eframe::App for App {
         self.global_keys(ctx);
         self.project_requests(ctx);
         self.sync_recording();
+        // A piano roll asks anew below, unless it is no longer in sight.
+        self.session.key_play = self.session.key_play.filter(|(on, ..)| matches!(on, Keyboard::Device(_)));
         self.sync_launcher();
         let name = self.display_name();
 

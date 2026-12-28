@@ -630,6 +630,15 @@ impl Default for Brush {
     }
 }
 
+/// What a key played with the mouse is on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Keyboard {
+    /// The keyboard in a device's editor.
+    Device(Uid),
+    /// The piano roll of a track's clips. It is asked for anew each frame the note is held.
+    Track(Uid),
+}
+
 pub struct Session {
     pub selection: Selection,
     pub transport: Transport,
@@ -686,9 +695,9 @@ pub struct Session {
     pub pattern_play: Option<(Uid, usize)>,
     /// Since when that pattern has played from its first step.
     pub pattern_play_since: Option<std::time::Instant>,
-    /// The key the mouse holds down on the keyboard in a device's editor: the device, the pitch and
+    /// The key the mouse holds down on a keyboard, or the note it draws or drags: whose, the pitch and
     /// how hard.
-    pub key_play: Option<(Uid, u8, f32)>,
+    pub key_play: Option<(Keyboard, u8, f32)>,
     /// The modulator (its device, and its place there) mapping parameters: clicking one maps or
     /// unmaps it.
     pub mapping: Option<(Uid, usize)>,

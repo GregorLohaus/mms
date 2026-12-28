@@ -15,7 +15,7 @@ use crate::media_cache::MediaCache;
 use crate::model::note_ops::LayerResult;
 use crate::model::{Clip, ClipContent, ClipKind, Note, Project, Uid, View};
 use crate::multiplayer::{On, Spot};
-use crate::session::{ClipView, Focus, Session, TimeSelection};
+use crate::session::{ClipView, Focus, Keyboard, Session, TimeSelection};
 
 const GUTTER: f32 = 56.0;
 const RULER_H: f32 = 20.0;
@@ -1205,6 +1205,10 @@ impl ClipEditor {
 
         let scale = meters[meters.partition_point(|m| m.start <= session.transport.playhead + 1e-9).saturating_sub(1)].scale;
         self.roll.keyboard(ui, keys, grid, scale);
+        if let Some((pitch, velocity)) = self.roll.played(ui, keys, grid) {
+            self.roll.paint_played(ui, keys, grid, pitch);
+            session.key_play = Some((Keyboard::Track(target), pitch, velocity));
+        }
         let color_of = |i: usize| colors.get(i).copied().unwrap_or(theme::accent());
         match session.note_lane {
             NoteLane::Velocity => self.roll.velocity_lane(ui, velocity, &mut combined, &color_of, &results),

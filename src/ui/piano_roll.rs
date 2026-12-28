@@ -59,6 +59,8 @@ enum Drag {
 }
 
 const HANDLE_R: f32 = 3.5;
+/// How long a note clicked is heard at least, in seconds.
+const HEARD: f64 = 0.15;
 
 pub struct PianoRoll {
     pub(super) axis: TimeAxis,
@@ -89,6 +91,10 @@ pub struct PianoRoll {
     pub(super) fold_toggle: bool,
     /// Where the notes were last shown.
     pub(super) grid: Rect,
+    /// The note the mouse holds, drawing or moving it: its pitch and how hard.
+    held: Option<(u8, f32)>,
+    /// What of the mouse's is heard, and until when at least.
+    heard: Option<(u8, f32, f64)>,
 }
 
 impl Default for PianoRoll {
@@ -113,6 +119,8 @@ impl Default for PianoRoll {
             labels: std::collections::HashMap::new(),
             fold_toggle: false,
             grid: Rect::NOTHING,
+            held: None,
+            heard: None,
         }
     }
 }
@@ -567,10 +575,21 @@ impl PianoRoll {
                 None => {
                     let mut note = self.drawn_note(grid, pos, snap, bypass);
                     note.id = fresh_note_id(notes);
+                    self.held = Some((note.pitch, note.velocity));
                     notes.push(note);
                     self.selected = BTreeSet::from([notes.len() - 1]);
                 }
             }
+        }
+        if response.is_pointer_button_down_on()
+            && ui.input(|i| i.pointer.primary_down())
+            && let Some(pos) = pointer
+        {
+            self.held = self.held_at(grid, notes, pos, tool);
+        }
+        // What is recorded is what is played, not what is moved meanwhile.
+        if session.transport.recording {
+            self.held = None;
         }
 
         if matches!(self.drag, Drag::None)
@@ -762,6 +781,51 @@ impl PianoRoll {
             }
             None => false,
         }
+    }
+
+    /// The note the mouse, held down at `pos`, has in hand, to be heard: the one it moves or draws,
+    /// or before it has moved, the one it is on or would draw. Of several moved, the one grabbed.
+    fn held_at(&self, grid: Rect, notes: &[Note], pos: Pos2, tool: Tool) -> Option<(u8, f32)> {
+        let of = |n: &Note| (n.pitch, n.velocity);
+        match &self.drag {
+            Drag::Move { primary, items, .. } => notes.iter().find(|n| n.id == items[*primary].id).map(of),
+            Drag::Resize { primary, items } if tool == Tool::Pen => notes.iter().find(|n| n.id == items[*primary].id).map(of),
+            Drag::None if matches!(tool, Tool::Pointer | Tool::Pen) => match self.hit(grid, notes, pos) {
+                Some((i, Edge::Body)) => Some(of(&notes[i])),
+                None if tool == Tool::Pen => Some(of(&self.drawn_note(grid, pos, Snap::Off, true))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// What the mouse has the roll's track play now: the key held down on the keyboard in `keys`,
+    /// or the note in hand on the grid (see `interact`). A click is heard for `HEARD` at least, and
+    /// the same pitch pressed again before that is over starts anew.
+    pub(super) fn played(&mut self, ui: &mut Ui, keys: Rect, grid: Rect) -> Option<(u8, f32)> {
+        let response = ui.interact(keys, ui.id().with("roll_keys"), egui::Sense::click_and_drag());
+        super::widgets::name_area(&response, "Piano keys");
+        let key = (response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()))
+            .then(|| response.interact_pointer_pos())
+            .flatten()
+            .map(|pos| (self.y_pitch(grid, pos.y.clamp(grid.top(), grid.bottom() - 1.0)).clamp(0, 127) as u8, super::piano::VELOCITY));
+        let (now, pressed) = ui.input(|i| (i.time, i.pointer.primary_pressed()));
+        self.heard = match (key.or(self.held.take()), self.heard) {
+            (Some(_), Some(_)) if pressed => None,
+            (Some((pitch, _)), Some(heard)) if heard.0 == pitch => Some(heard),
+            (Some((pitch, velocity)), _) => Some((pitch, velocity, now + HEARD)),
+            (None, heard) => heard.filter(|(.., until)| now < *until),
+        };
+        if self.heard.is_some() || pressed {
+            ui.ctx().request_repaint();
+        }
+        self.heard.map(|(pitch, velocity, _)| (pitch, velocity))
+    }
+
+    /// Lights the key of `pitch` on the keyboard in `keys`.
+    pub(super) fn paint_played(&self, ui: &Ui, keys: Rect, grid: Rect, pitch: u8) {
+        let key = Rect::from_min_size(pos2(keys.left(), self.pitch_y(grid, pitch)), vec2(keys.width(), self.note_h));
+        ui.painter_at(keys).rect_filled(key.shrink2(vec2(0.0, 0.5)), 0.0, theme::accent().gamma_multiply(0.6));
     }
 
     pub(super) fn keyboard(&self, ui: &mut Ui, rect: Rect, grid: Rect, scale: Option<crate::model::Scale>) {

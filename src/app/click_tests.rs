@@ -240,6 +240,78 @@ fn a_double_click_shows_the_clip_it_is_on_or_makes() {
 }
 
 #[test]
+fn keys_and_notes_of_the_piano_roll_are_heard_on_the_clips_track_while_they_are_held() {
+    let mut desk = Desk::new(View::Editor);
+    let clip = desk.add_clip(ClipKind::Midi, 1, 0.0);
+    let track = desk.app.project.tracks[1].id;
+    desk.app.session.selection.select_clip(clip, false);
+    desk.app.session.selection.editor_clip = Some(clip);
+    // Live notes would go elsewhere.
+    desk.app.session.selection.track = Some(desk.app.project.tracks[0].id);
+    let (keys, notes) = (desk.find("Piano keys"), desk.find("Notes"));
+    let key = |desk: &Desk| desk.app.key_note.map(|(on, pitch)| {
+        assert_eq!(on, track);
+        pitch
+    });
+    let quiet = |desk: &mut Desk| {
+        for _ in 0..10 {
+            desk.frame(vec![]);
+        }
+        assert_eq!(key(desk), None, "let go");
+    };
+
+    // A key, then the ones dragged over, higher up.
+    desk.press(keys.center());
+    let low = key(&desk).expect("the key pressed");
+    for _ in 0..20 {
+        desk.frame(vec![]);
+        assert_eq!(key(&desk), Some(low), "as long as it is held");
+    }
+    desk.frame(vec![Event::PointerMoved(keys.center() - vec2(0.0, 60.0))]);
+    desk.frame(vec![]);
+    let high = key(&desk).expect("the key dragged to");
+    assert!(high > low);
+    desk.release(keys.center() - vec2(0.0, 60.0));
+    quiet(&mut desk);
+
+    // A note clicked with the pen is heard for a moment after, on the row it is drawn on.
+    desk.rest();
+    desk.app.session.tool = crate::session::Tool::Pen;
+    let at = pos2(notes.left() + 40.0, keys.center().y);
+    desk.click(at);
+    assert_eq!(key(&desk), Some(low));
+    quiet(&mut desk);
+    let drawn = |desk: &Desk| {
+        let Some(crate::model::ClipContent::Midi(m)) = desk.app.project.clip(clip).map(|c| &c.content) else { panic!("no notes") };
+        m.notes.iter().map(|n| n.pitch).collect::<Vec<_>>()
+    };
+    assert_eq!(drawn(&desk), [low]);
+
+    // Dragged up it is heard where it has got to.
+    desk.rest();
+    desk.app.session.tool = crate::session::Tool::Pointer;
+    desk.press(at);
+    assert_eq!(key(&desk), Some(low));
+    desk.frame(vec![Event::PointerMoved(at - vec2(0.0, 30.0))]);
+    desk.frame(vec![Event::PointerMoved(at - vec2(0.0, 60.0))]);
+    desk.frame(vec![]);
+    let moved = key(&desk).expect("the note dragged");
+    assert!(moved > low);
+    assert_eq!(drawn(&desk), [moved]);
+    desk.release(at - vec2(0.0, 60.0));
+    quiet(&mut desk);
+
+    // Out of sight, nothing goes on sounding.
+    desk.press(keys.center());
+    assert_eq!(key(&desk), Some(low));
+    desk.app.session.selection = Default::default();
+    desk.app.session.selection.editor_clip = None;
+    desk.frame(vec![]);
+    desk.frame(vec![]);
+    assert_eq!(key(&desk), None);
+}
+
+#[test]
 fn a_track_and_a_lane_in_the_arranger_show_their_windows_when_clicked() {
     let mut desk = Desk::new(View::Arranger);
     let track = &mut desk.app.project.tracks[0];

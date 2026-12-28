@@ -6,7 +6,7 @@ use eframe::egui::{self, LayerId, Order, Rect, Sense, vec2};
 
 use super::{theme, widgets, window};
 use crate::model::{Project, Uid};
-use crate::plugin::{Place, PluginHost};
+use crate::plugin::{Place, Plugins};
 use crate::session::Session;
 
 /// What is left free around what the plugin draws, for the window's own lines.
@@ -33,7 +33,7 @@ fn resizing(ctx: &egui::Context, layer: LayerId) -> bool {
 }
 
 /// Draws the windows. What the plugins draw is only put into them once all else is drawn, by `put`.
-pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, plugins: &mut PluginHost) -> Vec<Drawn> {
+pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, plugins: &mut Plugins) -> Vec<Drawn> {
     // A press that egui hears of was on what mms draws.
     if ctx.input(|i| i.pointer.any_pressed()) {
         plugins.take_keyboard();
@@ -128,7 +128,7 @@ fn over(ctx: &egui::Context, under: LayerId) -> Vec<Rect> {
 }
 
 /// Puts the plugins' editors where the windows were `drawn`, and cuts out of them what is over them.
-pub fn put(ctx: &egui::Context, drawn: Vec<Drawn>, plugins: &PluginHost) {
+pub fn put(ctx: &egui::Context, drawn: Vec<Drawn>, plugins: &mut Plugins) {
     let scale = ctx.pixels_per_point();
     let pixels = |r: Rect| [r.left(), r.top(), r.right(), r.bottom()].map(|v| (v * scale).round() as i32);
     for Drawn { device, layer, at } in drawn {
@@ -143,7 +143,6 @@ pub fn put(ctx: &egui::Context, drawn: Vec<Drawn>, plugins: &PluginHost) {
         });
         plugins.place_editor(device, place);
     }
-    plugins.turn_editors();
 }
 
 #[cfg(test)]

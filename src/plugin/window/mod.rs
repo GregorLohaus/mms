@@ -10,7 +10,7 @@ pub use x11::Desktop;
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]
-pub use win32::Desktop;
+pub use win32::{Desktop, keep_key};
 
 #[cfg(target_os = "macos")]
 mod cocoa;
@@ -18,13 +18,13 @@ mod cocoa;
 pub use cocoa::{Desktop, front_process, run_loop, with_pool};
 
 /// Runs `f`; only macOS needs an autorelease pool around it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn with_pool<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
 /// Gives the main thread's run loop a turn; only macOS has one that plugins count on.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn run_loop(_wait: f64) {}
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]

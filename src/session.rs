@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::model::{Project, Uid};
+use crate::model::{Branch, Project, Uid};
 use crate::ui::window::Standing;
 
 pub struct FileDrag(pub PathBuf);
@@ -188,6 +188,25 @@ pub struct ProjectTab {
 
 /// What a device editor's window is of: a device, or the sound of one of a drum machine's pads.
 pub type EditorOf = (Uid, Option<usize>);
+
+/// A plugin being loaded, to be the device `id`.
+#[derive(Clone, Debug)]
+pub struct Arriving {
+    pub id: Uid,
+    pub name: String,
+    pub goes: Goes,
+}
+
+/// Where a device goes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Goes {
+    /// To a track: into one of its chains, so many devices along it, or where it fits last.
+    To(Uid, Option<(Option<Branch>, usize)>),
+    /// Into the place of a device.
+    InsteadOf(Uid),
+    /// Beside a plugin that isn't installed, to stand in for it.
+    StandIn(Uid),
+}
 
 /// The part of the session that belongs to one project, kept with it while another is in front.
 #[derive(Default)]
@@ -718,6 +737,8 @@ pub struct Session {
     pub key_pick: Option<Uid>,
     /// The Mask or Transform whose handles are in the preview.
     pub placing: Option<Uid>,
+    /// The plugins being loaded for the project in front, which has them once they are (`ui::devices::land`).
+    pub arriving: Vec<Arriving>,
     /// A screen colour picked in the preview, for the app to give its Chroma Key.
     pub picked_key: Option<(Uid, [u8; 3])>,
     pub render_cancel: bool,
@@ -874,6 +895,7 @@ impl Session {
         self.duplicate_tracks.clear();
         self.action_label = None;
         self.placing = None;
+        self.arriving.clear();
         ProjectView {
             selection: std::mem::take(&mut self.selection),
             transport,
@@ -946,6 +968,7 @@ impl Default for Session {
             modulator: None,
             key_pick: None,
             placing: None,
+            arriving: Vec::new(),
             brush: Brush::default(),
             picked_key: None,
             render_cancel: false,

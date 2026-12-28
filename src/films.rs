@@ -147,7 +147,7 @@ pub mod tests {
     /// What `device` shows at each of `times`, in seconds of `project` played from its start.
     fn shown(project: &Project, device: Uid, times: &[f64]) -> Vec<Option<Film>> {
         let mut media = loaded(project);
-        let (snapshot, _instances) = prepare(project, 48000.0, &mut crate::plugin::PluginHost::new(Arc::new(|| {})), &mut media);
+        let (snapshot, _instances) = prepare(project, 48000.0, &mut crate::plugin::Plugins::new(Arc::new(|| {})), &mut media);
         let (telling, latency) = (snapshot.telling(), snapshot.latency as u64);
         let mut engine = Offline::new(snapshot, 48000.0, 0.0);
         engine.keep_heard(telling);

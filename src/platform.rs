@@ -112,6 +112,25 @@ pub fn window() -> Option<isize> {
     Some(WINDOW.load(std::sync::atomic::Ordering::Relaxed)).filter(|w| *w != 0)
 }
 
+/// Whether something in the app's window that isn't mms's own has the keyboard: a plugin's editor.
+#[cfg(windows)]
+pub fn guest_has_keyboard() -> bool {
+    use windows_sys::Win32::UI::{Input::KeyboardAndMouse::GetFocus, WindowsAndMessaging::IsChild};
+    // SAFETY: neither changes anything, and a window that has gone is no child.
+    window().is_some_and(|w| unsafe { IsChild(w as _, GetFocus()) } != 0)
+}
+
+/// Ends mms at once, for when what is left to do would never end.
+pub fn end() -> ! {
+    // Without telling the libraries in it, which `exit` does: one of them is what hangs.
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::exit(0)
+}
+
 /// Takes note of the app's window as it opens, and on Windows gives it the icon mms.exe has.
 pub fn opened(cc: &eframe::CreationContext<'_>) {
     #[cfg(windows)]

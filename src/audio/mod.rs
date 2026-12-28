@@ -122,7 +122,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, HostId, SampleFormat, SizedSample};
 
 use crate::model::{Project, Uid};
-use crate::plugin::{PluginHost, Waker};
+use crate::plugin::{Plugins, Waker};
 use render::Renderer;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -519,7 +519,7 @@ pub struct AudioEngine {
     pub status: Option<Status>,
     pub error: Option<String>,
     pub meters: HashMap<Uid, [f32; 2]>,
-    pub plugins: PluginHost,
+    pub plugins: Plugins,
     /// The input device the settings ask for: None for the output device's own inputs when it has
     /// them, else the system's default.
     input_device: Option<String>,
@@ -552,7 +552,7 @@ fn output_devices(host: HostId) -> Vec<String> {
 impl AudioEngine {
     pub fn new(waker: Waker) -> Self {
         let mut engine = Self {
-            plugins: PluginHost::new(waker.clone()),
+            plugins: Plugins::new(waker.clone()),
             waker,
             reset: Default::default(),
             reset_at: None,
@@ -662,6 +662,7 @@ impl AudioEngine {
     }
 
     pub fn resync(&mut self) {
+        self.plugins.retry();
         self.synced = None;
     }
 
@@ -689,6 +690,7 @@ impl AudioEngine {
         self.running = None;
         self.shared.xruns.store(0, Ordering::Relaxed);
         self.status = None;
+        self.plugins.retry();
         self.known.clear();
         self.regions.clear();
         self.synced = None;

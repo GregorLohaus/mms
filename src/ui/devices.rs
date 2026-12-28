@@ -8,8 +8,8 @@ use crate::keymap;
 use super::automation::Span;
 use crate::model::{AutomationPoint, Branch, Device, DeviceBoard, DeviceKind, KeySources, Param, ParamTarget, Project, Track, Uid};
 use crate::multiplayer::On;
-use crate::plugin::PluginHost;
-use crate::session::{Focus, Selection, Session};
+use crate::plugin::Plugins;
+use crate::session::{Arriving, Focus, Goes, Selection, Session};
 
 fn kind_color(kind: DeviceKind) -> Color32 {
     match kind {
@@ -499,6 +499,8 @@ enum Action {
     Replace(Uid, Choice),
     Editor(Uid, bool),
     Reload(Uid),
+    /// Doesn't wait for a plugin that is loading.
+    Forget(Uid),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -509,11 +511,15 @@ enum Item {
     Empty(Option<Branch>),
     /// Where a device's outputs are mixed, past the parallel chains on them, ahead of the track's chain.
     Mix(usize),
+    /// A plugin that is loading, by its place in `Session::arriving`.
+    Arriving(usize),
 }
 
 /// The card of a device's outputs as they are mixed, and that of a chain with nothing in it.
 const MIX_W: f32 = 340.0;
 const EMPTY_W: f32 = 96.0;
+/// That of a plugin that is loading.
+const ARRIVING_W: f32 = 180.0;
 /// How far either side of the line between two cards adding or dropping a device there reaches,
 /// and while a device is dragged. Where one chain ends at that line and another starts, each has a
 /// side of it to itself, reaching so far.
@@ -589,11 +595,14 @@ impl Flow {
 /// outputs (`open`) and where those are mixed, one after another; a folded device alone, with none
 /// of those. A chain with nothing in it has a card to add to it at.
 /// `bars`: built-in devices list their parameters as bars rather than knobs.
-fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, card_h: f32, bars: bool) -> Vec<(Item, f32)> {
+fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, card_h: f32, bars: bool, arriving: &[(usize, Slot)]) -> Vec<(Item, f32)> {
     let devices = &track.devices;
     let mut out = vec![(Item::Track, TRACK_W)];
     let main = track.chain(None);
-    for &i in &main {
+    // Those that are to be `at`th in a chain, and past its end with the last.
+    let coming = |chain: Option<Branch>, at: usize, end: bool| arriving.iter().filter(move |(_, slot)| slot.0 == chain && (slot.1 == at || end && slot.1 > at)).map(|(k, _)| (Item::Arriving(*k), ARRIVING_W));
+    for (at, &i) in main.iter().enumerate() {
+        out.extend(coming(None, at, false));
         let listed: Vec<usize> = track.listed_outputs(i).into_iter().map(|o| o.0).collect();
         out.push((Item::Device(i), card_width(&devices[i], listed.len(), card_h, bars)));
         if devices[i].folded {
@@ -602,10 +611,13 @@ fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, card_h: f32, 
         let unfolded: Vec<Branch> = open.iter().copied().filter(|b| b.source == devices[i].id && listed.contains(&b.output)).collect();
         for &branch in &unfolded {
             let chain = track.chain(Some(branch));
-            for &j in &chain {
+            for (at, &j) in chain.iter().enumerate() {
+                out.extend(coming(Some(branch), at, false));
                 out.push((Item::Device(j), card_width(&devices[j], 0, card_h, bars)));
             }
-            if chain.is_empty() {
+            let before = out.len();
+            out.extend(coming(Some(branch), chain.len(), true));
+            if chain.is_empty() && out.len() == before {
                 out.push((Item::Empty(Some(branch)), EMPTY_W));
             }
         }
@@ -613,10 +625,21 @@ fn items(track: &Track, open: &std::collections::BTreeSet<Branch>, card_h: f32, 
             out.push((Item::Mix(i), MIX_W));
         }
     }
-    if main.is_empty() {
+    let before = out.len();
+    out.extend(coming(None, main.len(), true));
+    if main.is_empty() && out.len() == before {
         out.push((Item::Empty(None), EMPTY_W));
     }
     out
+}
+
+/// The plugins loading for the track `track`, each with where it goes.
+fn arriving_on(track: Uid, session: &Session) -> Vec<(usize, Slot)> {
+    let to = |goes: Goes| match goes {
+        Goes::To(on, slot) if on == track => Some(slot.unwrap_or((None, usize::MAX))),
+        _ => None,
+    };
+    session.arriving.iter().enumerate().filter_map(|(k, a)| Some((k, to(a.goes)?))).collect()
 }
 
 /// The line before a card or after it, where a device is added to a chain or dropped in it.
@@ -716,7 +739,7 @@ fn place(list: &[(Item, f32)], flow: Flow, origin: egui::Pos2, size: egui::Vec2,
 fn first_height(item: Item) -> f32 {
     match item {
         Item::Track => theme::ROW_H * 2.0 + KNOB_H,
-        Item::Mix(_) | Item::Empty(_) => theme::ROW_H * 2.0,
+        Item::Mix(_) | Item::Empty(_) | Item::Arriving(_) => theme::ROW_H * 2.0,
         _ => CARD_MIN_H,
     }
 }
@@ -876,19 +899,80 @@ fn replacement(ui: &Ui, track: &Track, index: usize, title: &Response, master: b
     widgets::panel(title, ui.id().with(("replace", device.id)), widgets::Opener::Below, |ui| device_list::show(ui, &offer, title.clicked(), session)).flatten()
 }
 
-/// The device `choice` is, as `id`.
-fn made(choice: &Choice, id: Uid, plugins: &mut PluginHost) -> Result<Device, String> {
+/// Puts what was picked where it `goes`, as a step of the history. Gives the id it has. A plugin gets there once it
+/// is loaded (`land`), until when it is among `Session::arriving`.
+pub fn bring(project: &mut Project, session: &mut Session, plugins: &mut Plugins, choice: &Choice, goes: Goes) -> Result<Uid, String> {
+    let id = project.new_id();
     match choice {
-        Choice::Own(name) => Device::create(name, id).ok_or_else(|| format!("no device {name}")),
-        Choice::Plugin(info) => plugins.create_device(id, info).map_err(|e| format!("Could not load {}: {e}", info.name)),
+        Choice::Own(name) => settle(project, session, Device::create(name, id).ok_or_else(|| format!("no device {name}"))?, goes, session.arriving.len())?,
+        Choice::Plugin(info) => {
+            plugins.begin(id, info);
+            session.arriving.push(Arriving { id, name: info.name.clone(), goes });
+        }
     }
+    Ok(id)
 }
 
-/// Puts what was picked in the place of the device `old`, as a step of the history, and picks it.
-pub fn replace(project: &mut Project, session: &mut Session, plugins: &mut PluginHost, old: Uid, choice: &Choice) -> Result<Uid, String> {
-    let device = made(choice, project.new_id(), plugins)?;
+/// Puts the next plugin that has loaded where it goes, as a step of the history. Says which it was, and why it isn't
+/// there if it isn't.
+pub fn land(project: &mut Project, session: &mut Session, plugins: &mut Plugins) -> Option<(Uid, Result<(), String>)> {
+    let (id, device) = plugins.next_made()?;
+    let place = session.arriving.iter().position(|a| a.id == id);
+    let done = match place.map(|k| (k, session.arriving.remove(k))) {
+        Some((k, arriving)) => device.map_err(|e| format!("Could not load {}: {e}", arriving.name)).and_then(|device| settle(project, session, device, arriving.goes, k)),
+        None => Err("it isn't wanted any more".into()),
+    };
+    if done.is_err() {
+        plugins.forget(id);
+    }
+    Some((id, done))
+}
+
+/// Doesn't wait any more for a plugin that is loading.
+pub fn forget(session: &mut Session, plugins: &mut Plugins, id: Uid) {
+    session.arriving.retain(|a| a.id != id);
+    plugins.forget(id);
+}
+
+/// Puts a device where it `goes`, asked for after so many of those still arriving.
+fn settle(project: &mut Project, session: &mut Session, device: Device, goes: Goes, after: usize) -> Result<(), String> {
+    match goes {
+        Goes::To(track, slot) => {
+            let (id, placed) = (device.id, device.is_placed());
+            let track = project.track_mut(track).ok_or("its track is gone")?;
+            match slot {
+                Some((chain, at)) => {
+                    track.insert_in_chain(device, chain, at);
+                    // What comes after it there now does so by one more.
+                    for (k, other) in session.arriving.iter_mut().enumerate() {
+                        if let Goes::To(on, Some((branch, place))) = &mut other.goes
+                            && (*on, *branch) == (track.id, chain)
+                            && (*place > at || *place == at && k >= after)
+                        {
+                            *place += 1;
+                        }
+                    }
+                }
+                None => track.insert_device(device),
+            }
+            if placed {
+                session.placing = Some(id);
+            }
+        }
+        Goes::InsteadOf(old) => replace(project, session, old, device)?,
+        Goes::StandIn(original) => {
+            let track = project.with_master_mut().find(|t| t.devices.iter().any(|d| d.id == original));
+            track.ok_or_else(|| format!("no device {}", original.0))?.set_stand_in(original, Some(device));
+            session.action_label = Some("Replace Plugin".into());
+        }
+    }
+    Ok(())
+}
+
+/// Puts a device in the place of the device `old`, and picks it.
+fn replace(project: &mut Project, session: &mut Session, old: Uid, device: Device) -> Result<(), String> {
     let (id, placed) = (device.id, device.is_placed());
-    let label = format!("Replace {} with {}", project.tracks.iter().chain(std::iter::once(&project.master)).flat_map(|t| &t.devices).find(|d| d.id == old).map_or("Device", |d| &d.name), device.name);
+    let label = format!("Replace {} with {}", project.with_master().flat_map(|t| &t.devices).find(|d| d.id == old).map_or("Device", |d| &d.name), device.name);
     project.replace_device(old, device)?;
     // The chains it has of the old one stay in sight.
     session.open_outputs = session.open_outputs.iter().map(|b| if b.source == old { Branch { source: id, ..*b } } else { *b }).collect();
@@ -898,10 +982,10 @@ pub fn replace(project: &mut Project, session: &mut Session, plugins: &mut Plugi
     session.selection.prune(project);
     session.selection.devices = std::iter::once(id).collect();
     session.action_label = Some(label);
-    Ok(id)
+    Ok(())
 }
 
-pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: &mut PluginHost, heard: &Heard) {
+pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: &mut Plugins, heard: &Heard) {
     let Some(track_id) = session.selection.track else {
         widgets::empty_panel(ui, "Select a track to see its device chain");
         return;
@@ -932,7 +1016,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
             Item::Device(i) if track.devices[i].folded => theme::ROW_H,
             _ => known.get(&item).copied().unwrap_or_else(|| first_height(item)),
         };
-        let cards = place(&items(track, &session.open_outputs, size.y, bars), flow, pos2(0.0, 0.0), size, &height);
+        let cards = place(&items(track, &session.open_outputs, size.y, bars, &arriving_on(track_id, session)), flow, pos2(0.0, 0.0), size, &height);
         let content = cards.iter().fold(Rect::NOTHING, |r, c| r.union(c.1));
         let mut measured = std::collections::HashMap::new();
         let dragging = egui::DragAndDrop::payload::<DeviceDrag>(ui.ctx()).map(|p| p.0);
@@ -986,6 +1070,19 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             }
                             None
                         }
+                        Item::Arriving(k) => session.arriving.get(k).map(|a| (a.id, a.name.clone())).map(|(id, name)| {
+                            widgets::card(ui, item, rect, &name, theme::text_dim(), Pick::No, |ui| card(ui, rect, flow, item, &name, |table| {
+                                table.line(|ui| {
+                                    widgets::at_end(ui, |ui| {
+                                        if widgets::segment(ui, false, "×").on_hover_text("Do without it").clicked() {
+                                            action = Some(Action::Forget(id));
+                                        }
+                                    });
+                                    widgets::title_cell(ui, &name, false);
+                                });
+                                table.note("Loading…");
+                            })).0
+                        }),
                         Item::Mix(index) => {
                             let name = format!("Mix of {}", track.devices[index].name);
                             let accent = kind_color(track.devices[index].kind);
@@ -1071,6 +1168,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     if folded {
                                         return;
                                     }
+                                    if let Some(next) = session.arriving.iter().find(|a| a.goes == Goes::InsteadOf(id) || a.goes == Goes::StandIn(id)) {
+                                        table.note(format!("Loading {}, which takes its place…", next.name));
+                                    }
                                     super::multiplayer::stand_in_rows(table, track, &track.devices[index], session);
                                     if let Some(format) = format {
                                         table.title_with(&format!("{} · {}", format.label(), kind.label()), "", |ui| {
@@ -1114,7 +1214,9 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                             .is_some_and(crate::plugin::installed);
                                         if !installed && !session.scanning_plugins {
                                             super::multiplayer::missing_rows(table, track, &track.devices[index], session);
-                                        } else if let Some(error) = plugins.errors.get(&id) {
+                                        } else if plugins.loading(id) {
+                                            table.note("Loading…");
+                                        } else if let Some(error) = plugins.error(id) {
                                             table.warning(error);
                                             if plugins.crashed(id) && table.button("Reload", true).on_hover_text("Start it again, in the state it was last saved in").clicked() {
                                                 action = Some(Action::Reload(id));
@@ -1262,23 +1364,16 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
             }
         }
         Some(Action::Add(choice, slot)) => {
-            let id = project.new_id();
-            match (made(&choice, id, plugins), project.track_mut(track_id)) {
-                (Ok(device), Some(t)) => {
-                    if device.is_placed() {
-                        session.placing = Some(id);
-                    }
-                    t.insert_in_chain(device, slot.0, slot.1);
-                }
-                (Err(e), _) => session.plugin_error = Some(e),
-                _ => {}
-            }
-        }
-        Some(Action::Replace(old, choice)) => {
-            if let Err(e) = replace(project, session, plugins, old, &choice) {
+            if let Err(e) = bring(project, session, plugins, &choice, Goes::To(track_id, Some(slot))) {
                 session.plugin_error = Some(e);
             }
         }
+        Some(Action::Replace(old, choice)) => {
+            if let Err(e) = bring(project, session, plugins, &choice, Goes::InsteadOf(old)) {
+                session.plugin_error = Some(e);
+            }
+        }
+        Some(Action::Forget(id)) => forget(session, plugins, id),
         Some(Action::Reload(id)) => plugins.reload(id),
         Some(Action::Editor(id, open)) => {
             if open {
@@ -1301,7 +1396,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
 }
 
 /// The device panel's keys, on the devices picked on the track `track` it shows.
-fn shortcuts(ui: &Ui, project: &mut Project, session: &mut Session, plugins: &mut PluginHost, track: Uid, escape: bool) {
+fn shortcuts(ui: &Ui, project: &mut Project, session: &mut Session, plugins: &mut Plugins, track: Uid, escape: bool) {
     let pressed = |action| ui.input_mut(|i| keymap::pressed(i, action));
     let now = std::time::Instant::now();
     let cut = pressed(keymap::Action::DeviceCut);
@@ -1347,7 +1442,7 @@ pub fn counted(verb: &str, n: usize) -> String {
 
 /// Copies the devices picked on the track `track`, each plugin in the state it is in now, with
 /// what goes along with each (see `Track::copy_devices`).
-pub fn copy(project: &Project, track: Uid, selection: &Selection, plugins: &mut PluginHost) -> Option<DeviceBoard> {
+pub fn copy(project: &Project, track: Uid, selection: &Selection, plugins: &mut Plugins) -> Option<DeviceBoard> {
     let mut board = project.track(track)?.copy_devices(&selection.devices)?;
     for device in &mut board.devices {
         if let (Some(plugin), Some(state)) = (device.plugin.as_mut(), plugins.state(device.id)) {
@@ -1400,7 +1495,7 @@ mod tests {
     #[test]
     fn cards_follow_the_chain() {
         let (track, open, _) = kit();
-        let order: Vec<Item> = items(&track, &open, CARD_MIN_H, true).into_iter().map(|i| i.0).collect();
+        let order: Vec<Item> = items(&track, &open, CARD_MIN_H, true, &[]).into_iter().map(|i| i.0).collect();
         // The Drum Machine, the chain shown on one of its outputs and where they are all mixed, then on.
         assert_eq!(
             order,
@@ -1415,7 +1510,7 @@ mod tests {
         track.insert_in_chain(Device::create("Delay", Uid(9)).unwrap(), Some(snare), 0);
         open.extend([snare, hat]);
         for flow in [Flow::Across, Flow::Down] {
-            let cards = place(&items(&track, &open, CARD_MIN_H, true), flow, pos2(0.0, 0.0), vec2(300.0, 300.0), &|_| 200.0);
+            let cards = place(&items(&track, &open, CARD_MIN_H, true, &[]), flow, pos2(0.0, 0.0), vec2(300.0, 300.0), &|_| 200.0);
             assert_eq!(cards.iter().filter(|c| matches!(c.0, Item::Empty(_))).map(|c| c.0).collect::<Vec<_>>(), [Item::Empty(Some(hat))], "only where there is nothing");
             let seams = seams(&track, &cards);
             let mut slots: Vec<Slot> = seams.iter().map(|s| s.slot).collect();
@@ -1432,14 +1527,14 @@ mod tests {
             assert_eq!(end.card, cards.last().unwrap().1, "the end of the track's chain is after the last card");
         }
         track.devices.clear();
-        assert_eq!(items(&track, &open, CARD_MIN_H, true).last().unwrap().0, Item::Empty(None), "a track with nothing on it");
+        assert_eq!(items(&track, &open, CARD_MIN_H, true, &[]).last().unwrap().0, Item::Empty(None), "a track with nothing on it");
     }
 
     #[test]
     fn a_folded_device_takes_the_chains_on_its_outputs_with_it() {
         let (mut track, open, _) = kit();
         track.devices[1].folded = true;
-        let list = items(&track, &open, CARD_MIN_H, true);
+        let list = items(&track, &open, CARD_MIN_H, true, &[]);
         let order: Vec<Item> = list.iter().map(|i| i.0).collect();
         assert_eq!(order, vec![Item::Track, Item::Device(0), Item::Device(1), Item::Device(3)]);
         assert_eq!(list[2].1, widgets::FOLDED_W, "only its strip is left");
@@ -1448,7 +1543,7 @@ mod tests {
     #[test]
     fn across_cards_are_the_panels_height_down_its_width() {
         let (track, open, _) = kit();
-        let list = items(&track, &open, CARD_MIN_H, true);
+        let list = items(&track, &open, CARD_MIN_H, true, &[]);
         let size = vec2(900.0, 300.0);
         let across = place(&list, Flow::Across, pos2(0.0, 0.0), size, &|_| 0.0);
         assert!(across.iter().all(|c| c.1.height() == size.y), "every card the panel's height");
@@ -1489,5 +1584,38 @@ mod tests {
         assert!(!fits(0, DeviceKind::AudioFx, Some(2)));
         assert!(super::fits(&[], ChainKind::Effects, 0, DeviceKind::AudioFx, None) && !super::fits(&[], ChainKind::Effects, 0, DeviceKind::Instrument, None), "a parallel chain takes audio effects");
         assert!(super::fits(&[], ChainKind::Instruments, 0, DeviceKind::Instrument, None) && !super::fits(&[DeviceKind::Instrument], ChainKind::Instruments, 0, DeviceKind::NoteFx, None), "an instrument layer's chain takes instruments and audio effects");
+    }
+
+    #[test]
+    fn plugins_land_in_the_order_they_were_added_in_whichever_loads_first() {
+        let mut session = Session::default();
+        let mut project = Project::empty();
+        let track = project.add_track("Lead");
+        let device = |project: &mut Project, name: &str| Device::create(name, project.new_id()).unwrap();
+        let (first, last) = (device(&mut project, "EQ"), device(&mut project, "Limiter"));
+        project.track_mut(track).unwrap().devices = vec![first, last];
+        // Two between those, then one at the end.
+        let coming: Vec<Device> = ["Compressor", "Gate", "Reverb"].into_iter().map(|name| device(&mut project, name)).collect();
+        for (device, at) in coming.iter().zip([1, 1, 2]) {
+            session.arriving.push(Arriving { id: device.id, name: device.name.clone(), goes: Goes::To(track, Some((None, at))) });
+        }
+        let shown = |project: &Project, session: &Session| -> Vec<String> {
+            let track = project.track(track).unwrap();
+            let named = |item: Item| match item {
+                Item::Device(i) => Some(track.devices[i].name.clone()),
+                Item::Arriving(k) => Some(session.arriving[k].name.clone()),
+                _ => None,
+            };
+            items(track, &Default::default(), CARD_MIN_H, true, &arriving_on(track.id, session)).into_iter().filter_map(|(item, _)| named(item)).collect()
+        };
+        let order = ["EQ", "Compressor", "Gate", "Limiter", "Reverb"];
+        assert_eq!(shown(&project, &session), order);
+        for which in ["Gate", "Reverb", "Compressor"] {
+            let k = session.arriving.iter().position(|a| a.name == which).unwrap();
+            let goes = session.arriving.remove(k).goes;
+            settle(&mut project, &mut session, coming.iter().find(|d| d.name == which).unwrap().clone(), goes, k).unwrap();
+            assert_eq!(shown(&project, &session), order, "with {which} in place");
+        }
+        assert!(settle(&mut project, &mut session, coming[0].clone(), Goes::To(Uid(9999), None), 0).is_err(), "its track is gone");
     }
 }

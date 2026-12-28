@@ -8,7 +8,7 @@ use super::snapshot::{self, Snapshot};
 use super::{Command, Meter, Shared};
 use crate::media_cache::MediaCache;
 use crate::model::Project;
-use crate::plugin::{Instance, PluginHost};
+use crate::plugin::{Apart, Plugins};
 
 pub struct Offline {
     renderer: Renderer,
@@ -113,8 +113,18 @@ impl Offline {
     }
 }
 
-pub fn prepare(project: &Project, sample_rate: f32, plugins: &mut PluginHost, media: &mut MediaCache) -> (Box<Snapshot>, Vec<Box<dyn Instance>>) {
-    plugins.begin_offline();
+/// `project` to be rendered, once its plugins are loaded for it, which this waits for. They go with what it gives
+/// beside it.
+pub fn prepare(project: &Project, sample_rate: f32, plugins: &mut Plugins, media: &mut MediaCache) -> (Box<Snapshot>, Apart) {
+    let mut apart = plugins.apart(project, sample_rate);
+    apart.wait();
+    (prepare_with(&mut apart, project, sample_rate, plugins, media), apart)
+}
+
+/// The same with the plugins in `apart`, which are to be loaded.
+pub fn prepare_with(apart: &mut Apart, project: &Project, sample_rate: f32, plugins: &mut Plugins, media: &mut MediaCache) -> Box<Snapshot> {
+    plugins.begin_apart(apart);
     let snapshot = snapshot::build(project, false, None, sample_rate, &mut Default::default(), Some(plugins), Some(media), &mut HashSet::new());
-    (snapshot, plugins.end_offline())
+    plugins.end_apart(apart);
+    snapshot
 }

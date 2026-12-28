@@ -50,6 +50,10 @@ pub struct App {
     bounce: Option<(crate::bounce::Job, Bounced)>,
     clip_samples: Vec<ClipSamples>,
     render_pending: Option<crate::render::Spec>,
+    /// The song as it is rendered, while its plugins load for that.
+    render_loading: Option<(Project, crate::plugin::Apart)>,
+    /// What an agent waits for a plugin to be loaded for, by its device.
+    landing: Vec<(crate::model::Uid, crate::mcp::server::Call)>,
     clip_renders: Vec<crate::render::ClipRender>,
     samplings: Vec<crate::sampling::Loading>,
     waker: crate::plugin::Waker,
@@ -153,6 +157,8 @@ impl App {
             bounce: None,
             clip_samples: Vec::new(),
             render_pending: None,
+            render_loading: None,
+            landing: Vec::new(),
             clip_renders: Vec::new(),
             samplings: Vec::new(),
             waker: waker.clone(),
@@ -267,7 +273,10 @@ impl App {
         match file::save(&project, &self.session.selection, Some(&self.history), &path) {
             Ok(()) => {
                 crate::sandbox::keep(&path);
-                self.saved = self.project.clone();
+                // Not all of it is, where a plugin didn't say how it is set.
+                if !self.audio.plugins.hangs() {
+                    self.saved = self.project.clone();
+                }
                 self.path = Some(path);
                 self.file_error = None;
                 true
@@ -642,6 +651,7 @@ impl App {
             if let Some(job) = &self.render {
                 job.cancel();
             }
+            self.render_loading = None;
             if self.render_pending.take().is_some() {
                 self.session.status = Some(("Render cancelled".into(), std::time::Instant::now()));
             }
@@ -653,8 +663,17 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
                 return;
             }
+            // As it is now, whatever is changed while its plugins load.
+            let (project, apart) = self.render_loading.take().unwrap_or_else(|| (self.project.clone(), self.audio.plugins.apart(&self.project, crate::render::SAMPLE_RATE)));
+            let left = apart.left();
+            if left > 0 {
+                self.session.render_status = Some((0.0, format!("Loading {left} plugin{}", if left == 1 { "" } else { "s" })));
+                self.render_loading = Some((project, apart));
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                return;
+            }
             let spec = self.render_pending.take().unwrap();
-            match crate::render::start(spec, &self.project, &mut self.audio.plugins, &mut self.video, self.waker.clone()) {
+            match crate::render::start(spec, &project, apart, &mut self.audio.plugins, &mut self.video, self.waker.clone()) {
                 Ok(job) => self.render = Some(job),
                 Err(e) => self.session.status = Some((format!("Render failed: {e}"), std::time::Instant::now())),
             }
@@ -703,7 +722,7 @@ impl App {
                         crf: crate::config::settings().video_quality,
                     };
                     self.session.status = Some((format!("Rendering {}…", clip.name), std::time::Instant::now()));
-                    self.clip_renders.push(crate::render::ClipRender { pending: Some((spec, crate::render::clip_project(&self.project, id))), job: None, dir: dir.clone() });
+                    self.clip_renders.push(crate::render::ClipRender { pending: Some((spec, crate::render::clip_project(&self.project, id))), apart: None, job: None, dir: dir.clone() });
                     continue;
                 }
                 if crate::render::clip_has_effects(&self.project, id)
@@ -802,6 +821,22 @@ impl App {
         }
     }
 
+    /// Has mms's window go on as the one in front while a plugin's editor in it has the keyboard, which to the
+    /// system isn't its own: the keys that play notes play on, those held down too.
+    #[cfg(windows)]
+    fn keep_focus(&mut self, input: &mut egui::RawInput) {
+        self.audio.plugins.keep_keys(self.session.keys.on);
+        if !crate::platform::guest_has_keyboard() {
+            return;
+        }
+        input.focused = true;
+        // As it goes the keys count as let go of, which they aren't: the plugins' thread hands them on.
+        if input.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))) {
+            let keys = self.session.keys.on;
+            input.events.retain(|e| !matches!(e, egui::Event::WindowFocused(_)) && !(keys && matches!(e, egui::Event::Key { pressed: false, .. })));
+        }
+    }
+
     fn sync_plugins(&mut self, ctx: &egui::Context) {
         if self.session.rescan_plugins {
             self.session.rescan_plugins = false;
@@ -819,6 +854,7 @@ impl App {
             self.audio.resync();
         }
         self.session.scanning_plugins = self.scanner.scanning();
+        self.session.plugin_error = self.audio.plugins.take_failed().pop().or(self.session.plugin_error.take());
         let (events, wait) = self.audio.plugins.idle();
         for (device_id, event) in events {
             let Some(device) = self
@@ -1327,6 +1363,8 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(windows)]
+        self.keep_focus(raw_input);
         self.title_bar.release(raw_input);
         if let Some((modifiers, events)) = self.input_queue.pop_front() {
             raw_input.modifiers = modifiers;
@@ -1642,6 +1680,10 @@ impl eframe::App for App {
         }
         let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() && !rested || recorder.is_some() || audio_recorder.is_some();
         let jump = session.history_jump.take();
+        // One in a frame, and not amid something else, as each is a step of its own.
+        if !ctx.input(|i| i.pointer.any_down()) && self.session.action_label.is_none() && self.land_plugin() {
+            ctx.request_repaint();
+        }
         self.preset_requests();
         // Whatever is pressed next isn't part of loading a preset any more.
         if ctx.input(|i| i.pointer.any_pressed()) {
@@ -1680,7 +1722,7 @@ impl eframe::App for App {
         self.sync_audio(ctx);
         self.report(ctx);
         #[cfg(windows)]
-        crate::ui::plugin_window::put(ctx, plugin_windows, &self.audio.plugins);
+        crate::ui::plugin_window::put(ctx, plugin_windows, &mut self.audio.plugins);
         self.session.people.paint(ctx);
         cursor::paint(ctx);
     }
@@ -1689,6 +1731,10 @@ impl eframe::App for App {
         self.leave_all();
         // Before mms's window goes, and with it those the plugins have in it.
         self.audio.plugins.close_editors(|_| false);
+        if !self.audio.plugins.settle() {
+            // One hangs, and would have mms hang with it as its window goes. All else is done.
+            crate::platform::end();
+        }
     }
 }
 

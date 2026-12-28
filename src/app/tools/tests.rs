@@ -34,6 +34,12 @@ impl Quiet {
             Reply::Now(answer) => Ok(answer.value),
             Reply::Look(_) => Ok(json!("a picture")),
             Reply::Input(batches) => Ok(json!(batches.len())),
+            // In tests a plugin is loaded at once.
+            Reply::Landed(id) => {
+                let (landed, done) = crate::ui::devices::land(&mut self.app.project, &mut self.app.session, &mut self.app.audio.plugins).expect("a plugin that has loaded");
+                assert_eq!(landed, id);
+                done.map(|()| json!({ "device": id.0 }))
+            }
         }
     }
 
@@ -746,7 +752,7 @@ impl Drop for PresetHome {
 /// Puts a plugin of the tests' own on the first track.
 fn with_plugin(mms: &mut Quiet, format: crate::model::PluginFormat, id: &str) -> (Uid, crate::plugin::fake::Fake) {
     let uid = mms.app.project.new_id();
-    let (device, fake) = crate::plugin::fake::load(&mut mms.app.audio.plugins, uid, format, id);
+    let (device, fake) = crate::plugin::fake::load(mms.app.audio.plugins.here(), uid, format, id);
     mms.app.project.tracks[0].devices.push(device);
     mms.end_frame();
     (uid, fake)
@@ -842,7 +848,7 @@ fn a_video_plugins_preset_has_its_parameters_and_its_state() {
     let _home = PresetHome::new("ofx-presets");
     let mut mms = Quiet::new();
     let (id, _) = with_plugin(&mut mms, PluginFormat::Ofx, "net.example.blur");
-    mms.app.audio.plugins = crate::plugin::PluginHost::new(Arc::new(|| {}));
+    mms.app.audio.plugins = crate::plugin::Plugins::new(Arc::new(|| {}));
     let set = |mms: &mut Quiet, value: f32, text: &str, state: &[u8]| {
         let d = mms.app.project.tracks[0].devices.last_mut().unwrap();
         d.params[0].value = value;
@@ -894,7 +900,7 @@ fn others_in_the_project_get_the_state_a_preset_puts_a_plugin_into() {
     guest.app.joining = Some(mms.app.multiplayer.as_ref().unwrap().joined_by("Ben", "open"));
     let mut apps = [mms, guest];
     until("the project", &mut apps, |[_, guest]| guest.app.multiplayer.is_some());
-    let (_, theirs) = crate::plugin::fake::load(&mut apps[1].app.audio.plugins, id, crate::model::PluginFormat::Clap, "com.example.shared");
+    let (_, theirs) = crate::plugin::fake::load(apps[1].app.audio.plugins.here(), id, crate::model::PluginFormat::Clap, "com.example.shared");
 
     let preset = crate::presets::find(&crate::presets::Owner::Plugin(crate::model::PluginFormat::Clap, "com.example.shared".into()), "Growl").unwrap();
     apps[0].app.load_preset(id, &preset).unwrap();
@@ -950,7 +956,7 @@ fn a_preset_picked_in_a_plugins_window_is_the_one_shown() {
     let (id, fake) = with_plugin(&mut mms, crate::model::PluginFormat::Au, "com.example.window");
     let on = |mms: &Quiet| mms.app.project.tracks.iter().flat_map(|t| &t.devices).find(|d| d.id == id).unwrap().preset.clone();
     let say = |mms: &mut Quiet, event: PluginEvent| {
-        mms.app.audio.plugins.stand_still(id);
+        mms.app.audio.plugins.here().stand_still(id);
         fake.says.lock().unwrap().push(event);
         mms.app.sync_plugins(&mms.ctx.clone());
         mms.end_frame();

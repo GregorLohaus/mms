@@ -1608,11 +1608,11 @@ fn missing_plugins_are_reported_not_fatal() {
         state: Some(Arc::from(&b"saved"[..])),
     });
     project.track_mut(t).unwrap().devices.push(device);
-    let mut plugins = crate::plugin::PluginHost::new(Arc::new(|| {}));
+    let mut plugins = crate::plugin::Plugins::new(Arc::new(|| {}));
     let snapshot = snapshot::build(&project, false, None, SR, &mut Default::default(), Some(&mut plugins), None, &mut HashSet::new());
     let slots = &snapshot.tracks[0].devices;
     assert!(slots.len() == 1 && !slots[0].enabled && slots[0].processor.is_none(), "only its place is there");
-    let error = plugins.errors.get(&id).cloned().unwrap_or_default();
+    let error = plugins.error(id).cloned().unwrap_or_default();
     assert!(error.contains("not installed"), "{error}");
     let mut rig = Rig::new();
     rig.sync(&project, false);

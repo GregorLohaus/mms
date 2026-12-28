@@ -161,7 +161,7 @@ impl App {
             "preset": d.preset,
             "editor_open": plugins.editor_open(d.id) || self.session.synth_editors.contains(&d.id),
             "editor_window": self.session.standing.get(&(d.id, None)).filter(|s| s.stays()).map(|s| json!({ "pinned": s.pinned, "collapsed": s.collapsed })),
-            "error": plugins.errors.get(&d.id),
+            "error": plugins.error(d.id),
             "latency_samples": Some(plugins.latency(d.id)).filter(|n| *n > 0),
             "process": match plugins.process(d.id) {
                 crate::plugin::Process::Shared => None,

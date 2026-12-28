@@ -6,12 +6,13 @@ use std::path::PathBuf;
 use serde_json::json;
 
 use super::arrange::{HANDLES, POINT_BEAT, POINT_VALUE, SHAPE, TENSION};
-use super::{App, DEVICE, Did, ON, PARAM, PATH, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, ANY_TRACK, changes, done, edit_point, loses, new_point, no_param, remove_point, something, told};
+use super::{App, DEVICE, Did, ON, PARAM, PATH, Reply, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, ANY_TRACK, changes, done, edit_point, loses, new_point, no_param, remove_point, something, told};
 use crate::mcp::tool::{Args, Kind, Param, Tool};
 use crate::model::drum_machine::{self, Kit, Source};
 use crate::model::pattern::{Play, Row, note_name, parse_note};
 use crate::model::sampler::{Cuts, LoopMode, MOST_SLICES, Play as ZonePlay, Sampler};
 use crate::model::{Branch, ChainKind, Device, DeviceKind, MediaRef, ModSource, Modulator, ParamTarget, Pattern, Step, Track, Uid, follow, mask, poly};
+use crate::session::Goes;
 use crate::ui;
 use crate::ui::device_list::Choice;
 
@@ -43,11 +44,8 @@ pub static DEVICES: Tool<Run> = Tool {
             let at = app.any_track(args)?.id;
             let info = plugin(app, at, args)?;
             takes(app.any_track(args)?, info.kind())?;
-            let id = app.project.new_id();
-            let device = app.audio.plugins.create_device(id, &info)?;
-            app.project.track_mut(at).ok_or("no such track")?.insert_device(device);
             app.session.selection.track = Some(at);
-            Ok(json!({ "device": id.0 }).into())
+            bring(app, Choice::Plugin(info), Goes::To(at, None))
         }),
         changes("set_param", "sets a parameter; gives what it is then", &[DEVICE, PARAM.needed(), VALUE], |app, _, args| {
             let param = args.need("param")?;
@@ -143,7 +141,7 @@ pub static DEVICES: Tool<Run> = Tool {
         }),
         changes("editor_window", "pins the window of a device's editor, so that it stays when the user clicks a panel, or collapses it to its title bar, which stays too; a plugin's only on Windows, where it is in one of mms's", &[DEVICE, PINNED, COLLAPSED], |app, _, args| {
             let (_, device) = app.device_at(args)?;
-            if !has_editor(device) && !(device.plugin.is_some() && crate::plugin::PluginHost::EDITORS_INSIDE) {
+            if !has_editor(device) && !(device.plugin.is_some() && crate::plugin::Plugins::EDITORS_INSIDE) {
                 return Err("its editor is no window of mms's".into());
             }
             let standing = app.session.standing.entry((device.id, None)).or_default();
@@ -210,8 +208,13 @@ fn plugin(app: &App, on: Uid, args: &Args) -> Result<crate::plugin::PluginInfo, 
 
 fn replace(app: &mut App, args: &Args, choice: Choice) -> Did {
     let old = app.device_place(args)?.1;
-    let id = ui::devices::replace(&mut app.project, &mut app.session, &mut app.audio.plugins, old, &choice)?;
-    Ok(json!({ "device": id.0 }).into())
+    bring(app, choice, Goes::InsteadOf(old))
+}
+
+/// Puts a device where it goes and gives its id, a plugin's once it is loaded.
+fn bring(app: &mut App, choice: Choice, goes: Goes) -> Did {
+    let id = ui::devices::bring(&mut app.project, &mut app.session, &mut app.audio.plugins, &choice, goes)?;
+    Ok(if matches!(choice, Choice::Plugin(_)) { Reply::Landed(id) } else { json!({ "device": id.0 }).into() })
 }
 
 /// Says why a device of `kind` can't go in the chain of the track at `at`, if it can't.

@@ -19,6 +19,7 @@ use crate::media_store;
 use crate::model::{Device, PluginFormat, Project, Uid, ids};
 use crate::multiplayer::{self, Code, Copy, Cursor, Event, HOST, Hosting, Line, On, Person, Phase, Report, Route, Said, Spot, State, Told, Welcome, Who};
 use crate::report::Notice;
+use crate::session::Goes;
 use crate::session::{ClipView, Selection};
 use crate::ui::layout::View;
 use crate::ui::multiplayer::{Missing, Now, Replacement, Request};
@@ -639,6 +640,10 @@ impl App {
     fn sync_states(&mut self, m: &mut Multiplayer) {
         let states = &mut m.states;
         let plugins = &mut self.audio.plugins;
+        // Rather later than have mms wait while one loads.
+        if plugins.busy() {
+            return;
+        }
         for id in std::mem::take(&mut states.new) {
             let Some((_, state)) = states.told.get(&id) else { continue };
             if let Some(plugin) = plugins_of(&mut self.project).find(|d| d.id == id).and_then(|d| d.plugin.as_mut()) {
@@ -752,19 +757,27 @@ impl App {
         panel.missing = missing;
     }
 
-    /// Has `with` stand in for the plugins `devices` where they aren't installed; None for nothing.
-    pub(super) fn replace_plugins(&mut self, devices: &[Uid], with: Option<&Replacement>) -> Result<(), String> {
+    /// Has `with` stand in for the plugins `devices` where they aren't installed; None for nothing. Gives those that
+    /// do once they are loaded, being plugins themselves.
+    pub(super) fn replace_plugins(&mut self, devices: &[Uid], with: Option<&Replacement>) -> Result<Vec<Uid>, String> {
+        let mut coming = Vec::new();
         for &original in devices {
             let stand_in = match with {
                 None => None,
                 Some(Replacement::BuiltIn(name)) => Some(Device::create(name, self.project.new_id()).ok_or_else(|| format!("no device called {name}"))?),
-                Some(Replacement::Plugin(info)) => Some(self.audio.plugins.create_device(self.project.new_id(), info).map_err(|e| format!("Could not load {}: {e}", info.name))?),
+                Some(Replacement::Plugin(info)) => {
+                    let choice = crate::ui::device_list::Choice::Plugin(info.clone());
+                    coming.push(crate::ui::devices::bring(&mut self.project, &mut self.session, &mut self.audio.plugins, &choice, Goes::StandIn(original))?);
+                    continue;
+                }
             };
-            let track = self.project.tracks.iter_mut().chain(std::iter::once(&mut self.project.master)).find(|t| t.devices.iter().any(|d| d.id == original));
+            let track = self.project.with_master_mut().find(|t| t.devices.iter().any(|d| d.id == original));
             track.ok_or_else(|| format!("no device {}", original.0))?.set_stand_in(original, stand_in);
         }
-        self.session.action_label = Some(if with.is_some() { "Replace Plugin" } else { "Remove Replacement" }.into());
-        Ok(())
+        if coming.is_empty() {
+            self.session.action_label = Some(if with.is_some() { "Replace Plugin" } else { "Remove Replacement" }.into());
+        }
+        Ok(coming)
     }
 
     /// Has what stands in for `devices` take their place for everyone.
@@ -790,7 +803,7 @@ impl App {
                 }
                 Ok(())
             }
-            Request::Replace { devices, with } => self.replace_plugins(&devices, with.as_ref()),
+            Request::Replace { devices, with } => self.replace_plugins(&devices, with.as_ref()).map(drop),
             Request::Keep(devices) => {
                 self.keep_replacements(&devices);
                 Ok(())

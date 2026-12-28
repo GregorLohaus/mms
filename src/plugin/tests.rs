@@ -782,6 +782,7 @@ fn a_struck_note_keeps_the_longer_end_and_a_channel_has_all_its_pitches() {
 #[test]
 #[ignore]
 fn what_plugins_offer() {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut infos: Vec<PluginInfo> = scan::bundles().into_iter().filter_map(|(f, p)| scan::scan_in_process(f, &p).ok()).flatten().collect();
     #[cfg(target_os = "macos")]
     infos.extend(super::au_host::list());

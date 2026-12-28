@@ -143,8 +143,10 @@ pub static PLUGINS: Tool<Run> = Tool {
                 let plugin = || app.session.plugin_list.iter().find(|p| p.kind() == kind && p.name.eq_ignore_ascii_case(&name)).cloned().map(Replacement::Plugin);
                 own.or_else(plugin).ok_or_else(|| format!("no {name} to put in its place"))
             });
-            app.replace_plugins(&[id], with.transpose()?.as_ref())?;
-            done()
+            match app.replace_plugins(&[id], with.transpose()?.as_ref())?.pop() {
+                Some(plugin) => Ok(Reply::Landed(plugin)),
+                None => done(),
+            }
         }),
         changes("keep_replacement", "puts what plays in a plugin's place there for good, for everyone in a session", &[DEVICE], |app, _, args| {
             let id = app.device_at(args)?.1.id;

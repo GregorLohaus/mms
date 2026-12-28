@@ -7,15 +7,15 @@ use std::collections::HashMap;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, COLOR_WINDOW, CombineRgn, CreateRectRgn, DeleteObject, GetStockObject, HBRUSH, RDW_ALLCHILDREN, RDW_INTERNALPAINT, RDW_UPDATENOW, RGN_DIFF, RedrawWindow, SetWindowRgn};
+use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, COLOR_WINDOW, CombineRgn, CreateRectRgn, DeleteObject, GetStockObject, HBRUSH, RGN_DIFF, SetWindowRgn};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+    AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, MSG,
     GWL_STYLE, GetClientRect, GetWindowLongPtrW, IDC_ARROW, IsChild, LoadCursorW, RegisterClassW, SW_HIDE, SW_SHOW, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_MBUTTONDOWN, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_DLGMODALFRAME, WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_THICKFRAME, WS_VISIBLE,
+    SWP_NOSIZE, SWP_NOZORDER, PostMessageW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_MBUTTONDOWN, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_DLGMODALFRAME, WS_EX_NOPARENTNOTIFY, WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use super::{Handle, Place, WindowEvent};
@@ -44,10 +44,6 @@ unsafe extern "system" fn inside(hwnd: HWND, message: u32, wparam: WPARAM, lpara
             // A press in a window of the plugin's, which it hears of too.
             WM_PARENTNOTIFY if matches!(wparam as u32 & 0xffff, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) => {
                 EVENTS.with(|e| e.borrow_mut().push(WindowEvent::Clicked(hwnd as Handle)));
-                // Has mms draw, which is when it looks at what happened here.
-                if let Some(outside) = outside() {
-                    RedrawWindow(outside, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT);
-                }
                 0
             }
             // Which cursor the plugin's windows have is for them to say, not for mms, which would be asked first.
@@ -59,13 +55,33 @@ unsafe extern "system" fn inside(hwnd: HWND, message: u32, wparam: WPARAM, lpara
                 1
             }
             // Keys the plugin has no use for and hands on are mms's: its shortcuts, Space first of all.
-            WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_CHAR => match outside() {
-                Some(outside) => SendMessageW(outside, message, wparam, lparam),
-                None => 0,
-            },
+            WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
+                hand_on(message, wparam, lparam);
+                0
+            }
+            // mms makes these of the keys itself.
+            WM_CHAR => 0,
             _ => procedure(hwnd, message, wparam, lparam),
         }
     }
+}
+
+/// Gives mms's window a key. Not sent, as mms may be waiting for a plugin.
+fn hand_on(message: u32, wparam: WPARAM, lparam: LPARAM) {
+    if let Some(outside) = outside() {
+        unsafe { PostMessageW(outside, message, wparam, lparam) };
+    }
+}
+
+/// Has mms take the key `msg` is of, if it is for a plugin in its window: says whether it was. For while the
+/// computer's keyboard plays notes. The plugin keeps the focus, but hears nothing of what is typed.
+pub fn keep_key(msg: &MSG) -> bool {
+    let key = matches!(msg.message, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP);
+    let ours = key && outside().is_some_and(|outside| unsafe { IsChild(outside, msg.hwnd) } != 0);
+    if ours {
+        hand_on(msg.message, msg.wParam, msg.lParam);
+    }
+    ours
 }
 
 fn is_inside(hwnd: HWND) -> bool {
@@ -141,9 +157,10 @@ impl Desktop {
     pub fn create(&self, title: &str, width: u32, height: u32, resizable: bool) -> Result<Handle, String> {
         let title = wide(title);
         if let Some(outside) = outside() {
-            // Shown, as a plugin may want its window to be, but out of sight until `place` says where.
+            // Shown, as a plugin may want its window to be, but out of sight until `place` says where. mms's
+            // window isn't told that it is there or was clicked: this would wait until it had heard.
             let (style, w, h) = (WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, width.max(1) as i32, height.max(1) as i32);
-            let hwnd = unsafe { CreateWindowExW(0, self.inner.as_ptr(), title.as_ptr(), style, -30000, -30000, w, h, outside, ptr::null_mut(), GetModuleHandleW(ptr::null()), ptr::null()) };
+            let hwnd = unsafe { CreateWindowExW(WS_EX_NOPARENTNOTIFY, self.inner.as_ptr(), title.as_ptr(), style, -30000, -30000, w, h, outside, ptr::null_mut(), GetModuleHandleW(ptr::null()), ptr::null()) };
             if hwnd.is_null() {
                 return Err(format!("Could not create the editor window ({})", std::io::Error::last_os_error()));
             }
@@ -220,29 +237,6 @@ impl Desktop {
         (!hwnd.is_null() && is_inside(hwnd) && unsafe { GetClientRect(hwnd, &mut rect) } != 0).then_some((rect.right as u32, rect.bottom as u32))
     }
 
-    /// Has the editors in mms's window do what waits for them: their timers, then drawing. The system only
-    /// comes to either once nothing else waits, and to the drawing of a window before that of those in it, so
-    /// while mms draws without a pause they would stand still.
-    pub fn turn(&self) {
-        let shown: Vec<HWND> = self.places.borrow().iter().filter(|(_, place)| place.is_some()).map(|(window, _)| *window as HWND).collect();
-        if shown.is_empty() {
-            return;
-        }
-        unsafe {
-            let mut msg: MSG = std::mem::zeroed();
-            // Some are of windows that aren't in the editor. As many as there could be, should they never end.
-            for _ in 0..64 {
-                if PeekMessageW(&mut msg, ptr::null_mut(), WM_TIMER, WM_TIMER, PM_REMOVE) == 0 {
-                    break;
-                }
-                DispatchMessageW(&msg);
-            }
-            for hwnd in shown {
-                RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_UPDATENOW | RDW_ALLCHILDREN);
-            }
-        }
-    }
-
     /// Puts an editor that is in mms's window where `place` says, or hides it.
     pub fn place(&self, window: Handle, place: Option<Place>) {
         let hwnd = window as HWND;
@@ -291,28 +285,6 @@ impl Desktop {
             }
         }
         places.insert(window, place);
-    }
-
-    /// For a plugin process, which makes its editors' windows itself.
-    pub fn connect_for_host() -> Result<Self, String> {
-        Self::connect()
-    }
-
-    /// Shows or hides every editor window; only a plugin process on macOS needs telling.
-    pub fn show_all(&self, _show: bool) {}
-
-    /// Handles the window messages waiting, waiting up to `wait` seconds for one: a plugin process
-    /// has no message loop but this.
-    pub fn pump(&self, wait: f64) {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, QS_ALLINPUT, TranslateMessage};
-        unsafe {
-            MsgWaitForMultipleObjects(0, ptr::null(), 0, (wait * 1000.0) as u32, QS_ALLINPUT);
-            let mut msg: MSG = std::mem::zeroed();
-            while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
     }
 
     pub fn poll(&self) -> Vec<WindowEvent> {

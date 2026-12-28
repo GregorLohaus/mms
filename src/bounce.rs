@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use crate::audio::offline::{self, Offline};
 use crate::media_cache::MediaCache;
 use crate::model::{Clip, ClipContent, ClipKind, DeviceKind, ParamTarget, Project, Uid};
-use crate::plugin::{Instance, PluginHost, Waker};
+use crate::plugin::{Apart, Plugins, Waker};
 use crate::session::Selection;
 
 const RATE: u32 = 48000;
@@ -107,20 +107,21 @@ impl Piece {
     }
 }
 
-/// Files being written, once what they play is decoded.
+/// Files being written, once what they play is decoded and its plugins are loaded.
 pub struct Job {
     waiting: Vec<Piece>,
     rx: Option<Receiver<Result<Vec<PathBuf>, String>>>,
-    _instances: Vec<Box<dyn Instance>>,
+    /// The plugins of each piece.
+    apart: Vec<Apart>,
 }
 
 impl Job {
     pub fn new(pieces: Vec<Piece>) -> Self {
-        Self { waiting: pieces, rx: None, _instances: Vec::new() }
+        Self { waiting: pieces, rx: None, apart: Vec::new() }
     }
 
     /// Goes on with it. When it is done, gives the files, one for each piece in order.
-    pub fn poll(&mut self, plugins: &mut PluginHost, media: &mut MediaCache, waker: &Waker) -> Option<Result<Vec<PathBuf>, String>> {
+    pub fn poll(&mut self, plugins: &mut Plugins, media: &mut MediaCache, waker: &Waker) -> Option<Result<Vec<PathBuf>, String>> {
         if let Some(rx) = &self.rx {
             return match rx.try_recv() {
                 Ok(done) => Some(done),
@@ -132,9 +133,15 @@ impl Job {
         if self.waiting.iter().map(|p| crate::render::decoding(&p.project, media)).sum::<usize>() > 0 {
             return None;
         }
-        match write(std::mem::take(&mut self.waiting), plugins, media, waker.clone()) {
-            Ok((rx, instances)) => {
-                (self.rx, self._instances) = (Some(rx), instances);
+        if self.apart.is_empty() {
+            self.apart = self.waiting.iter().map(|p| plugins.apart(&p.project, RATE as f32)).collect();
+        }
+        if self.apart.iter().any(|a| a.left() > 0) {
+            return None;
+        }
+        match write(std::mem::take(&mut self.waiting), &mut self.apart, plugins, media, waker.clone()) {
+            Ok(rx) => {
+                self.rx = Some(rx);
                 None
             }
             Err(e) => Some(Err(e)),
@@ -164,14 +171,11 @@ pub fn new_file(name: &str, ext: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-type Writing = (Receiver<Result<Vec<PathBuf>, String>>, Vec<Box<dyn Instance>>);
-
-fn write(pieces: Vec<Piece>, plugins: &mut PluginHost, media: &mut MediaCache, waker: Waker) -> Result<Writing, String> {
+/// Writes `pieces`, each with those of the plugins in `apart` that were loaded for it.
+fn write(pieces: Vec<Piece>, apart: &mut [Apart], plugins: &mut Plugins, media: &mut MediaCache, waker: Waker) -> Result<Receiver<Result<Vec<PathBuf>, String>>, String> {
     let mut work = Vec::new();
-    let mut instances = Vec::new();
-    for Piece { project, start, end, name } in &pieces {
-        let (snapshot, mut made) = offline::prepare(project, RATE as f32, plugins, media);
-        instances.append(&mut made);
+    for (Piece { project, start, end, name }, apart) in pieces.iter().zip(apart) {
+        let snapshot = offline::prepare_with(apart, project, RATE as f32, plugins, media);
         let lead = (PREROLL as f64 / RATE as f64 / project.beats_to_seconds(1.0)).min(*start);
         let frames = (project.beats_to_seconds(end - start) * RATE as f64).round() as usize;
         let skip = (project.beats_to_seconds(lead) * RATE as f64).round() as usize;
@@ -206,7 +210,7 @@ fn write(pieces: Vec<Piece>, plugins: &mut PluginHost, media: &mut MediaCache, w
             waker();
         })
         .map_err(|e| e.to_string())?;
-    Ok((rx, instances))
+    Ok(rx)
 }
 
 /// What to write to bounce `targets` in place.
@@ -283,7 +287,7 @@ mod tests {
         let project = Project::demo();
         let chords = project.tracks.iter().find(|t| t.name == "Chords").unwrap();
         let target = Target { track: chords.id, clip: chords.clips[0].id, start: 0.0, end: 4.0 };
-        let mut plugins = PluginHost::new(std::sync::Arc::new(|| {}));
+        let mut plugins = Plugins::new(std::sync::Arc::new(|| {}));
         let mut media = MediaCache::new(std::sync::Arc::new(|| {}));
         let waker: Waker = std::sync::Arc::new(|| {});
         let mut job = Job::new(pieces(&project, &[target]).unwrap());

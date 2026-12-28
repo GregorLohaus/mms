@@ -89,6 +89,8 @@ pub enum Reply {
     Now(Answer),
     Look(Look),
     Input(Vec<(egui::Modifiers, Vec<egui::Event>)>),
+    /// The device's id, once the plugin it is of is loaded and in its place.
+    Landed(Uid),
 }
 
 impl From<Value> for Reply {
@@ -221,6 +223,7 @@ impl App {
                     self.input_queue.extend(batches);
                     self.input_done.push(Box::new(move || call.answer(Ok(json!({ "done": true }).into()))));
                 }
+                Ok(Reply::Landed(id)) => self.landing.push((id, call)),
                 Err(e) => call.answer(Err(e)),
             }
             // At the end of the frame what was changed becomes a step to undo, one for each call.
@@ -231,6 +234,22 @@ impl App {
         if !self.asked.is_empty() || !self.looks.is_empty() || !self.input_queue.is_empty() {
             ctx.request_repaint();
         }
+    }
+
+    /// Puts the next plugin that has loaded in its place, and answers the agent that asked for it. Whether there
+    /// was one.
+    pub(super) fn land_plugin(&mut self) -> bool {
+        // Someone did without it, or left its project.
+        let arriving = &self.session.arriving;
+        for (_, call) in self.landing.extract_if(.., |(id, _)| !arriving.iter().any(|a| a.id == *id)) {
+            call.answer(Err("it isn't wanted any more".into()));
+        }
+        let Some((id, done)) = crate::ui::devices::land(&mut self.project, &mut self.session, &mut self.audio.plugins) else { return false };
+        match self.landing.iter().position(|(device, _)| *device == id).map(|i| self.landing.remove(i).1) {
+            Some(call) => call.answer(done.map(|()| json!({ "device": id.0 }).into())),
+            None => self.session.plugin_error = done.err().or(self.session.plugin_error.take()),
+        }
+        true
     }
 
     /// Answers those that waited for a picture of the window or for what they clicked and typed.

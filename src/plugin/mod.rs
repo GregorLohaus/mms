@@ -1,9 +1,12 @@
+#[cfg(windows)]
+mod aside;
 #[cfg(target_os = "macos")]
 mod au_host;
 mod clap_host;
 #[cfg(test)]
 pub mod fake;
 pub mod offered;
+mod plugins;
 #[cfg(unix)]
 pub mod remote;
 pub mod scan;
@@ -18,8 +21,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::audio::dsp::{Block, NoteOn, PluginProcessor, SLICE};
-use crate::model::{Device, DeviceKind, Param, PluginFormat, PluginRef, Project, Uid};
+use crate::model::{Device, DeviceKind, Param, PluginFormat, PluginRef, Project, Track, Uid};
 use offered::{Offered, Origin};
+pub use plugins::{Apart, Plugins};
 use window::{Desktop, WindowEvent};
 #[cfg(windows)]
 pub use window::Place;
@@ -406,6 +410,20 @@ pub fn follow(device: &mut Device, infos: &[ParamInfo]) {
     }
 }
 
+/// The devices of `project` that are plugins.
+fn used(project: &Project) -> HashSet<Uid> {
+    project.with_master().flat_map(|t| &t.devices).filter(|d| d.plugin.is_some()).map(|d| d.id).collect()
+}
+
+/// What the parameters of `device`, a plugin on `track`, are at `playhead`: by their ids, as the plugin counts them.
+fn live_params(track: &Track, device: &Device, playhead: f64) -> impl Iterator<Item = (u32, f64)> {
+    device.params.iter().enumerate().map(move |(index, param)| {
+        let target = crate::model::ParamTarget::Device { device: device.id, param: index };
+        let normalized = track.live_value(target, playhead).unwrap_or(param.value);
+        (param.id, param.denormalize(normalized) as f64)
+    })
+}
+
 struct Slot {
     process: Process,
     instance: Box<dyn Instance>,
@@ -469,6 +487,13 @@ impl Slot {
         }
         left
     }
+}
+
+/// A plugin loaded to be played apart from the song: what is to be kept for as long as its processor plays.
+struct Alone {
+    instance: Box<dyn Instance>,
+    processor: Option<Box<dyn PluginProcessor>>,
+    latency: u32,
 }
 
 /// How soon to look again while a plugin waits to restart.
@@ -740,6 +765,16 @@ impl PluginHost {
     }
 
     fn offline_processor(&mut self, device: &Device, sample_rate: f32) -> Option<Box<dyn PluginProcessor>> {
+        let Alone { instance, processor, latency } = self.load_alone(device, sample_rate)?;
+        if processor.is_some() {
+            self.latencies.insert(device.id, latency);
+        }
+        self.offline.as_mut()?.push(instance);
+        processor
+    }
+
+    /// Loads the plugin of `device` once more, in the state it is in, to be played apart from the song.
+    fn load_alone(&mut self, device: &Device, sample_rate: f32) -> Option<Alone> {
         let plugin = device.plugin.as_ref()?;
         let mut instance = self.instantiate(plugin.format, &plugin.path, &plugin.id, Process::Shared).ok()?;
         let state = self.slots.get_mut(&device.id).and_then(|s| s.instance.save_state()).map(Arc::from).or_else(|| plugin.state.clone());
@@ -754,11 +789,8 @@ impl PluginHost {
         }
         let ids = device.params.iter().map(|p| p.id).collect();
         let processor = instance.processor(sample_rate, ids, send_initial);
-        if processor.is_some() {
-            self.latencies.insert(device.id, instance.latency());
-        }
-        self.offline.as_mut()?.push(instance);
-        processor
+        let latency = if processor.is_some() { instance.latency() } else { 0 };
+        Some(Alone { instance, processor, latency })
     }
 
     pub fn processor(&mut self, device: &Device, sample_rate: f32) -> Option<Box<dyn PluginProcessor>> {
@@ -833,14 +865,12 @@ impl PluginHost {
         for id in &moved {
             self.unload(*id);
         }
-        let live: HashSet<Uid> = project
-            .tracks
-            .iter()
-            .chain(std::iter::once(&project.master))
-            .flat_map(|t| t.devices.iter())
-            .filter(|d| d.plugin.is_some())
-            .map(|d| d.id)
-            .collect();
+        self.keep(&used(project));
+        moved
+    }
+
+    /// Unloads the plugins that aren't among `live`.
+    fn keep(&mut self, live: &HashSet<Uid>) {
         let dead: Vec<Uid> = self.slots.keys().filter(|id| !live.contains(id)).copied().collect();
         for id in dead {
             self.close_editor(id);
@@ -854,23 +884,14 @@ impl PluginHost {
         }
         self.errors.retain(|id, _| live.contains(id));
         self.loaders.release_unused();
-        moved
     }
 
     pub fn editor_open(&self, id: Uid) -> bool {
         self.slots.get(&id).is_some_and(|s| s.editor.is_some())
     }
 
-    /// Whether plugins' editors are in windows of mms's own (`ui::plugin_window`), which stand as its
-    /// others do. Elsewhere than on Windows they are the system's.
-    pub const EDITORS_INSIDE: bool = cfg!(windows);
-
-    /// Closes the editors that `stays` doesn't say to keep, where they are in windows of mms's.
-    pub fn close_editors(&mut self, stays: impl Fn(Uid) -> bool) {
-        let gone: Vec<Uid> = self.slots.iter().filter(|(id, s)| Self::EDITORS_INSIDE && s.editor.is_some() && !stays(**id)).map(|(id, _)| *id).collect();
-        for id in gone {
-            self.close_editor(id);
-        }
+    pub fn open_editors(&self) -> Vec<Uid> {
+        self.slots.iter().filter(|(_, s)| s.editor.is_some()).map(|(id, _)| *id).collect()
     }
 
     /// The open editors that are in mms's window: how large each is in pixels, and whether that can be
@@ -896,14 +917,6 @@ impl PluginHost {
     pub fn resize_editor(&self, id: Uid, width: u32, height: u32) {
         if let (Some(desktop), Some(editor)) = (&self.desktop, self.slots.get(&id).and_then(|s| s.editor.as_ref())) {
             desktop.resize(editor.window, width, height, editor.resizable);
-        }
-    }
-
-    /// Has the editors in mms's window go on, each time mms draws (see `Desktop::turn`).
-    #[cfg(windows)]
-    pub fn turn_editors(&self) {
-        if let Some(desktop) = &self.desktop {
-            desktop.turn();
         }
     }
 
@@ -1086,20 +1099,22 @@ impl PluginHost {
     }
 
     pub fn push_params(&mut self, project: &Project, playhead: f64) {
-        for track in project.tracks.iter().chain(std::iter::once(&project.master)) {
+        for track in project.with_master() {
             for device in track.devices.iter().filter(|d| d.plugin.is_some()) {
-                let Some(slot) = self.slots.get_mut(&device.id) else { continue };
-                for (index, param) in device.params.iter().enumerate() {
-                    let target = crate::model::ParamTarget::Device { device: device.id, param: index };
-                    let normalized = track.live_value(target, playhead).unwrap_or(param.value);
-                    let plain = param.denormalize(normalized) as f64;
-                    let previous = slot.pushed.insert(param.id, plain);
-                    if previous.is_some_and(|p| (p - plain).abs() > 1e-9) {
-                        slot.instance.set_param(param.id, plain);
-                        // It may move others along.
-                        slot.told(SETTLES);
-                    }
-                }
+                self.push(device.id, live_params(track, device, playhead));
+            }
+        }
+    }
+
+    /// Sets those parameters of a plugin that are to be something else than it was last told.
+    fn push(&mut self, id: Uid, values: impl IntoIterator<Item = (u32, f64)>) {
+        let Some(slot) = self.slots.get_mut(&id) else { return };
+        for (param, plain) in values {
+            let previous = slot.pushed.insert(param, plain);
+            if previous.is_some_and(|p| (p - plain).abs() > 1e-9) {
+                slot.instance.set_param(param, plain);
+                // It may move others along.
+                slot.told(SETTLES);
             }
         }
     }

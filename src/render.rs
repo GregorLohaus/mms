@@ -11,7 +11,7 @@ use crate::audio::heard::{Heard, Replay, Spool};
 use crate::audio::offline::{self, Offline};
 use crate::media_cache::{Info, MediaCache};
 use crate::model::{ClipContent, ClipKind, PluginFormat, Project, Uid};
-use crate::plugin::{Instance, PluginHost, Waker};
+use crate::plugin::{Apart, Plugins, Waker};
 use crate::compositor::{self, Compositor, Look, look, other::Matte};
 use crate::ui::preview::ofx_steps;
 
@@ -95,7 +95,7 @@ pub struct Job {
     cancel: Arc<AtomicBool>,
     rx: Receiver<Result<PathBuf, String>>,
     handle: Option<JoinHandle<()>>,
-    _instances: Vec<Box<dyn Instance>>,
+    _apart: Apart,
 }
 
 impl Job {
@@ -156,6 +156,8 @@ fn media_paths(project: &Project) -> Vec<PathBuf> {
 
 pub struct ClipRender {
     pub pending: Option<(Spec, Project)>,
+    /// The plugins of what is pending, once they are being loaded for it.
+    pub apart: Option<Apart>,
     pub job: Option<Job>,
     pub dir: PathBuf,
 }
@@ -178,17 +180,22 @@ impl ClipRender {
             path,
         };
         let dir = spec.path.parent().map(Path::to_path_buf).unwrap_or_default();
-        Self { pending: Some((spec, project)), job: None, dir }
+        Self { pending: Some((spec, project)), apart: None, job: None, dir }
     }
 
-    /// Goes on with it, once what it plays is decoded. Gives the file when it is done.
-    pub fn poll(&mut self, plugins: &mut PluginHost, media: &mut MediaCache, waker: &Waker) -> Option<Result<PathBuf, String>> {
+    /// Goes on with it, once what it plays is decoded and its plugins are loaded. Gives the file when it is done.
+    pub fn poll(&mut self, plugins: &mut Plugins, media: &mut MediaCache, waker: &Waker) -> Option<Result<PathBuf, String>> {
         if let Some((spec, project)) = self.pending.take() {
             if decoding(&project, media) > 0 {
                 self.pending = Some((spec, project));
                 return None;
             }
-            match start(spec, &project, plugins, media, waker.clone()) {
+            let apart = self.apart.take().unwrap_or_else(|| plugins.apart(&project, SAMPLE_RATE));
+            if apart.left() > 0 {
+                (self.pending, self.apart) = (Some((spec, project)), Some(apart));
+                return None;
+            }
+            match start(spec, &project, apart, plugins, media, waker.clone()) {
                 Ok(started) => self.job = Some(started),
                 Err(e) => return Some(Err(e)),
             }
@@ -244,11 +251,12 @@ pub fn decoding(project: &Project, media: &mut MediaCache) -> usize {
 /// How many exports were started, to tell apart what each writes meanwhile.
 static COUNT: AtomicU32 = AtomicU32::new(0);
 
-pub fn start(spec: Spec, project: &Project, plugins: &mut PluginHost, media: &mut MediaCache, waker: Waker) -> Result<Job, String> {
+/// Renders `project` as `spec` says, with the plugins in `apart`, loaded for it.
+pub fn start(spec: Spec, project: &Project, mut apart: Apart, plugins: &mut Plugins, media: &mut MediaCache, waker: Waker) -> Result<Job, String> {
     if spec.end <= spec.start {
         return Err("Nothing to render".into());
     }
-    let (snapshot, instances) = offline::prepare(project, SAMPLE_RATE, plugins, media);
+    let snapshot = offline::prepare_with(&mut apart, project, SAMPLE_RATE, plugins, media);
     let progress = Arc::new(AtomicU32::new(0));
     let stage = Arc::new(Mutex::new("Rendering audio".to_string()));
     let cancel = Arc::new(AtomicBool::new(false));
@@ -269,7 +277,7 @@ pub fn start(spec: Spec, project: &Project, plugins: &mut PluginHost, media: &mu
             waker();
         })
         .map_err(|e| e.to_string())?;
-    Ok(Job { path: spec.path, progress, stage, cancel, rx, handle: Some(handle), _instances: instances })
+    Ok(Job { path: spec.path, progress, stage, cancel, rx, handle: Some(handle), _apart: apart })
 }
 
 /// Where the audio pass writes what the picture follows and draws of the sound, beside the sound itself.
@@ -752,7 +760,7 @@ mod tests {
     use crate::model::Device;
 
     fn render(project: &Project, format: Format, dir: &Path) -> PathBuf {
-        let mut plugins = PluginHost::new(Arc::new(|| {}));
+        let mut plugins = Plugins::new(Arc::new(|| {}));
         let mut media = MediaCache::new(Arc::new(|| {}));
         for _ in 0..200 {
             media.poll_audio();
@@ -773,7 +781,8 @@ mod tests {
             fps: 10,
             crf: 30,
         };
-        let mut job = start(spec, project, &mut plugins, &mut media, Arc::new(|| {})).unwrap();
+        let apart = plugins.apart(project, SAMPLE_RATE);
+        let mut job = start(spec, project, apart, &mut plugins, &mut media, Arc::new(|| {})).unwrap();
         loop {
             if let Some(result) = job.poll() {
                 return result.unwrap();

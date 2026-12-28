@@ -9,7 +9,7 @@ use super::tap::{self, At, Tap};
 use super::stretch::{self, Stretcher};
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
-use crate::plugin::PluginHost;
+use crate::plugin::Plugins;
 use crate::model::{comp, AudioSource, AutomationLane, ClipContent, Flow, Modulator, Turn, Param, ParamTarget, Project, StretchMode, Track, TrackInput, Uid, WarpMarker};
 
 pub struct ParamSource {
@@ -496,7 +496,7 @@ struct Builder<'a> {
     tempo: f64,
     previous: Known,
     known: &'a mut Known,
-    plugins: Option<&'a mut PluginHost>,
+    plugins: Option<&'a mut Plugins>,
     media: Option<&'a mut MediaCache>,
     previous_regions: HashSet<RegionKey>,
     regions: &'a mut HashSet<RegionKey>,
@@ -890,7 +890,7 @@ pub fn build(
     silent: Silent,
     sample_rate: f32,
     known: &mut Known,
-    plugins: Option<&mut PluginHost>,
+    plugins: Option<&mut Plugins>,
     media: Option<&mut MediaCache>,
     regions: &mut HashSet<RegionKey>,
 ) -> Box<Snapshot> {

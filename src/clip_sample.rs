@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use crate::bounce::{self, Piece};
 use crate::media_cache::MediaCache;
 use crate::model::{Clip, ClipKind, Project, Uid, seconds_per_beat};
-use crate::plugin::{PluginHost, Waker};
+use crate::plugin::{Plugins, Waker};
 use crate::render::ClipRender;
 
 pub struct Sample(State);
@@ -45,7 +45,7 @@ impl Sample {
     }
 
     /// Goes on with it. Gives the file when it is there.
-    pub fn poll(&mut self, plugins: &mut PluginHost, media: &mut MediaCache, waker: &Waker) -> Option<Result<PathBuf, String>> {
+    pub fn poll(&mut self, plugins: &mut Plugins, media: &mut MediaCache, waker: &Waker) -> Option<Result<PathBuf, String>> {
         match &mut self.0 {
             State::File(path) => Some(Ok(path.clone())),
             State::Sound(job) => job.poll(plugins, media, waker).map(|files| files?.pop().ok_or("nothing was written".into())),

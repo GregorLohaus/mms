@@ -33,7 +33,7 @@ pub(super) struct Settling {
 
 /// Puts the plugin of a device into `state`, now or when it is loaded. The project says what state one
 /// is in that isn't loaded, and an OFX plugin.
-pub(super) fn put(id: Uid, plugin: &mut PluginRef, state: &Arc<[u8]>, plugins: &mut crate::plugin::PluginHost, ofx: &mut crate::ofx::Rack) {
+pub(super) fn put(id: Uid, plugin: &mut PluginRef, state: &Arc<[u8]>, plugins: &mut crate::plugin::Plugins, ofx: &mut crate::ofx::Rack) {
     if plugin.format == PluginFormat::Ofx || !plugins.loaded(id) {
         plugin.state = Some(state.clone());
     }
@@ -87,6 +87,9 @@ impl App {
     pub(super) fn save_preset(&mut self, id: Uid, name: &str) -> Result<std::path::PathBuf, String> {
         self.settle_preset();
         let state = self.audio.plugins.state(id);
+        if state.is_none() && self.audio.plugins.hangs() {
+            return Err("the plugin doesn't answer".into());
+        }
         let device = self.device_of(id).ok_or("no such device")?;
         let mut now = device.clone();
         if let (Some(plugin), Some(state)) = (&mut now.plugin, state) {

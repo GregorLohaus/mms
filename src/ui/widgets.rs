@@ -70,7 +70,7 @@ pub fn warning(ui: &mut Ui, text: impl Into<String>) -> Response {
     ui.add(egui::Label::new(warning_text(text)).truncate())
 }
 
-/// A value shown in figures beside what sets it (a fader's level, a time): a `caption` whose
+/// A value shown in figures beside what sets it (a fader's level, a time): dim text whose
 /// digits keep their places as it changes.
 pub fn readout(ui: &mut Ui, text: impl Into<String>) -> Response {
     readout_in(ui, text, theme::text_dim())
@@ -2654,7 +2654,7 @@ fn cell_of(ui: &mut Ui, label: egui::Label) -> Response {
     .inner
 }
 
-/// A `caption` in a cell as wide as it: what the cells after it in the row set, or what they are.
+/// Dim text in a cell as wide as it: what the cells after it in the row set, or what they are.
 pub fn caption_cell(ui: &mut Ui, text: impl Into<String>) -> Response {
     let room = ui.available_width();
     fitted_cell(ui, note_text(text).into(), INDENT, room)

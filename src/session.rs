@@ -973,7 +973,8 @@ impl Default for Session {
 
 impl Session {
     /// Opens clip `id` in the editor. `from`, the view it was opened from (a click there): the
-    /// editor shows only in another panel, never in place of that view (see `show_view_beside`).
+    /// editor shows only in another panel, never in place of that view (see `show_view_beside`). An
+    /// animation clip brings the window of the Paint panel up as well, where there is one.
     pub fn open_clip(&mut self, project: &Project, id: Uid, from: Option<crate::ui::layout::View>) {
         // A slot's clip isn't on the timeline: nothing picked there goes with it, nor does the view of
         // a track's timeline show it.
@@ -990,6 +991,31 @@ impl Session {
         self.selection.editor_clip = Some(id);
         self.selection.track = project.clip_track(id).map(|t| t.id);
         self.show_from(crate::ui::layout::View::Editor, from);
+        if project.clip(id).is_some_and(|c| c.kind() == crate::model::ClipKind::Animation) {
+            self.show_paint_window();
+        }
+    }
+
+    /// Brings up the window the Paint panel is in, unless a docked panel shows it. One the Editor is
+    /// a tab of too stays on the Editor.
+    fn show_paint_window(&mut self) {
+        use crate::ui::layout::{Panel, View};
+        let layout = self.layouts.current();
+        let views = |p: &Panel| p.views(&self.tabbed_panels);
+        let docked = layout.slots().any(|s| self.shown_in(&s.panel) == Some(View::Paint));
+        let windows: Vec<Panel> = layout.windows.iter().map(|w| &w.panel).filter(|p| views(p).contains(&View::Paint) && !views(p).contains(&View::Editor)).cloned().collect();
+        if !docked {
+            self.bring_up(View::Paint, windows);
+        }
+    }
+
+    /// The view `panel` shows, or would once its window is shown.
+    fn shown_in(&self, panel: &crate::ui::layout::Panel) -> Option<crate::ui::layout::View> {
+        use crate::ui::layout::Panel;
+        match panel {
+            Panel::View(v) => Some(*v),
+            Panel::Tabs(name) => self.tabbed_panels.iter().find(|t| t.name == *name).and_then(|t| self.open_tab(t)),
+        }
     }
 
     /// The playhead for clip `id`: the song's for one on the timeline. A launcher's slot has one of
@@ -1037,12 +1063,8 @@ impl Session {
     pub fn show_view_beside(&mut self, view: crate::ui::layout::View, from: crate::ui::layout::View) {
         use crate::ui::layout::Panel;
         let layout = self.layouts.current();
-        let shows = |panel: &Panel| match panel {
-            Panel::View(v) => Some(*v),
-            Panel::Tabs(name) => self.tabbed_panels.iter().find(|t| t.name == *name).and_then(|t| self.open_tab(t)),
-        };
         let hidden = |panel: &Panel| layout.window(panel).is_some_and(|w| w.hidden);
-        let others: Vec<Panel> = layout.panels().filter(|p| p.views(&self.tabbed_panels).contains(&view) && (hidden(p) || shows(p) != Some(from))).cloned().collect();
+        let others: Vec<Panel> = layout.panels().filter(|p| p.views(&self.tabbed_panels).contains(&view) && (hidden(p) || self.shown_in(p) != Some(from))).cloned().collect();
         self.bring_up(view, others);
     }
 
@@ -1093,14 +1115,9 @@ impl Session {
     /// Which panel (by key) shows each view in the current layout: of the panels that have it open,
     /// the one it was last clicked in, else the first.
     pub fn view_homes(&self) -> HashMap<crate::ui::layout::View, String> {
-        use crate::ui::layout::Panel;
         let mut open: Vec<(crate::ui::layout::View, String)> = Vec::new();
         for panel in self.layouts.current().visible().filter(|p| p.shown(&self.tabbed_panels)) {
-            let view = match panel {
-                Panel::View(v) => Some(*v),
-                Panel::Tabs(name) => self.tabbed_panels.iter().find(|t| t.name == *name).and_then(|t| self.open_tab(t)),
-            };
-            if let Some(view) = view {
+            if let Some(view) = self.shown_in(panel) {
                 open.push((view, panel.key()));
             }
         }
@@ -1190,6 +1207,34 @@ mod panel_tests {
         assert!(!hidden(&session, &detail) && session.tabs["Detail"] == View::Automation);
         session.toggle_window(&detail);
         assert!(hidden(&session, &detail));
+    }
+
+    #[test]
+    fn an_animation_clip_brings_up_the_paint_panels_window() {
+        use crate::model::ClipKind;
+        let mut project = Project::empty();
+        let track = project.add_track("Drawing");
+        let [notes, drawing] = [ClipKind::Midi, ClipKind::Animation].map(|kind| {
+            let clip = project.new_clip(kind, 0.0, 4.0);
+            let id = clip.id;
+            project.track_mut(track).unwrap().clips.push(clip);
+            id
+        });
+        let mut session = Session::default();
+        let (paint, at) = (Panel::View(View::Paint), eframe::egui::pos2(0.0, 0.0));
+        let hidden = |s: &Session| s.layouts.current().window(&paint).unwrap().hidden;
+        session.layouts.current_mut().place(paint.clone(), Dock::Window, at);
+        session.layouts.current_mut().hide_unpinned(&[]);
+        session.open_clip(&project, notes, Some(View::Arranger));
+        assert!(hidden(&session), "notes aren't painted");
+        session.open_clip(&project, drawing, Some(View::Arranger));
+        assert!(!hidden(&session) && session.tabs["Detail"] == View::Editor);
+        // Docked and in sight, it needs no window.
+        session.layouts.current_mut().hide_unpinned(&[]);
+        session.tabbed_panels.push(TabbedPanel { name: "Drawing".into(), tabs: vec![View::Paint] });
+        session.layouts.current_mut().place(Panel::Tabs("Drawing".into()), Dock::Right, at);
+        session.open_clip(&project, drawing, Some(View::Arranger));
+        assert!(hidden(&session));
     }
 
     #[test]

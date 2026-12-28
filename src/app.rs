@@ -529,22 +529,25 @@ impl App {
         };
         let Some((_, what)) = self.bounce.take() else { return };
         match (result, what) {
-            (Ok(files), Bounced::Join(pending)) => match pending.finish(&mut self.project, &files) {
-                Ok(made) => {
-                    let selection = &mut self.session.selection;
-                    // One of the clips joined open on its own: the one made of it is.
-                    if selection.editor_clip.is_some_and(|c| self.project.clip(c).is_none()) {
-                        selection.editor_clip = made.first().copied();
+            (Ok(files), Bounced::Join(pending)) => {
+                let open = self.session.selection.editor_clip.is_some_and(|c| pending.joins(&self.project, c));
+                match pending.finish(&mut self.project, &files) {
+                    Ok(made) => {
+                        let selection = &mut self.session.selection;
+                        // One of the clips joined open on its own: the one made of it is.
+                        if open {
+                            selection.editor_clip = made.first().copied();
+                        }
+                        selection.clips = made.into_iter().filter(|id| self.project.slot_of(*id).is_none()).collect();
+                        selection.prune(&self.project);
+                        self.session.slices = None;
+                        self.session.action_label = Some("Join Slices".into());
+                        self.session.status = Some(("Joined into a new file".into(), now()));
+                        ctx.request_repaint();
                     }
-                    selection.clips = made.into_iter().filter(|id| self.project.slot_of(*id).is_none()).collect();
-                    selection.prune(&self.project);
-                    self.session.slices = None;
-                    self.session.action_label = Some("Join Slices".into());
-                    self.session.status = Some(("Joined into a new file".into(), now()));
-                    ctx.request_repaint();
+                    Err(e) => self.session.status = Some((format!("Can't join: {e}"), now())),
                 }
-                Err(e) => self.session.status = Some((format!("Can't join: {e}"), now())),
-            },
+            }
             (Ok(files), Bounced::InPlace(targets)) => {
                 let done: Vec<_> = targets.into_iter().zip(files).collect();
                 let made = crate::bounce::apply(&mut self.project, &done);

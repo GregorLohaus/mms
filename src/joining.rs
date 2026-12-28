@@ -113,6 +113,13 @@ fn in_pieces(clip: &Clip) -> bool {
 }
 
 impl Pending {
+    /// Whether `clip` is one of those it joins, all of it or a part.
+    pub fn joins(&self, project: &Project, clip: Uid) -> bool {
+        let j = &self.join;
+        let inside = |c: &Clip| c.start < j.end - 1e-9 && c.end() > j.start + 1e-9;
+        j.slot == Some(clip) || project.clip(clip).is_some_and(inside) && project.clip_track(clip).is_some_and(|t| j.tracks.contains(&t.id))
+    }
+
     /// Joins them, the clips that waited for a file playing theirs of `files`. Gives the clips made,
     /// or why not, changing nothing then: what they play was changed meanwhile.
     pub fn finish(self, project: &mut Project, files: &[std::path::PathBuf]) -> Result<Vec<Uid>, String> {

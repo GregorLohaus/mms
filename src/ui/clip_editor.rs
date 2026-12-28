@@ -2191,6 +2191,12 @@ mod tests {
                     egui::CentralPanel::default().show(ctx, |ui| editor.show_clip(ui, &mut project, &mut session, &mut media, id));
                 });
             }
+            if kind == ClipKind::Audio {
+                // Its slices don't play on from each other, so that waits for a file of them: see the
+                // app's click tests.
+                assert_eq!(session.join_request.map(|j| (j.start, j.end)), Some((10.0, 18.0)));
+                continue;
+            }
             let mut clips: Vec<(f64, f64)> = project.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.start, c.end())).collect();
             clips.sort_by(|a, b| a.0.total_cmp(&b.0));
             assert_eq!(clips, vec![(8.0, 10.0), (10.0, 18.0), (18.0, 24.0)], "{kind:?}");

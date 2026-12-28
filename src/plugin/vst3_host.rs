@@ -68,19 +68,24 @@ fn parse_tuid(hex: &str) -> Option<TUID> {
     Some(out)
 }
 
-/// The class id a preset file is for, which it has as text in the order it is written in; Windows
-/// keeps the first three fields of an id the other way round.
-fn preset_class(header: &[u8]) -> Option<String> {
-    if header.get(..4)? != b"VST3" {
-        return None;
-    }
-    let mut id = parse_tuid(std::str::from_utf8(header.get(8..40)?).ok()?)?;
+/// A class id between how it is kept and how it is written as text, either way: Windows keeps its first
+/// three fields the other way round.
+fn turned(mut id: TUID) -> TUID {
     if cfg!(windows) {
         id[..4].reverse();
         id[4..6].reverse();
         id[6..8].reverse();
     }
-    Some(tuid_hex(&id))
+    id
+}
+
+/// The class id a preset file is for, which it has as text.
+fn preset_class(header: &[u8]) -> Option<String> {
+    if header.get(..4)? != b"VST3" {
+        return None;
+    }
+    let id = parse_tuid(std::str::from_utf8(header.get(8..40)?).ok()?)?;
+    Some(tuid_hex(&turned(id)))
 }
 
 /// Which plugin the `.vstpreset` at `path` is for.
@@ -1522,13 +1527,15 @@ impl Drop for Vst3Processor {
 pub mod tests {
     use super::*;
 
-    const ID: &str = "ABCDEF019182FAEB574157414F44494E";
+    /// As it is kept, and as it is written.
+    const ID: &str = if cfg!(windows) { "01EFCDAB8291EBFA574157414F44494E" } else { WRITTEN };
+    const WRITTEN: &str = "ABCDEF019182FAEB574157414F44494E";
 
     /// A `.vstpreset` as hosts write it.
     pub fn preset_file(id: &str, parts: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         let mut file = b"VST3".to_vec();
         file.extend(1i32.to_le_bytes());
-        file.extend(id.as_bytes());
+        file.extend(tuid_hex(&turned(parse_tuid(id).unwrap())).as_bytes());
         file.extend(0i64.to_le_bytes());
         let mut list = b"List".to_vec();
         list.extend((parts.len() as i32).to_le_bytes());
@@ -1547,6 +1554,7 @@ pub mod tests {
     #[test]
     fn a_preset_file_is_a_state_of_its_plugin() {
         let file = preset_file(ID, &[(b"Comp", b"component"), (b"Info", b"<xml/>"), (b"Cont", b"controller")]);
+        assert_eq!(&file[8..40], WRITTEN.as_bytes());
         assert_eq!(state_of_preset(&file, ID).unwrap(), joined(b"component", b"controller"));
         assert_eq!(state_of_preset(&preset_file(ID, &[(b"Comp", b"alone")]), ID).unwrap(), joined(b"alone", b""));
         assert!(state_of_preset(&file, "00000000000000000000000000000000").is_err(), "another plugin's");

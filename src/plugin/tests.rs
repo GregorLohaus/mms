@@ -6,10 +6,12 @@ use crate::model::{PluginFormat, Project, Uid};
 
 const SR: f32 = 48000.0;
 
+/// The installed plugin called `name`, in a file called so too: no others are loaded, which may be many
+/// and not made for being loaded by several tests at once.
 fn find(format: PluginFormat, name: &str) -> Option<PluginInfo> {
     scan::bundles()
         .into_iter()
-        .filter(|(f, _)| *f == format)
+        .filter(|(f, p)| *f == format && p.file_name().is_some_and(|file| file.to_string_lossy().contains(name)))
         .filter_map(|(f, p)| scan::scan_in_process(f, &p).ok())
         .flatten()
         .find(|i| i.name.contains(name))

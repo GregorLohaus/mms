@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Frame, Key, Margin, ViewportCommand};
 
+#[cfg(test)]
+mod click_tests;
 mod multiplayer;
 mod preview;
 mod projects;

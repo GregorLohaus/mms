@@ -1,0 +1,296 @@
+//! What a click shows, and a drag or a long press doesn't, in the whole app: the windows of panels and
+//! of devices that come up over what was clicked.
+
+use eframe::App as _;
+use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Rect, Vec2, pos2, vec2};
+
+use super::App;
+use crate::model::{ClipKind, Device, ParamTarget, Uid};
+use crate::ui::layout::{Dock, Panel, View};
+
+/// Seconds from one frame to the next.
+const FRAME: f64 = 0.02;
+/// Longer than egui takes a press for a click.
+const LONG: f64 = 1.0;
+const SIZE: Vec2 = vec2(1400.0, 900.0);
+/// The views in windows, which start hidden.
+const FLOATING: [View; 5] = [View::Editor, View::Paint, View::Automation, View::Devices, View::Scope];
+
+/// The app with one view docked, those of `FLOATING` in windows, and a pointer.
+struct Desk {
+    app: App,
+    ctx: egui::Context,
+    time: f64,
+    modifiers: Modifiers,
+    /// What the last frame showed that has a name, and where.
+    named: Vec<(String, Rect)>,
+}
+
+impl Desk {
+    fn new(docked: View) -> Self {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), None);
+        app.new_document();
+        let layout = app.session.layouts.current_mut();
+        let placed: Vec<Panel> = layout.panels().cloned().collect();
+        placed.iter().for_each(|p| layout.remove(p));
+        layout.place(Panel::View(docked), Dock::Center, Pos2::ZERO);
+        for view in FLOATING.into_iter().filter(|v| *v != docked) {
+            layout.place(Panel::View(view), Dock::Window, pos2(500.0, 450.0));
+        }
+        layout.hide_unpinned(&[]);
+        Self { app, ctx, time: 0.0, modifiers: Modifiers::NONE, named: Vec::new() }
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        self.time += FRAME;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)), time: Some(self.time), modifiers: self.modifiers, events, ..Default::default() };
+        let output = self.ctx.run(input, |ctx| self.app.update(ctx, &mut eframe::Frame::_new_kittest()));
+        let nodes = output.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+        self.named = nodes.iter().filter_map(|(_, n)| Some((n.label()?.to_string(), n.bounds()?))).map(|(name, b)| (name, Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32)))).collect();
+    }
+
+    fn button(&mut self, at: Pos2, pressed: bool) {
+        let button = Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: self.modifiers };
+        self.frame(vec![button]);
+    }
+
+    fn press(&mut self, at: Pos2) {
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.button(at, true);
+        self.frame(vec![]);
+    }
+
+    fn release(&mut self, at: Pos2) {
+        self.button(at, false);
+        self.frame(vec![]);
+    }
+
+    fn click(&mut self, at: Pos2) {
+        self.press(at);
+        self.release(at);
+    }
+
+    /// Lets go of what is at `at` only after `LONG`, having looked at it all the while.
+    fn long_press(&mut self, at: Pos2) {
+        self.press(at);
+        for _ in 0..(LONG / FRAME) as usize {
+            self.frame(vec![]);
+            assert_eq!(self.shown(), [], "while it is held");
+        }
+        self.release(at);
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.press(from);
+        for step in 1..=5 {
+            self.frame(vec![Event::PointerMoved(from.lerp(to, step as f32 / 5.0))]);
+            assert_eq!(self.shown(), [], "while it is dragged");
+        }
+        self.release(to);
+    }
+
+    /// Lets egui forget the last click, so that the next isn't the second of a double click.
+    fn rest(&mut self) {
+        self.time += 1.0;
+        self.frame(vec![]);
+    }
+
+    /// Where what is called `name` is.
+    fn find(&mut self, name: &str) -> Rect {
+        self.frame(vec![]);
+        self.frame(vec![]);
+        self.named.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no {name} among {:?}", self.named.iter().map(|(n, _)| n).collect::<Vec<_>>())).1
+    }
+
+    /// The windows in sight.
+    fn shown(&self) -> Vec<View> {
+        let layout = self.app.session.layouts.current();
+        FLOATING.into_iter().filter(|v| layout.window(&Panel::View(*v)).is_some_and(|w| !w.hidden)).collect()
+    }
+
+    fn hide(&mut self) {
+        self.app.session.layouts.current_mut().hide_unpinned(&[]);
+        self.rest();
+    }
+
+    /// A long press and a drag of what is at `at` show nothing; a click on it shows `views`, once the
+    /// button is let go.
+    fn shows(&mut self, at: Pos2, views: &[View]) {
+        self.long_press(at);
+        assert_eq!(self.shown(), [], "after a long press");
+        self.rest();
+        self.drag(at, at + vec2(0.0, 12.0));
+        assert_eq!(self.shown(), [], "after a drag");
+        self.rest();
+        self.press(at);
+        assert_eq!(self.shown(), [], "pressed");
+        self.release(at);
+        assert_eq!(self.shown(), views, "clicked");
+        self.hide();
+    }
+
+    fn add_clip(&mut self, kind: ClipKind, track: usize, start: f64) -> Uid {
+        let clip = self.app.project.new_clip(kind, start, 4.0);
+        let id = clip.id;
+        self.app.project.tracks[track].clips.push(clip);
+        self.frame(vec![]);
+        id
+    }
+
+    /// Where `beat` is on a track in the arranger, both given by their number.
+    fn at(&self, track: usize, beat: f64) -> Pos2 {
+        let arranger = &self.app.arranger;
+        let above: f32 = self.app.project.tracks[..track].iter().map(|t| t.height).sum();
+        pos2(arranger.axis.x(beat), arranger.content_rect.top() + above + 24.0)
+    }
+}
+
+#[test]
+fn a_clip_of_each_kind_shows_its_windows_when_it_is_clicked_and_not_when_dragged_or_held() {
+    for kind in ClipKind::ALL {
+        let mut desk = Desk::new(View::Arranger);
+        let id = desk.add_clip(kind, 0, 4.0);
+        let views: &[View] = if kind == ClipKind::Animation { &[View::Editor, View::Paint] } else { &[View::Editor] };
+        let at = desk.at(0, 6.0);
+
+        desk.long_press(at);
+        assert_eq!(desk.shown(), [], "{kind:?} held");
+        let selection = &desk.app.session.selection;
+        assert!(selection.clips.contains(&id) && selection.editor_clip == Some(id), "it is picked all the same");
+        desk.rest();
+
+        desk.press(at);
+        assert_eq!(desk.shown(), [], "{kind:?} pressed");
+        desk.release(at);
+        assert_eq!(desk.shown(), views, "{kind:?} clicked");
+        desk.hide();
+
+        desk.modifiers = Modifiers::SHIFT;
+        desk.click(at);
+        assert_eq!(desk.shown(), [], "added to the selection, or taken out of it");
+        desk.modifiers = Modifiers::NONE;
+        desk.rest();
+
+        desk.drag(at, desk.at(1, 10.0));
+        assert_eq!(desk.shown(), [], "{kind:?} dragged");
+        let clip = &desk.app.project.tracks[1].clips[0];
+        assert_eq!((clip.id, clip.start), (id, 8.0));
+        desk.rest();
+
+        let end = desk.at(1, 12.0) - vec2(2.0, 0.0);
+        desk.drag(end, end + vec2(60.0, 0.0));
+        assert_eq!(desk.shown(), [], "its end dragged");
+        assert!(desk.app.project.tracks[1].clips[0].length > 4.5);
+    }
+}
+
+#[test]
+fn a_window_in_sight_shows_the_clip_dragged_and_stays_where_it_is() {
+    let mut desk = Desk::new(View::Arranger);
+    let (first, second) = (desk.add_clip(ClipKind::Midi, 0, 0.0), desk.add_clip(ClipKind::Midi, 0, 8.0));
+    desk.click(desk.at(0, 2.0));
+    assert_eq!((desk.shown(), desk.app.session.selection.editor_clip), (vec![View::Editor], Some(first)));
+    // Another is brought in front of it.
+    desk.app.session.show_view(View::Scope);
+    desk.frame(vec![]);
+    let front = |desk: &Desk| desk.ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Middle).last());
+    let before = front(&desk);
+    desk.press(desk.at(0, 10.0));
+    for x in [11.0, 12.0, 14.0] {
+        desk.frame(vec![Event::PointerMoved(desk.at(0, x))]);
+    }
+    assert_eq!(desk.app.session.selection.editor_clip, Some(second), "while it is dragged");
+    desk.release(desk.at(0, 14.0));
+    assert_eq!((desk.shown(), front(&desk)), (vec![View::Editor, View::Scope], before));
+    assert_eq!(desk.app.project.tracks[0].clips[1].start, 12.0);
+}
+
+#[test]
+fn a_double_click_shows_the_clip_it_is_on_or_makes() {
+    let mut desk = Desk::new(View::Arranger);
+    desk.add_clip(ClipKind::Midi, 0, 4.0);
+    for at in [desk.at(0, 6.0), desk.at(1, 6.0)] {
+        desk.click(at);
+        desk.click(at);
+        assert_eq!(desk.shown(), [View::Editor]);
+        desk.hide();
+    }
+    assert_eq!(desk.app.project.tracks[1].clips.len(), 1);
+}
+
+#[test]
+fn a_track_and_a_lane_in_the_arranger_show_their_windows_when_clicked() {
+    let mut desk = Desk::new(View::Arranger);
+    let track = &mut desk.app.project.tracks[0];
+    track.name = "Lead".into();
+    track.ensure_lane(ParamTarget::Volume);
+    track.automation_open = true;
+    let name = desk.find("Lead").left_top() + vec2(60.0, 24.0);
+    desk.shows(name, &[View::Devices]);
+    let lane = name + vec2(0.0, desk.app.project.tracks[0].height);
+    desk.shows(lane, &[View::Automation]);
+    desk.shows(pos2(desk.at(0, 6.0).x, lane.y), &[View::Automation]);
+    let master = desk.find("Master").left_top() + vec2(60.0, 12.0);
+    desk.shows(master, &[View::Devices]);
+}
+
+#[test]
+fn a_strip_of_the_mixer_shows_its_devices_when_clicked() {
+    let mut desk = Desk::new(View::Mixer);
+    desk.app.project.tracks[0].name = "Lead".into();
+    for strip in ["Strip of Lead", "Strip of the master"] {
+        let strip = desk.find(strip);
+        desk.shows(strip.left_top() + vec2(40.0, 6.0), &[View::Devices]);
+    }
+}
+
+#[test]
+fn a_slot_of_the_launcher_shows_its_clip_when_clicked_for_it() {
+    let mut desk = Desk::new(View::Launcher);
+    let track = desk.app.project.tracks[0].id;
+    for kind in ClipKind::ALL {
+        let mut clip = desk.app.project.new_clip(kind, 0.0, 4.0);
+        clip.name = "Loop".into();
+        desk.app.project.set_slot(track, 0, clip);
+        let slot = desk.find("Slot Loop").center();
+        desk.modifiers = Modifiers::SHIFT;
+        desk.shows(slot, if kind == ClipKind::Animation { &[View::Editor, View::Paint] } else { &[View::Editor] });
+        desk.modifiers = Modifiers::NONE;
+        desk.click(slot);
+        assert_eq!(desk.shown(), [], "launched");
+        desk.rest();
+    }
+}
+
+#[test]
+fn a_devices_editor_opens_when_its_button_is_clicked() {
+    let mut desk = Desk::new(View::Devices);
+    let id = desk.app.project.new_id();
+    let device = Device::create("Drum Machine", id).unwrap();
+    let track = &mut desk.app.project.tracks[0];
+    track.devices.push(device);
+    desk.app.session.selection.track = Some(track.id);
+    let button = desk.find("Editor").center();
+    desk.long_press(button);
+    desk.rest();
+    desk.drag(button, button + vec2(0.0, 60.0));
+    desk.rest();
+    desk.press(button);
+    assert!(desk.app.session.synth_editors.is_empty());
+    desk.release(button);
+    assert!(desk.app.session.synth_editors.contains(&id));
+
+    // In it, the sound of a pad.
+    let pads = |desk: &Desk| desk.app.session.pad_editors.len();
+    desk.rest();
+    let pad = desk.find("Snare").center();
+    desk.long_press(pad);
+    desk.click(pad);
+    assert_eq!(pads(&desk), 0);
+    desk.press(pad);
+    assert_eq!(pads(&desk), 0);
+    desk.release(pad);
+    assert_eq!(pads(&desk), 1, "clicked twice");
+}

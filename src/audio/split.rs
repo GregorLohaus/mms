@@ -4,7 +4,8 @@
 //! its level at every frequency as it was.
 
 use super::dsp::{Block, Context, Eased, Effect, param};
-use crate::model::split::{self, MOST};
+use super::outputs::{self, Gains};
+use crate::model::split::{self, MIX, MOST};
 use std::f64::consts::{PI, SQRT_2};
 
 /// The most second-order sections a crossover's low half runs: two fourth-order Butterworth filters
@@ -184,6 +185,7 @@ pub struct BandSplit {
     /// How many bands it is split into and at which slope, once it has been.
     shape: Option<(usize, usize)>,
     before: Option<Before>,
+    gains: Gains,
     scratch: [Block; MOST],
 }
 
@@ -198,7 +200,7 @@ struct Before {
 
 impl BandSplit {
     pub fn new(sample_rate: f64) -> Self {
-        Self { splitter: Splitter::new(sample_rate), shape: None, before: None, scratch: std::array::from_fn(|_| Block::default()) }
+        Self { splitter: Splitter::new(sample_rate), shape: None, before: None, gains: Gains::default(), scratch: std::array::from_fn(|_| Block::default()) }
     }
 
     /// The crossovers for `bands`, each at least a fifth above the one below.
@@ -261,22 +263,23 @@ impl BandSplit {
 }
 
 impl Effect for BandSplit {
-    /// With no chains on its bands, they are added up again.
+    /// With no chains on its bands, they are mixed again here.
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let mut scratch = std::mem::replace(&mut self.scratch, std::array::from_fn(|_| Block::default()));
         self.bands(ctx, params, buf, &mut scratch);
         buf.clear();
-        for band in &scratch {
-            for i in 0..ctx.len {
-                buf.l[i] += band.l[i];
-                buf.r[i] += band.r[i];
-            }
+        for (k, band) in scratch.iter().enumerate() {
+            self.gains.add(ctx.len, k, outputs::gain(MIX, params, k), band, buf);
         }
         self.scratch = scratch;
     }
 
     fn split(&mut self, ctx: &Context, params: &[f32], input: &Block, outs: &mut [Block]) {
         self.bands(ctx, params, input, outs);
+    }
+
+    fn mix_output(&mut self, ctx: &Context, params: &[f32], output: usize, block: &mut Block) {
+        self.gains.weigh(ctx.len, output, outputs::level(MIX, params, output), block);
     }
 }
 

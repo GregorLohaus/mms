@@ -4,7 +4,7 @@
 use eframe::egui::{self, Sense, Stroke, pos2};
 
 use super::devices::sidechain_row;
-use super::synth_editor::{NO_SAMPLE, combo, film_row, knobs, waveform};
+use super::synth_editor::{NO_SAMPLE, combo, film_row, knobs, sample_picture};
 use super::widgets::Table;
 use super::{code_field, theme, widgets};
 use crate::model::{Outlet, Track, Uid};
@@ -90,7 +90,7 @@ fn samples(table: &mut Table<'_>, track: &mut Track, device: Uid, slots: &[Slot]
                     let (painter, graph) = table.graph(&of.name, WAVE_H, Sense::hover());
                     let rect = graph.rect.shrink(2.0);
                     let why = path.map_or(NO_SAMPLE.to_string(), |path| media.sample_error(path).unwrap_or("Loading…".into()));
-                    if waveform(&painter, rect, sample.as_ref().map(|s| &**s.buffer()), color.gamma_multiply(0.8), &why) {
+                    if sample_picture(&painter, rect, sample.as_ref().map(|s| &**s.buffer()), 0.0, color.gamma_multiply(0.8), &why) {
                         let long = sample.as_ref().map_or(1.0, |s| s.buffer().duration()).max(1e-3);
                         for head in heads.iter().filter(|h| reads.get(h.zone as usize).is_some_and(|r| r.slot == slot)) {
                             let x = rect.left() + (head.at as f64 / long) as f32 * rect.width();

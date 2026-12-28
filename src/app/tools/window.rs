@@ -423,18 +423,16 @@ pub static SETTINGS: Tool<Run> = Tool {
         }),
         changes("add_folder", "adds a folder to the browser", &[FOLDER], |_, _, args| {
             let path: PathBuf = args.need("path")?;
-            let mut settings = crate::config::settings();
-            if !settings.browser_folders.contains(&path) {
-                settings.browser_folders.push(path);
-                crate::config::set_settings(settings);
-            }
+            crate::config::edit_settings(|s| {
+                if !s.browser_folders.contains(&path) {
+                    s.browser_folders.push(path);
+                }
+            });
             done()
         }),
         changes("remove_folder", "takes a folder out of the browser; the folder itself stays", &[FOLDER], |_, _, args| {
             let path: PathBuf = args.need("path")?;
-            let mut settings = crate::config::settings();
-            settings.browser_folders.retain(|f| *f != path);
-            crate::config::set_settings(settings);
+            crate::config::edit_settings(|s| s.browser_folders.retain(|f| *f != path));
             done()
         }),
         changes("shortcut_hints", "shows the bars that tell the shortcuts, or hides them", &[ON.needed()], |_, _, args| {
@@ -465,30 +463,33 @@ fn shortcut(args: &Args) -> Result<crate::keymap::Action, String> {
 
 fn set(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     something(args, SETTINGS_)?;
-    let mut c = crate::config::settings();
-    let threads = c.audio_threads;
-    c.preview_autoplay = args.get("preview_autoplay").unwrap_or(c.preview_autoplay);
-    c.preview_volume = args.get("preview_volume").unwrap_or(c.preview_volume);
-    c.auto_stretch = args.get("auto_stretch").unwrap_or(c.auto_stretch);
-    c.audio_export = args.get::<String>("audio_export").and_then(|key| AudioExport::from_key(&key)).unwrap_or(c.audio_export);
-    c.video_quality = args.get("video_quality").unwrap_or(c.video_quality);
-    c.device_params = args.get::<String>("device_params").and_then(|key| DeviceParams::from_key(&key)).unwrap_or(c.device_params);
-    c.device_sort = args.get::<String>("device_sort").and_then(|key| DeviceSort::from_key(&key)).unwrap_or(c.device_sort);
-    c.clip_opacity = args.get::<f64>("clip_opacity").map_or(c.clip_opacity, |percent| percent.round() / 100.0);
-    c.audio_threads = args.get("audio_threads").unwrap_or(c.audio_threads);
-    c.render_oversampling = args.get::<String>("render_oversampling").and_then(|key| Oversampling::from_key(&key)).unwrap_or(c.render_oversampling);
-    if let Some(oversampling) = args.get::<String>("oversampling").and_then(|key| Oversampling::from_key(&key)) {
-        c.oversampling = oversampling;
-        app.audio.set_oversampling(oversampling);
+    let before = crate::config::settings();
+    crate::config::edit_settings(|c| {
+        c.preview_autoplay = args.get("preview_autoplay").unwrap_or(c.preview_autoplay);
+        c.preview_volume = args.get("preview_volume").unwrap_or(c.preview_volume);
+        c.auto_stretch = args.get("auto_stretch").unwrap_or(c.auto_stretch);
+        c.audio_export = args.get::<String>("audio_export").and_then(|key| AudioExport::from_key(&key)).unwrap_or(c.audio_export);
+        c.video_quality = args.get("video_quality").unwrap_or(c.video_quality);
+        c.device_params = args.get::<String>("device_params").and_then(|key| DeviceParams::from_key(&key)).unwrap_or(c.device_params);
+        c.device_sort = args.get::<String>("device_sort").and_then(|key| DeviceSort::from_key(&key)).unwrap_or(c.device_sort);
+        c.clip_opacity = args.get::<f64>("clip_opacity").map_or(c.clip_opacity, |percent| percent.round() / 100.0);
+        c.audio_threads = args.get("audio_threads").unwrap_or(c.audio_threads);
+        c.render_oversampling = args.get::<String>("render_oversampling").and_then(|key| Oversampling::from_key(&key)).unwrap_or(c.render_oversampling);
+        c.oversampling = args.get::<String>("oversampling").and_then(|key| Oversampling::from_key(&key)).unwrap_or(c.oversampling);
+        if let Some(device) = args.get::<String>("audio_input") {
+            c.audio_input = Some(device).filter(|d| d != "auto");
+        }
+        c.name = args.get("name").unwrap_or_else(|| c.name.clone());
+        c.relay = args.get("relay").unwrap_or_else(|| c.relay.clone());
+    });
+    let now = crate::config::settings();
+    if args.raw("oversampling").is_some() {
+        app.audio.set_oversampling(now.oversampling);
     }
-    if let Some(device) = args.get::<String>("audio_input") {
-        c.audio_input = Some(device).filter(|d| d != "auto");
-        app.audio.set_input_device(c.audio_input.clone());
+    if args.raw("audio_input").is_some() {
+        app.audio.set_input_device(now.audio_input);
     }
-    c.name = args.get("name").unwrap_or(c.name);
-    c.relay = args.get("relay").unwrap_or(c.relay);
-    let threads = c.audio_threads != threads;
-    crate::config::set_settings(c);
+    let threads = now.audio_threads != before.audio_threads;
     if threads && app.audio.is_running() {
         app.audio.restart();
     }

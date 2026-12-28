@@ -16,7 +16,7 @@ use crate::audio_data::AudioBuffer;
 use crate::keymap::{self, Action};
 use crate::media_cache::MediaCache;
 use crate::model::sampler::{self, Cuts, GROUPS, LoopMode, MOST_SLICES, Play, Sampler, Slicing, Zone};
-use crate::model::{Track, Uid};
+use crate::model::{Param, Track, Uid};
 use crate::sampling::Asked;
 use crate::session::{ClipDrag, Session};
 
@@ -480,7 +480,7 @@ struct Wave {
 }
 
 impl Wave {
-    fn show(table: &mut Table<'_>, name: &str, path: &Path, buffer: &AudioBuffer, view: &mut View, color: Color32) -> Self {
+    fn show(table: &mut Table<'_>, name: &str, path: &Path, buffer: &AudioBuffer, view: &mut View, gain: f32, color: Color32) -> Self {
         let (painter, response) = table.graph(name, WAVE_H, Sense::click_and_drag());
         let rect = response.rect;
         if view.sight.0 != path {
@@ -498,7 +498,7 @@ impl Wave {
         }
         let duration = buffer.duration();
         let wave = Self { painter, response, from: *from * duration, to: *to * duration, duration };
-        super::preview::paint_samples(&wave.painter, rect, buffer, &|x| wave.at(x) * buffer.rate as f64, color.gamma_multiply(0.8));
+        super::preview::paint_samples(&wave.painter, rect, buffer, &|x| wave.at(x) * buffer.rate as f64, gain, color.gamma_multiply(0.8));
         wave
     }
 
@@ -577,12 +577,17 @@ enum Mark {
     Fade,
 }
 
+/// How loud a sample itself is, in dB: a zone's, or the loop cut into slices.
+fn sample_gain(table: &mut Table<'_>, gain: &mut f32) {
+    table.row("Gain", |ui| widgets::fill(ui, DragValue::new(gain).range(-Param::SAMPLE_GAIN..=Param::SAMPLE_GAIN).speed(0.1).max_decimals(1).suffix(" dB")));
+}
+
 /// The picked zone's sample, with what of it plays and goes round to drag.
 fn zone_wave(table: &mut Table<'_>, zone: &mut Zone, view: &mut View, heads: &[Head], cloud: Option<&Cloud>, media: &mut MediaCache) {
     let color = theme::accent();
     let path = zone.media.as_ref().and_then(|m| m.path.clone());
     let Some(sample) = sample(table, path.as_deref(), media) else { return };
-    let wave = Wave::show(table, "Sample", path.as_deref().unwrap_or(Path::new("")), sample.buffer(), view, color);
+    let wave = Wave::show(table, "Sample", path.as_deref().unwrap_or(Path::new("")), sample.buffer(), view, zone.gain, color);
     let looped = theme::clip_loop();
     let duration = wave.duration;
     let end = zone.end.unwrap_or(duration).min(duration);
@@ -714,7 +719,7 @@ fn zone_settings(table: &mut Table<'_>, zone: &mut Zone, session: &mut Session) 
             }
             table.row("Start", |ui| seconds(ui, &mut zone.start));
             table.row("End", |ui| seconds_or(ui, &mut zone.end, "Its end"));
-            table.row("Gain", |ui| widgets::fill(ui, DragValue::new(&mut zone.gain).range(-48.0..=24.0).speed(0.1).max_decimals(1).suffix(" dB")));
+            sample_gain(table, &mut zone.gain);
             table.row("Pan", |ui| widgets::fill(ui, DragValue::new(&mut zone.pan).range(-100.0..=100.0).speed(0.5).max_decimals(0)));
         });
         row.block(|table| {
@@ -738,7 +743,7 @@ fn slices(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View,
     let mut cuts = Vec::new();
     let block = table.part(|table| {
         let Some(sample) = sample(table, path.as_deref(), media) else { return };
-        let wave = Wave::show(table, "Loop", path.as_deref().unwrap_or(Path::new("")), sample.buffer(), view, color);
+        let wave = Wave::show(table, "Loop", path.as_deref().unwrap_or(Path::new("")), sample.buffer(), view, of.slicing.gain, color);
         cuts = sounding::cuts(&of.slicing, media);
         cut_wave(&wave, &mut of.slicing, &cuts, view, heads, pressed);
         // Of the slice they are taken from, while they are.
@@ -779,6 +784,10 @@ fn slices(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View,
                     table.explain("Double-click the wave to cut it there, or a cut to take it away; drag one to move it");
                 }
             }
+        });
+        row.block(|table| {
+            table.heading("Sample");
+            sample_gain(table, &mut slicing.gain);
         });
         row.block(|table| {
             table.heading("Keys");
@@ -1044,7 +1053,7 @@ mod tests {
         let mut hand = Hand::new(|table: &mut Table<'_>| {
             let (slicing, view, pressed) = &mut *state.borrow_mut();
             *pressed = None;
-            let wave = Wave::show(table, "Loop", Path::new("loop.wav"), &sound, view, Color32::RED);
+            let wave = Wave::show(table, "Loop", Path::new("loop.wav"), &sound, view, 0.0, Color32::RED);
             let cuts = slicing.slices(1.0, &[]);
             cut_wave(&wave, slicing, &cuts, view, &[], pressed);
         });

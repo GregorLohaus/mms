@@ -331,7 +331,7 @@ impl Zone {
             let most = edges[1] - edges[0];
             *fades = [fades[0].min(most), fades[1].min(most)];
         }
-        self.gain = self.gain.clamp(-48.0, 24.0);
+        self.gain = self.gain.clamp(-Param::SAMPLE_GAIN, Param::SAMPLE_GAIN);
         self.pan = self.pan.clamp(-100.0, 100.0);
         self.start = self.start.max(0.0);
         self.end = self.end.map(|e| e.max(self.start));
@@ -393,11 +393,13 @@ pub struct Slicing {
     pub first: u8,
     /// Whether a slice plays to its end however short its note is.
     pub whole: bool,
+    /// How loud the loop itself is, in dB, as a zone's sample.
+    pub gain: f32,
 }
 
 impl Default for Slicing {
     fn default() -> Self {
-        Self { media: None, cuts: Cuts::Hits, sensitivity: 0.5, parts: 16, hand: Vec::new(), first: 36, whole: false }
+        Self { media: None, cuts: Cuts::Hits, sensitivity: 0.5, parts: 16, hand: Vec::new(), first: 36, whole: false, gain: 0.0 }
     }
 }
 
@@ -444,6 +446,7 @@ impl Slicing {
                 start: start - LEAD,
                 end: Some(if k == last { end } else { end - LEAD }),
                 play: if self.whole { Play::Whole } else { Play::Held },
+                gain: self.gain,
                 ..Zone::default()
             })
             .collect()
@@ -712,6 +715,6 @@ mod tests {
     fn a_zone_is_brought_into_what_it_may_be() {
         let mut zone = Zone { keys: [90, 40], key_fade: [80, 3], velocities: [0, 200], gain: 90.0, start: 2.0, end: Some(1.0), loop_start: -1.0, ..Zone::default() };
         zone.tidy();
-        assert_eq!((zone.keys, zone.key_fade, zone.velocities, zone.gain, zone.start, zone.end, zone.loop_start), ([40, 90], [50, 3], [1, 127], 24.0, 2.0, Some(2.0), 0.0));
+        assert_eq!((zone.keys, zone.key_fade, zone.velocities, zone.gain, zone.start, zone.end, zone.loop_start), ([40, 90], [50, 3], [1, 127], 48.0, 2.0, Some(2.0), 0.0));
     }
 }

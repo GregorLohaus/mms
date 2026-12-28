@@ -397,11 +397,11 @@ fn a_clips_changed_notes_are_heard_looped_copied_at_another_tempo_and_from_the_l
     project.set_slot(track, 0, clip);
     let (mut launch, mut transport) = (crate::launch::Launch::default(), crate::session::Transport::default());
     transport.playing = true;
-    launch.advance(&project, &transport);
+    launch.advance(&project, &mut transport);
     launch.launch(&project, &mut transport, track, 0);
     transport.playhead = 4.5;
-    launch.advance(&project, &transport);
-    let heard = crate::launch::heard(&project, &launch.heard_clips(&project, &transport));
+    launch.advance(&project, &mut transport);
+    let heard = crate::launch::heard(&project, &launch.heard_clips(&project, &transport), false);
     let mut fresh = Rig::new();
     fresh.media = rig.media.take();
     fresh.sync(&heard, false);
@@ -507,7 +507,7 @@ fn a_ducker_follows_its_sidechain_even_when_the_source_is_muted() {
 #[test]
 fn a_ducker_follows_a_parallel_chain_on_another_track() {
     use crate::model::{AudioSource, Branch, ClipContent, ClipKind, Note, duck};
-    let ducked_by = |output: usize| {
+    let ducked_by = |output: usize, muted: bool| {
         let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, ClipKind::Audio);
         let drums = project.add_track("Drums");
         let mut beat = project.new_clip(ClipKind::Midi, 0.0, 8.0);
@@ -521,7 +521,9 @@ fn a_ducker_follows_a_parallel_chain_on_another_track() {
         {
             let t = project.track_mut(drums).unwrap();
             t.clips.push(beat);
-            t.devices.push(Device::create("Drum Machine", machine).unwrap());
+            let mut kit = Device::create("Drum Machine", machine).unwrap();
+            kit.params[crate::model::drum_machine::MIX.mute(output)].value = if muted { 1.0 } else { 0.0 };
+            t.devices.push(kit);
             // A chain on the kick's pad and on the snare's, so each output is rendered apart.
             for (id, out) in [(kick_eq, 0), (snare_eq, 2)] {
                 let mut eq = Device::create("EQ", id).unwrap();
@@ -540,8 +542,57 @@ fn a_ducker_follows_a_parallel_chain_on_another_track() {
         let s = |t: f32| (t * SR) as usize;
         rms(&out[s(1.505)..s(1.53)]) / rms(&out[s(1.85)..s(1.98)])
     };
-    assert!(ducked_by(0) < 0.35, "the kick's chain ducks the pad: {}", ducked_by(0));
-    assert!(ducked_by(2) > 0.8, "the snare's, silent here, doesn't: {}", ducked_by(2));
+    assert!(ducked_by(0, false) < 0.35, "the kick's chain ducks the pad: {}", ducked_by(0, false));
+    assert!(ducked_by(0, true) < 0.35, "muted too, as a muted track does: {}", ducked_by(0, true));
+    assert!(ducked_by(2, false) > 0.8, "the snare's, silent here, doesn't: {}", ducked_by(2, false));
+}
+
+#[test]
+fn a_devices_outputs_are_muted_and_soloed_with_chains_on_them_or_none() {
+    use crate::model::Branch;
+    // How loud a note is through `name` after a Drum Machine, or that alone, with some of its switches on.
+    let play = |name: &str, chained: bool, note: u8, on: &[usize]| {
+        let mut project = Project::empty();
+        let drums = project.add_track("Drums");
+        let (machine, id, eq) = (project.new_id(), project.new_id(), project.new_id());
+        let track = project.track_mut(drums).unwrap();
+        if name != "Drum Machine" {
+            track.devices.push(Device::create("Drum Machine", machine).unwrap());
+        }
+        let mut device = Device::create(name, id).unwrap();
+        on.iter().for_each(|param| device.params[*param].value = 1.0);
+        track.devices.push(device);
+        if chained {
+            track.insert_in_chain(Device::create("EQ", eq).unwrap(), Some(Branch { source: id, output: 0 }), 0);
+        }
+        let mut live = LiveRig::new(&project, Some(drums), false);
+        live.note(note, 1.0);
+        rms(&capture(&mut live.rig, 0.2))
+    };
+    let near = |a: f32, b: f32, what: &str| assert!((a / b - 1.0).abs() < 0.02, "{what}: {a} against {b}");
+    for chained in [false, true] {
+        let mix = crate::model::drum_machine::MIX;
+        let kick = play("Drum Machine", chained, 36, &[]);
+        assert!(kick > 0.01);
+        near(play("Drum Machine", chained, 36, &[mix.solo(0), mix.mute(6)]), kick, "the kick soloed");
+        for (what, on) in [("muted", vec![mix.mute(0)]), ("another soloed", vec![mix.solo(6)]), ("muted and soloed", vec![mix.mute(0), mix.solo(0)])] {
+            let left = play("Drum Machine", chained, 36, &on);
+            assert!(left < 1e-5, "{what}, chained {chained}: {left}");
+        }
+        let mix = crate::model::layer::MIX;
+        let both = play("Audio Layer", chained, 36, &[]);
+        near(play("Audio Layer", chained, 36, &[mix.mute(1)]), both / 2.0, "one of two layers muted");
+        near(play("Audio Layer", chained, 36, &[mix.solo(0)]), both / 2.0, "one of two layers soloed");
+        near(play("Audio Layer", chained, 36, &[mix.solo(5)]), both, "one soloed that isn't there");
+        // The hat is nearly all in the high of its three bands.
+        let mix = crate::model::split::MIX;
+        let hat = play("Band Split", chained, 42, &[]);
+        near(play("Band Split", chained, 42, &[mix.solo(2)]) + 1.0, hat + 1.0, "the high band soloed");
+        let left = play("Band Split", chained, 42, &[mix.mute(2)]);
+        assert!(left < hat * 0.3, "the high band muted, chained {chained}: {left} against {hat}");
+        // Panned all the way to one side (its highest) it is on that side alone, 3 dB up there.
+        assert!(play("Band Split", chained, 42, &[mix.pan(2)]) != hat);
+    }
 }
 
 #[test]
@@ -2094,7 +2145,7 @@ fn layered(project: &mut Project, instrument: &str, edits: &[(usize, f32)], pitc
         device.params[*i].value = device.params[*i].normalize(*v);
     }
     let mut layers = Device::create("Audio Layer", layer).unwrap();
-    for (i, v) in [(crate::model::layer::level(0), -11.4), (crate::model::layer::pan(0), -36.1), (crate::model::layer::level(1), -11.4), (crate::model::layer::pan(1), 38.9)] {
+    for (i, v) in [(crate::model::layer::MIX.level(0), -11.4), (crate::model::layer::MIX.pan(0), -36.1), (crate::model::layer::MIX.level(1), -11.4), (crate::model::layer::MIX.pan(1), 38.9)] {
         layers.params[i].value = layers.params[i].normalize(v);
     }
     let track = project.track_mut(t).unwrap();
@@ -2256,7 +2307,7 @@ fn instrument_layer_rig(layers: [(f32, f32); 2], played: &[usize]) -> LiveRig {
     let id = project.new_id();
     let mut device = Device::create("Instrument Layer", id).unwrap();
     for (k, (level, pan)) in layers.into_iter().enumerate() {
-        for (param, value) in [(layer::level(k), level), (layer::pan(k), pan)] {
+        for (param, value) in [(layer::MIX.level(k), level), (layer::MIX.pan(k), pan)] {
             device.params[param].value = device.params[param].normalize(value);
         }
     }
@@ -2299,7 +2350,7 @@ fn audio_layer_rig(levels: [f32; 2], echo: bool) -> LiveRig {
     let id = project.new_id();
     let mut device = Device::create("Audio Layer", id).unwrap();
     for (k, level) in levels.into_iter().enumerate() {
-        device.params[layer::level(k)].value = device.params[layer::level(k)].normalize(level);
+        device.params[layer::MIX.level(k)].value = device.params[layer::MIX.level(k)].normalize(level);
     }
     project.tracks[index].devices.push(device);
     if echo {
@@ -2412,12 +2463,12 @@ fn a_track_plays_its_launched_slot_in_place_of_its_clips() {
         let mut transport = crate::session::Transport::default();
         transport.playing = true;
         transport.playhead = 1.0;
-        launch.advance(&project, &transport);
+        launch.advance(&project, &mut transport);
         launch.launch(&project, &mut transport, track, 0);
         transport.playhead = 4.5;
-        launch.advance(&project, &transport);
+        launch.advance(&project, &mut transport);
         launch.stop(&project, &transport, track);
-        let heard = crate::launch::heard(&project, &launch.heard_clips(&project, &transport));
+        let heard = crate::launch::heard(&project, &launch.heard_clips(&project, &transport), false);
         rig.sync(&heard, false);
         rig.commands.push(Command::Play { count_in: 0.0 }).ok();
         let out = capture(&mut rig, 6.0);
@@ -2485,12 +2536,12 @@ fn the_launcher_plays_alone_without_the_timeline_or_its_automation() {
             let mut transport = crate::session::Transport::default();
             transport.playing = true;
             transport.playhead = 1.0;
-            launch.advance(project, &transport);
+            launch.advance(project, &mut transport);
             launch.launch(project, &mut transport, track, 0);
             transport.playhead = 4.5;
-            launch.advance(project, &transport);
+            launch.advance(project, &mut transport);
             launch.stop(project, &transport, track);
-            rig.sync(&crate::launch::heard(project, &launch.heard_clips(project, &transport)), false);
+            rig.sync(&crate::launch::heard(project, &launch.heard_clips(project, &transport), false), false);
             rig.commands.push(Command::Play { count_in: 0.0 }).ok();
             capture(&mut rig, 6.0)
         };

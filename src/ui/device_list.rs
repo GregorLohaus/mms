@@ -1,5 +1,6 @@
-//! The list a device is added from, where a chain's + is clicked: the devices that fit there, mms's own
-//! and the plugins, by kind. What is typed finds them; a click, or Enter, adds one.
+//! The list a device is added from, where a chain's + is clicked, or put in another's place from, where
+//! that one's name is: the devices that fit there, mms's own and the plugins, by kind. What is typed
+//! finds them; a click, or Enter, picks one.
 
 use eframe::egui::{self, Key, Ui};
 
@@ -19,6 +20,8 @@ pub struct Offer<'a> {
     pub kinds: &'a [DeviceKind],
     pub chain: ChainKind,
     pub slot: Slot,
+    /// The device it would take the place of, one of its kind.
+    pub instead: Option<&'a Device>,
     /// Whether it is on the master, whose picture no plugin works on.
     pub master: bool,
 }
@@ -83,7 +86,11 @@ struct Narrowed {
 /// says within it.
 fn groups(offer: &Offer<'_>, plugins: &[PluginInfo], sort: DeviceSort) -> Vec<(DeviceKind, bool, Vec<Choice>)> {
     let mut groups = Vec::new();
-    for kind in DeviceKind::ALL.into_iter().filter(|kind| fits(offer.kinds, offer.chain, offer.slot.1, *kind, None)) {
+    let goes = |kind: &DeviceKind| match offer.instead {
+        Some(device) => device.kind == *kind,
+        None => fits(offer.kinds, offer.chain, offer.slot.1, *kind, None),
+    };
+    for kind in DeviceKind::ALL.into_iter().filter(goes) {
         // A parallel chain can't hold a device with chains of its own.
         let nests = |name: &str| offer.slot.0.is_some() && Device::create(name, Uid(0)).is_some_and(|d| d.output_capacity() > 0);
         let own = Device::catalog(kind).iter().filter(|n| !nests(n)).map(|n| Choice::Own(n)).collect();
@@ -125,7 +132,13 @@ pub fn show(ui: &mut Ui, offer: &Offer<'_>, opened: bool, session: &mut Session)
     let mut picked = None;
     ui.set_width(WIDTH);
     widgets::table(ui, |table| {
-        table.name("Devices to add");
+        match offer.instead {
+            Some(device) => {
+                table.name("Devices to put in its place");
+                table.heading(&format!("In place of {}", device.name));
+            }
+            None => table.name("Devices to add"),
+        }
         table.line(|ui| {
             let field = widgets::text_field(ui, &mut now.typed, "Search devices");
             now.focus &= !field.has_focus();
@@ -233,7 +246,7 @@ mod tests {
         let names = |groups: &[(DeviceKind, bool, Vec<Choice>)], kind, external| -> Vec<String> {
             groups.iter().find(|g| g.0 == kind && g.1 == external).map_or(Vec::new(), |g| g.2.iter().map(|c| format!("{} {}", c.name(), c.format()).trim().to_string()).collect())
         };
-        let offer = Offer { kinds: &[], chain: ChainKind::Track, slot: (None, 0), master: false };
+        let offer = Offer { kinds: &[], chain: ChainKind::Track, slot: (None, 0), instead: None, master: false };
         let by_name = groups(&offer, &plugins, DeviceSort::Name);
         assert_eq!(names(&by_name, DeviceKind::Instrument, true), ["Dexed CLAP", "Dexed VST3", "Zebra VST3"]);
         assert_eq!(names(&groups(&offer, &plugins, DeviceSort::Maker), DeviceKind::Instrument, true)[0], "Zebra VST3");
@@ -242,7 +255,7 @@ mod tests {
         assert_eq!(names(&by_name, DeviceKind::VideoFx, true), ["Look OFX"]);
         let master = Offer { master: true, ..offer };
         assert!(names(&groups(&master, &plugins, DeviceSort::Name), DeviceKind::VideoFx, true).is_empty(), "no plugin works on the master's picture");
-        let layer = Offer { kinds: &[], chain: ChainKind::Instruments, slot: (Some(crate::model::Branch { source: Uid(1), output: 0 }), 0), master: false };
+        let layer = Offer { kinds: &[], chain: ChainKind::Instruments, slot: (Some(crate::model::Branch { source: Uid(1), output: 0 }), 0), instead: None, master: false };
         assert!(!names(&groups(&layer, &plugins, DeviceSort::Name), DeviceKind::Instrument, false).contains(&"Instrument Layer".to_string()), "no layers in a layer");
     }
 

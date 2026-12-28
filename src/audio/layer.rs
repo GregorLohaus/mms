@@ -2,64 +2,20 @@
 //! at its level and pan. The Audio Layer gives every layer its input; the Instrument Layer renders
 //! nothing itself, its chains' instruments playing the track's notes.
 
-use super::dsp::{Block, Context, Effect, Instrument, NoteOn, db_to_gain, param};
-use super::stereo;
+use super::dsp::{Block, Context, Effect, Instrument, NoteOn};
+use super::outputs::{self, Gains};
 use crate::audio_data::AudioBuffer;
-use crate::model::layer::{self, MOST};
+use crate::model::OutputMix;
+use crate::model::layer::MIX;
 
-/// The layers' gains, each ramped over a block from the last; none yet, they start where they are.
-struct Mix {
-    gains: [[f64; 2]; MOST],
-}
-
-impl Default for Mix {
-    fn default() -> Self {
-        Self { gains: [[f64::NAN; 2]; MOST] }
-    }
-}
-
-impl Mix {
-    /// How many layers are in use.
-    fn count(params: &[f32]) -> usize {
-        (param(params, layer::LAYERS, 0.0).round().max(0.0) as usize + 2).min(MOST)
-    }
-
-    /// Layer `k`'s gain on each side: its level, panned as a track is; nothing past the count.
-    fn target(params: &[f32], k: usize) -> [f64; 2] {
-        let db = param(params, layer::level(k), 0.0);
-        if k >= Self::count(params) || db <= -59.9 {
-            return [0.0; 2];
-        }
-        stereo::pan(param(params, layer::pan(k), 0.0) / 100.0).map(|side| side * db_to_gain(db))
-    }
-
-    /// Adds `input` at layer `k`'s gain to `out`.
-    fn add(&mut self, ctx: &Context, params: &[f32], k: usize, input: &Block, out: &mut Block) {
-        let target = Self::target(params, k);
-        if self.gains[k][0].is_nan() {
-            self.gains[k] = target;
-        }
-        let n = ctx.len.max(1) as f64;
-        for (ch, (from, to)) in self.gains[k].iter().zip(target).enumerate() {
-            let (input, out) = if ch == 0 { (&input.l, &mut out.l) } else { (&input.r, &mut out.r) };
-            for i in 0..ctx.len {
-                out[i] += (input[i] as f64 * (from + (to - from) * (i + 1) as f64 / n)) as f32;
-            }
-        }
-        self.gains[k] = target;
-    }
-
-    /// Weighs layer `k`'s output, as it comes out of its chain, by its gain.
-    fn weigh(&mut self, ctx: &Context, params: &[f32], k: usize, block: &mut Block) {
-        let input = block.clone();
-        block.clear();
-        self.add(ctx, params, k, &input, block);
-    }
+/// Layer `k`'s gain on each side as `by` has it; nothing past the count, whatever its chain plays.
+fn gain(by: impl Fn(OutputMix, &[f32], usize) -> [f64; 2], params: &[f32], k: usize) -> [f64; 2] {
+    if k < MIX.count(params) { by(MIX, params, k) } else { [0.0; 2] }
 }
 
 #[derive(Default)]
 pub struct AudioLayer {
-    mix: Mix,
+    gains: Gains,
 }
 
 impl Effect for AudioLayer {
@@ -67,13 +23,13 @@ impl Effect for AudioLayer {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let input = buf.clone();
         buf.clear();
-        for k in 0..MOST {
-            self.mix.add(ctx, params, k, &input, buf);
+        for k in 0..MIX.most {
+            self.gains.add(ctx.len, k, gain(outputs::gain, params, k), &input, buf);
         }
     }
 
     fn split(&mut self, ctx: &Context, params: &[f32], input: &Block, outs: &mut [Block]) {
-        let count = Mix::count(params);
+        let count = MIX.count(params);
         for (k, out) in outs.iter_mut().enumerate() {
             if k < count {
                 out.l[..ctx.len].copy_from_slice(&input.l[..ctx.len]);
@@ -85,13 +41,13 @@ impl Effect for AudioLayer {
     }
 
     fn mix_output(&mut self, ctx: &Context, params: &[f32], output: usize, block: &mut Block) {
-        self.mix.weigh(ctx, params, output, block);
+        self.gains.weigh(ctx.len, output, gain(outputs::level, params, output), block);
     }
 }
 
 #[derive(Default)]
 pub struct InstrumentLayer {
-    mix: Mix,
+    gains: Gains,
 }
 
 impl Instrument for InstrumentLayer {
@@ -105,6 +61,6 @@ impl Instrument for InstrumentLayer {
     fn render(&mut self, _ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<AudioBuffer>>], _out: &mut Block) {}
 
     fn mix_output(&mut self, ctx: &Context, params: &[f32], output: usize, block: &mut Block) {
-        self.mix.weigh(ctx, params, output, block);
+        self.gains.weigh(ctx.len, output, gain(outputs::level, params, output), block);
     }
 }

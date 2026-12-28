@@ -104,12 +104,38 @@ pub fn outline(painter: &egui::Painter, rect: Rect) {
     painter.rect_stroke(rect, 0.0, line(), egui::StrokeKind::Inside);
 }
 
+/// The side of a cell or a card a line in a colour goes along.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Edge {
+    Left,
+    Top,
+    Bottom,
+}
+
+/// A line of `color` two points thick along the `side` of `rect`, inside it: as long as what fills
+/// `rect` is, to the pixel. egui draws a filled rectangle this thin as a stroke with an end of its own,
+/// up to a pixel past where it has the wide one it is on end.
+pub fn edge(painter: &egui::Painter, rect: Rect, side: Edge, color: Color32) {
+    use egui::emath::GuiRounding as _;
+    let pixels = painter.pixels_per_point();
+    let rect = rect.round_to_pixels(pixels);
+    let thick = (2.0 * pixels).round() / pixels;
+    let line = match side {
+        Edge::Left => rect.with_max_x(rect.left() + thick),
+        Edge::Top => rect.with_max_y(rect.top() + thick),
+        Edge::Bottom => rect.with_min_y(rect.bottom() - thick),
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.add_colored_rect(line, color);
+    painter.add(mesh);
+}
+
 /// How a row (a menu's, a list's) shows it is the one chosen, with a bar of `accent` at its start,
 /// or under the pointer.
 fn row_fill(painter: &egui::Painter, rect: Rect, selected: bool, hovered: bool, accent: Color32) {
     if selected {
         painter.rect_filled(rect, 0.0, theme::selection());
-        painter.rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, accent);
+        edge(painter, rect, Edge::Left, accent);
     } else if hovered {
         painter.rect_filled(rect, 0.0, hover_tint());
     }
@@ -634,6 +660,18 @@ pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) -> Response
     response
 }
 
+/// A `chip` for `param`, one that is off or on, showing `automated` where automation and modulators have
+/// it; it leaves it alone when not `editable`.
+pub fn param_chip(ui: &mut Ui, param: &mut Param, automated: Option<f32>, label: &str, color: Color32, editable: bool) -> Response {
+    let mut on = automated.unwrap_or(param.value) >= 0.5;
+    let response = chip(ui, &mut on, label, color);
+    param_info(ui, &response, param);
+    if editable && response.clicked() {
+        param.value = if param.value >= 0.5 { 0.0 } else { 1.0 };
+    }
+    response
+}
+
 /// How wide a `flat_button` is.
 enum Wide {
     /// As its text, with room round it, and this at least.
@@ -684,7 +722,7 @@ fn flat_button(ui: &mut Ui, selected: bool, text: egui::WidgetText, wide: Wide, 
     let painter = ui.painter();
     if selected {
         painter.rect_filled(rect, 0.0, theme::selection());
-        painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), 0.0, accent);
+        edge(painter, rect, Edge::Bottom, accent);
     } else if response.hovered() && ui.is_enabled() {
         painter.rect_filled(rect, 0.0, hover_tint());
     }
@@ -2427,7 +2465,7 @@ pub enum Pick {
 pub fn card<R>(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, name: &str, accent: Color32, pick: Pick, add: impl FnOnce(&mut Ui) -> R) -> (R, Option<Response>) {
     let painter = ui.painter().clone();
     painter.rect(rect, 0.0, theme::panel_dark(), Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
-    painter.line_segment([pos2(rect.left(), rect.top() + 1.0), pos2(rect.right(), rect.top() + 1.0)], Stroke::new(2.0_f32, accent));
+    edge(&painter, rect, Edge::Top, accent);
     // Taken before what is on it, so that is over it and takes its own clicks first.
     let response = match pick {
         Pick::No => None,
@@ -2600,15 +2638,26 @@ pub fn explain_cell(ui: &mut Ui, text: impl Into<String>) {
     ui.set_max_width((mark.left() - spare.left()).max(0.0));
 }
 
-/// A "?" at the end of `spare`, a row's blank, that says `text` pointed at. Gives where it is.
+/// A "?" at the end of `spare`, a row's blank, that says `text` pointed at, and at once clicked. Gives
+/// where it is.
 fn help(ui: &Ui, spare: Rect, text: String) -> Rect {
     const WIDTH: f32 = 18.0;
     let mark = Rect::from_min_max(pos2(spare.right() - WIDTH, spare.top()), spare.max);
-    let response = ui.interact(mark, ui.id().with(("help", &text)), Sense::hover());
+    // It looks like a button, and egui shows no text over what was just clicked: so a click asks for it.
+    let response = ui.interact(mark, ui.id().with(("help", &text)), Sense::click());
     let color = if response.hovered() { theme::accent() } else { theme::text_dim().gamma_multiply(0.6) };
     ui.painter().text(mark.center(), Align2::CENTER_CENTER, "?", FontId::proportional(NOTE_TEXT), color);
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), "What this does"));
-    response.on_hover_text(text);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "What this does"));
+    let asked = ui.data(|d| d.get_temp(response.id)).unwrap_or(false);
+    let said = response.contains_pointer() && (asked || response.clicked());
+    if said != asked {
+        ui.data_mut(|d| d.insert_temp(response.id, said));
+    }
+    if said {
+        egui::Tooltip::for_widget(&response).show(|ui| ui.label(text));
+    } else {
+        response.on_hover_text(text);
+    }
     mark
 }
 
@@ -2725,7 +2774,7 @@ pub fn key_cell(ui: &mut Ui, name: &str, key: &str, changing: bool) -> Response 
     let painter = ui.painter();
     painter.rect_filled(cell, 0.0, fill);
     if changing {
-        painter.rect_filled(cell.with_min_y(cell.bottom() - 2.0), 0.0, theme::accent());
+        edge(painter, cell, Edge::Bottom, theme::accent());
     }
     painter.galley(cell.center() - galley.size() / 2.0, galley, ink);
     sides(ui, cell);
@@ -3570,6 +3619,52 @@ mod tests {
         }
         assert_eq!(field.at([0.0; 2]), field.centre);
         assert!((field.at([0.5, -0.5]).y - 100.0).abs() < 1e-4, "what the sides don't share at all lies flat");
+    }
+
+    /// A line along a cell's side, and the cell's own ground, end on the same pixels whatever part of
+    /// one the cell starts and ends on.
+    #[test]
+    fn a_line_along_a_cell_is_as_long_as_the_cell_at_every_scale() {
+        let ctx = egui::Context::default();
+        let (ground, accent) = (Color32::from_rgb(1, 2, 3), Color32::from_rgb(200, 210, 220));
+        // Where what is drawn in `color` ends, in pixels.
+        let reach = |meshes: &[egui::ClippedPrimitive], color: Color32, pixels: f32| {
+            let mut all = Rect::NOTHING;
+            for p in meshes {
+                let egui::epaint::Primitive::Mesh(mesh) = &p.primitive else { continue };
+                mesh.vertices.iter().filter(|v| v.color == color).for_each(|v| all.extend_with(v.pos));
+            }
+            all * pixels
+        };
+        for pixels in [1.0, 1.25, 1.5, 1.75, 2.0, 3.0] {
+            for k in 0..64 {
+                let rect = Rect::from_min_max(pos2(10.0 + k as f32 / 32.0, 3.0), pos2(80.0 + k as f32 * 5.0 / 32.0, 30.0));
+                for side in [Edge::Left, Edge::Top, Edge::Bottom] {
+                    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0))), ..Default::default() };
+                    ctx.set_pixels_per_point(pixels);
+                    let _ = ctx.run(input.clone(), |_| {});
+                    let output = ctx.run(input, |ctx| {
+                        let painter = ctx.layer_painter(egui::LayerId::background());
+                        painter.rect_filled(rect, 0.0, ground);
+                        edge(&painter, rect, side, accent);
+                    });
+                    assert_eq!(output.pixels_per_point, pixels);
+                    let meshes = ctx.tessellate(output.shapes, pixels);
+                    let line = reach(&meshes, accent, pixels);
+                    let whole = Rect::from_min_max((rect.min.to_vec2() * pixels).round().to_pos2(), (rect.max.to_vec2() * pixels).round().to_pos2());
+                    let off = |a: f32, b: f32| (a - b).abs() > 0.01;
+                    let wrong = match side {
+                        Edge::Left => off(line.left(), whole.left()) || off(line.top(), whole.top()) || off(line.bottom(), whole.bottom()),
+                        Edge::Top => off(line.top(), whole.top()) || off(line.left(), whole.left()) || off(line.right(), whole.right()),
+                        Edge::Bottom => off(line.bottom(), whole.bottom()) || off(line.left(), whole.left()) || off(line.right(), whole.right()),
+                    };
+                    assert!(!wrong, "{side:?} at {pixels}: {line:?} along {whole:?}");
+                    // The ground's own fades out within half a pixel past its end.
+                    let filled = reach(&meshes, ground, pixels);
+                    assert!((filled.right() - whole.right()).abs() <= 0.51, "{filled:?} is {whole:?}");
+                }
+            }
+        }
     }
 
     #[test]

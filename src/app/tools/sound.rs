@@ -13,6 +13,7 @@ use crate::model::pattern::{Play, Row, note_name, parse_note};
 use crate::model::sampler::{Cuts, LoopMode, MOST_SLICES, Play as ZonePlay, Sampler};
 use crate::model::{Branch, ChainKind, Device, DeviceKind, MediaRef, ModSource, Modulator, ParamTarget, Pattern, Step, Track, Uid, follow, mask, poly};
 use crate::ui;
+use crate::ui::device_list::Choice;
 
 const PINNED: Param = Param::new("pinned", Kind::Flag, "It stays when the user clicks a panel, or not");
 const COLLAPSED: Param = Param::new("collapsed", Kind::Flag, "It shows only its title bar, or all of it");
@@ -39,14 +40,9 @@ pub static DEVICES: Tool<Run> = Tool {
     actions: &[
         changes("add", "adds one of mms's own devices; gives its id", &[ANY_TRACK, NAME, OUTPUT_OF, OUTPUT], add),
         changes("add_plugin", "adds a plugin; gives its id", &[ANY_TRACK, PLUGIN, FORMAT], |app, _, args| {
-            let (at, name) = (app.any_track(args)?.id, args.need::<String>("plugin")?);
-            let format = args.get::<String>("format").and_then(|f| crate::model::PluginFormat::from_key(&f));
-            let found = app.session.plugin_list.iter().find(|p| p.name.eq_ignore_ascii_case(&name) && format.is_none_or(|f| f == p.format));
-            let info = found.cloned().ok_or_else(|| format!("no plugin {name} (get_library plugins lists them)"))?;
+            let at = app.any_track(args)?.id;
+            let info = plugin(app, at, args)?;
             takes(app.any_track(args)?, info.kind())?;
-            if info.format == crate::model::PluginFormat::Ofx && at == app.project.master.id {
-                return Err("no OFX effect works on the master's picture".into());
-            }
             let id = app.project.new_id();
             let device = app.audio.plugins.create_device(id, &info)?;
             app.project.track_mut(at).ok_or("no such track")?.insert_device(device);
@@ -72,6 +68,16 @@ pub static DEVICES: Tool<Run> = Tool {
             app.project.track_mut(at).ok_or("no such track")?.remove_device(id);
             app.session.selection.prune(&app.project);
             done()
+        }),
+        changes("replace", "puts another of mms's own devices of the same kind in the place of a device, whose sidechain and parallel chains it takes over where it can; gives its id", &[DEVICE, NAME], |app, _, args| {
+            let (name, kind) = (args.need::<String>("name")?, app.device_at(args)?.1.kind);
+            let own = Device::catalog(kind).iter().find(|n| **n == name).ok_or_else(|| format!("{name} is no {} device: only another of its kind takes a device's place", kind.label()))?;
+            replace(app, args, Choice::Own(own))
+        }),
+        changes("replace_with_plugin", "puts a plugin of the same kind there; gives its id", &[DEVICE, PLUGIN, FORMAT], |app, _, args| {
+            let at = app.device_place(args)?.0;
+            let info = plugin(app, at, args)?;
+            replace(app, args, Choice::Plugin(info))
         }),
         changes("move", "moves a device to another place in its track's chain, or into the parallel chain on an output", &[DEVICE, OUTPUT_OF, OUTPUT, POSITION], move_device),
         changes("key_input", "has a device that listens to another sound (a sidechain) listen to that one; without it, to none", &[DEVICE, KEY_SOURCE], |app, _, args| {
@@ -188,6 +194,24 @@ pub static DEVICES: Tool<Run> = Tool {
 /// Whether its editor is one of mms's own.
 fn has_editor(device: &Device) -> bool {
     device.plugin.is_none() && ui::synth_editor::has_editor(device)
+}
+
+/// The plugin asked for, to go on the track `on`.
+fn plugin(app: &App, on: Uid, args: &Args) -> Result<crate::plugin::PluginInfo, String> {
+    let name = args.need::<String>("plugin")?;
+    let format = args.get::<String>("format").and_then(|f| crate::model::PluginFormat::from_key(&f));
+    let found = app.session.plugin_list.iter().find(|p| p.name.eq_ignore_ascii_case(&name) && format.is_none_or(|f| f == p.format));
+    let info = found.cloned().ok_or_else(|| format!("no plugin {name} (get_library plugins lists them)"))?;
+    if info.format == crate::model::PluginFormat::Ofx && on == app.project.master.id {
+        return Err("no OFX effect works on the master's picture".into());
+    }
+    Ok(info)
+}
+
+fn replace(app: &mut App, args: &Args, choice: Choice) -> Did {
+    let old = app.device_place(args)?.1;
+    let id = ui::devices::replace(&mut app.project, &mut app.session, &mut app.audio.plugins, old, &choice)?;
+    Ok(json!({ "device": id.0 }).into())
 }
 
 /// Says why a device of `kind` can't go in the chain of the track at `at`, if it can't.
@@ -828,7 +852,7 @@ const SET_ZONE: &[Param] = &[
     Param::new("velocity_fade", Kind::Numbers(&["soft", "hard"]), "Over how many it fades at either end"),
     Param::new("tune", Kind::any("cents"), "How far it is moved from its pitch"),
     Param::new("tracking", Kind::any("percent"), "How far its pitch follows the keys"),
-    Param::new("gain", Kind::any("dB"), "How much louder it is"),
+    SAMPLE_GAIN,
     Param::new("pan", Kind::within(-100.0, 100.0), "From left to right"),
     Param::new("start", Kind::from_zero("seconds"), "Where in the file it starts"),
     Param::new("end", Kind::from_zero("seconds"), "Where in the file it ends; 0 for the file's end"),
@@ -840,6 +864,7 @@ const SET_ZONE: &[Param] = &[
     Param::new("choke", Kind::INDEX, "A note cuts off the others of its group; 0 is none"),
     Param::new("play", Kind::Choice(|| ZonePlay::ALL.map(ZonePlay::key).to_vec()), "As long as its note, its whole length, or when a note is let go"),
 ];
+const SAMPLE_GAIN: Param = Param::new("gain", Kind::Number { least: -crate::model::Param::SAMPLE_GAIN as f64, most: crate::model::Param::SAMPLE_GAIN as f64, unit: "dB" }, "How much louder its sample is");
 const CUTS: Param = Param::new("cuts", Kind::Choice(|| Cuts::ALL.into_iter().map(|c| c.key()).collect()), "At its hits, into equal parts, or by hand").needed();
 const CUTS_AT: Param = Param::new("at", Kind::List(&Kind::from_zero("seconds")), "With cuts hand: where, in the file");
 const SENSITIVITY: Param = Param::new("sensitivity", Kind::within(0.0, 1.0), "The more, the fainter a hit it is cut at").needed();
@@ -904,6 +929,10 @@ pub static SAMPLER: Tool<Run> = Tool {
         }),
         changes("first_key", "sets the key of the first slice, the others going up from it", &[DEVICE, FIRST_KEY], |app, _, args| {
             sampler_mut(app, args)?.slicing.first = key(&args.need::<String>("key")?)?;
+            app.did("Edit Slices")
+        }),
+        changes("loop_gain", "sets how loud the loop itself is", &[DEVICE, SAMPLE_GAIN.needed()], |app, _, args| {
+            sampler_mut(app, args)?.slicing.gain = args.need("gain")?;
             app.did("Edit Slices")
         }),
         changes("whole_slices", "has a slice play to its end however short its note is, or not", &[DEVICE, ON.needed()], |app, _, args| {

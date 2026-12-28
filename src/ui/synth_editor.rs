@@ -80,28 +80,20 @@ fn wave_preview(painter: &egui::Painter, rect: Rect, picture: &crate::audio::syn
 /// What an oscillator's or a pad's sample area says to do while it has none.
 pub(super) const NO_SAMPLE: &str = "Drop a sample here or load one";
 
-/// A sample's waveform across `rect`, a pixel column at a time; or, without one, `empty`: how to
-/// give it one.
-pub(super) fn waveform(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, color: Color32, empty: &str) -> bool {
+/// A whole sample across `rect`, `gain` dB louder than it is; or, without one, `empty`: how to give it
+/// one. Says whether there is one.
+pub(super) fn sample_picture(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, gain: f32, color: Color32, empty: &str) -> bool {
     let Some(b) = buffer else {
         widgets::placeholder(painter, rect, empty);
         return false;
     };
-    let len = b.len() as f64;
-    let mid = rect.center().y;
-    for x in 0..rect.width() as usize {
-        let a = x as f64 / rect.width() as f64 * len;
-        let e = (x + 1) as f64 / rect.width() as f64 * len;
-        if let Some([lo, hi]) = b.range(a, e) {
-            let px = rect.left() + x as f32 + 0.5;
-            painter.line_segment([pos2(px, mid - hi * rect.height() * 0.45), pos2(px, mid - lo * rect.height() * 0.45)], Stroke::new(1.0_f32, color));
-        }
-    }
+    let per_point = b.len() as f64 / rect.width().max(1.0) as f64;
+    super::preview::paint_samples(painter, rect, b, &|x| (x - rect.left()) as f64 * per_point, gain, color);
     true
 }
 
-fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, start: f32, color: Color32) {
-    if !waveform(painter, rect, buffer, color.gamma_multiply(0.8), NO_SAMPLE) {
+fn sample_preview(painter: &egui::Painter, rect: Rect, buffer: Option<&crate::audio_data::AudioBuffer>, gain: f32, start: f32, color: Color32) {
+    if !sample_picture(painter, rect, buffer, gain, color.gamma_multiply(0.8), NO_SAMPLE) {
         return;
     }
     let x = rect.left() + start * rect.width();
@@ -308,7 +300,7 @@ fn partials_editor(ui: &mut Ui, track: &mut Track, device: Uid, rect: Rect, colo
     let Some(cycle) = d.cycle.as_mut() else { return false };
     let mut axis = TimeAxis::new(rect.width() / cycle.length.max(1.0) as f32);
     axis.left = rect.left();
-    let lane = Lane { span: (0.0, 1.0), bars: None, step: None, beats: (0.0, cycle.length), fill: true, adds: true };
+    let lane = Lane { places: &super::automation::EVEN, bars: None, step: None, beats: (0.0, cycle.length), fill: true, adds: true };
     let level = crate::model::Param::new("Level", 0.0, 100.0, 0.0, "%");
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -355,12 +347,12 @@ fn oscillator(row: &mut Blocks<'_>, track: &mut Track, device: Uid, osc: usize, 
         let (painter, graph) = table.graph("Wave", WAVE_H, Sense::hover());
         let rect = graph.rect;
         match mode {
-            poly::SAMPLE => sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::POSITION) / 100.0, color),
+            poly::SAMPLE => sample_preview(&painter, rect.shrink(4.0), buffer.as_deref(), v(track, poly::SAMPLE_GAIN), v(track, poly::POSITION) / 100.0, color),
             poly::GRANULAR => {
                 let view = grains_of(session, device, osc);
                 graph.on_hover_text("Grains are taken from the shaded stretch: Spray either side of the Position (the bright line), moving with Scan while it plays. Each grain sounding is drawn over the stretch of the sample it reads, as bright as it is loud, with a line where it has got to.");
                 let rect = rect.shrink(4.0);
-                if waveform(&painter, rect, buffer.as_deref(), color.gamma_multiply(if view.is_some() { 0.35 } else { 0.6 }), NO_SAMPLE) {
+                if sample_picture(&painter, rect, buffer.as_deref(), v(track, poly::SAMPLE_GAIN), color.gamma_multiply(if view.is_some() { 0.35 } else { 0.6 }), NO_SAMPLE) {
                     let (size, frames) = (v(track, poly::GRAIN_SIZE) / 1000.0, buffer.as_ref().map_or(1, |b| b.len().max(1)) as f32);
                     let place = GrainPlace {
                         position: v(track, poly::POSITION) / 100.0,
@@ -417,6 +409,9 @@ fn oscillator(row: &mut Blocks<'_>, track: &mut Track, device: Uid, osc: usize, 
             _ => Some("Position"),
         };
         let mut shown: Vec<(usize, &'static str)> = position.map(|label| (poly::POSITION, label)).into_iter().collect();
+        if mode == poly::SAMPLE || mode == poly::GRANULAR {
+            shown.push((poly::SAMPLE_GAIN, "Gain"));
+        }
         if mode == 1 {
             shown.extend([(poly::MORPH, "Morph"), (poly::FORMANT, "Formant")]);
         }

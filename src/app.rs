@@ -1084,7 +1084,7 @@ impl App {
     /// slots played meanwhile into the timeline, in the same step of the history as what else was
     /// recorded.
     fn sync_launcher(&mut self) {
-        self.session.launch.advance(&self.project, &self.session.transport);
+        self.session.launch.advance(&self.project, &mut self.session.transport);
         if self.session.transport.recording || self.session.launch.taken.is_empty() {
             return;
         }
@@ -1093,6 +1093,17 @@ impl App {
         if !ids.is_empty() && self.session.action_label.is_none() {
             self.session.action_label = Some("Record Clip Launcher".into());
         }
+    }
+
+    /// Gives the engine what is to be heard: what the launcher plays, laid out over the project (in
+    /// `heard`, for the picture too). While recording, the clips recorded into play as they were: the
+    /// project with those is given back.
+    fn sync_heard(&mut self) -> Option<Project> {
+        let transport = &self.session.transport;
+        let heard = self.heard.update(&self.project, &self.session.launch, transport).unwrap_or(&self.project);
+        let before_recording = self.audio_recorder.as_ref().map(|rec| rec.engine_view(heard));
+        self.audio.sync(before_recording.as_ref().unwrap_or(heard), transport.looping, &mut self.video);
+        before_recording
     }
 
     fn sync_audio(&mut self, ctx: &egui::Context) {
@@ -1105,6 +1116,9 @@ impl App {
         for command in commands {
             match command {
                 TransportCommand::Play(count_in) => {
+                    // What it is to play first, or what was there would be heard until that came: the
+                    // timeline, where the launcher started it.
+                    self.sync_heard();
                     self.audio.play(count_in);
                     started = true;
                 }
@@ -1127,21 +1141,10 @@ impl App {
         }
         self.project.hear(self.video.heard.followed());
         self.heard.hear(self.video.heard.followed());
-        // What the launcher plays, laid out over the project for the engine and the picture.
-        let clips = self.session.launch.heard_clips(&self.project, &self.session.transport);
-        let heard = self.heard.update(&self.project, clips).unwrap_or(&self.project);
-        // While recording, the clips recorded into play as they were.
-        let before_recording;
-        let heard = match &self.audio_recorder {
-            Some(rec) => {
-                before_recording = rec.engine_view(heard);
-                &before_recording
-            }
-            None => heard,
-        };
-        let transport = &mut self.session.transport;
         self.video.poll_audio();
-        self.audio.sync(heard, transport.looping, &mut self.video);
+        let before_recording = self.sync_heard();
+        let heard = before_recording.as_ref().or(self.heard.get()).unwrap_or(&self.project);
+        let transport = &mut self.session.transport;
         if !transport.playing || !self.audio.is_running() {
             let mut listening = std::mem::take(&mut self.video.heard);
             listening.stand(heard, transport.playhead, self.audio.running_rate().unwrap_or(48000.0), &self.audio.silent, &mut self.video);

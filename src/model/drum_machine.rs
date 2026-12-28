@@ -3,7 +3,7 @@
 
 use super::device::Curve;
 use super::pattern::Row;
-use super::{Device, Param, Uid};
+use super::{Device, OutputMix, Param, Uid};
 
 pub const PADS: usize = 16;
 /// The most patterns a kit has.
@@ -14,22 +14,16 @@ pub const LEVELS: [f32; 4] = [0.0, 0.3, 0.7, 1.0];
 /// Choke groups: 0 is none.
 pub const CHOKES: [&str; 5] = ["Off", "1", "2", "3", "4"];
 
-/// The device's parameters: its volume, its patterns' step length, then each pad's level and pan.
+/// The device's parameters: its volume, its patterns' step length, then what each pad is mixed at.
 pub const VOLUME: usize = 0;
 pub const RATE: usize = 1;
 pub const FEEL: usize = 2;
 
-pub fn level(pad: usize) -> usize {
-    3 + pad * 2
-}
-
-pub fn pan(pad: usize) -> usize {
-    4 + pad * 2
-}
+pub const MIX: OutputMix = OutputMix::new(FEEL + 1, PADS, None);
 
 /// The starter kit's mix, which each pad's level and pan start at: the hats, cymbals and percussion
 /// under the kick and the snare, and to the sides.
-const MIX: [(f32, f32); PADS] = [
+const STARTER: [(f32, f32); PADS] = [
     (75.0, 0.0),
     (85.0, -10.0),
     (59.0, 0.0),
@@ -54,10 +48,7 @@ pub fn params() -> Vec<Param> {
         Param::choice("Rate", &super::device::note_value_names(), 4),
         Param::choice("Feel", &super::device::feel_names(), 0),
     ];
-    for (pad, (level, pan)) in (1..).zip(MIX) {
-        params.push(Param::new(&format!("Pad {pad} Level"), 0.0, 100.0, level, "%"));
-        params.push(Param::new(&format!("Pad {pad} Pan"), -100.0, 100.0, pan, "%"));
-    }
+    params.extend(MIX.params("Pad", |level, pad| (Param::new(level, 0.0, 100.0, STARTER[pad].0, "%"), STARTER[pad].1)));
     params
 }
 
@@ -107,6 +98,7 @@ pub mod sample {
     pub const START: usize = 1;
     pub const DECAY: usize = 2;
     pub const VELOCITY: usize = 3;
+    pub const GAIN: usize = 4;
     /// The longest decay, at which the sample plays as it is.
     pub const WHOLE: f32 = 5000.0;
 }
@@ -121,6 +113,7 @@ pub fn template(source: Source) -> Vec<Param> {
             Param::new("Start", 0.0, 100.0, 0.0, "%"),
             Param::with_curve("Decay", 10.0, sample::WHOLE, sample::WHOLE, "ms", Curve::Square),
             Param::new("Velocity", 0.0, 100.0, 70.0, "%"),
+            Param::sample_gain("Gain"),
         ],
     }
 }

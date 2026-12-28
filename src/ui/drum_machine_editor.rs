@@ -1,11 +1,11 @@
 //! The Drum Machine's editor: its pads in a grid, the chosen pad's sound, and its patterns, one
 //! row of steps per pad.
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui, vec2};
 
 use super::axis::{SongTime, Steps};
 use super::step_row::{self, Graph, Lane, Shows, Timing};
-use super::synth_editor::{NO_SAMPLE, film_row, knob, value, waveform};
+use super::synth_editor::{NO_SAMPLE, film_row, knob, sample_picture, value};
 use super::widgets::{List, Table};
 use super::{theme, widgets};
 use crate::media_cache::MediaCache;
@@ -71,7 +71,7 @@ fn pads(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, selected: &m
         painter.rect_filled(rect, 0.0, if on { color.gamma_multiply(0.35) } else { theme::bg() });
         widgets::outline(&painter, rect);
         if on {
-            painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), 0.0, color);
+            widgets::edge(&painter, rect, widgets::Edge::Bottom, color);
         }
         painter.text(rect.left_top() + vec2(5.0, 4.0), Align2::LEFT_TOP, &pad.name, FontId::proportional(10.5), theme::text());
         painter.text(rect.left_bottom() + vec2(5.0, -4.0), Align2::LEFT_BOTTOM, note_name(pad.note), FontId::monospace(9.0), theme::text_dim());
@@ -128,7 +128,7 @@ fn groups(source: Source) -> Vec<(&'static str, Vec<usize>)> {
             ("Envelope", vec![kick::ATTACK, kick::HOLD, kick::DECAY, kick::CURVE]),
             ("Output", vec![kick::DRIVE_MODE, kick::DRIVE, kick::CRUSH, kick::TONE, kick::VELOCITY, kick::OUTPUT]),
         ],
-        Source::Sample => vec![("Sample", vec![dm::sample::TUNE, dm::sample::START, dm::sample::DECAY, dm::sample::VELOCITY])],
+        Source::Sample => vec![("Sample", vec![dm::sample::GAIN, dm::sample::TUNE, dm::sample::START, dm::sample::DECAY, dm::sample::VELOCITY])],
     }
 }
 
@@ -139,7 +139,8 @@ fn sound(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Kit, p
         let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.get(pad).cloned().flatten());
         let buffer = sample.as_ref().and_then(|m| media.played(m));
         let (painter, graph) = table.graph("Sample", SAMPLE_H, Sense::hover());
-        waveform(&painter, graph.rect, buffer.as_deref(), color.gamma_multiply(0.8), NO_SAMPLE);
+        let gain = kit.pads[pad].real().get(dm::sample::GAIN).copied().unwrap_or_default();
+        sample_picture(&painter, graph.rect, buffer.as_deref(), gain, color.gamma_multiply(0.8), NO_SAMPLE);
         let loaded = film_row(table, "Load a sample for the pad", "An audio or video file for the pad to play, or drop one on it; a video shows as its track's picture", sample.as_ref());
         if let Some(path) = widgets::file_drop(&graph, color).or(loaded) {
             load_sample(track, device, pad, path, kit);
@@ -234,7 +235,7 @@ fn pad_panel(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Ki
         }
         kit.pads[pad].choke = choke;
     });
-    let mix = [(dm::level(pad), "Level"), (dm::pan(pad), "Pan")];
+    let mix = [(dm::MIX.level(pad), "Level"), (dm::MIX.pan(pad), "Pan")];
     table.grid(mix.len(), |ui, k| knob(ui, track, device, mix[k].0, mix[k].1, color, session));
     sound(table, track, device, kit, pad, session, media);
 }

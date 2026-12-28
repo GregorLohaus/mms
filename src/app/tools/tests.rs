@@ -67,6 +67,21 @@ impl Quiet {
 }
 
 #[test]
+fn a_device_is_replaced_by_another_of_its_kind() {
+    let mut mms = Quiet::new();
+    let track = mms.app.project.tracks[0].id.0;
+    let split = mms.get("devices", json!({ "action": "add", "track": track, "name": "Band Split" }))["device"].clone();
+    let delay = mms.get("devices", json!({ "action": "add", "track": track, "name": "Delay", "output_of": split, "output": 1 }))["device"].clone();
+    assert!(mms.call("devices", json!({ "action": "replace", "device": split, "name": "Polysynth" })).unwrap_err().contains("kind"));
+    assert!(mms.call("devices", json!({ "action": "replace", "device": delay, "name": "Audio Layer" })).is_err());
+    assert!(mms.call("devices", json!({ "action": "replace_with_plugin", "device": delay, "plugin": "Nowhere" })).is_err());
+    let layer = mms.step("devices", json!({ "action": "replace", "device": split, "name": "Audio Layer" }), "Replace Band Split with Audio Layer")["device"].clone();
+    let devices = &mms.app.project.tracks[0].devices;
+    assert_eq!((json!(devices[0].id.0), devices[0].name.as_str()), (layer, "Audio Layer"));
+    assert_eq!((json!(devices[1].id.0), devices[1].branch), (delay, Some(crate::model::Branch { source: devices[0].id, output: 0 })));
+}
+
+#[test]
 fn every_tool_is_as_agents_and_their_makers_want_it() {
     let names: BTreeSet<&str> = TOOLS.iter().map(|t| t.name).collect();
     assert_eq!(names.len(), TOOLS.len());
@@ -428,6 +443,8 @@ fn an_agent_sets_up_a_sampler() {
     mms.get("sampler", json!({ "action": "set_zone", "device": device, "zone": copy, "keys": [48, 64], "loop": "forward", "end": 1.5, "tracking": 50 }));
     mms.get("sampler", json!({ "action": "remove_zones", "device": device, "zones": [zone] }));
     mms.get("sampler", json!({ "action": "cut", "device": device, "cuts": "hand", "at": [0.5, 1.25] }));
+    mms.step("sampler", json!({ "action": "loop_gain", "device": device, "gain": 18 }), "Edit Slices");
+    assert!(mms.call("sampler", json!({ "action": "set_zone", "device": device, "zone": copy, "gain": 60 })).is_err(), "past what a sample is turned up by");
     mms.get("sampler", json!({ "action": "plays", "device": device, "plays": "slices" }));
     let told = mms.get("get_device", json!({ "action": "zones", "device": device }));
     assert_eq!(told["plays"], "slices");
@@ -436,7 +453,7 @@ fn an_agent_sets_up_a_sampler() {
     mms.step("sampler", json!({ "action": "set_zone", "device": device, "zone": copy, "end": 0 }), "Edit Zone");
     assert_eq!(mms.get("get_device", json!({ "action": "zones", "device": device }))["zones"][0]["end"], Value::Null);
     assert!(mms.call("sampler", json!({ "action": "remove_zones", "device": device, "zones": [zone] })).unwrap_err().contains("no zone"));
-    sampler(&mut mms, &mut |s| assert_eq!(s.slicing.hand, [0.5, 1.25]));
+    sampler(&mut mms, &mut |s| assert_eq!((&s.slicing.hand[..], s.slicing.gain), (&[0.5, 1.25][..], 18.0)));
 }
 
 const LIBRARY_ACTIONS: [&str; 11] = ["devices", "script_language", "plugins", "missing_plugins", "files", "projects", "audio_sources", "midi_inputs", "settings", "themes", "layouts"];

@@ -166,6 +166,15 @@ impl Param {
     /// The dB a `level` is off at.
     pub const OFF: f32 = -60.0;
 
+    /// How far up or down, in dB, a sample itself can be turned wherever one is played: far enough that
+    /// a quiet one is as loud as the rest.
+    pub const SAMPLE_GAIN: f32 = 48.0;
+
+    /// The gain of a sample itself, before all that is done with it.
+    pub fn sample_gain(name: &str) -> Self {
+        Self::new(name, -Self::SAMPLE_GAIN, Self::SAMPLE_GAIN, 0.0, "dB")
+    }
+
     /// How loud a track is or what it sends, from off to +6 dB.
     pub fn level(name: &str, default: f32) -> Self {
         Self { level: true, ..Self::new(name, Self::OFF, 6.0, default, "dB") }
@@ -1273,36 +1282,31 @@ pub mod glow {
 }
 
 /// The Audio Layer and the Instrument Layer: up to `MOST` layers, each an output with a parallel
-/// chain, mixed back at each layer's level and pan. The Audio Layer gives every layer its input;
+/// chain, mixed back as its `MIX` says. The Audio Layer gives every layer its input;
 /// the Instrument Layer gives every layer's chain the track's notes, for the instrument it starts with.
 pub mod layer {
     use super::Param;
+    use crate::model::OutputMix;
 
     pub const LAYERS: usize = 0;
     /// The choices of how many layers, from 2.
     pub const COUNTS: [&str; 5] = ["2", "3", "4", "5", "6"];
     pub const MOST: usize = 6;
-
-    pub fn level(k: usize) -> usize {
-        1 + 2 * k
-    }
-
-    pub fn pan(k: usize) -> usize {
-        2 + 2 * k
-    }
+    pub const MIX: OutputMix = OutputMix::new(LAYERS + 1, MOST, Some(LAYERS));
 
     pub(super) fn params() -> Vec<Param> {
         let mut params = vec![Param::choice("Layers", &COUNTS, 0)];
-        for k in 1..=MOST {
-            params.push(Param::new(&format!("Layer {k} Level"), -60.0, 6.0, 0.0, "dB"));
-            params.push(Param::new(&format!("Layer {k} Pan"), -100.0, 100.0, 0.0, "%"));
-        }
+        params.extend(MIX.params("Layer", |level, _| (Param::new(level, -60.0, 6.0, 0.0, "dB"), 0.0)));
         params
     }
 }
 
-/// The Band Split: how many bands, how steeply they part, and the frequencies between them.
+/// The Band Split: how many bands, how steeply they part, the frequencies between them, and what
+/// they are mixed at.
 pub mod split {
+    use super::{Curve, Param};
+    use crate::model::OutputMix;
+
     pub const BANDS: usize = 0;
     pub const SLOPE: usize = 1;
     /// The choices of how many bands, from 2.
@@ -1313,10 +1317,18 @@ pub mod split {
     /// The most bands there can be.
     pub const MOST: usize = 5;
     pub const DEFAULTS: [f32; MOST - 1] = [200.0, 2500.0, 6000.0, 12000.0];
+    pub const MIX: OutputMix = OutputMix::new(crossover(MOST - 1), MOST, Some(BANDS));
 
     /// The parameter of the crossover above band `k`.
-    pub fn crossover(k: usize) -> usize {
+    pub const fn crossover(k: usize) -> usize {
         2 + k
+    }
+
+    pub(super) fn params() -> Vec<Param> {
+        let mut params = vec![Param::choice("Bands", &COUNTS, 1), Param::choice("Slope", &SLOPES, 1)];
+        params.extend(DEFAULTS.iter().enumerate().map(|(k, f)| Param::with_curve(&format!("Crossover {}", k + 1), 30.0, 18000.0, *f, "Hz", Curve::Log)));
+        params.extend(MIX.params("Band", |level, _| (Param::new(level, -60.0, 6.0, 0.0, "dB"), 0.0)));
+        params
     }
 
     /// The bands' names, low to high, when there are `bands`.
@@ -1762,7 +1774,9 @@ pub mod poly {
     pub const TILT: usize = 31;
     pub const ODD_EVEN: usize = 32;
     pub const STRETCH: usize = 33;
-    pub const OSC_PARAMS: usize = 34;
+    /// How loud a Sample or Granular oscillator's sample itself is, before its saturation.
+    pub const SAMPLE_GAIN: usize = 34;
+    pub const OSC_PARAMS: usize = 35;
     pub const MODES: [&str; 5] = ["Classic", "Wavetable", "Sample", "Granular", "Additive"];
     pub const SAMPLE: usize = 2;
     pub const GRANULAR: usize = 3;
@@ -1980,6 +1994,22 @@ impl Device {
             return (1..=self.layers()).map(|k| format!("Layer {k}")).collect();
         }
         Vec::new()
+    }
+
+    /// What its output `output` is called among them; one it has no more, by its number.
+    pub fn output_name(&self, output: usize) -> String {
+        self.outputs().into_iter().nth(output).unwrap_or_else(|| format!("{} {}", self.output_word(), output + 1))
+    }
+
+    /// Where among its parameters what its outputs are mixed at is, for a device that has several.
+    pub fn output_mix(&self) -> Option<super::OutputMix> {
+        if self.kit.is_some() {
+            Some(super::drum_machine::MIX)
+        } else if self.is_split() {
+            Some(split::MIX)
+        } else {
+            self.is_layer().then_some(layer::MIX)
+        }
     }
 
     /// Whether it listens to a key, so a sidechain can be picked for it: an audio plugin may (what
@@ -2426,11 +2456,7 @@ impl Device {
             ),
             "Audio Layer" => (DeviceKind::AudioFx, layer::params()),
             "Instrument Layer" => (DeviceKind::Instrument, layer::params()),
-            "Band Split" => (DeviceKind::AudioFx, {
-                let mut params = vec![Param::choice("Bands", &split::COUNTS, 1), Param::choice("Slope", &split::SLOPES, 1)];
-                params.extend(split::DEFAULTS.iter().enumerate().map(|(k, f)| Param::with_curve(&format!("Crossover {}", k + 1), 30.0, 18000.0, *f, "Hz", Curve::Log)));
-                params
-            }),
+            "Band Split" => (DeviceKind::AudioFx, split::params()),
             "Delay" => (
                 DeviceKind::AudioFx,
                 vec![
@@ -3103,6 +3129,7 @@ fn polysynth_params() -> Vec<Param> {
         params.push(Param::new(&n("Tilt"), -24.0, 12.0, 0.0, "dB/oct"));
         params.push(Param::new(&n("Odd/Even"), -100.0, 100.0, 0.0, "%"));
         params.push(Param::new(&n("Stretch"), 0.0, 100.0, 0.0, "%"));
+        params.push(Param::sample_gain(&n("Sample Gain")));
     }
     params
 }
@@ -3121,7 +3148,7 @@ mod tests {
         assert_eq!((d.params[poly::CHORUS].name.as_str(), d.params[poly::CHORUS_RATE].name.as_str()), ("Chorus", "Chorus Rate"));
         assert_eq!(d.params[poly::osc(1, poly::LOOP_SAMPLE)].name, "Osc2 Loop");
         assert_eq!((d.params[poly::VOICES].name.as_str(), d.params[poly::lfo(2, poly::LFO_LEVEL)].name.as_str(), d.params[poly::ENV_PITCH].name.as_str()), ("Voices", "LFO3 Level", "Env Pitch"));
-        assert_eq!((d.params[poly::MACRO_BASE + 3].name.as_str(), d.params[poly::slot(7, poly::MOD_AMOUNT)].name.as_str(), d.params[poly::osc(3, poly::STRETCH)].name.as_str()), ("Macro 4", "Mod8 Amount", "Osc4 Stretch"));
+        assert_eq!((d.params[poly::MACRO_BASE + 3].name.as_str(), d.params[poly::slot(7, poly::MOD_AMOUNT)].name.as_str(), d.params[poly::osc(3, poly::SAMPLE_GAIN)].name.as_str()), ("Macro 4", "Mod8 Amount", "Osc4 Sample Gain"));
         assert_eq!(d.params[poly::OSC_BASE - 1].name, "LFO3 Level");
         assert_eq!(poly::mod_target_names().len(), d.params[poly::slot(0, poly::MOD_TARGET)].labels.len());
         assert!(matches!(poly::mod_target(0), poly::Target::Pitch));

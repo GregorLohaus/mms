@@ -93,6 +93,8 @@ struct Hit {
     active: bool,
     pos: f64,
     gain: f64,
+    /// The sample's own gain where the last block left it, which the next glides from.
+    loud: f64,
     env: f64,
     /// 0 to 1 over the first moment of a hit that starts inside its sample.
     rise: f64,
@@ -112,6 +114,7 @@ impl Hit {
         // Down 40 dB over the decay; at its longest the sample plays as it is.
         let decay = param(values, dm::sample::DECAY, dm::sample::WHOLE as f64);
         let fall = if decay >= dm::sample::WHOLE as f64 { 1.0 } else { (-100f64.ln() / (decay.max(1.0) / 1000.0 * rate)).exp() };
+        let glide = (db_to_gain(param(values, dm::sample::GAIN, 0.0)) - self.loud) / ctx.len.max(1) as f64;
         let len = buffer.len();
         // How much of the sample its end fades over, never much of a short one.
         let tail = (TAIL * buffer.rate as f64).min(len as f64 / 8.0);
@@ -123,7 +126,8 @@ impl Hit {
             // Between its samples as clips are read, lowpassed when tuned up, so neither its top end
             // nor what it holds above the output's Nyquist frequency is lost or folds back.
             let [l, r] = super::stretch::sinc(self.pos, step, |k| super::stretch::frame(buffer, k));
-            let g = self.gain * self.env * self.fade * self.rise * ((len as f64 - self.pos) / tail).min(1.0);
+            self.loud += glide;
+            let g = self.gain * self.loud * self.env * self.fade * self.rise * ((len as f64 - self.pos) / tail).min(1.0);
             out.l[i] += (l * g) as f32;
             out.r[i] += (r * g) as f32;
             self.pos += step;
@@ -154,6 +158,7 @@ impl Sampler {
             active: true,
             pos: start * buffer.len() as f64,
             gain: 1.0 - sensitivity + sensitivity * velocity,
+            loud: db_to_gain(param(values, dm::sample::GAIN, 0.0)),
             env: 1.0,
             rise: if start > 0.0 { 0.0 } else { 1.0 },
             fade: 1.0,
@@ -359,8 +364,8 @@ impl Instrument for DrumMachine {
 /// Pad `pad`'s gain on each side: its level and the volume, panned as a track is, as loud all told
 /// wherever it is.
 fn gains(params: &[f32], pad: usize) -> [f64; 2] {
-    let level = param(params, dm::level(pad), 80.0) / 100.0 * db_to_gain(param(params, dm::VOLUME, 0.0));
-    stereo::pan(param(params, dm::pan(pad), 0.0) / 100.0).map(|side| side * level)
+    let level = param(params, dm::MIX.level(pad), 80.0) / 100.0 * db_to_gain(param(params, dm::VOLUME, 0.0));
+    stereo::pan(param(params, dm::MIX.pan(pad), 0.0) / 100.0).map(|side| side * level)
 }
 
 impl DrumMachine {
@@ -428,7 +433,9 @@ impl DrumMachine {
         }
         let step_beats = crate::model::note_value(param(params, dm::RATE, 4.0) as f32, param(params, dm::FEEL, 0.0) as f32).max(1e-3);
         // The volume and each pad's level and pan glide from where they were.
-        let to: [[f64; 2]; PADS] = std::array::from_fn(|pad| gains(params, pad));
+        // Each in its own output, whether it is heard is up to who mixes them.
+        let split = outs.len() >= PADS;
+        let to: [[f64; 2]; PADS] = std::array::from_fn(|pad| if split || dm::MIX.heard(params, pad) { gains(params, pad) } else { [0.0; 2] });
         let from = if self.gains[0][0].is_nan() { to } else { self.gains };
         self.gains = to;
         // Up to each step that falls in the block and on from it, so it sounds on its sample.
@@ -451,7 +458,6 @@ impl DrumMachine {
                     Source::Kick => self.kicks[pad].render(&part, v, samples.get(pad..pad + 1).unwrap_or(&[]), &mut self.scratch),
                     Source::Sample => self.samplers[pad].render(&part, v, sample(samples, pad), &mut self.scratch),
                 }
-                let split = outs.len() >= PADS;
                 let Some(out) = outs.get_mut(if split { pad } else { 0 }) else { return };
                 for i in 0..part.len {
                     let share = (pos + i + 1) as f64 / ctx.len as f64;
@@ -608,7 +614,7 @@ mod tests {
         let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.8).collect();
         let mut samples: Vec<Option<Arc<AudioBuffer>>> = vec![None; PADS];
         samples[15] = Some(Arc::new(AudioBuffer::new(48000, tone.clone(), tone)));
-        let left = values(&[(dm::pan(15), -100.0)]);
+        let left = values(&[(dm::MIX.pan(15), -100.0)]);
         let (l, r) = play(&mut DrumMachine::new(), &left, &samples, &[(0.0, NoteOn::held(40, 1.0))], 0.2);
         assert!(rms(&l[..at(0.09)]) > 0.1, "the sample plays");
         assert!(r.iter().all(|v| v.abs() < 1e-6), "panned hard left");
@@ -682,7 +688,7 @@ mod tests {
             let mut d = Device::create("Drum Machine", Uid(1)).unwrap();
             preset.apply(&mut d);
             let kit = d.kit.unwrap();
-            let params = values(&(0..PADS).flat_map(|pad| [(dm::level(pad), 100.0), (dm::pan(pad), 0.0)]).collect::<Vec<_>>());
+            let params = values(&(0..PADS).flat_map(|pad| [(dm::MIX.level(pad), 100.0), (dm::MIX.pan(pad), 0.0)]).collect::<Vec<_>>());
             for (i, pad) in kit.pads.iter().enumerate() {
                 let Some(alone) = pad.as_device(Uid(2), None) else { continue };
                 let note = NoteOn { beat: 1.0, ..NoteOn::held(pad.note, 0.6) };
@@ -822,6 +828,19 @@ mod tests {
     }
 
     #[test]
+    fn a_sample_pad_is_as_loud_as_its_gain_says() {
+        let tone: Vec<f32> = (0..48000).map(|i| (i as f32 * 0.05).sin() * 0.005).collect();
+        let level = |gain: f32| {
+            let (l, _) = play(&mut sampler(&[(dm::sample::GAIN, gain)]), &values(&[]), &sampled(tone.clone()), &[(0.0, NoteOn::held(40, 1.0))], 0.5);
+            20.0 * rms(&l[at(0.1)..at(0.4)]).log10()
+        };
+        for gain in [-12.0, 12.0, 36.0] {
+            let turned = level(gain) - level(0.0);
+            assert!((turned - gain).abs() < 0.05, "{gain} dB made it {turned:.2} dB louder");
+        }
+    }
+
+    #[test]
     fn a_sample_pad_does_not_click() {
         // A low tone's top end where its hit is cut into: struck again it was cut off, a sample that
         // ends as it sounds stopped, and one started inside itself stepped in.
@@ -849,7 +868,7 @@ mod tests {
         // Panned, it only lost a side: 3 dB down at either end, 2 halfway, where a track or a layer
         // keeps its loudness.
         let power = |pan: f32| {
-            let (l, r) = play(&mut DrumMachine::new(), &values(&[(dm::pan(7), pan)]), &[], &[(0.0, NoteOn::held(41, 1.0))], 0.2);
+            let (l, r) = play(&mut DrumMachine::new(), &values(&[(dm::MIX.pan(7), pan)]), &[], &[(0.0, NoteOn::held(41, 1.0))], 0.2);
             10.0 * (rms(&l).powi(2) + rms(&r).powi(2)).log10()
         };
         for pan in [-100.0, -50.0, 50.0, 100.0] {

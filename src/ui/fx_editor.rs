@@ -490,7 +490,7 @@ fn reverb(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
             let buffer = sample.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p));
             let (painter, graph) = table.graph("Impulse response", 120.0, Sense::hover());
             let rect = graph.rect;
-            if super::synth_editor::waveform(&painter, rect.shrink(4.0), buffer.as_deref(), color, "Load an impulse response, or drop an audio file here")
+            if super::synth_editor::sample_picture(&painter, rect.shrink(4.0), buffer.as_deref(), 0.0, color, "Load an impulse response, or drop an audio file here")
                 && let Some(b) = &buffer
             {
                 // How much of it plays.

@@ -573,17 +573,19 @@ fn zones(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let sliced = s.media.as_ref().and_then(|m| m.path.as_deref()).map(|file| {
         let slices = crate::audio::sampler::cuts(s, &mut app.video).into_iter().enumerate();
         let slices = slices.map(|(n, [start, end])| json!({ "key": note_name(s.first.saturating_add(n as u8)), "start": round(start), "end": round(end) }));
-        json!({ "file": file, "cuts": s.cuts.key(), "sensitivity": round(s.sensitivity), "parts": s.parts, "whole_slices": s.whole, "slices": slices.collect::<Vec<_>>() })
+        json!({ "file": file, "cuts": s.cuts.key(), "sensitivity": round(s.sensitivity), "parts": s.parts, "whole_slices": s.whole, "gain": other(round(s.gain), 0.0), "slices": slices.collect::<Vec<_>>() })
     });
     Ok(told(json!({ "plays": if sampler.slices { "slices" } else { "zones" }, "loading": Some(loading).filter(|n| *n > 0), "zones": zones, "loop": sliced })).into())
+}
+
+/// What something `is`, where it isn't as on a new one.
+fn other<T: PartialEq + serde::Serialize>(is: T, new: T) -> Option<T> {
+    (is != new).then_some(is)
 }
 
 /// What a zone has otherwise than a new one, by what the sampler tool sets it with.
 fn zone(z: &Zone, error: Option<String>) -> Value {
     let new = Zone::default();
-    fn other<T: PartialEq + serde::Serialize>(is: T, new: T) -> Option<T> {
-        (is != new).then_some(is)
-    }
     told(json!({
         "zone": z.id,
         "name": z.name(),

@@ -31,6 +31,7 @@ pub mod melody;
 mod meter;
 pub mod organ;
 mod modulator;
+mod output_mix;
 pub mod pattern;
 pub mod note_echo;
 pub mod phaser;
@@ -65,6 +66,7 @@ pub use follow::{Follow, Followed};
 pub use pattern::{Pattern, Row, Step};
 pub use graph::{Edge, Flow, Graph};
 pub use drawing::{Drawing, FRAME_ASPECT, Frame, Steady, Stroke};
+pub use output_mix::OutputMix;
 pub use meter::{Bars, Groove, SWING_UNIT, Section, Swing};
 pub use modulator::{MAP_AMOUNT, Modulation, Modulator, Source as ModSource, lengths as mod_lengths, length_label as mod_length_label, parse_length as parse_mod_length};
 pub use returns::TrackSend;
@@ -315,6 +317,42 @@ impl Track {
         }
     }
 
+    /// Puts `device` in the place of the one of its kind at `old`, in the same chain, on or off as
+    /// that was and keyed by what keyed it. It takes over what goes on without the old one: its
+    /// modulators that move other devices, and the parallel chains on outputs it has too that it takes.
+    /// The rest goes with the old one (see `remove_device`).
+    fn replace_device(&mut self, old: Uid, mut device: Device) -> Result<(), String> {
+        let index = self.devices.iter().position(|d| d.id == old).ok_or("no such device")?;
+        let before = &mut self.devices[index];
+        if before.kind != device.kind {
+            return Err(format!("{} is no {} device: only another of its kind takes its place", device.name, before.kind.label()));
+        }
+        if before.branch.is_some() && device.output_capacity() > 0 {
+            return Err(format!("{} has outputs of its own, which no device in a parallel chain has", device.name));
+        }
+        (device.branch, device.stands_in_for) = (before.branch, before.stands_in_for);
+        (device.enabled, device.folded) = (before.enabled, before.folded);
+        if device.takes_key() && before.takes_key() {
+            device.sidechain = before.sidechain;
+        }
+        let elsewhere = |target: ParamTarget| !matches!(target, ParamTarget::Device { device, .. } if device == old);
+        for mut modulator in std::mem::take(&mut before.modulators) {
+            modulator.targets.retain(|t| elsewhere(t.target));
+            if !modulator.targets.is_empty() {
+                device.add_modulator(modulator);
+            }
+        }
+        for output in 0..device.output_capacity() {
+            let chain = self.chain(Some(Branch { source: old, output }));
+            if chain.iter().all(|i| device.chain_kind().takes(self.devices[*i].kind)) {
+                chain.into_iter().for_each(|i| self.devices[i].branch = Some(Branch { source: device.id, output }));
+            }
+        }
+        self.devices.insert(index, device);
+        self.remove_device(old);
+        Ok(())
+    }
+
     /// Whether automation and modulators can move `target`: not a device's latency, nor what the
     /// track can't send.
     pub fn automatable(&self, target: ParamTarget) -> bool {
@@ -356,7 +394,7 @@ impl Track {
                         Some((output, chain.first().map_or(empty.into(), |i| self.devices[*i].name.clone()), true))
                     }
                     Some(name) => Some((output, name.clone(), true)),
-                    None => (!chain.is_empty()).then(|| (output, format!("{} {}", device.output_word(), output + 1), false)),
+                    None => (!chain.is_empty()).then(|| (output, device.output_name(output), false)),
                 }
             })
             .collect()
@@ -1652,6 +1690,53 @@ mod tests {
         track.remove_device(machine);
         assert_eq!(ids(track, None), vec![comp, echo], "its chains go with it");
         assert!(track.devices.iter().all(|d| d.branch.is_none()) && track.automation.is_empty());
+    }
+
+    #[test]
+    fn a_device_put_in_anothers_place_takes_over_what_goes_on_without_that() {
+        let mut project = Project::empty();
+        let (drums, bass) = (project.add_track("Drums"), project.add_track("Bass"));
+        let mut add = |track: Uid, name: &str, branch: Option<Branch>| {
+            let id = project.new_id();
+            project.track_mut(track).unwrap().insert_in_chain(Device::create(name, id).unwrap(), branch, 99);
+            id
+        };
+        let first = add(drums, "EQ", None);
+        let split = add(drums, "Band Split", None);
+        let last = add(drums, "Compressor", None);
+        let on = |output: usize| Some(Branch { source: split, output });
+        let (low, fourth) = (add(drums, "Delay", on(0)), add(drums, "Reverb", on(3)));
+        let ducker = add(bass, "Ducker", None);
+        project.set_key(ducker, Some(AudioSource::Output(Branch { source: split, output: 0 }))).unwrap();
+        let track = project.track_mut(drums).unwrap();
+        let at = |device: Uid, param: usize| ParamTarget::Device { device, param };
+        track.automation.push(AutomationLane::new(at(split, 2)));
+        track.automation.push(AutomationLane::new(at(low, 0)));
+        let device = track.devices.iter_mut().find(|d| d.id == split).unwrap();
+        device.enabled = false;
+        device.add_modulator(Modulator { targets: vec![Modulation { target: at(split, 2), amount: 0.5 }], ..Modulator::new(1.0) });
+        device.add_modulator(Modulator { targets: vec![Modulation { target: at(split, 2), amount: 0.5 }, Modulation { target: at(last, 0), amount: 0.5 }], ..Modulator::new(1.0) });
+
+        let before = project.clone();
+        assert!(project.replace_device(split, Device::create("Polysynth", Uid(900)).unwrap()).is_err(), "no instrument in an effect's place");
+        assert!(project.replace_device(low, Device::create("Audio Layer", Uid(900)).unwrap()).is_err(), "no layers in a layer");
+        assert!(project == before);
+
+        project.replace_device(split, Device::create("Audio Layer", Uid(900)).unwrap()).unwrap();
+        let track = project.track(drums).unwrap();
+        let chain = |branch| track.chain(branch).iter().map(|i| track.devices[*i].id).collect::<Vec<_>>();
+        assert_eq!(chain(None), [first, Uid(900), last]);
+        assert_eq!(chain(Some(Branch { source: Uid(900), output: 0 })), [low], "the chains go on on the layers");
+        assert_eq!(chain(Some(Branch { source: Uid(900), output: 3 })), [fourth]);
+        let layers = track.devices.iter().find(|d| d.id == Uid(900)).unwrap();
+        assert!(!layers.enabled, "off as what was there");
+        assert_eq!(layers.modulators.iter().map(|m| m.targets.iter().map(|t| t.target).collect::<Vec<_>>()).collect::<Vec<_>>(), [vec![at(last, 0)]]);
+        assert_eq!(track.automation.iter().map(|l| l.target).collect::<Vec<_>>(), [at(low, 0)]);
+        let key = project.track(bass).unwrap().devices[0].sidechain;
+        assert_eq!(key, Some(AudioSource::Output(Branch { source: Uid(900), output: 0 })), "what it keyed goes on");
+
+        project.replace_device(Uid(900), Device::create("EQ", Uid(901)).unwrap()).unwrap();
+        assert_eq!(project.track(drums).unwrap().devices.iter().map(|d| d.id).collect::<Vec<_>>(), [first, Uid(901), last], "one without outputs has no chains");
     }
 
     #[test]

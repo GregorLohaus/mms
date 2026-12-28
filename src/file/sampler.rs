@@ -11,6 +11,7 @@
 
 use super::xml::Element;
 use crate::model::MediaRef;
+use crate::model::Param;
 use crate::model::sampler::{Cuts, LoopMode, Play, Sampler, Slicing, Zone};
 
 fn pair(of: [u8; 2]) -> String {
@@ -65,6 +66,7 @@ pub(super) fn element(sampler: &Sampler, media: impl Fn(Element, &MediaRef) -> E
             .attr_opt("at", (!s.hand.is_empty()).then(|| s.hand.iter().map(f64::to_string).collect::<Vec<_>>().join(" ")))
             .attr("first", s.first)
             .attr_opt("whole", s.whole.then_some(true))
+            .attr_opt("gain", (s.gain != 0.0).then_some(s.gain))
     });
     Element::new("sampler").attr_opt("plays", sampler.slices.then_some("slices")).children(zones).children(sliced)
 }
@@ -109,6 +111,7 @@ pub(super) fn read(el: &Element, media: impl Fn(&Element) -> Option<MediaRef> + 
             hand: l.get("at").unwrap_or_default().split_whitespace().filter_map(|t| t.parse::<f64>().ok()).filter(|t| t.is_finite() && *t >= 0.0).collect(),
             first: l.parse_or("first", new.first)?.min(127),
             whole: l.parse_or("whole", false)?,
+            gain: l.parse_or("gain", new.gain)?.clamp(-Param::SAMPLE_GAIN, Param::SAMPLE_GAIN),
         },
         None => new,
     };
@@ -171,7 +174,7 @@ mod tests {
         };
         let mut before = Sampler::default();
         before.add([full.clone(), Zone::of(put(&dir, "Plain.wav"))]);
-        before.slicing = Slicing { media: Some(put(&dir, "Beat.wav")), cuts: Cuts::Hand, sensitivity: 0.25, parts: 7, hand: vec![0.25, 1.0 / 3.0], first: 40, whole: true };
+        before.slicing = Slicing { media: Some(put(&dir, "Beat.wav")), cuts: Cuts::Hand, sensitivity: 0.25, parts: 7, hand: vec![0.25, 1.0 / 3.0], first: 40, whole: true, gain: 12.5 };
         before.slices = true;
         let bytes = to_bytes(&project(before.clone()), &Selection::default(), None).unwrap();
         for file in ["Low Keys C3.wav", "Plain.wav", "Beat.wav"] {

@@ -3,6 +3,7 @@ mod au_host;
 mod clap_host;
 #[cfg(test)]
 pub mod fake;
+pub mod offered;
 #[cfg(unix)]
 pub mod remote;
 pub mod scan;
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::dsp::{Block, NoteOn, PluginProcessor, SLICE};
 use crate::model::{Device, DeviceKind, Param, PluginFormat, PluginRef, Project, Uid};
+use offered::{Offered, Origin};
 use window::{Desktop, WindowEvent};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +126,14 @@ pub trait Instance {
     fn take_resize(&mut self) -> Option<(u32, u32)>;
     fn idle(&mut self, events: &mut Vec<PluginEvent>) -> Option<Duration>;
     fn set_param(&mut self, id: u32, plain: f64);
+    /// The presets it tells of itself: a VST3's programs, an Audio Unit's factory presets.
+    fn offers(&mut self) -> Vec<Offered> {
+        Vec::new()
+    }
+    /// Sets it to one of the presets it offers, but for those in files that are states of its own.
+    fn load_offered(&mut self, _preset: &Origin) -> Result<(), String> {
+        Err("The plugin takes no presets from mms".into())
+    }
     /// How many samples late the plugin's output is, as it reports after being activated.
     fn latency(&mut self) -> u32 {
         0
@@ -608,7 +618,9 @@ impl PluginHost {
         self.loaders.instantiate(format, path, id, self.waker.clone())
     }
 
-    fn insert(&mut self, id: Uid, process: Process, instance: Box<dyn Instance>) {
+    /// Keeps `instance`, which is one of `plugin`, for the device `id`.
+    fn insert(&mut self, id: Uid, process: Process, plugin: &PluginRef, mut instance: Box<dyn Instance>) {
+        offered::tell(plugin, instance.offers());
         self.slots.insert(
             id,
             Slot {
@@ -629,7 +641,8 @@ impl PluginHost {
         }
         let mut instance = self.instantiate(info.format, &info.path, &info.id, Process::Shared)?;
         let params = device_params(&instance.params());
-        self.insert(id, Process::Shared, instance);
+        let plugin = PluginRef { format: info.format, id: info.id.clone(), path: info.path.clone(), state: None };
+        self.insert(id, Process::Shared, &plugin, instance);
         Ok(Device {
             samples: Vec::new(),
             sidechain: None,
@@ -653,12 +666,7 @@ impl PluginHost {
             kind: info.kind(),
             enabled: true,
             params,
-            plugin: Some(PluginRef {
-                format: info.format,
-                id: info.id.clone(),
-                path: info.path.clone(),
-                state: None,
-            }),
+            plugin: Some(plugin),
         })
     }
 
@@ -713,7 +721,7 @@ impl PluginHost {
                         None => send_initial = true,
                     }
                     self.errors.remove(&device.id);
-                    self.insert(device.id, process, instance);
+                    self.insert(device.id, process, plugin, instance);
                 }
                 Err(e) => {
                     self.errors.insert(device.id, e);
@@ -1014,6 +1022,11 @@ impl PluginHost {
     /// Puts a plugin into the state a preset has (see `set_to`).
     pub fn load_state(&mut self, id: Uid, state: &[u8]) -> Result<Vec<u8>, String> {
         self.set_to(id, |plugin| plugin.load_state(state).then_some(()).ok_or_else(|| "The plugin didn't take it".into()))
+    }
+
+    /// Sets a plugin to one of the presets it offers (see `set_to`).
+    pub fn load_offered(&mut self, id: Uid, preset: &Origin) -> Result<Vec<u8>, String> {
+        self.set_to(id, |plugin| plugin.load_offered(preset))
     }
 
     /// Unloads every plugin, for a project going into the background. Says what state each was

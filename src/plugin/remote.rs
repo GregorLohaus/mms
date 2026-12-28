@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::window::{Desktop, WindowEvent};
+use super::offered::{Offered, Origin};
 use super::{Editor, Instance, ParamInfo, PluginEvent, PluginProcessor};
 use crate::audio::dsp::{Block, Context, Expression, NoteOn, SLICE};
 use crate::model::PluginFormat;
@@ -79,6 +80,8 @@ enum Request {
     SaveState(u64),
     LoadState(u64, Vec<u8>),
     SetParam(u64, u32, f64),
+    Offers(u64),
+    LoadOffered(u64, Origin),
     Activate { slot: u64, sample_rate: f32, params: Vec<u32>, send_initial: bool },
     Idle(u64),
     Latency(u64),
@@ -107,6 +110,8 @@ enum Reply {
     Params(Vec<WireParam>),
     State(Option<Vec<u8>>),
     Done(bool),
+    Offers(Vec<Offered>),
+    Took(Result<(), String>),
     Activated(Result<u32, String>),
     Latency(u32),
     /// Parameter changes; whether it asked for its parameters to be read again, and to be
@@ -266,6 +271,8 @@ impl Hosting {
                 }
                 Reply::Done(true)
             }
+            Request::Offers(slot) => Reply::Offers(slots.get_mut(&slot).map(|h| h.instance.offers()).unwrap_or_default()),
+            Request::LoadOffered(slot, preset) => Reply::Took(slots.get_mut(&slot).ok_or("No such plugin".to_string()).and_then(|h| h.instance.load_offered(&preset))),
             Request::Activate { slot, sample_rate, params, send_initial } => Reply::Activated(match slots.get_mut(&slot) {
                 Some(h) => match h.instance.processor(sample_rate, params, send_initial) {
                     Some(p) => {
@@ -727,6 +734,20 @@ impl Instance for RemoteInstance {
 
     fn set_param(&mut self, id: u32, plain: f64) {
         let _ = self.host.call(&Request::SetParam(self.slot, id, plain), CALL_TIMEOUT);
+    }
+
+    fn offers(&mut self) -> Vec<Offered> {
+        match self.host.call(&Request::Offers(self.slot), CALL_TIMEOUT) {
+            Ok(Reply::Offers(presets)) => presets,
+            _ => Vec::new(),
+        }
+    }
+
+    fn load_offered(&mut self, preset: &Origin) -> Result<(), String> {
+        match self.host.call(&Request::LoadOffered(self.slot, preset.clone()), LOAD_TIMEOUT)? {
+            Reply::Took(took) => took,
+            _ => Err("Unexpected reply from the plugin process".into()),
+        }
     }
 
     fn latency(&mut self) -> u32 {

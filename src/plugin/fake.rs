@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::offered::{Offered, Origin};
 use super::{Desktop, Editor, Instance, ParamInfo, PluginEvent, PluginHost, Process};
 use crate::audio::dsp::{Block, Context, NoteOn, PluginProcessor};
 use crate::model::{Device, PluginFormat, PluginRef, Uid};
@@ -21,6 +22,9 @@ pub struct Fake {
     pub says: Arc<Mutex<Vec<PluginEvent>>>,
 }
 
+/// The presets it offers.
+const PROGRAMS: [&str; 3] = ["Warm Pad", "Glass Bell", "Sub Bass"];
+
 pub fn state(cutoff: f64, patch: &str) -> Vec<u8> {
     format!("{cutoff} {patch}").into_bytes()
 }
@@ -29,7 +33,7 @@ pub fn state(cutoff: f64, patch: &str) -> Vec<u8> {
 pub fn load(host: &mut PluginHost, uid: Uid, format: PluginFormat, id: &str) -> (Device, Fake) {
     let fake = Fake { sound: Arc::new(Mutex::new(Sound { cutoff: 0.5, patch: "init".into() })), says: Arc::default() };
     let plugin = PluginRef { format, id: id.into(), path: "/nowhere".into(), state: None };
-    host.insert(uid, Process::Shared, Box::new(fake.clone()));
+    host.insert(uid, Process::Shared, &plugin, Box::new(fake.clone()));
     let mut device = Device::create("EQ", uid).unwrap();
     device.name = "Fake".into();
     device.params = super::device_params(&fake.clone().params());
@@ -48,6 +52,15 @@ impl PluginProcessor for Silent {
 impl Instance for Fake {
     fn params(&mut self) -> Vec<ParamInfo> {
         vec![ParamInfo { id: 7, name: "Cutoff".into(), min: 0.0, max: 1.0, default: 0.5, value: self.sound.lock().unwrap().cutoff }]
+    }
+    fn offers(&mut self) -> Vec<Offered> {
+        PROGRAMS.iter().enumerate().map(|(i, name)| Offered { name: name.to_string(), group: String::new(), about: String::new(), origin: Origin::Factory(i as i32) }).collect()
+    }
+    fn load_offered(&mut self, preset: &Origin) -> Result<(), String> {
+        let Origin::Factory(number) = preset else { return Err("not one of its presets".into()) };
+        let name = PROGRAMS.get(*number as usize).ok_or("no such preset")?;
+        *self.sound.lock().unwrap() = Sound { cutoff: (*number + 1) as f64 / 10.0, patch: name.to_string() };
+        Ok(())
     }
     fn processor(&mut self, _sample_rate: f32, _param_ids: Vec<u32>, _send_initial: bool) -> Option<Box<dyn PluginProcessor>> {
         Some(Box::new(Silent))

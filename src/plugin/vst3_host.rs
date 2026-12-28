@@ -1,6 +1,7 @@
 use std::cell::{Cell, UnsafeCell};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +15,7 @@ use vst3::Steinberg::Vst::BusDirections_::{kInput, kOutput};
 use vst3::Steinberg::Vst::Event_::EventTypes_::{kNoteExpressionValueEvent, kNoteOffEvent, kNoteOnEvent, kPolyPressureEvent};
 use vst3::Steinberg::Vst::NoteExpressionTypeIDs_::{kBrightnessTypeID, kPanTypeID, kTuningTypeID};
 use vst3::Steinberg::Vst::MediaTypes_::{kAudio, kEvent};
-use vst3::Steinberg::Vst::ParameterInfo_::ParameterFlags_::{kCanAutomate, kIsHidden, kIsReadOnly};
+use vst3::Steinberg::Vst::ParameterInfo_::ParameterFlags_::{kCanAutomate, kIsHidden, kIsProgramChange, kIsReadOnly};
 use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_::{
     kPlaying, kProjectTimeMusicValid, kTempoValid, kTimeSigValid,
 };
@@ -25,6 +26,7 @@ use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 
+use super::offered::{Offered, Origin};
 use super::window::{self, Desktop};
 use super::{Editor, Instance, NoteTracker, ParamInfo, ParamTracker, PluginEvent, PluginInfo, Port, Waker};
 use crate::audio::dsp::{Block, Context, Expression, ExpressionBuffer, ExpressionKind, NoteOn, PluginProcessor, SLICE};
@@ -64,6 +66,59 @@ fn parse_tuid(hex: &str) -> Option<TUID> {
         *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()? as c_char;
     }
     Some(out)
+}
+
+/// The class id a preset file is for, which it has as text in the order it is written in; Windows
+/// keeps the first three fields of an id the other way round.
+fn preset_class(header: &[u8]) -> Option<String> {
+    if header.get(..4)? != b"VST3" {
+        return None;
+    }
+    let mut id = parse_tuid(std::str::from_utf8(header.get(8..40)?).ok()?)?;
+    if cfg!(windows) {
+        id[..4].reverse();
+        id[4..6].reverse();
+        id[6..8].reverse();
+    }
+    Some(tuid_hex(&id))
+}
+
+/// Which plugin the `.vstpreset` at `path` is for.
+pub fn preset_owner(path: &Path) -> Option<String> {
+    let mut header = [0; 40];
+    std::fs::File::open(path).ok()?.read_exact(&mut header).ok()?;
+    preset_class(&header)
+}
+
+/// What a `.vstpreset` for the plugin `id` has, as `save_state` gives it: the file ends in a list
+/// of its parts, among them the states of the component and of the controller.
+pub fn state_of_preset(bytes: &[u8], id: &str) -> Result<Vec<u8>, String> {
+    let owner = preset_class(bytes).ok_or("Not a VST3 preset")?;
+    if owner != id {
+        return Err("The preset is for another plugin".into());
+    }
+    let number = |at: usize| bytes.get(at..at.checked_add(8)?).and_then(|b| usize::try_from(i64::from_le_bytes(b.try_into().ok()?)).ok());
+    let part = |wanted: &[u8]| {
+        let list = number(40)?;
+        let count = u32::from_le_bytes(bytes.get(list.checked_add(4)?..list.checked_add(8)?)?.try_into().ok()?) as usize;
+        let mut entries = bytes.get(list..)?.strip_prefix(b"List")?.get(4..)?.chunks_exact(20).take(count);
+        entries.position(|e| &e[..4] == wanted).and_then(|i| {
+            let at = list + 8 + i * 20;
+            let start = number(at + 4)?;
+            bytes.get(start..start.checked_add(number(at + 12)?)?)
+        })
+    };
+    Ok(joined(part(b"Comp").ok_or("The preset is damaged")?, part(b"Cont").unwrap_or_default()))
+}
+
+/// The states of the component and of the controller in one, each after how long it is.
+fn joined(component: &[u8], controller: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(component.len() + controller.len() + 16);
+    for part in [component, controller] {
+        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        out.extend_from_slice(part);
+    }
+    out
 }
 
 fn guid(id: &TUID) -> [u8; 16] {
@@ -715,6 +770,8 @@ struct Inner {
     separate: bool,
     connections: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
     active: AtomicBool,
+    /// A program picked, for the processor to pass on: the parameter that picks it, and its value.
+    program: Mutex<Option<(ParamID, ParamValue)>>,
     _module: Arc<Module>,
 }
 
@@ -851,6 +908,7 @@ impl Loader {
                     separate,
                     connections,
                     active: AtomicBool::new(false),
+                    program: Mutex::new(None),
                     _module: module,
                 }),
                 _host: host,
@@ -883,31 +941,103 @@ struct Vst3Instance {
     event_inputs: int32,
 }
 
+/// How long the processor has to take a program that was picked, a few slices at most when it runs.
+const TAKES: Duration = Duration::from_millis(200);
+
+/// The most programs a list is asked for.
+const MOST_PROGRAMS: int32 = 20_000;
+
+impl Vst3Instance {
+    fn infos(&self) -> impl Iterator<Item = ParameterInfo> {
+        let c = self.inner.controller.as_ref();
+        (0..c.map_or(0, |c| unsafe { c.getParameterCount() })).filter_map(move |i| unsafe {
+            let mut info: ParameterInfo = std::mem::zeroed();
+            (c?.getParameterInfo(i, &mut info) == kResultOk).then_some(info)
+        })
+    }
+
+    /// The programs the parameter `info` picks from: those of its unit's list, or its own values.
+    unsafe fn programs(&self, info: &ParameterInfo, out: &mut Vec<Offered>) {
+        let Some(c) = &self.inner.controller else { return };
+        let units = c.cast::<IUnitInfo>();
+        let mut unit: UnitInfo = unsafe { std::mem::zeroed() };
+        let own = units.as_ref().filter(|u| unsafe { (0..u.getUnitCount()).any(|i| u.getUnitInfo(i, &mut unit) == kResultOk && unit.id == info.unitId) });
+        let list = own.and_then(|u| unsafe {
+            let mut list: ProgramListInfo = std::mem::zeroed();
+            (0..u.getProgramListCount()).any(|i| u.getProgramListInfo(i, &mut list) == kResultOk && list.id == unit.programListId).then_some((u, list))
+        });
+        // More than one parameter picks programs where parts of the plugin each have theirs.
+        let part = if own.is_some() { utf16(&unit.name) } else { String::new() };
+        let count = list.map_or(info.stepCount + 1, |(_, l)| l.programCount).clamp(0, MOST_PROGRAMS);
+        for i in 0..count {
+            let value = i as f64 / (count - 1).max(1) as f64;
+            let mut text: String128 = [0; 128];
+            let named = list.is_some_and(|(u, l)| unsafe { u.getProgramName(l.id, i, &mut text) } == kResultOk && text[0] != 0) || unsafe { c.getParamStringByValue(info.id, value, &mut text) } == kResultOk;
+            let name = if named { utf16(&text) } else { String::new() };
+            if name.trim().is_empty() {
+                continue;
+            }
+            let mut kind: String128 = [0; 128];
+            let sorted = list.is_some_and(|(u, l)| unsafe { u.getProgramInfo(l.id, i, c"MusicalCategory".as_ptr(), &mut kind) } == kResultOk);
+            let group = if sorted { utf16(&kind).replace('|', "/") } else { String::new() };
+            out.push(Offered { name: name.trim().into(), group: if group.is_empty() { part.clone() } else { group }, about: String::new(), origin: Origin::Program { param: info.id, value } });
+        }
+    }
+}
+
 impl Instance for Vst3Instance {
     fn params(&mut self) -> Vec<ParamInfo> {
         let Some(c) = &self.inner.controller else { return Vec::new() };
-        let mut out = Vec::new();
-        unsafe {
-            for i in 0..c.getParameterCount() {
-                let mut info: ParameterInfo = std::mem::zeroed();
-                if c.getParameterInfo(i, &mut info) != kResultOk {
-                    continue;
-                }
-                let flags = info.flags as u32;
-                if flags & kCanAutomate as u32 == 0 || flags & (kIsHidden | kIsReadOnly) as u32 != 0 {
-                    continue;
-                }
-                out.push(ParamInfo {
-                    id: info.id,
-                    name: utf16(&info.title),
-                    min: 0.0,
-                    max: 1.0,
-                    default: info.defaultNormalizedValue,
-                    value: c.getParamNormalized(info.id),
-                });
-            }
+        // A program is a preset, not a value to be kept: setting it would undo what was set after.
+        let hidden = (kIsHidden | kIsReadOnly | kIsProgramChange) as int32;
+        let shown = self.infos().filter(|info| info.flags & kCanAutomate as int32 != 0 && info.flags & hidden == 0);
+        shown
+            .map(|info| ParamInfo {
+                id: info.id,
+                name: utf16(&info.title),
+                min: 0.0,
+                max: 1.0,
+                default: info.defaultNormalizedValue,
+                value: unsafe { c.getParamNormalized(info.id) },
+            })
+            .collect()
+    }
+
+    fn offers(&mut self) -> Vec<Offered> {
+        let mut presets = Vec::new();
+        let pickers: Vec<ParameterInfo> = self.infos().filter(|info| info.flags & kIsProgramChange as int32 != 0).collect();
+        for info in &pickers {
+            unsafe { self.programs(info, &mut presets) };
         }
-        out
+        // "Prog 1", "Prog 2" and on: places for programs one can pick by MIDI, not presets.
+        let bare = |p: &Offered| p.name.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
+        if presets.first().is_some_and(|first| bare(first) != first.name && presets.iter().all(|p| bare(p) == bare(first))) {
+            return Vec::new();
+        }
+        if pickers.len() == 1 && presets.iter().all(|p| p.group == presets[0].group) {
+            presets.iter_mut().for_each(|p| p.group.clear());
+        }
+        presets
+    }
+
+    /// The controller shows a program, but the processor is what takes it, on the audio thread; one
+    /// that isn't running is run a moment.
+    fn load_offered(&mut self, preset: &Origin) -> Result<(), String> {
+        let &Origin::Program { param, value } = preset else { return Err("Not a program of a VST3 plugin".into()) };
+        self.set_param(param, value);
+        *self.inner.program.lock().unwrap() = Some((param, value));
+        if !self.inner.active.load(Ordering::Acquire) {
+            let mut processor = self.processor(48000.0, Vec::new(), false).ok_or("The plugin couldn't be started")?;
+            let still = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: false, frame: 0, scale: 0, swing: Default::default(), oversample: 1, behind: 0.0 };
+            processor.process(&still, &[], &[], &mut Block::default(), None);
+            drop(processor);
+            self.inner.deactivate();
+        }
+        let start = Instant::now();
+        while self.inner.program.lock().unwrap().is_some() && start.elapsed() < TAKES {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
     }
 
     fn processor(&mut self, sample_rate: f32, param_ids: Vec<u32>, send_initial: bool) -> Option<Box<dyn PluginProcessor>> {
@@ -977,12 +1107,7 @@ impl Instance for Vst3Instance {
             }
             let a = std::mem::take(&mut component.data.lock().unwrap().0);
             let b = std::mem::take(&mut controller.data.lock().unwrap().0);
-            let mut out = Vec::with_capacity(a.len() + b.len() + 16);
-            out.extend_from_slice(&(a.len() as u64).to_le_bytes());
-            out.extend_from_slice(&a);
-            out.extend_from_slice(&(b.len() as u64).to_le_bytes());
-            out.extend_from_slice(&b);
-            Some(out)
+            Some(joined(&a, &b))
         }
     }
 
@@ -1292,7 +1417,8 @@ impl PluginProcessor for Vst3Processor {
                 q.addPoint(0, value, ptr::null_mut());
             }
         });
-        for &(id, value) in &self.controls[..std::mem::take(&mut self.control_count)] {
+        let program = self.inner.program.try_lock().ok().and_then(|mut p| p.take());
+        for &(id, value) in self.controls[..std::mem::take(&mut self.control_count)].iter().chain(&program) {
             unsafe {
                 let mut index = 0;
                 if !changes.addParameterData(&id, &mut index).is_null() {
@@ -1376,5 +1502,312 @@ impl PluginProcessor for Vst3Processor {
 impl Drop for Vst3Processor {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    const ID: &str = "ABCDEF019182FAEB574157414F44494E";
+
+    /// A `.vstpreset` as hosts write it.
+    pub fn preset_file(id: &str, parts: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut file = b"VST3".to_vec();
+        file.extend(1i32.to_le_bytes());
+        file.extend(id.as_bytes());
+        file.extend(0i64.to_le_bytes());
+        let mut list = b"List".to_vec();
+        list.extend((parts.len() as i32).to_le_bytes());
+        for (name, data) in parts {
+            list.extend(*name);
+            list.extend((file.len() as i64).to_le_bytes());
+            list.extend((data.len() as i64).to_le_bytes());
+            file.extend(*data);
+        }
+        let at = file.len() as i64;
+        file[40..48].copy_from_slice(&at.to_le_bytes());
+        file.extend(list);
+        file
+    }
+
+    #[test]
+    fn a_preset_file_is_a_state_of_its_plugin() {
+        let file = preset_file(ID, &[(b"Comp", b"component"), (b"Info", b"<xml/>"), (b"Cont", b"controller")]);
+        assert_eq!(state_of_preset(&file, ID).unwrap(), joined(b"component", b"controller"));
+        assert_eq!(state_of_preset(&preset_file(ID, &[(b"Comp", b"alone")]), ID).unwrap(), joined(b"alone", b""));
+        assert!(state_of_preset(&file, "00000000000000000000000000000000").is_err(), "another plugin's");
+        assert!(state_of_preset(&preset_file(ID, &[(b"Cont", b"alone")]), ID).is_err());
+        assert!(state_of_preset(b"", ID).is_err() && state_of_preset(b"VST3", ID).is_err());
+        // However it is damaged, it is read or not, and nothing past it.
+        for cut in 0..file.len() {
+            let _ = state_of_preset(&file[..cut], ID);
+        }
+        for at in 40..file.len() {
+            let mut bad = file.clone();
+            bad[at] = 0xff;
+            let _ = state_of_preset(&bad, ID);
+        }
+    }
+
+    #[test]
+    fn preset_files_are_found_by_what_is_in_them() {
+        let dir = std::env::temp_dir().join(format!("mms-vstpresets-{}", std::process::id()));
+        let write = |path: &str, bytes: &[u8]| {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let ours = preset_file(ID, &[(b"Comp", b"x")]);
+        write("Maker/Synth/Zap.vstpreset", &ours);
+        let deep = write("Maker/Synth/Bass/Deep/Rumble.vstpreset", &ours);
+        write("Maker/Other/Theirs.vstpreset", &preset_file("00000000000000000000000000000001", &[(b"Comp", b"x")]));
+        write("Maker/Synth/Broken.vstpreset", b"VST3");
+        write("Maker/Synth/Notes.txt", b"");
+        let found = crate::plugin::offered::in_files(PluginFormat::Vst3, ID, std::slice::from_ref(&dir));
+        let names: Vec<(&str, &str)> = found.iter().map(|o| (o.group.as_str(), o.name.as_str())).collect();
+        assert_eq!(names, [("", "Zap"), ("Bass/Deep", "Rumble")]);
+        assert_eq!(found[1].origin, Origin::File(deep.clone()));
+        assert_eq!(crate::plugin::offered::state_in(PluginFormat::Vst3, ID, &deep).unwrap(), joined(b"x", b""));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A plugin with a program list, as VST3 plugins have them: the parameter picking one is in the
+    /// controller, and what does it comes to the processor.
+    struct Programs {
+        shown: Cell<f64>,
+        took: Mutex<Vec<(u32, f64)>>,
+    }
+
+    const PROGRAMS: [(&str, &str); 3] = [("Warm Pad", "Pad|Soft"), ("Glass Bell", "Keys"), ("Sub Bass", "Bass")];
+    const PICKER: ParamID = 42;
+
+    impl Class for Programs {
+        type Interfaces = (IComponent, IAudioProcessor, IEditController, IUnitInfo);
+    }
+
+    impl IPluginBaseTrait for Programs {
+        unsafe fn initialize(&self, _: *mut FUnknown) -> tresult {
+            kResultOk
+        }
+        unsafe fn terminate(&self) -> tresult {
+            kResultOk
+        }
+    }
+
+    impl IComponentTrait for Programs {
+        unsafe fn getControllerClassId(&self, _: *mut TUID) -> tresult {
+            kResultFalse
+        }
+        unsafe fn setIoMode(&self, _: IoMode) -> tresult {
+            kResultOk
+        }
+        unsafe fn getBusCount(&self, _: MediaType, _: BusDirection) -> int32 {
+            0
+        }
+        unsafe fn getBusInfo(&self, _: MediaType, _: BusDirection, _: int32, _: *mut BusInfo) -> tresult {
+            kResultFalse
+        }
+        unsafe fn getRoutingInfo(&self, _: *mut RoutingInfo, _: *mut RoutingInfo) -> tresult {
+            kResultFalse
+        }
+        unsafe fn activateBus(&self, _: MediaType, _: BusDirection, _: int32, _: TBool) -> tresult {
+            kResultOk
+        }
+        unsafe fn setActive(&self, _: TBool) -> tresult {
+            kResultOk
+        }
+        unsafe fn setState(&self, _: *mut IBStream) -> tresult {
+            kResultOk
+        }
+        unsafe fn getState(&self, _: *mut IBStream) -> tresult {
+            kResultOk
+        }
+    }
+
+    impl IAudioProcessorTrait for Programs {
+        unsafe fn setBusArrangements(&self, _: *mut SpeakerArrangement, _: int32, _: *mut SpeakerArrangement, _: int32) -> tresult {
+            kResultOk
+        }
+        unsafe fn getBusArrangement(&self, _: BusDirection, _: int32, _: *mut SpeakerArrangement) -> tresult {
+            kResultFalse
+        }
+        unsafe fn canProcessSampleSize(&self, _: int32) -> tresult {
+            kResultOk
+        }
+        unsafe fn getLatencySamples(&self) -> uint32 {
+            0
+        }
+        unsafe fn setupProcessing(&self, _: *mut ProcessSetup) -> tresult {
+            kResultOk
+        }
+        unsafe fn setProcessing(&self, _: TBool) -> tresult {
+            kResultOk
+        }
+        unsafe fn process(&self, data: *mut ProcessData) -> tresult {
+            unsafe {
+                let changes = ComRef::from_raw((*data).inputParameterChanges).unwrap();
+                for i in 0..changes.getParameterCount() {
+                    let queue = ComRef::from_raw(changes.getParameterData(i)).unwrap();
+                    let (mut offset, mut value) = (0, 0.0);
+                    queue.getPoint(queue.getPointCount() - 1, &mut offset, &mut value);
+                    self.took.lock().unwrap().push((queue.getParameterId(), value));
+                }
+            }
+            kResultOk
+        }
+        unsafe fn getTailSamples(&self) -> uint32 {
+            0
+        }
+    }
+
+    impl IEditControllerTrait for Programs {
+        unsafe fn setComponentState(&self, _: *mut IBStream) -> tresult {
+            kResultOk
+        }
+        unsafe fn setState(&self, _: *mut IBStream) -> tresult {
+            kResultOk
+        }
+        unsafe fn getState(&self, _: *mut IBStream) -> tresult {
+            kResultOk
+        }
+        unsafe fn getParameterCount(&self) -> int32 {
+            2
+        }
+        unsafe fn getParameterInfo(&self, index: int32, info: *mut ParameterInfo) -> tresult {
+            let info = unsafe { &mut *info };
+            info.unitId = 5;
+            (info.id, info.stepCount, info.flags) = if index == 0 { (7, 0, kCanAutomate as int32) } else { (PICKER, 2, (kCanAutomate | kIsProgramChange) as int32) };
+            write_utf16(if index == 0 { "Cutoff" } else { "Program" }, &mut info.title);
+            kResultOk
+        }
+        unsafe fn getParamStringByValue(&self, _: ParamID, _: ParamValue, _: *mut String128) -> tresult {
+            kResultFalse
+        }
+        unsafe fn getParamValueByString(&self, _: ParamID, _: *mut TChar, _: *mut ParamValue) -> tresult {
+            kResultFalse
+        }
+        unsafe fn normalizedParamToPlain(&self, _: ParamID, value: ParamValue) -> ParamValue {
+            value
+        }
+        unsafe fn plainParamToNormalized(&self, _: ParamID, value: ParamValue) -> ParamValue {
+            value
+        }
+        unsafe fn getParamNormalized(&self, _: ParamID) -> ParamValue {
+            self.shown.get()
+        }
+        unsafe fn setParamNormalized(&self, _: ParamID, value: ParamValue) -> tresult {
+            self.shown.set(value);
+            kResultOk
+        }
+        unsafe fn setComponentHandler(&self, _: *mut IComponentHandler) -> tresult {
+            kResultOk
+        }
+        unsafe fn createView(&self, _: FIDString) -> *mut IPlugView {
+            ptr::null_mut()
+        }
+    }
+
+    impl IUnitInfoTrait for Programs {
+        unsafe fn getUnitCount(&self) -> int32 {
+            1
+        }
+        unsafe fn getUnitInfo(&self, _: int32, info: *mut UnitInfo) -> tresult {
+            unsafe { ((*info).id, (*info).programListId) = (5, 9) };
+            kResultOk
+        }
+        unsafe fn getProgramListCount(&self) -> int32 {
+            1
+        }
+        unsafe fn getProgramListInfo(&self, _: int32, info: *mut ProgramListInfo) -> tresult {
+            unsafe { ((*info).id, (*info).programCount) = (9, PROGRAMS.len() as int32) };
+            kResultOk
+        }
+        unsafe fn getProgramName(&self, _: ProgramListID, index: int32, name: *mut String128) -> tresult {
+            write_utf16(PROGRAMS[index as usize].0, unsafe { &mut *name });
+            kResultOk
+        }
+        unsafe fn getProgramInfo(&self, _: ProgramListID, index: int32, key: vst3::Steinberg::Vst::CString, value: *mut String128) -> tresult {
+            assert_eq!(unsafe { CStr::from_ptr(key) }, c"MusicalCategory");
+            write_utf16(PROGRAMS[index as usize].1, unsafe { &mut *value });
+            kResultOk
+        }
+        unsafe fn hasProgramPitchNames(&self, _: ProgramListID, _: int32) -> tresult {
+            kResultFalse
+        }
+        unsafe fn getProgramPitchName(&self, _: ProgramListID, _: int32, _: int16, _: *mut String128) -> tresult {
+            kResultFalse
+        }
+        unsafe fn getSelectedUnit(&self) -> UnitID {
+            0
+        }
+        unsafe fn selectUnit(&self, _: UnitID) -> tresult {
+            kResultOk
+        }
+        unsafe fn getUnitByBus(&self, _: MediaType, _: BusDirection, _: int32, _: int32, _: *mut UnitID) -> tresult {
+            kResultFalse
+        }
+        unsafe fn setUnitProgramData(&self, _: int32, _: int32, _: *mut IBStream) -> tresult {
+            kResultFalse
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plugins_programs_are_presets_which_its_processor_is_told_of() {
+        let plugin = ComWrapper::new(Programs { shown: Cell::new(0.0), took: Mutex::default() });
+        let component = plugin.to_com_ptr::<IComponent>().unwrap();
+        let waker: Waker = Arc::new(|| {});
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut instance = Vst3Instance {
+            inner: Arc::new(Inner {
+                processor: component.cast().unwrap(),
+                controller: component.cast(),
+                component,
+                separate: false,
+                connections: None,
+                active: AtomicBool::new(false),
+                program: Mutex::new(None),
+                _module: Arc::new(Module { factory: None, exit: None, _lib: libloading::os::unix::Library::this().into(), _bundle: Bundle(ptr::null_mut()) }),
+            }),
+            _host: ComWrapper::new(HostApp),
+            _handler: ComWrapper::new(Handler { events: events.clone(), waker: waker.clone() }),
+            events,
+            frame: ComWrapper::new(Frame { resize: Mutex::new(None), fds: Mutex::new(Vec::new()), timers: Mutex::new(Vec::new()), waker }),
+            view: None,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            event_inputs: 0,
+        };
+        // What picks a program isn't a parameter to automate.
+        assert_eq!(instance.params().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Cutoff"]);
+        let offers = instance.offers();
+        let names: Vec<(&str, &str)> = offers.iter().map(|o| (o.group.as_str(), o.name.as_str())).collect();
+        assert_eq!(names, [("Pad/Soft", "Warm Pad"), ("Keys", "Glass Bell"), ("Bass", "Sub Bass")]);
+
+        // With nothing playing it, it is run a moment to take one.
+        instance.load_offered(&offers[1].origin).unwrap();
+        assert_eq!((plugin.shown.get(), plugin.took.lock().unwrap().drain(..).collect::<Vec<_>>()), (0.5, vec![(PICKER, 0.5)]));
+        assert!(!instance.inner.active.load(Ordering::Acquire));
+
+        // While it plays, whoever plays it passes it on, once.
+        let mut processor = instance.processor(48000.0, vec![7], false).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let playing = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    let ctx = Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 1, behind: 0.0 };
+                    processor.process(&ctx, &[], &[0.3], &mut Block::default(), None);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+        instance.load_offered(&offers[2].origin).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        stop.store(true, Ordering::Release);
+        playing.join().unwrap();
+        assert_eq!(*plugin.took.lock().unwrap(), [(PICKER, 1.0)]);
     }
 }

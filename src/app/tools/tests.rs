@@ -625,8 +625,12 @@ fn a_plugins_state_is_kept_as_a_preset_and_loading_it_is_a_step_that_goes_back_a
     let mut mms = Quiet::new();
     let (id, fake) = with_plugin(&mut mms, PluginFormat::Clap, "com.example.fake");
     let device = id.0;
-    assert_eq!(mms.get("get_device", json!({ "action": "presets", "device": device }))["presets"], Value::Null);
-    assert!(mms.call("presets", json!({ "action": "next", "device": device })).is_err());
+    let names = |mms: &mut Quiet, device: u64| -> Vec<String> {
+        let told = mms.get("get_device", json!({ "action": "presets", "device": device }));
+        told["presets"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect()
+    };
+    let own = ["Warm Pad", "Glass Bell", "Sub Bass"];
+    assert_eq!(names(&mut mms, device), own);
 
     // Kept with what only its state tells.
     *fake.sound.lock().unwrap() = crate::plugin::fake::Sound { cutoff: 0.25, patch: "growl".into() };
@@ -667,7 +671,8 @@ fn a_plugins_state_is_kept_as_a_preset_and_loading_it_is_a_step_that_goes_back_a
 
     // Another plugin, or the same in another format, hasn't got it.
     let (other, _) = with_plugin(&mut mms, PluginFormat::Vst3, "com.example.fake");
-    assert_eq!(mms.get("get_device", json!({ "action": "presets", "device": other.0 }))["presets"], Value::Null);
+    assert_eq!(names(&mut mms, other.0), own);
+    assert_eq!(names(&mut mms, device), ["Growl", "Warm Pad", "Glass Bell", "Sub Bass"], "yours come first");
     mms.get("presets", json!({ "action": "delete", "device": device, "name": "Growl" }));
     assert!(!std::path::Path::new(&path).exists());
 }
@@ -764,4 +769,35 @@ fn others_in_the_project_get_the_state_a_preset_puts_a_plugin_into() {
     until("the preset again", &mut apps, |[_, guest]| patch(&theirs) == "growl" && cutoff(guest) == 0.25);
     assert_eq!(patch(&mine), "growl");
     drop(home);
+}
+
+/// The presets a plugin offers are loaded as yours are, and one goes through all of them.
+#[test]
+fn the_presets_a_plugin_offers_are_loaded_as_steps() {
+    let _home = PresetHome::new("plugin-presets-offered");
+    let mut mms = Quiet::new();
+    let (id, fake) = with_plugin(&mut mms, crate::model::PluginFormat::Au, "com.example.offers");
+    let device = id.0;
+    let patch = || fake.sound.lock().unwrap().patch.clone();
+    mms.step("presets", json!({ "action": "load", "device": device, "name": "glass bell" }), "Load Preset Glass Bell");
+    assert_eq!((patch().as_str(), cutoff(&mms)), ("Glass Bell", 0.2));
+    let told = mms.get("get_device", json!({ "action": "presets", "device": device, "find": "bell" }));
+    assert_eq!((&told["on"], &told["presets"], &told["changed_since"]), (&json!("Glass Bell"), &json!([{ "name": "Glass Bell" }]), &Value::Null));
+    // One call right after another is a step each.
+    for (action, name) in [("next", "Sub Bass"), ("next", "Warm Pad"), ("previous", "Sub Bass")] {
+        assert_eq!(mms.get("presets", json!({ "action": action, "device": device }))["name"], name);
+        assert_eq!(patch(), name);
+    }
+    mms.get("edit", json!({ "action": "undo" }));
+    assert_eq!(patch(), "Warm Pad");
+    mms.get("edit", json!({ "action": "undo" }));
+    mms.get("edit", json!({ "action": "undo" }));
+    assert_eq!((patch().as_str(), cutoff(&mms)), ("Glass Bell", 0.2));
+    // Yours of that name takes the place of its own.
+    *fake.sound.lock().unwrap() = crate::plugin::fake::Sound { cutoff: 0.9, patch: "mine".into() };
+    mms.get("presets", json!({ "action": "save", "device": device, "name": "Warm Pad" }));
+    mms.get("presets", json!({ "action": "next", "device": device }));
+    assert_eq!(patch(), "Glass Bell");
+    mms.get("presets", json!({ "action": "previous", "device": device }));
+    assert_eq!(patch(), "mine");
 }

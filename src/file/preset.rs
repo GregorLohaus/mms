@@ -162,6 +162,8 @@ fn from_element(root: &Element) -> Result<Preset, String> {
         device: el.req("device")?.to_string(),
         plugin: el.find("plugin").map(|p| Ok::<_, String>((PluginFormat::from_key(p.req("format")?).ok_or("a plugin of no format known")?, p.req("id")?.to_string()))).transpose()?,
         state: None,
+        origin: None,
+        group: String::new(),
         extras: el.all("extra").map(super::read_extra).collect::<Result<_, _>>()?,
         description: el.get("description").unwrap_or_default().to_string(),
         params: el.all("param").map(|p| read_param(p).map(|(name, value)| (name.to_string(), value.to_string()))).collect::<Result<_, _>>()?,

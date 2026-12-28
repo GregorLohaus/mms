@@ -22,9 +22,10 @@ use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSViewController};
 use objc2_audio_toolbox::*;
 use objc2_core_audio_types::*;
-use objc2_core_foundation::{CFData, CFPropertyList, CFPropertyListCreateData, CFPropertyListCreateWithData, CFPropertyListFormat, CFRetained, CFString, CFURL};
+use objc2_core_foundation::{CFArray, CFData, CFDictionary, CFNumber, CFPropertyList, CFPropertyListCreateData, CFPropertyListCreateWithData, CFPropertyListFormat, CFRetained, CFString, CFURL};
 use objc2_foundation::{NSBundle, NSPoint, NSSize, NSString, NSURL};
 
+use super::offered::{Offered, Origin};
 use super::window::{self, Desktop};
 use super::{Editor, Instance, NoteTracker, ParamInfo, ParamTracker, PluginEvent, PluginInfo, Port, Waker};
 use crate::audio::dsp::{Block, Context, NoteOn, PluginProcessor, SLICE};
@@ -160,6 +161,21 @@ unsafe fn property_size(unit: AudioUnit, property: AudioUnitPropertyID) -> Optio
 
 unsafe fn elements(unit: AudioUnit, scope: AudioUnitScope) -> u32 {
     unsafe { get(unit, kAudioUnitProperty_ElementCount, scope, 0) }.unwrap_or(0)
+}
+
+/// The unit a state is of, as it says itself: that is what an `.aupreset` is.
+pub fn state_owner(state: &[u8]) -> Option<String> {
+    unsafe {
+        let list = CFPropertyListCreateWithData(None, Some(&CFData::from_bytes(state)), 0, ptr::null_mut(), ptr::null_mut())?;
+        let state = list.downcast_ref::<CFDictionary>()?;
+        let code = |key: &str| {
+            let key = CFString::from_str(key);
+            let number = state.value(ptr::from_ref::<CFString>(&key).cast()).cast::<objc2_core_foundation::CFType>().as_ref()?;
+            Some(number.downcast_ref::<CFNumber>()?.as_i64()? as u32)
+        };
+        let description = AudioComponentDescription { componentType: code("type")?, componentSubType: code("subtype")?, componentManufacturer: code("manufacturer")?, componentFlags: 0, componentFlagsMask: 0 };
+        id_of(&description)
+    }
 }
 
 /// 32-bit floats, each channel in a buffer of its own.
@@ -553,6 +569,12 @@ impl AuInstance {
         shown.controller = controller;
     }
 
+    /// Has an open editor look at the parameters again, which it doesn't by itself.
+    fn show_again(&self) {
+        let mut every = self.inner.parameter(kAUParameterListener_AnyParameter);
+        unsafe { AUParameterListenerNotify(self.inner.listener, self.inner.unit.cast(), NonNull::from(&mut every)) };
+    }
+
     /// The view the unit makes for Cocoa hosts.
     fn cocoa_view(&self) -> Option<Retained<NSView>> {
         let unit = self.inner.unit;
@@ -721,11 +743,32 @@ impl Instance for AuInstance {
             if !set(self.inner.unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &CFRetained::as_ptr(&info)) {
                 return false;
             }
-            // An open editor doesn't look by itself.
-            let mut every = self.inner.parameter(kAUParameterListener_AnyParameter);
-            AUParameterListenerNotify(self.inner.listener, self.inner.unit.cast(), NonNull::from(&mut every));
         }
+        self.show_again();
         true
+    }
+
+    fn offers(&mut self) -> Vec<Offered> {
+        unsafe {
+            let Some(list) = get::<*const CFArray>(self.inner.unit, kAudioUnitProperty_FactoryPresets, kAudioUnitScope_Global, 0).and_then(|list| owned(list)) else { return Vec::new() };
+            let presets = (0..list.count()).filter_map(|i| list.value_at_index(i).cast::<AUPreset>().as_ref());
+            presets
+                .filter_map(|p| Some(Offered { name: p.presetName.as_ref()?.to_string().trim().to_string(), group: String::new(), about: String::new(), origin: Origin::Factory(p.presetNumber) }))
+                .filter(|p| !p.name.is_empty())
+                .collect()
+        }
+    }
+
+    fn load_offered(&mut self, preset: &Origin) -> Result<(), String> {
+        let &Origin::Factory(number) = preset else { return Err("Not a preset of an Audio Unit".into()) };
+        // A unit goes by the number.
+        let name = CFString::from_str("");
+        let preset = AUPreset { presetNumber: number, presetName: CFRetained::as_ptr(&name).as_ptr() };
+        if !unsafe { set(self.inner.unit, kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0, &preset) } {
+            return Err("The Audio Unit didn't take the preset".into());
+        }
+        self.show_again();
+        Ok(())
     }
 
     /// Every unit has one: macOS makes one for those that don't.

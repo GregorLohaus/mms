@@ -60,6 +60,9 @@ fn main() -> eframe::Result {
     if args.get(1).map(String::as_str) == Some(plugin::scan::SUBCOMMAND) {
         std::process::exit(plugin::scan::run_subcommand(&args[2..]));
     }
+    if args.get(1).map(String::as_str) == Some(plugin::offered::SUBCOMMAND) {
+        std::process::exit(plugin::offered::run_subcommand(&args[2..]));
+    }
     sandbox::restore();
     let options = eframe::NativeOptions {
         viewport: ui::title_bar::viewport(eframe::egui::ViewportBuilder::default())

@@ -8,6 +8,7 @@ use eframe::egui::{self, Ui};
 use super::widgets;
 use crate::app::presets::PresetRequest;
 use crate::model::{Track, Uid};
+use crate::plugin::offered;
 use crate::presets::{Owner, Preset};
 use crate::session::Session;
 
@@ -19,6 +20,10 @@ pub fn menu(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session) 
         Some(name) => format!("{name} · load a preset, or keep how this device is set as one of yours"),
         None => "Load a preset, or keep how this device is set as one of yours".to_string(),
     };
+    // Those a plugin offers are looked for from when it is seen, so they are there for the arrows.
+    if let Owner::Plugin(format, id) = Owner::of(d) {
+        offered::of(format, &id);
+    }
     between_arrows(ui, track, device, session, |ui| widgets::segment(ui, false, "Presets").on_hover_text(hint));
 }
 
@@ -112,13 +117,20 @@ enum Line<'a> {
 fn lines<'a>(list: &'a [Preset], find: &str) -> Vec<Line<'a>> {
     let words: Vec<String> = find.to_lowercase().split_whitespace().map(str::to_string).collect();
     let found = |p: &&Preset| {
-        let text = format!("{} {}", p.name, p.description).to_lowercase();
-        words.iter().all(|word| text.contains(word))
+        words.is_empty() || {
+            let text = format!("{} {}", p.name, p.description).to_lowercase();
+            words.iter().all(|word| text.contains(word))
+        }
     };
     let mut lines = Vec::new();
     let mut under = None;
     for preset in list.iter().filter(found) {
-        let heading = if preset.path.is_none() { "Built in" } else { "Yours" };
+        let heading = match &preset.origin {
+            _ if preset.path.is_some() => "Yours",
+            None => "Built in",
+            Some(_) if preset.group.is_empty() => "The plugin's",
+            Some(_) => &preset.group,
+        };
         if under != Some(heading) {
             under = Some(heading);
             lines.push(Line::Heading(heading));
@@ -142,6 +154,15 @@ fn panel(opener: &egui::Response, track: &mut Track, device: Uid, session: &mut 
         const FEW: usize = 12;
         ui.set_width(PANEL_W);
         let list = crate::presets::listed(&owner);
+        let looking = match &owner {
+            Owner::Plugin(format, id) => {
+                if opener.clicked() {
+                    offered::look_again(*format, id);
+                }
+                offered::of(*format, id).1
+            }
+            Owner::Device(..) => false,
+        };
         let mut typed = ui.data(|d| d.get_temp::<Typed>(key)).unwrap_or_default();
         let (mut picked, mut delete) = (None, None);
         let save = widgets::table(ui, |table| {
@@ -151,7 +172,10 @@ fn panel(opener: &egui::Response, track: &mut Track, device: Uid, session: &mut 
                 typed.find.clear();
             }
             let lines = lines(&list, &typed.find);
-            if lines.is_empty() {
+            if looking {
+                table.note("Looking for the plugin's own presets…");
+                table.ui().ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            } else if lines.is_empty() {
                 table.note(if list.is_empty() { "No presets yet" } else { "No preset is called that" });
             }
             // The list scrolls once it is long, the field to save as staying in view under it.
@@ -161,7 +185,7 @@ fn panel(opener: &egui::Response, track: &mut Track, device: Uid, session: &mut 
                     if preset.path.is_some() && widgets::at_end(ui, |ui| widgets::segment(ui, false, "×").on_hover_text("Delete this preset").clicked()) {
                         delete = Some(preset.name.clone());
                     }
-                    let row = widgets::ListRow::new(&preset.name).selected(current.as_deref() == Some(preset.name.as_str())).cell(ui);
+                    let row = widgets::ListRow::new(preset.title()).selected(current.as_deref() == Some(preset.name.as_str())).cell(ui);
                     if said(ui, row, preset).clicked() {
                         picked = Some(preset);
                     }

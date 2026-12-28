@@ -11,7 +11,8 @@
 //! A plugin's are kept in `presets/plugins/<format>/<id>/`. One has the state the plugin saves itself
 //! in, so it is for that plugin in that format alone: only its maker knows what a state means, and
 //! whether its other formats' are the same. An OFX plugin has nearly all of itself in its parameters,
-//! which its presets have by name as a built-in device's do.
+//! which its presets have by name as a built-in device's do. The presets a plugin offers itself (see
+//! `plugin::offered`) are listed with yours, where they are left.
 //!
 //! A built-in preset is made or changed in the app: saved, then its file copied to where it goes
 //! under `presets/`. What it says it is (its `description`) stays with one saved over it.
@@ -23,6 +24,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::file::preset::{self as file, EXTENSION};
 use crate::media_store;
+use crate::plugin::offered::{self, Offered, Origin};
 use crate::model::drum_machine::{self as dm, Kit, Source};
 use crate::model::sampler::Sampler;
 use crate::model::{Cycle, Device, DeviceKind, Extra, Follow, MediaRef, ModSource, Modulation, Modulator, ParamTarget, Pattern, PluginFormat, Tuning};
@@ -98,6 +100,10 @@ pub struct Preset {
     /// The state the plugin is in, as it was captured; one read from a file leaves it there (see
     /// `state`).
     pub(crate) state: Option<Arc<[u8]>>,
+    /// Where it is, for one that a plugin offers itself.
+    pub origin: Option<Origin>,
+    /// What it is among there, which `name` starts with; empty for one in no group.
+    pub group: String,
     /// An OFX plugin's settings that aren't numbers.
     pub(crate) extras: Vec<Extra>,
     /// What it is, in a sentence; empty for one that doesn't say.
@@ -280,6 +286,8 @@ impl Preset {
             device: device.name.clone(),
             plugin: plugin.map(|p| (p.format, p.id.clone())),
             state,
+            origin: None,
+            group: String::new(),
             extras: device.extras.clone(),
             description: String::new(),
             params: device.params.iter().filter(|_| told).map(|p| (p.name.clone(), p.written())).collect(),
@@ -297,10 +305,44 @@ impl Preset {
         }
     }
 
-    /// The state it puts its plugin into, if it has one.
+    /// One that the plugin of `owner` offers.
+    fn offered(offered: &Offered, format: PluginFormat, id: &str) -> Self {
+        let name = if offered.group.is_empty() { offered.name.clone() } else { format!("{}/{}", offered.group, offered.name) };
+        Self {
+            name,
+            device: String::new(),
+            plugin: Some((format, id.to_string())),
+            state: None,
+            origin: Some(offered.origin.clone()),
+            group: offered.group.clone(),
+            extras: Vec::new(),
+            description: offered.about.clone(),
+            params: Vec::new(),
+            samples: Vec::new(),
+            cycle: None,
+            tuning: None,
+            pattern: None,
+            script: None,
+            kit: None,
+            sampler: None,
+            expressions: None,
+            followers: Vec::new(),
+            path: None,
+            built_in: None,
+        }
+    }
+
+    /// What it is called in its group.
+    pub fn title(&self) -> &str {
+        self.name.strip_prefix(self.group.as_str()).map_or(&self.name, |rest| rest.trim_start_matches('/'))
+    }
+
+    /// The state it puts its plugin into, if it has one: a preset that only the plugin can read
+    /// hasn't.
     pub fn state(&self) -> Result<Option<Arc<[u8]>>, String> {
-        match (&self.state, &self.path) {
-            (None, Some(path)) if self.plugin.is_some() => file::load_state(path),
+        match (&self.state, &self.path, &self.origin, &self.plugin) {
+            (None, Some(path), _, Some(_)) => file::load_state(path),
+            (None, _, Some(Origin::File(path)), Some((format, id))) => Ok(Some(offered::state_in(*format, id, path)?.into())),
             _ => Ok(self.state.clone()),
         }
     }
@@ -508,14 +550,22 @@ fn read_folder(dir: &Path, owner: &Owner) -> Vec<Preset> {
 }
 
 /// Every preset for a device: the built-in ones, then yours, which replace a built-in one of the
-/// same name.
+/// same name. For a plugin yours come first, before those it offers, which can be thousands.
 pub fn list(owner: &Owner) -> Vec<Preset> {
     let yours = owner.folder().map_or_else(Vec::new, |dir| read_folder(&dir, owner));
+    if let Owner::Plugin(format, id) = owner {
+        let own = offered::of(*format, id).0;
+        let names: std::collections::HashSet<String> = yours.iter().map(|y| y.name.clone()).collect();
+        let own = own.iter().map(|o| Preset::offered(o, *format, id)).filter(|p| !names.contains(&p.name));
+        return yours.into_iter().chain(own).collect();
+    }
     owner.built_in().into_iter().filter(|p| !yours.iter().any(|y| y.name == p.name)).cloned().chain(yours.iter().cloned()).collect()
 }
 
+/// The preset called `name`: whole, or as it is in its group.
 pub fn find(owner: &Owner, name: &str) -> Option<Preset> {
-    list(owner).into_iter().find(|p| p.name.eq_ignore_ascii_case(name))
+    let all = listed(owner);
+    all.iter().find(|p| p.name.eq_ignore_ascii_case(name)).or_else(|| all.iter().find(|p| p.title().eq_ignore_ascii_case(name))).cloned()
 }
 
 /// A device's presets as read, and when.
@@ -530,19 +580,17 @@ const KEPT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `list`, read again at most every couple of seconds and at once after saving or deleting one.
 pub fn listed(owner: &Owner) -> Arc<Vec<Preset>> {
-    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
-    match read.get(owner) {
-        Some((at, presets)) if at.elapsed() < KEPT => presets.clone(),
-        _ => {
-            let presets = Arc::new(list(owner));
-            read.insert(owner.clone(), (std::time::Instant::now(), presets.clone()));
-            presets
-        }
+    let kept = |read: &HashMap<Owner, Read>| read.get(owner).filter(|(at, _)| at.elapsed() < KEPT).map(|(_, presets)| presets.clone());
+    if let Some(presets) = kept(&READ.lock().unwrap_or_else(|e| e.into_inner())) {
+        return presets;
     }
+    // Not while it is locked: what a plugin offers is noted by other threads, which have it forgotten.
+    let presets = Arc::new(list(owner));
+    READ.lock().unwrap_or_else(|e| e.into_inner()).insert(owner.clone(), (std::time::Instant::now(), presets.clone()));
+    presets
 }
 
-fn forget_listed() {
-    FILES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+pub(crate) fn forget_listed() {
     READ.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
@@ -621,7 +669,7 @@ mod tests {
 
     /// A preset of `device` that says nothing.
     fn bare(device: &str) -> Preset {
-        Preset { name: "Bare".into(), device: device.into(), plugin: None, state: None, extras: Vec::new(), description: String::new(), params: Vec::new(), samples: Vec::new(), cycle: None, tuning: None, pattern: None, script: None, kit: None, sampler: None, expressions: None, followers: Vec::new(), path: None, built_in: None }
+        Preset { name: "Bare".into(), device: device.into(), plugin: None, state: None, origin: None, group: String::new(), extras: Vec::new(), description: String::new(), params: Vec::new(), samples: Vec::new(), cycle: None, tuning: None, pattern: None, script: None, kit: None, sampler: None, expressions: None, followers: Vec::new(), path: None, built_in: None }
     }
 
     fn bytes(preset: &Preset) -> Vec<u8> {

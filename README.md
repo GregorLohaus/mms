@@ -94,7 +94,7 @@ Tells of one device of a track, by its id.
 | --- | --- |
 | `params device [find]` | its parameters: each one's index, value from 0 to 1, and what that means |
 | `modulators device` | its modulators, their curves and what they move |
-| `presets device` | the presets there are for it, and the one it is on |
+| `presets device [find]` | the presets there are for it, and the one it is on |
 | `outputs device` | what a device with several outputs has on each |
 | `pattern device` | the steps of an Acid Synth or an Arpeggiator |
 | `script device` | what is written in a Script, what is wrong in it, and its knobs |
@@ -1720,7 +1720,16 @@ Its presets: All the Same, Even Out, Firm Lows, Hard Hits Only, Heavier Touch, L
 
 Loading a preset sets every parameter: those it doesn't name go back to what they start at. Saving one under the name of another of yours replaces that; the built-in ones can't be deleted.
 
-Plugins (CLAP, VST3, Audio Units and OFX) have the same menu on their device card. A preset of yours for one keeps the whole state the plugin is in, also what its parameters don't show; loading it is a step to undo, and in a shared project the others get the state, not the file. It is for that plugin in that format: what is in a state only the plugin knows, and its other formats needn't write it the same. Those presets are in `presets/plugins/<format>/<id>/` (`clap`, `vst3`, `au` or `ofx`, and the plugin's id in lower case with dashes).
+Plugins (CLAP, VST3, Audio Units and OFX) have the same menu on their device card. A preset of yours for one keeps the whole state the plugin is in, also what its parameters don't show; loading it is a step to undo, and in a shared project the others get the state, not the file. It is for that plugin in that format: what is in a state only the plugin knows, and its other formats needn't write it the same. Yours are in `presets/plugins/<format>/<id>/` (`clap`, `vst3`, `au` or `ofx`, and the plugin's id in lower case with dashes).
+
+Under yours the menu has the presets the plugin offers itself, in the groups it has them in, where it has any:
+
+- CLAP: those the plugin's preset discovery finds, in the plugin or in its files.
+- VST3: the programs of its program lists, and the `.vstpreset` files for it in the standard folders (macOS: `Library/Audio/Presets` in the home folder and at the top; Windows: `VST3 Presets` in Documents, `%APPDATA%` and `%PROGRAMDATA%`; Linux: `~/.vst3/presets`, `/usr/share/vst3/presets` and `/usr/local/share/vst3/presets`). A program is picked as a preset, so the parameter that picks one isn't among those to automate.
+- Audio Units: factory presets, and `.aupreset` files in the same two folders.
+- OFX has no way for a plugin to offer any.
+
+They are looked for in the background from when the plugin's card is first seen, and again when the menu is opened after a minute; a CLAP plugin is asked in a process of its own, so one that crashes then does no harm. Presets a plugin keeps only in a browser of its own, as Serum 2 does, are not among them: save those you want at hand as yours.
 
 Your presets for mms's own devices are `.mmsd` files in `presets/devices/audio/<device>/` (instruments, note and audio effects) or `presets/devices/video/<device>/` in the config folder, where `<device>` is the device's name in lower case with dashes (`drum-synth`). One with a built-in preset's name replaces it. Like a project's `.mmsp`, each is a zip: `preset.xml`, and under `media/` the samples the device plays, so the one file can be moved or shared. `preset.xml` gives the device's parameters by name, in their own units, a choice by its label:
 

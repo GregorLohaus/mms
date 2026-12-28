@@ -56,7 +56,10 @@ impl App {
         let label = format!("Load Preset {}", preset.name);
         let mut before = None;
         let mut settles = std::time::Duration::ZERO;
-        if let (Some(mut plugin), Some(state)) = (plugin, state) {
+        if let (None, Some(origin)) = (&state, &preset.origin) {
+            before = Some(self.audio.plugins.load_offered(id, origin)?.into());
+            settles = SETTLES;
+        } else if let (Some(mut plugin), Some(state)) = (plugin, state) {
             if plugin.format == PluginFormat::Ofx {
                 before = Some(plugin.state.clone().unwrap_or_default());
                 put(id, &mut plugin, &state, &mut self.audio.plugins, &mut self.video.ofx);

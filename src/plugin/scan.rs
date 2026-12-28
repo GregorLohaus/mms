@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{Receiver, channel};
@@ -83,15 +85,19 @@ pub fn save_extra_paths(paths: &[PathBuf]) -> Result<(), String> {
 /// Plugins and apps are bundles: folders that are one thing, whose insides are not searched.
 const BUNDLES: [&str; 6] = ["clap", "vst3", "bundle", "component", "app", "aaxplugin"];
 
-fn collect(dir: &Path, ext: &str, depth: usize, out: &mut Vec<PathBuf>) {
+pub(super) fn extension(path: &Path) -> &str {
+    path.extension().and_then(|e| e.to_str()).unwrap_or_default()
+}
+
+/// Everything under `dir` that is `wanted`, as far as `depth` folders down.
+pub(super) fn collect(dir: &Path, wanted: &dyn Fn(&Path) -> bool, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-        if extension == ext {
+        if wanted(&path) {
             out.push(path);
-        } else if path.is_dir() && depth > 0 && !BUNDLES.contains(&extension) {
-            collect(&path, ext, depth - 1, out);
+        } else if path.is_dir() && depth > 0 && !BUNDLES.contains(&extension(&path)) {
+            collect(&path, wanted, depth - 1, out);
         }
     }
 }
@@ -102,7 +108,7 @@ pub fn bundles() -> Vec<(PluginFormat, PathBuf)> {
         let mut found = Vec::new();
         let ext = if format == PluginFormat::Ofx { "bundle" } else { format.key() };
         for dir in search_paths(format).into_iter().chain(extra_paths()) {
-            collect(&dir, ext, 3, &mut found);
+            collect(&dir, &|p| extension(p) == ext, 3, &mut found);
         }
         found.sort();
         found.dedup();
@@ -168,36 +174,38 @@ pub fn audio_units() -> Vec<PluginInfo> {
     Vec::new()
 }
 
-fn scan_subprocess(format: PluginFormat, path: &Path) -> Result<Vec<PluginInfo>, String> {
+/// Runs mms again with `args`, where a plugin that crashes or hangs does no harm: what it printed.
+pub(super) fn in_child(args: &[&OsStr], timeout: Duration) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut child = crate::platform::command(exe)
-        .arg(SUBCOMMAND)
-        .arg(format.key())
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut child = crate::platform::command(exe).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let mut out = child.stdout.take().ok_or("no stdout")?;
+    // Read while it runs: it would wait for ever with more to say than a pipe holds.
+    let said = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        out.read_to_end(&mut said).map(|_| said)
+    });
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() > TIMEOUT => {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("Scan timed out".into());
+                return Err("Timed out".into());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => return Err(e.to_string()),
         }
+    };
+    if !status.success() {
+        return Err(format!("Exited with {status}"));
     }
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(format!("Scanner exited with {}", output.status));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let root = Element::from_xml(&text)?;
+    let said = said.join().map_err(|_| "its output couldn't be read")?.map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&said).into_owned())
+}
+
+fn scan_subprocess(format: PluginFormat, path: &Path) -> Result<Vec<PluginInfo>, String> {
+    let root = Element::from_xml(&in_child(&[SUBCOMMAND.as_ref(), format.key().as_ref(), path.as_os_str()], TIMEOUT)?)?;
     Ok(root.all("plugin").filter_map(info_from).collect())
 }
 

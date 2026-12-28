@@ -2365,7 +2365,7 @@ pub enum Pick {
 /// A card, as the device panel's: its ground and outline, with a line of `accent` along its top
 /// edge to edge, so cards side by side meet in one line of colours; then what `add` puts on it.
 /// One that can be picked takes the clicks on it that nothing on it takes (the response, named
-/// `name`), and picked it is tinted and outlined in the theme's accent, over what is on it.
+/// `name`), and picked it is tinted in the theme's accent, over what is on it.
 pub fn card<R>(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, name: &str, accent: Color32, pick: Pick, add: impl FnOnce(&mut Ui) -> R) -> (R, Option<Response>) {
     let painter = ui.painter().clone();
     painter.rect(rect, 0.0, theme::panel_dark(), Stroke::new(1.0_f32, theme::separator()), egui::StrokeKind::Inside);
@@ -2382,7 +2382,6 @@ pub fn card<R>(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, name: &st
     let inner = add(ui);
     if pick == Pick::By(true) {
         painter.rect_filled(rect, 0.0, theme::accent().gamma_multiply(0.12));
-        painter.rect_stroke(rect, 0.0, Stroke::new(2.0_f32, theme::accent()), egui::StrokeKind::Inside);
     }
     (inner, response)
 }

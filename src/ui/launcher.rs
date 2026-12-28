@@ -56,6 +56,8 @@ fn bands(project: &Project, cols: &[usize]) -> Vec<(usize, GridBand)> {
 
 enum Action {
     Launch(Uid, usize),
+    /// Opens a slot's clip in the editor.
+    Open(Uid),
     LaunchRow(usize),
     Stop(Uid),
     StopAll,
@@ -184,9 +186,10 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                         let looks = Looks::of(ui.ctx(), video, clip, spb);
                         let draw = |painter: &egui::Painter, rect: Rect| paint_preview(painter, rect, clip, color, &looks);
                         let response = SlotCell::clip(&clip.name, kind.badge(), color).picture(&draw).launched(state, progress).key(key).show(ui, id);
-                        let response = response.on_hover_text(format!("{} · {}: click to launch it (again to stop it), drag it onto another slot to move it ({} copies), right-click to pick another or clear it", kind.label(), clip.name, keymap::text(keymap::Action::CopyDrag)));
+                        let response = response.on_hover_text(format!("{} · {}: click to launch it (again to stop it), {} to edit it, drag it onto another slot to move it ({} copies), right-click to pick another or clear it", kind.label(), clip.name, keymap::text(keymap::Action::SlotOpen), keymap::text(keymap::Action::CopyDrag)));
                         if response.clicked() {
-                            actions.push(Action::Launch(track.id, row));
+                            let opens = keymap::active(ui, keymap::Action::SlotOpen);
+                            actions.push(if opens { Action::Open(clip.id) } else { Action::Launch(track.id, row) });
                         }
                         response.dnd_set_drag_payload(SlotDrag(track.id, row));
                         if response.dragged() {
@@ -205,11 +208,17 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
                 let filled = project.slot(track.id, row).is_some();
                 let opens = if filled { Opener::AtPointer(PointerButton::Secondary) } else { Opener::Below };
                 widgets::panel(&response, id.with("pick"), opens, |ui| {
-                    if filled
-                        && widgets::table(ui, |table| table.button("Clear Slot", true).clicked())
-                    {
-                        actions.push(Action::Clear(track.id, row));
-                        ui.close();
+                    if let Some(slot) = project.slot(track.id, row) {
+                        let (open, clear) = widgets::table(ui, |table| (table.button("Open in Editor", true).clicked(), table.button("Clear Slot", true).clicked()));
+                        if open {
+                            actions.push(Action::Open(slot.clip.id));
+                        }
+                        if clear {
+                            actions.push(Action::Clear(track.id, row));
+                        }
+                        if open || clear {
+                            ui.close();
+                        }
                     }
                     if let Some(entry) = super::bank::pick(ui, project, video) {
                         actions.push(Action::Fill(track.id, row, entry));
@@ -231,6 +240,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
             Action::Launch(track, row) => {
                 launch.toggle(project, transport, track, row);
             }
+            Action::Open(clip) => session.open_clip(project, clip, None),
             Action::LaunchRow(row) => {
                 launch.launch_row(project, transport, row);
             }
@@ -310,6 +320,34 @@ pub fn keys(ctx: &egui::Context, project: &Project, session: &mut Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::layout::{Dock, Panel, View};
+
+    #[test]
+    fn a_slots_clip_opens_in_the_editor_where_the_layout_has_it() {
+        let mut project = Project::empty();
+        let track = project.add_track("Keys");
+        let clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 4.0);
+        let id = project.set_slot(track, 0, clip).unwrap();
+        let mut session = Session::default();
+        let editor = Panel::View(View::Editor);
+        let layout = session.layouts.current_mut();
+        layout.remove(&Panel::Tabs("Detail".into()));
+        layout.place(editor.clone(), Dock::Window, egui::pos2(10.0, 10.0));
+        layout.window_mut(&editor).unwrap().hidden = true;
+        session.selection.time = Some(crate::session::TimeSelection { start: 40.0, end: 44.0 });
+        session.open_clip(&project, id, None);
+        assert!(!session.layouts.current().window(&editor).unwrap().hidden, "its hidden window comes up");
+        assert_eq!((session.selection.editor_clip, session.selection.track, session.selection.time), (Some(id), Some(track), None));
+        session.selection.prune(&project);
+        assert_eq!(session.selection.editor_clip, Some(id), "it stays open");
+        // It has a playhead of its own: the song's stays.
+        session.transport.playhead = 30.0;
+        session.locate_in(&project, id, 2.0);
+        assert_eq!((session.playhead_in(&project, id), session.transport.playhead), (2.0, 30.0));
+        project.clear_slot(track, 0);
+        session.selection.prune(&project);
+        assert_eq!(session.selection.editor_clip, None);
+    }
 
     #[test]
     fn a_groups_columns_are_folded_in_the_launcher_alone() {

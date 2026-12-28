@@ -475,6 +475,16 @@ impl Launch {
         }
     }
 
+    /// Where slot clip `id` is as it plays: the beat of the clip on its own. None while it doesn't.
+    pub fn beat_in(&self, id: Uid, playhead: f64) -> Option<f64> {
+        let p = self.playing.iter().find(|p| p.clip.id == id)?;
+        let since = playhead - p.at;
+        // Before where it started, the song's loop has come round and it plays on.
+        let since = if since < 0.0 { since.rem_euclid(lap(&p.clip)) } else { since };
+        let content = looped(&p.clip, 0.0, 0.0, since + 1.0).content_at(since);
+        Some(p.clip.project_beat(content, 0.0))
+    }
+
     /// Keeps the computer keyboard to one of its modes: turning on launching turns off playing notes
     /// and the other way round.
     pub fn one_mode(&mut self, notes: &mut bool) {
@@ -978,5 +988,21 @@ mod tests {
         notes = true;
         launch.one_mode(&mut notes);
         assert!(!launch.keys && notes, "and the other way round");
+    }
+
+    #[test]
+    fn the_editor_follows_a_slot_round_its_loop() {
+        let mut project = Project::empty();
+        let track = project.add_track("Keys");
+        let mut clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 16.0);
+        clip.loop_region = Some((2.0, 6.0));
+        let id = project.set_slot(track, 0, clip.clone()).unwrap();
+        let mut launch = Launch::default();
+        assert_eq!(launch.beat_in(id, 40.0), None, "it doesn't play");
+        launch.playing.push(Playing { track, row: 0, clip: project.slot(track, 0).unwrap().clip.clone(), at: 40.0, from: 40.0, heard: Uid(HEARD), taken: None });
+        for (song, content) in [(40.0, 4.0), (45.0, 5.0), (46.5, 2.5), (100.0, 4.0)] {
+            let beat = launch.beat_in(id, song).unwrap();
+            assert!((clip.content_at(beat) - content).abs() < 1e-9, "at {song} it plays {content}, not {}", clip.content_at(beat));
+        }
     }
 }

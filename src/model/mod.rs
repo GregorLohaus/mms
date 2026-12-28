@@ -876,17 +876,27 @@ impl Project {
         })
     }
 
+    /// The clip `id`, on the timeline or in a slot of the Clip Launcher.
     pub fn clip(&self, id: Uid) -> Option<&Clip> {
-        self.locate_clip(id).map(|(t, c)| &self.tracks[t].clips[c])
+        self.locate_clip(id).map(|(t, c)| &self.tracks[t].clips[c]).or_else(|| self.slot_of(id).map(|s| &s.clip))
     }
 
     pub fn clip_mut(&mut self, id: Uid) -> Option<&mut Clip> {
-        self.locate_clip(id)
-            .map(|(t, c)| &mut self.tracks[t].clips[c])
+        self.clip_and_ids(id).map(|(clip, _)| clip)
     }
 
+    /// The clip `id`, with what gives new ids for what is put in it.
+    fn clip_and_ids(&mut self, id: Uid) -> Option<(&mut Clip, &mut NextId)> {
+        let clip = match self.locate_clip(id) {
+            Some((t, c)) => &mut self.tracks[t].clips[c],
+            None => &mut self.slots.iter_mut().find(|s| s.clip.id == id)?.clip,
+        };
+        Some((clip, &mut self.next_id))
+    }
+
+    /// The track clip `id` is on, or whose column of the launcher it is in.
     pub fn clip_track(&self, id: Uid) -> Option<&Track> {
-        self.locate_clip(id).map(|(t, _)| &self.tracks[t])
+        self.locate_clip(id).map(|(t, _)| &self.tracks[t]).or_else(|| self.slot_of(id).and_then(|s| self.track(s.track)))
     }
 
     pub fn move_clip_to_track(&mut self, id: Uid, track: usize) {
@@ -903,6 +913,7 @@ impl Project {
         for track in &mut self.tracks {
             track.clips.retain(|c| !ids.contains(&c.id));
         }
+        self.slots.retain(|s| !ids.contains(&s.clip.id));
     }
 
     pub fn split_clip(&mut self, id: Uid, beat: f64) -> Option<Uid> {
@@ -987,9 +998,19 @@ impl Project {
     }
 
     /// Takes the time from `start` to `end` out of clip `id`: what is left before it stays the clip,
-    /// or else what is left after it, so an editor with it open keeps showing it.
+    /// or else what is left after it, so an editor with it open keeps showing it. A launcher's slot
+    /// holds one clip, so there the other part goes.
     pub fn delete_from_clip(&mut self, id: Uid, start: f64, end: f64) {
         let Some(clip) = self.clip(id).filter(|c| c.start < end && c.end() > start) else { return };
+        if self.slot_of(id).is_some() {
+            let parts = [(clip.start, start), (end, clip.end())];
+            let rest = parts.into_iter().filter(|(a, b)| b - a > 1e-9).find_map(|(a, b)| clip.trimmed(a, b));
+            match (rest, self.clip_mut(id)) {
+                (Some(rest), Some(clip)) => *clip = Clip { start: 0.0, ..rest },
+                _ => self.remove_clips(&[id]),
+            }
+            return;
+        }
         if clip.start < start - 1e-9 {
             self.split_clip(id, end);
             if let Some(gone) = self.split_clip(id, start) {

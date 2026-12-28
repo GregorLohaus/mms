@@ -405,7 +405,7 @@ impl Selection {
         self.devices.retain(|id| project.tracks.iter().chain(std::iter::once(&project.master)).any(|t| t.devices.iter().any(|d| d.id == *id)));
         self.tracks.retain(|id| project.track(*id).is_some());
         if let Some(id) = self.editor_clip
-            && project.locate_clip(id).is_none()
+            && project.clip(id).is_none()
         {
             self.editor_clip = None;
         }
@@ -649,6 +649,8 @@ pub struct Session {
     pub bank_chosen: Option<Uid>,
     /// What the Clip Launcher plays, each person's own.
     pub launch: crate::launch::Launch,
+    /// The playhead of the slot open in the editor while it doesn't play (see `playhead_in`).
+    pub slot_beat: f64,
     /// The groups folded in the Clip Launcher, their tracks' columns out of it: apart from how they
     /// are folded in the arranger, and none at first.
     pub launcher_folded: BTreeSet<Uid>,
@@ -887,6 +889,7 @@ impl Default for Session {
             action_label: None,
             bank_chosen: None,
             launch: Default::default(),
+            slot_beat: 0.0,
             launcher_folded: BTreeSet::new(),
             tool: Tool::Pointer,
             history_jump: None,
@@ -972,9 +975,47 @@ impl Session {
     /// Opens clip `id` in the editor. `from`, the view it was opened from (a click there): the
     /// editor shows only in another panel, never in place of that view (see `show_view_beside`).
     pub fn open_clip(&mut self, project: &Project, id: Uid, from: Option<crate::ui::layout::View>) {
+        // A slot's clip isn't on the timeline: nothing picked there goes with it, nor does the view of
+        // a track's timeline show it.
+        if project.slot_of(id).is_some() {
+            if self.selection.editor_clip != Some(id) {
+                self.slot_beat = 0.0;
+            }
+            self.selection.clips.clear();
+            self.selection.time = None;
+            self.selection.time_tracks.clear();
+            self.clip_view = ClipView::Clip;
+            self.focus = Focus::Editor;
+        }
         self.selection.editor_clip = Some(id);
         self.selection.track = project.clip_track(id).map(|t| t.id);
         self.show_from(crate::ui::layout::View::Editor, from);
+    }
+
+    /// The playhead for clip `id`: the song's for one on the timeline. A launcher's slot has one of
+    /// its own, in beats of its clip: where it plays, or while it doesn't, where it was last put.
+    pub fn playhead_in(&self, project: &Project, id: Uid) -> f64 {
+        match project.slot_of(id) {
+            Some(_) => self.launch.beat_in(id, self.transport.playhead).unwrap_or(self.slot_beat),
+            None => self.transport.playhead,
+        }
+    }
+
+    /// Puts the playhead of clip `id` (see `playhead_in`) at `beat`, for the song to play from
+    /// there where it is the song's.
+    pub fn locate_in(&mut self, project: &Project, id: Uid, beat: f64) {
+        match project.slot_of(id) {
+            Some(_) => self.slot_beat = beat.max(0.0),
+            None => self.transport.locate(beat.max(0.0)),
+        }
+    }
+
+    /// The same, leaving where the song plays from as it was.
+    pub fn seek_in(&mut self, project: &Project, id: Uid, beat: f64) {
+        match project.slot_of(id) {
+            Some(_) => self.slot_beat = beat.max(0.0),
+            None => self.transport.seek(beat),
+        }
     }
 
     /// Opens a track's automation lane in the automation editor, as `open_clip` does a clip.

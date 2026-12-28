@@ -175,8 +175,8 @@ impl Project {
             }
         }
         if sliced {
-            for clip in ids.iter().filter_map(|id| self.locate_clip(*id)).collect::<Vec<_>>() {
-                self.tracks[clip.0].clips[clip.1].cut_time(start, end, view);
+            for id in ids {
+                self.clip_mut(*id).map(|c| c.cut_time(start, end, view));
             }
         }
         let mut heard = None;
@@ -262,8 +262,7 @@ impl Project {
     /// as it was (see `Clip::silence`). A file with nothing left to play has that time taken out of
     /// its clip, or, looped, as every pass of it would be silent, goes. Says whether it plays there.
     pub fn silence_time(&mut self, id: Uid, start: f64, end: f64, view: View, sliced: bool) -> bool {
-        let Some((t, c)) = self.locate_clip(id) else { return false };
-        let clip = &mut self.tracks[t].clips[c];
+        let Some(clip) = self.clip_mut(id) else { return false };
         if clip.stretches(start, end, view).is_empty() {
             return false;
         }
@@ -321,10 +320,11 @@ impl Project {
     /// free time after it as far as it takes to hear it. Gives where it is heard; none when it can't
     /// go in.
     fn put(&mut self, id: Uid, board: &RangeBoard, content: f64, at: f64, sliced: bool) -> Option<f64> {
-        let (t, c) = self.locate_clip(id)?;
-        let clips = &self.tracks[t].clips;
-        let free = clips.iter().filter(|o| o.id != id).map(|o| o.start).filter(|s| *s >= clips[c].end() - 1e-9).fold(f64::INFINITY, f64::min);
-        let (clip, ids) = (&mut self.tracks[t].clips[c], &mut self.next_id);
+        // A launcher's slot has nothing after it to run into.
+        let after = self.clip(id)?.end();
+        let others = self.locate_clip(id).map_or(&[][..], |(t, _)| &self.tracks[t].clips);
+        let free = others.iter().filter(|o| o.id != id).map(|o| o.start).filter(|s| *s >= after - 1e-9).fold(f64::INFINITY, f64::min);
+        let (clip, ids) = self.clip_and_ids(id)?;
         let before = clip.length;
         let most = (free - clip.start).max(before);
         if clip.active_loop().is_none() {

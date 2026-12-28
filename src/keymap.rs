@@ -25,10 +25,12 @@ pub enum Scope {
     /// While the computer keyboard launches the Clip Launcher's slots: those keys, before any other
     /// shortcut on them.
     Launcher,
+    /// The Clip Launcher's panel.
+    Slots,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 12] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::Slices, Scope::KeyboardMidi, Scope::Launcher];
+    pub const ALL: [Scope; 13] = [Scope::Global, Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline, Scope::Automation, Scope::Devices, Scope::Mixer, Scope::Paint, Scope::Slices, Scope::KeyboardMidi, Scope::Slots, Scope::Launcher];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -44,6 +46,7 @@ impl Scope {
             Scope::Slices => "Slices",
             Scope::KeyboardMidi => "Keyboard MIDI",
             Scope::Launcher => "Clip Launcher Keys",
+            Scope::Slots => "Clip Launcher",
         }
     }
 }
@@ -136,6 +139,8 @@ pub enum Action {
     SliceSlip,
     AddToSelection,
     CopyDrag,
+    /// A click on a slot of the Clip Launcher that opens its clip in the editor.
+    SlotOpen,
     NoteStretch,
     SliceAll,
     SliceClip,
@@ -399,7 +404,8 @@ pub fn specs() -> &'static [Spec] {
             // Shift as other drags' variants are; Option frees it from the grid, as it does them.
             gesture(Action::SliceSlip, "slice.slip", "Change Part", slices, "Drag", shift),
             gesture(Action::AddToSelection, "add-to-selection", "Add to Selection", PICKING, "Click", shift),
-            gesture(Action::CopyDrag, "copy-drag", "Copy", EDITORS, "Drag", ctrl),
+            gesture(Action::CopyDrag, "copy-drag", "Copy", &[Scope::Arranger, Scope::NoteEditor, Scope::Timeline, Scope::Slices, Scope::Slots], "Drag", ctrl),
+            gesture(Action::SlotOpen, "launcher.open", "Open in Editor", &[Scope::Slots], "Click", shift),
             gesture(Action::NoteStretch, "note.stretch", "Stretch Notes", notes, "Drag End", shift),
             gesture(Action::SliceAll, "slice-all", "Slice All Tracks", &[Scope::Arranger, Scope::AudioEditor, Scope::Timeline], "Click", shift),
             gesture(Action::SliceClip, "slice-clip", "Slice Only the Clip", notes, "Click", shift),
@@ -410,7 +416,7 @@ pub fn specs() -> &'static [Spec] {
             gesture(Action::Pan, "pan", "Pan View", &[Scope::Arranger, Scope::NoteEditor, Scope::AudioEditor, Scope::Timeline], "Middle-Drag", none),
             gesture(Action::Fine, "fine", "Fine Adjust", &[Scope::Devices, Scope::Mixer], "Drag", shift),
             gesture(Action::Modulate, "modulate", "Modulation Amount", &[Scope::Devices], "Drag", alt),
-            key(Action::LauncherKeys, "launcher.keys", "Clip Launcher Keys", &[Scope::Global, Scope::Launcher], &[(ctrl_shift, Key::L)]),
+            key(Action::LauncherKeys, "launcher.keys", "Clip Launcher Keys", &[Scope::Global, Scope::Launcher, Scope::Slots], &[(ctrl_shift, Key::L)]),
         ];
         specs.extend(slots);
         // None has keys until the user gives it some.

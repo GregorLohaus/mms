@@ -694,7 +694,7 @@ impl ClipEditor {
                 if response.is_pointer_button_down_on() {
                     session.focus = Focus::Editor;
                 }
-                axis::click_locate(ui, &response, &view, session, |b| b);
+                axis::click_locate(ui, &response, &view, session);
                 widgets::lane_name(ui, id.with("name"), gutter, Some(color), &param.name).on_hover_text(format!("{track_name} · {label}"));
                 ui.painter().hline(canvas.x_range(), canvas.top() + 0.5, Stroke::new(1.0_f32, theme::separator()));
             }
@@ -734,7 +734,7 @@ impl ClipEditor {
                 }
             }
         }
-        let playhead = session.transport.playhead;
+        let playhead = clips.first().filter(|_| single).map_or(session.transport.playhead, |id| session.playhead_in(project, *id));
         let at = match clips.first().filter(|_| single).and_then(|id| project.clip(*id)) {
             // Where the clip is written to now, drawn where that is heard.
             Some(c) => (playhead >= c.start && playhead <= c.end()).then(|| view.for_clip(c).heard(c.content_at(project.written_beat(c, playhead) - c.start) + c.start - c.offset)),
@@ -993,12 +993,12 @@ impl ClipEditor {
             session.focus = Focus::Editor;
         }
         let bypass = keymap::active(ui, Action::SnapBypass);
-        let playhead = session.transport.playhead;
-        let unrolled = single.then(|| (ids[0], sources[0].origin));
-        axis::click_locate(ui, &response, &self.roll.axis, session, |b| match unrolled {
-            Some((id, origin)) => project.clip(id).map_or(b, |c| c.project_beat(b - origin, playhead)),
-            None => b,
-        });
+        if !single {
+            axis::click_locate(ui, &response, &self.roll.axis, session);
+        } else if let (Some(b), Some(c)) = (axis::click_beat(ui, &response, &self.roll.axis, session), project.clip(ids[0])) {
+            let beat = c.project_beat(b - sources[0].origin, session.playhead_in(project, ids[0]));
+            session.locate_in(project, ids[0], beat);
+        }
         let before = combined.clone();
         self.roll.time = note_layers::time_range(session, target);
         self.slice_notes(ui, &response, project, session, ids, single, bypass);
@@ -1167,7 +1167,7 @@ impl ClipEditor {
             ui.painter().rect_filled(Rect::from_min_max(area.min, pos2(strip.left(), strip.bottom())), 0.0, theme::panel());
         }
 
-        let scale = meters[meters.partition_point(|m| m.start <= playhead + 1e-9).saturating_sub(1)].scale;
+        let scale = meters[meters.partition_point(|m| m.start <= session.transport.playhead + 1e-9).saturating_sub(1)].scale;
         self.roll.keyboard(ui, keys, grid, scale);
         let color_of = |i: usize| colors.get(i).copied().unwrap_or(theme::accent());
         match session.note_lane {

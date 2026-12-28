@@ -46,6 +46,27 @@ impl Project {
         self.slots.iter().rev().find(|s| s.track == track && s.row == row)
     }
 
+    /// The slot whose clip is `id`.
+    pub fn slot_of(&self, id: Uid) -> Option<&Slot> {
+        self.slots.iter().find(|s| s.clip.id == id)
+    }
+
+    /// Makes what the slot's clip `id` plays from `start` to `end` of itself one clip, as `join_range`
+    /// does on the timeline: the slot's from then on.
+    pub fn join_in_slot(&mut self, id: Uid, start: f64, end: f64) -> Result<(), String> {
+        let slot = self.slots.iter().position(|s| s.clip.id == id).ok_or("no slot holds that clip")?;
+        let track = self.slots[slot].track;
+        let index = self.track_index(track).ok_or("the slot's track is gone")?;
+        // On its track alone, in place of what is on the timeline there, which is then put back.
+        let timeline = std::mem::replace(&mut self.tracks[index].clips, vec![self.slots[slot].clip.clone()]);
+        let made = self.join_range(start, end, &[track]);
+        let alone = std::mem::replace(&mut self.tracks[index].clips, timeline);
+        let made = made?;
+        let joined = alone.into_iter().find(|c| made.contains(&c.id)).ok_or("nothing plays there to join")?;
+        self.slots[slot].clip = Clip { id, start: 0.0, ..joined };
+        Ok(())
+    }
+
     /// How many rows the launcher shows: those there are (`slot_rows`), and always one empty below
     /// the last filled.
     pub fn launcher_rows(&self) -> usize {
@@ -193,7 +214,7 @@ mod tests {
             let slot = project.slot(lead, 2).unwrap().clone();
             assert_eq!((slot.clip.id, slot.clip.kind()), (id, kind));
             assert!(slot.clip.identical(&project.bank[0].clip), "{kind:?}: it plays what the entry was");
-            assert!(project.clip(id).is_none(), "{kind:?}: it isn't on the timeline");
+            assert!(project.locate_clip(id).is_none(), "{kind:?}: it isn't on the timeline");
             assert_eq!(project.launcher_rows(), MIN_ROWS);
             // Filled again: the new clip is there in its place.
             let again = project.fill_slot(lead, 2, entry).unwrap();
@@ -311,5 +332,42 @@ mod tests {
         fill(&mut clip, 0);
         let laid: Vec<f64> = looped(&clip, 4.0, 4.0, 10.0).laid_notes(&|_| true).iter().map(|n| n.start).collect();
         assert_eq!(laid, [4.0, 6.0, 8.0]);
+    }
+
+    #[test]
+    fn a_slots_clip_is_edited_where_it_is_and_the_timeline_stays() {
+        use crate::history::History;
+        use crate::model::{View, Note, ClipContent};
+        let mut project = Project::empty();
+        let track = project.add_track("Keys");
+        let there = project.new_clip(ClipKind::Midi, 0.0, 8.0);
+        project.tracks[0].clips.push(there);
+        let mut clip = project.new_clip(ClipKind::Midi, 0.0, 4.0);
+        let ClipContent::Midi(m) = &mut clip.content else { unreachable!() };
+        m.add(Note::new(60, 0.0, 1.0, 0.8));
+        let id = project.set_slot(track, 2, clip).unwrap();
+        let selection = crate::session::Selection { editor_clip: Some(id), ..Default::default() };
+        let mut history = History::start(&project, &selection, "New");
+        let timeline = project.tracks.clone();
+        let notes = |p: &Project| match &p.slot(track, 2).unwrap().clip.content {
+            ClipContent::Midi(m) => m.played(0.0, 64.0).iter().map(|n| (n.pitch, n.start)).collect::<Vec<_>>(),
+            _ => unreachable!(),
+        };
+        assert_eq!((project.clip_track(id).unwrap().id, project.clip(id).unwrap().length), (track, 4.0));
+        // Duplicated past its end, it grows: nothing on the timeline is in its way.
+        assert_eq!(project.duplicate_time_in(&[id], 0.0, 4.0, View::Alone, false), Some(4.0));
+        assert_eq!((notes(&project), project.clip(id).unwrap().length), (vec![(60, 0.0), (60, 4.0)], 8.0));
+        assert!(project.silence_time(id, 0.0, 2.0, View::Alone, false));
+        assert_eq!(notes(&project), [(60, 4.0)]);
+        // What is joined is the slot's clip, from its start.
+        project.join_in_slot(id, 4.0, 8.0).unwrap();
+        let clip = &project.slot(track, 2).unwrap().clip;
+        assert_eq!((clip.id, clip.start, clip.length, notes(&project)), (id, 0.0, 4.0, vec![(60, 0.0)]));
+        assert_eq!(project.tracks, timeline);
+        history.commit(&mut project, &selection, false, None);
+        let mut selection = selection;
+        history.undo(&mut project, &mut selection);
+        assert_eq!((notes(&project), selection.editor_clip), (vec![(60, 0.0)], Some(id)));
+        assert_eq!(project.clip(id).unwrap().length, 4.0);
     }
 }

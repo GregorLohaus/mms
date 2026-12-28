@@ -119,8 +119,15 @@ pub fn apply(project: &mut Project, session: &mut Session, clips: &[Uid], op: Ti
             if sliced { "Duplicate Time Sliced" } else { "Duplicate Time" }
         }
         TimeOp::Loop => {
-            project.loop_range = (time.start, time.end);
-            session.transport.looping = true;
+            // A launcher's slot goes round a loop of its own, not the song's.
+            let slot = clips.first().filter(|id| project.slot_of(**id).is_some());
+            if let Some(clip) = slot.and_then(|id| project.clip_mut(*id)) {
+                let origin = clip.start - clip.offset;
+                clip.loop_region = Some((time.start - origin, time.end - origin));
+            } else {
+                project.loop_range = (time.start, time.end);
+                session.transport.looping = true;
+            }
             "Loop Selection"
         }
         // Cut inside the clips (see `clip_editor`).
@@ -184,7 +191,11 @@ pub fn range_keys(ui: &Ui, project: &mut Project, session: &mut Session, clips: 
         None
     };
     if let (Some(sliced), Some(board)) = (sliced, session.range_clipboard.clone()) {
-        let at = time.map_or(session.transport.playhead, |t| t.start);
+        let playhead = match clips {
+            [id] => session.playhead_in(project, *id),
+            _ => session.transport.playhead,
+        };
+        let at = time.map_or(playhead, |t| t.start);
         let pasted = match (view, clips) {
             (View::Alone, [id]) => project.clip_track(*id).map(|t| t.id).filter(|_| project.paste_time_into(&board, *id, at, sliced)).map(|t| (at, vec![t])),
             _ => paste_target(project, session, clips, at).and_then(|track| project.paste_time(&board, track, at, sliced)),
@@ -217,6 +228,16 @@ fn join(project: &mut Project, session: &mut Session, clips: &[Uid], view: View)
         session.status = Some(("The clip doesn't play all of that time in the song".into(), std::time::Instant::now()));
         return;
     };
+    if let Some(id) = chosen.first().filter(|id| project.slot_of(**id).is_some()) {
+        match project.join_in_slot(*id, start, end) {
+            Ok(()) => {
+                session.selection.time = Some(TimeSelection { start: 0.0, end: end - start });
+                session.action_label = Some("Join Clips".into());
+            }
+            Err(why) => session.status = Some((why, std::time::Instant::now())),
+        }
+        return;
+    }
     session.selection.time = Some(TimeSelection { start, end });
     session.selection.time_tracks = chosen.iter().filter_map(|id| project.clip_track(*id)).map(|t| t.id).collect();
     match crate::ops::join_time(project, &mut session.selection) {

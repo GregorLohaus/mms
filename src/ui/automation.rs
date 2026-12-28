@@ -524,7 +524,7 @@ pub fn view(ui: &mut Ui, project: &mut Project, session: &mut Session, arranger:
             if response.is_pointer_button_down_on() {
                 session.focus = Focus::Editor;
             }
-            axis::click_locate(ui, &response, &view, session, |b| b);
+            axis::click_locate(ui, &response, &view, session);
             let painter = ui.painter_at(editor);
             painter.text(
                 editor.left_top() + egui::vec2(8.0, 6.0),

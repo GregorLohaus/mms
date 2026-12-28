@@ -91,9 +91,9 @@ fn gap_at(project: &Project, clip: Uid, playhead: f64) -> Option<f64> {
 fn go_to(project: &Project, session: &mut Session, clip: Uid, content: f64) {
     let Some(c) = project.clip(clip) else { return };
     // In the clip's written time, which the frames are in, heard back through the swing.
-    let written = project.written_beat(c, session.transport.playhead);
+    let written = project.written_beat(c, session.playhead_in(project, clip));
     let now = c.content_at(written - c.start);
-    session.transport.seek(project.heard_beat(c, written + content - now).clamp(c.start, c.end() - 1e-6));
+    session.seek_in(project, clip, project.heard_beat(c, written + content - now).clamp(c.start, c.end() - 1e-6));
 }
 
 fn paper() -> Arc<Vec<u8>> {
@@ -113,7 +113,7 @@ fn keys(ui: &Ui, project: &Project, session: &mut Session, clip: Uid, drawing: &
         _ => STEP,
     };
     let pressed = |action| ui.ctx().input_mut(|i| keymap::pressed(i, action));
-    let now = c.content_at(project.written_beat(c, session.transport.playhead) - c.start);
+    let now = c.content_at(project.written_beat(c, session.playhead_in(project, clip)) - c.start);
     let at = ((now + 1e-6) / step).floor() * step;
     // Where each frame starts showing, as the clip's slices and warp play them.
     let (a, b) = c.visible_content();
@@ -153,7 +153,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     };
     let Some(clip) = project.clip(id) else { return };
     let (name, track) = (clip.name.clone(), project.clip_track(id).map(|t| t.id));
-    let beat = frame_beat(project, id, session.transport.playhead, session.snap());
+    let playhead = session.playhead_in(project, id);
+    let beat = frame_beat(project, id, playhead, session.snap());
     let ClipContent::Animation(drawing) = &clip.content else { return };
     let drawing = drawing.clone();
     if beat.is_some() {
@@ -168,7 +169,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     let mut edit = None;
     let (painter, response) = widgets::table(ui, |table| {
         let what = match (beat, index) {
-            (None, _) if gap_at(project, id, session.transport.playhead).is_some() => "a gap between slices".to_string(),
+            (None, _) if gap_at(project, id, playhead).is_some() => "a gap between slices".to_string(),
             (None, _) => "playhead outside the clip".to_string(),
             (Some(_), Some(i)) => format!("frame {} of {}", i + 1, drawing.frames.len()),
             (Some(_), None) => "new frame".to_string(),
@@ -216,10 +217,10 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, media: &m
     let frame = fit(area.shrink(8.0));
     session.people.place_whole(ui, On::Frame(id), frame, area);
     // Where no slice plays, the first stroke fills the gap with a slice of its own to paint in.
-    let gap = gap_at(project, id, session.transport.playhead);
+    let gap = gap_at(project, id, playhead);
     let beat = match beat {
         Some(b) => Some(b),
-        None if gap.is_some() && response.drag_started() => gap.filter(|at| project.clip_mut(id).is_some_and(|c| c.fill_gap(*at))).and_then(|_| frame_beat(project, id, session.transport.playhead, session.snap())),
+        None if gap.is_some() && response.drag_started() => gap.filter(|at| project.clip_mut(id).is_some_and(|c| c.fill_gap(*at))).and_then(|_| frame_beat(project, id, playhead, session.snap())),
         None => None,
     };
     let Some(beat) = beat else {

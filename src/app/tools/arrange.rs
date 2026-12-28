@@ -293,10 +293,12 @@ pub static CLIPS: Tool<Run> = Tool {
             app.step("Remove from Clip Bank");
             Ok(json!({ "removed": removed }).into())
         }),
-        changes("open", "shows a clip in the editor", &[CLIP], |app, _, args| {
+        changes("open", "shows a clip in the editor, one on the timeline or in the Clip Launcher", &[CLIP], |app, _, args| {
             let id = app.clip_at(args)?.id;
             app.session.open_clip(&app.project, id, None);
-            app.session.selection.clips = [id].into();
+            if app.project.slot_of(id).is_none() {
+                app.session.selection.clips = [id].into();
+            }
             done()
         }),
         changes("select", "selects clips and no others", &[CLIP_IDS], |app, _, args| {
@@ -357,6 +359,9 @@ fn made(app: &mut App, clip: Uid) -> Did {
 fn set_clip(app: &mut App, _: &eframe::egui::Context, args: &Args) -> Did {
     something(args, &SET_CLIP[1..])?;
     let id = app.clip_at(args)?.id;
+    if app.project.slot_of(id).is_some() && ["start", "track", "muted"].iter().any(|k| args.raw(k).is_some()) {
+        return Err("a clip in the launcher has no place on the timeline and isn't muted there: launcher move puts it in another slot".into());
+    }
     if let Some(track) = args.get("track").map(|id| app.track_index(id)).transpose()? {
         if !app.project.tracks[track].takes_clips() {
             return Err(app.project.tracks[track].no_clips().into());

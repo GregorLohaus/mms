@@ -443,14 +443,20 @@ pub fn wheel(
 
 /// A click with the time tool puts the playhead there and remembers it as where playing starts;
 /// clicks with the other tools leave both be.
-pub fn click_locate(ui: &eframe::egui::Ui, response: &eframe::egui::Response, axis: &TimeAxis, session: &mut crate::session::Session, to_project: impl Fn(f64) -> f64) {
-    if session.tool == crate::session::Tool::Time
-        && response.clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        let bypass = crate::keymap::active(ui, crate::keymap::Action::SnapBypass);
-        session.transport.locate(to_project(session.grid.snap(axis.px_per_beat).apply(axis.beat(pos.x), bypass)).max(0.0));
+pub fn click_locate(ui: &eframe::egui::Ui, response: &eframe::egui::Response, axis: &TimeAxis, session: &mut crate::session::Session) {
+    if let Some(beat) = click_beat(ui, response, axis, session) {
+        session.transport.locate(beat.max(0.0));
     }
+}
+
+/// The beat a click with the Time tool puts the playhead at, on the grid.
+pub fn click_beat(ui: &eframe::egui::Ui, response: &eframe::egui::Response, axis: &TimeAxis, session: &crate::session::Session) -> Option<f64> {
+    if session.tool != crate::session::Tool::Time || !response.clicked() {
+        return None;
+    }
+    let pos = response.interact_pointer_pos()?;
+    let bypass = crate::keymap::active(ui, crate::keymap::Action::SnapBypass);
+    Some(session.grid.snap(axis.px_per_beat).apply(axis.beat(pos.x), bypass))
 }
 
 pub fn alt_zoom(ui: &eframe::egui::Ui, area: Rect, top: f32, scroll_y: &mut f32, size: &mut f32, min: f32, max: f32) -> bool {

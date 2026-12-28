@@ -971,7 +971,7 @@ impl Arranger {
         if response.is_pointer_button_down_on() || response.clicked() || response.secondary_clicked() {
             session.focus = Focus::Arranger;
         }
-        axis::click_locate(ui, &response, &self.axis, session, |b| b);
+        axis::click_locate(ui, &response, &self.axis, session);
 
         if session.tool != Tool::Pointer {
             self.tool_input(ui, &response, rows, project, session, bypass);
@@ -1635,7 +1635,7 @@ impl Arranger {
             // In the arranger a lane's points move where they are; new ones are drawn with the pen.
             // A click with the select tool opens the lane in the automation editor instead.
             let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane].points, &param, &self.axis, snap, color, &time.bars, session.tool != Tool::Time, session.tool == Tool::Pen);
-            axis::click_locate(ui, &response, &self.axis, session, |b| b);
+            axis::click_locate(ui, &response, &self.axis, session);
             let track_id = track;
             if response.clicked() && session.tool == Tool::Pointer {
                 session.open_lane(track_id, lane, Some(crate::ui::layout::View::Arranger));

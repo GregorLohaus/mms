@@ -643,7 +643,7 @@ impl AudioEditor {
         let spb = project.seconds_per_beat();
         let bpb = project.beats_per_bar;
         let time = axis::SongTime::of(project);
-        let playhead = session.transport.playhead;
+        let playhead = ids.first().filter(|_| single).map_or(session.transport.playhead, |id| session.playhead_in(project, *id));
         let bypass = keymap::active(ui, Action::SnapBypass);
         let header_h = if single { 0.0 } else if collapsed { canvas.height() - 1.0 } else { HEADER_H };
         let header = Rect::from_min_max(canvas.min, pos2(canvas.right(), canvas.top() + header_h));
@@ -707,7 +707,12 @@ impl AudioEditor {
             session.focus = Focus::Editor;
         }
         let mut label: Option<&'static str> = None;
-        axis::click_locate(ui, &response, axis, session, |b| to_song(project, b));
+        if let Some(b) = axis::click_beat(ui, &response, axis, session) {
+            match unrolled {
+                Some((id, _)) => session.locate_in(project, id, to_song(project, b)),
+                None => session.transport.locate(b.max(0.0)),
+            }
+        }
         super::time_tools::time_drag(ui, &response, axis, session, 0.0, time_anchor, tracks_in);
 
         let mut slice_x = None;

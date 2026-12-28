@@ -16,6 +16,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
             .copied()
             .filter(|_| session.selection.clips.len() == 1)
             .or(session.selection.editor_clip);
+        let in_slot = clip_id.is_some_and(|id| project.slot_of(id).is_some());
         let track_color = clip_id.and_then(|id| project.clip_track(id)).map_or(theme::accent(), |t| t.color);
         if session.selection.clips.len() > 1 {
             widgets::table(ui, |table| {
@@ -35,10 +36,15 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                     }
                     widgets::text_field(ui, &mut clip.name, "Name");
                 });
-                table.row("Start", |ui| widgets::fill(ui, egui::DragValue::new(&mut clip.start).range(0.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| bars.format_position(v).trim().to_string())));
+                // One in the launcher has no place in the song.
+                if !in_slot {
+                    table.row("Start", |ui| widgets::fill(ui, egui::DragValue::new(&mut clip.start).range(0.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| bars.format_position(v).trim().to_string())));
+                }
                 table.row("Length", |ui| widgets::fill(ui, egui::DragValue::new(&mut clip.length).range(1.0 / 32.0..=f64::MAX).speed(0.05).custom_formatter(|v, _| axis::format_length(v, bpb))));
                 table.row("Offset", |ui| widgets::fill(ui, egui::DragValue::new(&mut clip.offset).speed(0.05).fixed_decimals(2)));
-                table.switch("Muted", &mut clip.muted);
+                if !in_slot {
+                    table.switch("Muted", &mut clip.muted);
+                }
                 let mut looped = clip.loop_region.is_some();
                 if table.switch("Loop", &mut looped).changed() {
                     clip.loop_region = looped.then_some((clip.offset, clip.offset + clip.length));

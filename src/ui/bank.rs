@@ -128,8 +128,13 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, video: &m
         match action {
             Action::Choose(id) => session.bank_chosen = Some(id),
             Action::Place(id) => {
-                let track = session.selection.track.and_then(|t| project.track_index(t));
+                // On the track it is listed under, whatever is selected; that gone, on a new one.
+                let track = project.bank_entry(id).and_then(|e| project.track_index(e.track));
                 if let Some(clip) = project.place_from_bank(id, track, session.transport.playhead) {
+                    if let (Some(clip), Some(track)) = (project.clip(clip), project.clip_track(clip)) {
+                        let (bar, ..) = project.bars().bar_at(clip.start);
+                        session.status = Some((format!("{} is on {} at bar {}", clip.name, track.name, bar + 1), std::time::Instant::now()));
+                    }
                     session.selection.select_clip(clip, false);
                     session.selection.track = project.clip_track(clip).map(|t| t.id);
                     session.action_label = Some("Add Clip from Bank".into());
@@ -184,7 +189,7 @@ fn row(table: &mut Table<'_>, project: &Project, entry: &Banked, track_color: Op
             ui.close();
         }
     });
-    response.on_hover_text(format!("{} · drag it onto the arranger, or double-click to put it at the playhead", kind.label()));
+    response.on_hover_text(format!("{} · drag it onto the arranger, or double-click to put it on its track at the playhead", kind.label()));
 }
 
 /// How wide the list a bank entry is picked from is, with room for a name and a picture.

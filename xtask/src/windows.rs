@@ -56,8 +56,11 @@ fn with_asio() -> Result<Command> {
     // The SDK includes its own files as seen from its folder, which asio-sys doesn't tell the compilers.
     let include = format!("-I\"{}\"", sdk.display().to_string().replace('\\', "/"));
     let also = |var: &str| std::env::var(var).map_or(include.clone(), |had| format!("{had} {include}"));
+    // Visual C++'s headers turn away a Clang older than the one they are tested with, as this libclang is
+    // for Visual Studio 2026. It only reads what the SDK declares, and nothing is compiled with it.
+    let bindgen = format!("{} -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", also("BINDGEN_EXTRA_CLANG_ARGS"));
     let mut cargo = cargo();
-    cargo.env("CPAL_ASIO_DIR", &sdk).env("LIBCLANG_PATH", libclang).env("CL", also("CL")).env("BINDGEN_EXTRA_CLANG_ARGS", also("BINDGEN_EXTRA_CLANG_ARGS"));
+    cargo.env("CPAL_ASIO_DIR", &sdk).env("LIBCLANG_PATH", libclang).env("CL", also("CL")).env("BINDGEN_EXTRA_CLANG_ARGS", bindgen);
     Ok(cargo)
 }
 

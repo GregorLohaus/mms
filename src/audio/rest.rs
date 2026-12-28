@@ -222,6 +222,21 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    #[test]
+    fn a_delay_rests_only_after_the_last_echo_that_is_turned_up() {
+        use crate::model::delay as d;
+        // Nothing is heard for seven echoes before the eighth, with the feedback at nothing and with some.
+        for (feedback, mix) in [(0.0, 100.0), (0.0, 5.0), (20.0, 50.0)] {
+            let mut device = Device::create("Delay", Uid(1)).unwrap();
+            let gap = (0..d::ECHOES - 1).map(|k| (d::ECHO + k, -100.0));
+            for (param, to) in [(d::SYNC, 0.0), (d::TIME, 800.0), (d::FEEDBACK, feedback), (d::MIX, mix), (d::ECHO + d::ECHOES - 1, 50.0)].into_iter().chain(gap) {
+                device.params[param].value = device.params[param].normalize(to);
+            }
+            assert_eq!(apart("Delay", &device), None);
+            assert!(played(&device, true).unwrap().1 < 0.9, "it rests in the end");
+        }
+    }
+
     /// The same of every preset, which takes minutes.
     #[test]
     #[ignore]

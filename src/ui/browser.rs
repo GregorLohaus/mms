@@ -5,53 +5,22 @@ use eframe::egui::{Color32, Response, Sense, Ui};
 
 use super::widgets::{self, List, ListRow, Table};
 use super::theme;
+use crate::library::{self, Entry, FileKind};
 use crate::model::ClipKind;
 use crate::session::{ClipDrag, FileDrag, FilePreview, FolderDrag, Session};
 
 const INDENT: f32 = 14.0;
+/// What there is to say where the settings have no folders.
+pub const NO_FOLDERS: &str = "No folders yet. Add some in Settings.";
 
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Audio,
-    Video,
-    Midi,
-    /// An SFZ instrument, which a Sampler takes.
-    Sfz,
-}
-
-impl Kind {
-    fn of(path: &Path) -> Option<Kind> {
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        if ClipKind::Midi.extensions().contains(&ext.as_str()) {
-            return Some(Kind::Midi);
-        }
-        if ext == "sfz" {
-            return Some(Kind::Sfz);
-        }
-        match ClipKind::from_path(path)? {
-            ClipKind::Audio => Some(Kind::Audio),
-            ClipKind::Video => Some(Kind::Video),
-            ClipKind::Midi => Some(Kind::Midi),
-            ClipKind::Animation => None,
-        }
-    }
-
-    fn badge(self) -> (&'static str, Color32) {
-        let kind = match self {
-            Kind::Audio => ClipKind::Audio,
-            Kind::Video => ClipKind::Video,
-            Kind::Midi => ClipKind::Midi,
-            Kind::Sfz => return ("SFZ", theme::accent()),
-        };
-        (kind.badge(), kind.default_color())
-    }
-}
-
-#[derive(Clone)]
-struct Entry {
-    path: PathBuf,
-    name: String,
-    kind: Option<Kind>,
+fn badge(kind: FileKind) -> (&'static str, Color32) {
+    let kind = match kind {
+        FileKind::Audio => ClipKind::Audio,
+        FileKind::Video => ClipKind::Video,
+        FileKind::Midi => ClipKind::Midi,
+        FileKind::Sfz => return ("SFZ", theme::accent()),
+    };
+    (kind.badge(), kind.default_color())
 }
 
 pub enum Action {
@@ -66,33 +35,13 @@ pub struct Browser {
     expanded: HashSet<PathBuf>,
     pub selected: Option<PathBuf>,
     filter: String,
-}
-
-fn read_dir(dir: &Path) -> Vec<Entry> {
-    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut dirs = Vec::new();
-    let mut files = Vec::new();
-    for entry in read.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        if path.is_dir() {
-            dirs.push(Entry { path, name, kind: None });
-        } else if let Some(kind) = Kind::of(&path) {
-            files.push(Entry { path, name, kind: Some(kind) });
-        }
-    }
-    let key = |e: &Entry| e.name.to_lowercase();
-    dirs.sort_by_key(key);
-    files.sort_by_key(key);
-    dirs.extend(files);
-    dirs
+    /// How often it was told that files changed.
+    refreshed: u64,
 }
 
 impl Browser {
     pub fn refresh(&mut self, dir: Option<&Path>) {
+        self.refreshed += 1;
         match dir {
             Some(d) => {
                 self.listings.remove(d);
@@ -101,12 +50,17 @@ impl Browser {
         }
     }
 
+    /// Another number once files may have changed.
+    pub fn refreshed(&self) -> u64 {
+        self.refreshed
+    }
+
     pub fn expand(&mut self, dir: &Path) {
         self.expanded.insert(dir.to_path_buf());
     }
 
     fn entries(&mut self, dir: &Path) -> Vec<Entry> {
-        self.listings.entry(dir.to_path_buf()).or_insert_with(|| read_dir(dir)).clone()
+        self.listings.entry(dir.to_path_buf()).or_insert_with(|| library::list(dir)).clone()
     }
 
     pub fn list(&mut self, dir: &Path) -> Vec<(PathBuf, bool)> {
@@ -120,6 +74,33 @@ impl Browser {
         }
     }
 
+    /// What the pointer does with a file wherever it is shown, at `response`: clicked it is picked and
+    /// previewed, clicked twice put into the song, dragged to where a file goes, and clips dropped on
+    /// it are written beside it.
+    pub fn file(&mut self, response: &Response, entry: &Entry, kind: FileKind, actions: &mut Vec<Action>) {
+        if response.clicked() {
+            self.pick(entry, kind, actions);
+        }
+        if response.double_clicked() && kind != FileKind::Sfz {
+            actions.push(Action::Insert(entry.path.clone()));
+        }
+        response.dnd_set_drag_payload(FileDrag(entry.path.clone()));
+        if response.dragged() {
+            widgets::drag_label(&response.ctx, &entry.name, badge(kind).1);
+        }
+        if let Some(parent) = entry.path.parent() {
+            Self::folder_drop(response, parent, actions);
+        }
+    }
+
+    /// Picks a file, which plays as the settings say.
+    pub fn pick(&mut self, entry: &Entry, kind: FileKind, actions: &mut Vec<Action>) {
+        self.selected = Some(entry.path.clone());
+        if kind != FileKind::Sfz {
+            actions.push(Action::Preview(entry.path.clone()));
+        }
+    }
+
     fn row(&mut self, table: &mut Table<'_>, entry: &Entry, depth: usize, actions: &mut Vec<Action>) {
         let selected = self.selected.as_deref() == Some(entry.path.as_path());
         let row = ListRow::new(&entry.name).selected(selected).indent(depth as f32 * INDENT).sense(Sense::click_and_drag());
@@ -127,7 +108,7 @@ impl Browser {
         let response = match entry.kind {
             None => row.fold(open).show(table),
             Some(kind) => {
-                let (badge, color) = kind.badge();
+                let (badge, color) = badge(kind);
                 row.badge(badge, color).show(table)
             }
         };
@@ -147,65 +128,46 @@ impl Browser {
                 }
                 Self::folder_drop(&response, &entry.path, actions);
             }
-            Some(kind) => {
-                let (_, color) = kind.badge();
-                if response.clicked() {
-                    self.selected = Some(entry.path.clone());
-                    if kind != Kind::Sfz {
-                        actions.push(Action::Preview(entry.path.clone()));
-                    }
-                }
-                if response.double_clicked() && kind != Kind::Sfz {
-                    actions.push(Action::Insert(entry.path.clone()));
-                }
-                response.dnd_set_drag_payload(FileDrag(entry.path.clone()));
-                if response.dragged() {
-                    widgets::drag_label(&response.ctx, &entry.name, color);
-                }
-                if let Some(parent) = entry.path.parent() {
-                    Self::folder_drop(&response, parent, actions);
-                }
-            }
+            Some(kind) => self.file(&response, entry, kind, actions),
         }
         response.on_hover_text(entry.path.display().to_string());
     }
 
     fn tree(&mut self, table: &mut Table<'_>, dir: &Path, depth: usize, needle: &str, actions: &mut Vec<Action>) {
         for entry in self.entries(dir) {
-            if entry.kind.is_some() && !needle.is_empty() && !entry.name.to_lowercase().contains(needle) {
+            if entry.kind.is_some() && !entry.has(needle) {
                 continue;
             }
             self.row(table, &entry, depth, actions);
-            if entry.kind.is_none() && self.expanded.contains(&entry.path) && depth < 12 {
+            if entry.kind.is_none() && self.expanded.contains(&entry.path) && depth < library::DEEPEST {
                 self.tree(table, &entry.path, depth + 1, needle, actions);
             }
+        }
+    }
+
+    /// The buttons in the title of a panel that shows its folders' files.
+    pub fn buttons(&mut self, ui: &mut Ui, session: &mut Session) {
+        if widgets::segment(ui, false, "⟳").on_hover_text("Refresh").clicked() {
+            self.refresh(None);
+        }
+        if widgets::segment(ui, false, "⚙").on_hover_text("Browser folders").clicked() {
+            session.show_settings = true;
         }
     }
 
     pub fn show(&mut self, ui: &mut Ui, session: &mut Session) -> Vec<Action> {
         let mut actions = Vec::new();
         widgets::table(ui, |table| {
-            table.title_with("Browser", "", |ui| {
-                if widgets::segment(ui, false, "⟳").on_hover_text("Refresh").clicked() {
-                    self.refresh(None);
-                }
-                if widgets::segment(ui, false, "⚙").on_hover_text("Browser folders").clicked() {
-                    session.show_settings = true;
-                }
-            });
+            table.title_with("Browser", "", |ui| self.buttons(ui, session));
             table.line(|ui| widgets::text_field(ui, &mut self.filter, "Filter files"));
             let needle = self.filter.to_lowercase();
             List::new("browser").show(table, |table| {
                 let folders = crate::config::settings().browser_folders;
                 if folders.is_empty() {
-                    table.note("No folders yet. Add some in Settings.");
+                    table.note(NO_FOLDERS);
                 }
                 for root in &folders {
-                    let entry = Entry {
-                        path: root.clone(),
-                        name: root.file_name().map_or(root.display().to_string(), |n| n.to_string_lossy().into_owned()),
-                        kind: None,
-                    };
+                    let entry = Entry::folder(root);
                     if !root.is_dir() {
                         table.warning(format!("{} (missing)", root.display()));
                         continue;

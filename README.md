@@ -160,7 +160,7 @@ Tells what there is on this computer to make music with, and how mms is set up.
 | `script_examples [of] [find]` | whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound; basses, pads, keys, bells, strings and drums |
 | `projects` | the projects that are open, a tab each |
 | `audio_inputs` | the device mms records from and what a track's input can be |
-| `audio_sources [track]` | what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those |
+| `audio_sources [track] [device]` | what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what goes into its devices and what comes out after its fader, its devices, their outputs and the devices in the chains on those. Those without a key can't be picked, but what is in them |
 | `midi_inputs` | the MIDI devices, and whether mms listens to them |
 | `settings` | mms's settings, and those of the project |
 | `themes` | the colour themes |
@@ -173,6 +173,7 @@ Tells what there is on this computer to make music with, and how mms is set up.
 - `count`: How many at most; without it 20
 - `of`: The device it is for; a Script without it
 - `track`: Only what the track with this id can have for its input
+- `device`: Only what can key the device with this id: of its own track, what comes before it
 
 ### `screenshot`
 
@@ -279,7 +280,7 @@ Makes, moves, opens, links and fills clips of the arrangement. get_clips tells o
 | `unlink clips` | gives clips a content of their own again |
 | `link_identical track` | links all clips of a track that are the same |
 | `set_file clip path` | has an audio or video clip play another file; gives its new length |
-| `loop clip [range]` | sets what of its content a clip repeats |
+| `loop clip [range] [on]` | has a clip repeat what `range` says of its content, or with `on` all it plays, in whole beats or bars so that each pass comes in time; with neither, nothing |
 | `choose_take clip take start end` | has a part of a clip play one of its takes |
 
 - `track`: For add, link_identical: A track's id. For set, import, place: A track's id; without it, a new track or, for a clip there is, the one it is on
@@ -294,7 +295,8 @@ Makes, moves, opens, links and fills clips of the arrangement. get_clips tells o
 - `beat`: Where in the song (in beats)
 - `entry`: A clip in the clip bank, by its id there (get_song bank)
 - `entries`: Clips in the clip bank, by their ids there
-- `range`: What of its content plays round and round, in beats of it; without it, no loop
+- `range`: What of its content plays round and round, in beats of it, just as given
+- `on`: On (true) or off (false)
 - `take`: Which take (get_clips takes): 0 is what is drawn, or the clip's own file
 - `end`: To where (in beats of the content)
 
@@ -574,7 +576,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 - `value`: The value, from the parameter's lowest (0) to its highest (1); get_device says what each means
 - `on`: On (true) or off (false)
 - `position`: Its place in the chain, from 1; without it, the last it fits
-- `source`: What it listens to, by its key (get_library audio_sources), on another track than its own but for a Visualizer
+- `source`: What it listens to, by its key (get_library audio_sources with `device` lists them): on another track, or on its own what comes before it, but for a Visualizer, which draws any
 - `input`: What the input is called (get_device inputs)
 - `from_track`: The track whose picture it is, by its id
 - `devices`: The ids of devices of one track
@@ -1240,14 +1242,15 @@ Tracks play on as many threads as the computer runs at once, or as many as Setti
 
 ### Taking sound from another track
 
-A track's input can be the sound of another track, a group and a return among them, or what comes out of any one device on it, however deep: a device in its chain, a pad of a Drum Machine, a band, a layer, a device in the chain on one of those. It is listened in on, so it goes on where it went before as well. The track that takes it treats it as any other input: it is heard as its Monitoring says (Auto, while it is armed; In, always), goes through the track's devices, sends and meter, and is [recorded](#audio-recording). A device's sidechain is picked from the same sources, those on the other tracks; what a [modulator follows](#modulators-that-follow-a-sound) and a [Visualizer](#visualizer) draws from all of them.
+A track's input can be the sound of another track, a group and a return among them, or what comes out of any one device on it, however deep: a device in its chain, a pad of a Drum Machine, a band, a layer, a device in the chain on one of those. It is listened in on, so it goes on where it went before as well. The track that takes it treats it as any other input: it is heard as its Monitoring says (Auto, while it is armed; In, always), goes through the track's devices, sends and meter, and is [recorded](#audio-recording). A device's sidechain is picked from the same sources: those on the other tracks, and on its own [what comes before it](#keyed-from-its-own-track); what a [modulator follows](#modulators-that-follow-a-sound) and a [Visualizer](#visualizer) draws from all of them.
 
-The input's menu lists the tracks under **From a Track**. One picks a track with a click, or goes on into what is in it: After Fader, then its devices in their order, a device's outputs, the devices in the chain on each. The track then says where its sound comes from on its input, in its header and its strip, with the whole way there on hover.
+The input's menu lists the tracks under **From a Track**. One picks a track with a click, or goes on into what is in it: Before Devices, After Fader, then its devices in their order, a device's outputs, the devices in the chain on each. The track then says where its sound comes from on its input, in its header and its strip, with the whole way there on hover.
 
 | Source | What it is |
 | --- | --- |
 | A track | What comes out of its devices, before its volume, pan and mute: a group's is all that is in it through the group's effects, a return's what is sent to it through its own. |
 | After Fader | The same after them. |
+| Before Devices | What goes into its devices: its clips and the input it lets through, or what plays into a group or a return. |
 | An audio effect | What it makes of everything that comes to it. One that is off, or a plugin that isn't installed here and has nothing standing in for it, gives what comes to it. |
 | An instrument | Its own sound, without the clips and instruments it plays beside. One that is off is silent. |
 | An output (pad, band, layer) | What comes out of the chain on it, after its level and pan. |
@@ -1260,9 +1263,13 @@ The input's menu lists the tracks under **From a Track**. One picks a track with
 
 A sidechain keys the Compressor, the De-esser, the Ducker, the Gate, the Dynamic EQ, the Auto Filter, the Frequency Shifter (in Ring), the Vocoder, the Audio Script and audio plugins.
 
-An agent finds the sources with `get_library` `audio_sources`, each track with what is in it. It names one by its key, which stays the same wherever the source is moved: `track:1`, `fader:1`, `device:4`, or `output:4:1` for the first output of device 4.
+#### Keyed from its own track
 
-Sources: [what there is to take](src/model/source.rs), [listening in](src/audio/tap.rs), [the menu](src/ui/sources.rs).
+On its own track a device can be keyed by whatever has come out before it plays: Before Devices, the devices ahead of it in the chain and their outputs, and, in a parallel chain, what is before it there and the other outputs of the same device with all that is on them. So in an Audio Layer with the kick as it is on one layer and a Delay and a Reverb on the other, a Ducker after those makes room for the kick, keyed by the dry layer; and a pad of a Drum Machine ducks another. What would go round in a loop isn't offered: what comes after the device, its own output, what is itself keyed by one of those. Chains play in the order their keys need, and the sound waits for a key from beside it that comes later (behind a look-ahead, say), so the two meet to the sample. That makes the track later only where the chain that waits is the slowest then. A device moved ahead of what keys it lets go of it, in the same step of the history.
+
+An agent finds the sources with `get_library` `audio_sources`, each track with what is in it, or with `device` only what can key that one. It names one by its key, which stays the same wherever the source is moved: `before:1`, `track:1`, `fader:1`, `device:4`, or `output:4:1` for the first output of device 4.
+
+Sources: [what there is to take](src/model/source.rs), [what keys a device from its own track](src/model/keys.rs), [listening in](src/audio/tap.rs), [the menu](src/ui/sources.rs).
 
 ## Devices and plugins
 
@@ -1270,7 +1277,7 @@ Sources: [what there is to take](src/model/source.rs), [listening in](src/audio/
 
 ### Parallel chains
 
-A device with several outputs (a Drum Machine: one per pad, after its level and pan; a Band Split: one per frequency band of what reaches it; an Audio Layer: its input, once per layer) can send each through a chain of audio effects of its own. An Instrument Layer's layers each take a chain that starts with an instrument (or several) followed by audio effects: every instrument plays the track's notes, so one part plays through several instruments at once. The outputs are then lined up (a chain with a late plugin holds the others back to meet it) and mixed, and the mix goes on through the track's own chain. In the device panel, cards sit edge to edge in chain order: in a panel wider than it is tall, in one row, each the panel's whole height, scrolling sideways; in one taller than it is wide, in one column, each the panel's whole width and as tall as what it holds, scrolling down (a plugin's long list of parameters scrolls inside its card). The line between two devices (beside one across, above one down) is where one is added (hovering it shows a +, clicking it opens what fits there) and where a dragged device is dropped, and each chain ends in a + of its own, a row of its own down a tall panel. A device's outputs and the chain shown follow it. The device's **Outputs** card lists them, an output with effects showing how many; clicking one shows its chain beside it as ordinary cards (one output's at a time: clicking another switches to it, clicking the one shown folds it), with + at its end and the lines between its effects to add more or drop a dragged one, underlined in the device's colour, and a **Mix** card where the chains meet. Folding only hides a chain; it keeps playing. The arrow at a device's start folds it to its name, its outputs and the chain shown with it, until it is unfolded, and the one on its modulators folds them to a strip; both are saved with the project and steps of its history. Effects in a chain are devices like any other: they automate, modulate and keep their presets. Removing the device removes its chains. What comes out of a chain, or of any device in it, can be [another track's input or key a device](#taking-sound-from-another-track). The **Scope** panel (a tab of the Detail panel) draws what the project's Scope devices hear over a window of the song's time, from a 1/16 to 4 bars, that starts on the window's multiples of the song's beats and repeats with the song, so a part that repeats stands still. **Layers** draws each device's sound in its track's colour, **Sum** all of them added up (sample by sample, before they are drawn), **Both** the layers with the sum's edges over them; 1× to 8× enlarges the level. A chip for each device shows or hides its layer, Alt-click shows it alone. With the song stopped it keeps time at the tempo, so notes played live still draw. The devices' sound is only gathered while the panel shows. The two layer devices mix their layers at each layer's level and pan, which their cards list as rows (only for the layers in use), and their **Layers** card names each layer after the first device in its chain (an empty one is Dry on an Audio Layer, Empty on an Instrument Layer). A chain can't hold a device with chains of its own (a Band Split or a layer device). A chain on a band a Band Split has been set without is kept, listed as off and silent, for when it has that band again.
+A device with several outputs (a Drum Machine: one per pad, after its level and pan; a Band Split: one per frequency band of what reaches it; an Audio Layer: its input, once per layer) can send each through a chain of audio effects of its own. An Instrument Layer's layers each take a chain that starts with an instrument (or several) followed by audio effects: every instrument plays the track's notes, so one part plays through several instruments at once. The outputs are then lined up (a chain with a late plugin holds the others back to meet it) and mixed, and the mix goes on through the track's own chain. In the device panel, cards sit edge to edge in chain order: in a panel wider than it is tall, in one row, each the panel's whole height, scrolling sideways; in one taller than it is wide, in one column, each the panel's whole width and as tall as what it holds, scrolling down (a plugin's long list of parameters scrolls inside its card). The line between two devices (beside one across, above one down) is where one is added (hovering it shows a +, clicking it opens what fits there) and where a dragged device is dropped, and each chain ends in a + of its own, a row of its own down a tall panel. A device's outputs and the chain shown follow it. The device's **Outputs** card lists them, an output with effects showing how many; clicking one shows its chain beside it as ordinary cards (one output's at a time: clicking another switches to it, clicking the one shown folds it), with + at its end and the lines between its effects to add more or drop a dragged one, underlined in the device's colour, and a **Mix** card where the chains meet. Folding only hides a chain; it keeps playing. The arrow at a device's start folds it to its name, its outputs and the chain shown with it, until it is unfolded, and the one on its modulators folds them to a strip; both are saved with the project and steps of its history. Effects in a chain are devices like any other: they automate, modulate and keep their presets. Removing the device removes its chains. What comes out of a chain, or of any device in it, can be [another track's input or key a device](#taking-sound-from-another-track). The **Scope** panel (a tab of the Detail panel) draws what the project's Scope devices hear over a window of the song's time, from a 1/16 to 4 bars, that starts on the window's multiples of the song's beats and repeats with the song, so a part that repeats stands still. Each is drawn where in the song it sounds, however late its place in the chains makes it. **Layers** draws each device's sound in its track's colour, **Sum** all of them added up (sample by sample, before they are drawn), **Both** the layers with the sum's edges over them; 1× to 8× enlarges the level. A chip for each device shows or hides its layer, Alt-click shows it alone. With the song stopped it keeps time at the tempo, so notes played live still draw. The devices' sound is only gathered while the panel shows. The two layer devices mix their layers at each layer's level and pan, which their cards list as rows (only for the layers in use), and their **Layers** card names each layer after the first device in its chain (an empty one is Dry on an Audio Layer, Empty on an Instrument Layer). A chain can't hold a device with chains of its own (a Band Split or a layer device). A chain on a band a Band Split has been set without is kept, listed as off and silent, for when it has that band again.
 
 Devices stand in the order of their kinds: note effects, instruments, audio effects, video effects. A new one goes after those of its kind. Where a plugin is there in several formats and none is asked for, an Audio Unit comes last. A parameter that has automation plays as that says, whatever it is set to.
 
@@ -1287,7 +1294,7 @@ In the device panel a click on a device's card (on its name or anywhere nothing 
 | Cmd+A | Picks every device on the track. |
 | Escape | Picks none. |
 
-A copy leaves off what it took from the track it lands on (a sidechain from that track or anything on it, a video input of its picture) and the modulator mappings to devices not copied with it; mappings to the track's volume and pan stay. A modulator goes on following what it did, or the copy of that where it was copied too. Automation lanes belong to the track and are not copied. The devices copied stay on mms's own clipboard, apart from the clips', so they can be pasted onto tracks of another open project too. Which devices are picked is part of the selection, saved with the project and stepped through by Undo, as the clips picked are.
+A copy leaves off a video input of the picture of the track it lands on, a sidechain from there that comes after it, and the modulator mappings to devices not copied with it; mappings to the track's volume and pan stay. A modulator goes on following what it did, or the copy of that where it was copied too. Automation lanes belong to the track and are not copied. The devices copied stay on mms's own clipboard, apart from the clips', so they can be pasted onto tracks of another open project too. Which devices are picked is part of the selection, saved with the project and stepped through by Undo, as the clips picked are.
 
 ### Built-in catalog and parameter order
 
@@ -1792,6 +1799,7 @@ A clip plays its own timeline, its **content**, from its offset, and may loop a 
 
 - **Slices** cut the content into pieces. Each plays a stretch of the clip's **material**, forwards or backwards, with fades or crossfades. Where no slice is, the clip is silent. An unsliced clip is one slice playing all of its material as it is.
 - **Fades** of the clip itself are at its edges. Looped, they are at its loop's: every pass fades in and out, wherever the clip is cut or made longer.
+- A **loop** turned on (by the clip's edge in the arranger, the Loop switch, an agent, or the launcher, which plays a clip round and round) goes round in whole musical steps, so that each pass comes in time whatever the length of a sample: a kick of 1.0054 beats every beat. A length that is a note value, dotted and triplets too, stays as it is. Else it is the bars that fit where less than a quarter of one is left over, as a tail is, the nearest beat, or under a beat the nearest half, quarter, eighth and so on. A loop longer than the file has silence at its end, a shorter one cuts its tail. With Option held, or the grid off, it is just as long as what the clip plays, and the loop's own edges and lengths can be anything.
 - **Material** is what slices play: a MIDI clip's notes, a drawing's frames, a stretch of an audio or video file. A clip keeps its material on one timeline, and each slice points at a stretch of it.
 - Placing a slice over others cuts them back or splits them, as clips do on a track. **Duplicate** makes a slice sharing the original's material: editing a note heard through either changes both. **Copy and paste** sliced into the clip they came from makes linked slices too, playing the same material; pasted into another clip, which can't share it, they get a copy of their own. For a file the copy is the same stretch of the file, so a file's slices paste only into a clip of that file. **Unlink** gives a slice (or every one picked) a copy of its own; **Link** makes the picked slices play what the right-clicked one plays, sharing its material from then on. A note drawn where no slice is, or a frame painted there, gets a new slice filling the gap, with material of its own. **Join** (Cmd+J) makes the picked slices one slice: slices that play on from each other (each the next stretch of the same material, the same way) as they are; a MIDI clip's others as what they play, set down as material of its own; a file's or a drawing's only when they play on from each other.
 

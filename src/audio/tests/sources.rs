@@ -793,3 +793,126 @@ fn bench_sources() {
         more(3)
     );
 }
+
+/// The tone through an Audio Layer: a chain `before` late and a Ducker on its first layer, one `beside`
+/// late on its second. Gives the track, the Ducker and the second layer's output.
+fn ducked_layers(before: u32, beside: u32, ducker: &[(usize, f32)]) -> (Project, Uid, Uid, Branch) {
+    let (mut p, tone) = tone_project();
+    let layers = add(&mut p, tone, "Audio Layer", None, &[(layer::level(0), -6.0), (layer::level(1), -6.0)]);
+    let on = |output| Branch { source: layers, output };
+    if before > 0 {
+        add_late(&mut p, tone, Some(on(0)), before);
+    }
+    let ducker = add(&mut p, tone, "Ducker", Some(on(0)), ducker);
+    add(&mut p, tone, "EQ", Some(on(1)), &[(eq::OUTPUT, -3.0)]);
+    if beside > 0 {
+        add_late(&mut p, tone, Some(on(1)), beside);
+    }
+    (p, tone, ducker, on(1))
+}
+
+#[test]
+fn a_device_keyed_from_its_own_track_plays_as_keyed_by_another_that_plays_the_same() {
+    use crate::model::duck;
+    let played = |p: &Project, threads: bool| {
+        let (_, mut rig) = audio_project(StretchMode::Off, None, ClipKind::Audio);
+        let mut p = p.clone();
+        p.fit_routing();
+        quiet(&mut p);
+        if threads {
+            rig.renderer.share(crate::audio::crew::Crew::of(3, None), true);
+        }
+        rig.sync(&p, false);
+        capture(&mut rig, 2.5)
+    };
+    for (before, beside) in [(0, 0), (10, 0), (0, 10), (10, 5), (5, 10)] {
+        let (mut p, tone, ducker, second) = ducked_layers(before, beside, &[(duck::AMOUNT, 100.0), (duck::LENGTH, 150.0)]);
+        let first = add_late(&mut p, tone, None, 1);
+        let track = p.track_mut(tone).unwrap();
+        let at = track.devices.iter().position(|d| d.id == first).unwrap();
+        track.move_to_chain(at, None, 0);
+        // Another track that is the same, silent, whose sound keys it instead.
+        let other = p.duplicate_tracks(&[tone])[0];
+        p.track_mut(other).unwrap().mute = true;
+        let there = |source: AudioSource| {
+            let ids: Vec<(Uid, Uid)> = p.track(tone).unwrap().devices.iter().zip(&p.track(other).unwrap().devices).map(|(a, b)| (a.id, b.id)).chain([(tone, other)]).collect();
+            source.following(|id| ids.iter().find(|(a, _)| *a == id).unwrap().1)
+        };
+        let plain = played(&p, false);
+        for key in [AudioSource::Output(second), AudioSource::Before(tone), AudioSource::Device(first)] {
+            let keyed = |key| {
+                let mut p = p.clone();
+                p.set_key(ducker, Some(key)).unwrap();
+                p
+            };
+            let own = played(&keyed(key), false);
+            assert!(own != plain, "{key:?} keys it");
+            assert!(own == played(&keyed(key), true), "{key:?}: the same on several threads");
+            // What comes later than what it keys is waited for only on its own track.
+            if key != AudioSource::Output(second) || beside <= before {
+                assert!(own == played(&keyed(there(key)), false), "{key:?}, {before} and {beside} ms late");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_ducker_in_a_layer_meets_what_plays_in_another_to_the_sample() {
+    use crate::model::duck;
+    for (before, beside, ahead) in [(0, 0, 0), (10, 0, 0), (0, 10, 0), (5, 10, 2), (10, 5, 3)] {
+        let (mut p, tone, ducker, second) = ducked_layers(before, beside, &[(duck::MODE, duck::RING as f32), (duck::AMOUNT, 100.0), (duck::LOOKAHEAD, ahead as f32)]);
+        p.set_key(ducker, Some(AudioSource::Output(second))).unwrap();
+        p.fit_routing();
+        let snapshot = snapshot::build(&p, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new());
+        let own = crate::model::lookahead::samples(ahead as f32, SR) as u32;
+        let at = |ms: u32| ms * 48;
+        let slot = snapshot.tracks[0].devices.iter().find(|s| s.id == ducker).unwrap();
+        assert_eq!((slot.meets.len(), slot.key_delay.len()), (at(beside.saturating_sub(before)) as usize, at(before.saturating_sub(beside)) as usize));
+        assert_eq!(snapshot.latency, at(before.max(beside)) + own, "no later than the slowest has it, but for what the ducker takes itself");
+        // Each layer by itself: the other's level down, which is after what the first hears of itself.
+        let played = |f: &dyn Fn(&mut Project)| {
+            let mut p = p.clone();
+            f(&mut p);
+            let (_, mut rig) = audio_project(StretchMode::Off, None, ClipKind::Audio);
+            rig.sync(&p, false);
+            capture(&mut rig, 2.5)
+        };
+        let level = |p: &mut Project, k: usize| {
+            let param = &mut p.track_mut(tone).unwrap().devices[0].params[layer::level(k)];
+            param.value = param.normalize(crate::model::Param::OFF);
+        };
+        let both = played(&|_| {});
+        let key = played(&|p| level(p, 0));
+        let sound = played(&|p| level(p, 1));
+        assert!(rms(&key) > 0.05 && rms(&sound) > 0.05);
+        let ahead = own as usize;
+        let highest: Vec<f32> = (0..key.len()).map(|i| key[i.saturating_sub(ahead)..=i].iter().fold(0.0, |m, k| k.abs().max(m))).collect();
+        let room = |i: usize| highest[i..=i + ahead].iter().sum::<f32>() / (ahead + 1) as f32;
+        let off = (0..key.len() - ahead).map(|i| (sound[i] * (1.0 - room(i).min(1.0)) + key[i] - both[i]).abs()).fold(0.0, f32::max);
+        assert!(off < 2e-5, "{before} and {beside} ms late, {ahead} samples ahead: off by {off}");
+    }
+}
+
+#[test]
+fn a_drum_machines_pad_ducks_another() {
+    use crate::model::duck;
+    let (mut p, tone) = tone_project();
+    p.track_mut(tone).unwrap().clips.clear();
+    // Both at once.
+    notes(&mut p, tone, 36);
+    notes(&mut p, tone, 37);
+    let machine = add(&mut p, tone, "Drum Machine", None, &[]);
+    let on = |output| Branch { source: machine, output };
+    let ducker = add(&mut p, tone, "Ducker", Some(on(1)), &[(duck::AMOUNT, 100.0)]);
+    let played = |p: &Project| {
+        let (_, mut rig) = audio_project(StretchMode::Off, None, ClipKind::Audio);
+        let mut p = p.clone();
+        p.fit_routing();
+        rig.sync(&p, false);
+        capture(&mut rig, 2.5)
+    };
+    let plain = played(&p);
+    p.set_key(ducker, Some(AudioSource::Output(on(0)))).unwrap();
+    assert!(played(&p) != plain, "the first pad ducks the second");
+    assert!(p.set_key(ducker, Some(AudioSource::Output(on(1)))).is_err() && p.set_key(ducker, Some(AudioSource::Device(machine))).is_err());
+}

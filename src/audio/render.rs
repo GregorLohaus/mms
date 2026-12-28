@@ -15,7 +15,7 @@ use super::recording::{Input, Piece};
 use super::sink::Sink;
 use super::tap::{self, At, Tap};
 use crate::audio_data::AudioBuffer;
-use crate::model::{Param, TrackInput, Uid};
+use crate::model::{Param, TrackInput, Turn, Uid};
 
 /// A file being previewed, looping, at the output's rate.
 struct PreviewLoop {
@@ -244,7 +244,11 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
         }
         if let Some(previous) = old.tracks.iter_mut().chain(std::iter::once(&mut old.master)).flat_map(|t| t.devices.iter_mut()).find(|s| s.id == slot.id) {
             slot.key_delay.go_on(&mut previous.key_delay);
+            slot.meets.go_on(&mut previous.meets);
             slot.beside.go_on(&mut previous.beside);
+            if let (Some(gather), Some(previous)) = (&mut slot.gather, &mut previous.gather) {
+                gather.line.go_on(&mut previous.line);
+            }
             let several = |lines: &mut [DelayLine], before: &mut [DelayLine]| lines.iter_mut().zip(before).for_each(|(line, before)| line.go_on(before));
             several(&mut slot.output_delays, &mut previous.output_delays);
             several(&mut slot.own, &mut previous.own);
@@ -999,13 +1003,22 @@ impl Others<'_> {
     }
 }
 
+/// Gives the device in `slot` of the track at `ti` what keys it from that track, whose `taps` have it by now.
+fn own_key(slot: &mut DeviceSlot, ti: usize, taps: &[Tap], len: usize) {
+    if let Some(from) = slot.sidechain.filter(|from| from.track == ti) {
+        slot.key = taps[from.tap].block.clone();
+        slot.key_delay.process(&mut slot.key, len);
+    }
+}
+
 /// Plays a slice of the track at `ti`, all that goes into it having been played.
 fn play_track(ti: usize, track: &mut TrackSnapshot, tracks: &Others, slice: &Slice, work: &mut Work) {
     let Slice { ctx, written, from, end, wrap, loop_range: (loop_start, loop_end), playing, rounded, chase, .. } = *slice;
     let (len, beats_per_sample) = (ctx.len, ctx.beats_per_sample);
     for slot in &mut track.devices {
-        if let Some(from) = slot.sidechain {
-            slot.key = tracks.tap(from, &track.taps);
+        // One on this track is still to be played (see `own_key`).
+        if let Some(from) = slot.sidechain.filter(|from| from.track != ti) {
+            slot.key = tracks.peek(from.track).taps[from.tap].block.clone();
             slot.key_delay.process(&mut slot.key, len);
         }
     }
@@ -1083,6 +1096,7 @@ fn play_track(ti: usize, track: &mut TrackSnapshot, tracks: &Others, slice: &Sli
     }
     track.clips.process(&mut track.state.block, len);
     monitor(&slice.incoming, taken.as_ref(), track, len, slice.sounds);
+    tap::give(&mut track.taps, At::Before, &track.state.block);
     work.notes_a.clear();
     if chase {
         let first = track.notes.partition_point(|(b, _)| *b < from);
@@ -1222,6 +1236,7 @@ fn play_track(ti: usize, track: &mut TrackSnapshot, tracks: &Others, slice: &Sli
         }
         hear_own(ears, Listens::Before(j), &state.block, devices, at, &ctx, &slice.sinks.reports);
         let slot = &mut devices[j];
+        own_key(slot, ti, taps, len);
         if !slot.enabled {
             // An effect that is off lets through what comes to it; an instrument plays nothing.
             if !slot.instrument {
@@ -1262,35 +1277,39 @@ fn play_track(ti: usize, track: &mut TrackSnapshot, tracks: &Others, slice: &Sli
         for (block, line) in blocks.iter_mut().zip(&mut slot.own) {
             line.process(block, len);
         }
-        for k in 0..devices.len() {
-            if let Some((source, output)) = devices[k].branch
-                && source == j
-                && let Some(block) = blocks.get_mut(output)
-            {
-                hear_own(ears, Listens::Before(k), block, devices, at, &ctx, &slice.sinks.reports);
-                let fx = &mut devices[k];
-                if fx.enabled {
-                    effects.run(k, fx, &ctx, block, taps);
-                    project(fx, &ctx, &slice.sinks.reports);
-                } else if !fx.instrument {
-                    tap::give(taps, At::Device(k), block);
+        let mut own = Block::default();
+        let turns = std::mem::take(&mut devices[j].turns);
+        for turn in &turns {
+            match *turn {
+                Turn::Device(k) => {
+                    let Some(block) = devices[k].branch.and_then(|(_, output)| blocks.get_mut(output)) else { continue };
+                    devices[k].meets.process(block, len);
+                    hear_own(ears, Listens::Before(k), block, devices, at, &ctx, &slice.sinks.reports);
+                    let fx = &mut devices[k];
+                    own_key(fx, ti, taps, len);
+                    if fx.enabled {
+                        effects.run(k, fx, &ctx, block, taps);
+                        project(fx, &ctx, &slice.sinks.reports);
+                    } else if !fx.instrument {
+                        tap::give(taps, At::Device(k), block);
+                    }
+                }
+                Turn::Output(k) => {
+                    let slot = &mut devices[j];
+                    let (Some(block), Some(delay)) = (blocks.get_mut(k), slot.output_delays.get_mut(k)) else { continue };
+                    match &mut slot.processor {
+                        Some(Processor::Instrument(inst)) => inst.mix_output(&ctx, &slot.values, k, block),
+                        Some(Processor::Effect(fx)) => fx.mix_output(&ctx, &slot.values, k, block),
+                        _ => {}
+                    }
+                    tap::give(taps, At::Output(j, k), block);
+                    delay.process(block, len);
+                    mix(if slot.apart { &mut own } else { &mut state.block }, block, len);
                 }
             }
         }
         let slot = &mut devices[j];
-        let mut own = Block::default();
-        let into = if slot.apart { &mut own } else { &mut state.block };
-        for (k, (block, delay)) in blocks.iter_mut().zip(&mut slot.output_delays).enumerate() {
-            match &mut slot.processor {
-                Some(Processor::Instrument(inst)) => inst.mix_output(&ctx, &slot.values, k, block),
-                Some(Processor::Effect(fx)) => fx.mix_output(&ctx, &slot.values, k, block),
-                _ => {}
-            }
-            tap::give(taps, At::Output(j, k), block);
-            delay.process(block, len);
-            mix(into, block, len);
-        }
-        slot.outputs = blocks;
+        (slot.turns, slot.outputs) = (turns, blocks);
         if slot.apart {
             slot.beside.process(&mut state.block, len);
             mix(&mut state.block, &own, len);
@@ -1917,7 +1936,8 @@ impl Renderer {
         let from = if playing { self.wrap_from.take().unwrap_or(ctx.beat) } else { ctx.beat };
         let chase = playing && self.count_in.is_none() && std::mem::take(&mut self.chase);
         let (window, buckets) = (f64::from_bits(self.shared.scope_window.load(Ordering::Relaxed)), self.shared.scope_buckets.load(Ordering::Relaxed) as usize);
-        self.scopes().begin(window, buckets);
+        let late = self.snapshot.latency;
+        self.scopes().begin(window, buckets, late);
         let live = self.live.as_ref().map(|live| Playing {
             target: live.target,
             notes: &live.notes,

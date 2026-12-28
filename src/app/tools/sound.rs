@@ -27,7 +27,7 @@ const WHAT: Param = Param::new("what", Kind::Choice(|| vec!["device", "modulator
 const WHICH_OUTPUT: Param = Param { needed: true, about: "Which output, from 1", ..OUTPUT };
 const DEVICES_: Param = Param::new("devices", Kind::List(&Kind::Id), "The ids of devices of one track").needed();
 const AFTER: Param = Param::new("after", Kind::Id, "The device they go after, by its id; without it, the last places they fit");
-const KEY_SOURCE: Param = Param::new("source", Kind::Text, "What it listens to, by its key (get_library audio_sources), on another track than its own but for a Visualizer");
+const KEY_SOURCE: Param = Param::new("source", Kind::Text, "What it listens to, by its key (get_library audio_sources with `device` lists them): on another track, or on its own what comes before it, but for a Visualizer, which draws any");
 const PICTURE_OF: Param = Param::new("from_track", Kind::Id, "The track whose picture it is, by its id");
 const INPUT: Param = Param::new("input", Kind::Text, "What the input is called (get_device inputs)").needed();
 

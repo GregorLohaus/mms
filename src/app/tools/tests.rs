@@ -231,6 +231,53 @@ fn a_track_takes_the_sound_of_a_device_deep_in_another() {
 }
 
 #[test]
+fn a_device_is_keyed_from_the_layer_beside_it() {
+    let mut mms = Quiet::new();
+    let track = mms.app.project.tracks[0].id.0;
+    let add = |mms: &mut Quiet, name: &str, on: Option<&Value>| {
+        let mut args = json!({ "action": "add", "track": track, "name": name });
+        if let Some(on) = on {
+            args.as_object_mut().unwrap().extend(json!({ "output_of": on, "output": 1 }).as_object().unwrap().clone());
+        }
+        mms.get("devices", args)["device"].clone()
+    };
+    let layers = add(&mut mms, "Audio Layer", None);
+    let ducker = add(&mut mms, "Ducker", Some(&layers));
+    let sources = mms.get("get_library", json!({ "action": "audio_sources", "device": ducker }))["sources"].clone();
+    let own = &sources[0];
+    let layer = &own["within"][1];
+    assert_eq!((&own["key"], &layer["name"], &layer["key"]), (&Value::Null, &json!("Audio Layer"), &Value::Null), "neither can be picked itself: {own}");
+    assert_eq!(own["within"][0]["key"], json!(format!("before:{track}")));
+    assert_eq!(layer["within"], json!([{ "name": "Layer 2", "key": format!("output:{layers}:2") }]));
+    let key = |source: &Value| json!({ "action": "key_input", "device": ducker, "source": source });
+    mms.step("devices", key(&layer["within"][0]["key"]), "Sidechain");
+    for wrong in [format!("track:{track}"), format!("device:{layers}"), format!("output:{layers}:1")] {
+        assert!(mms.call("devices", key(&json!(wrong))).unwrap_err().contains("loop"));
+    }
+    assert_eq!(mms.get("get_state", json!({}))["tracks"][0]["devices"][1]["key_input"], layer["within"][0]["key"]);
+}
+
+#[test]
+fn a_clips_loop_is_turned_on_in_whole_steps_and_set_as_given() {
+    let mut mms = Quiet::new();
+    let project = &mut mms.app.project;
+    let clip = project.new_clip(crate::model::ClipKind::Audio, 0.0, 1.0054);
+    let id = clip.id.0;
+    project.tracks[0].clips.push(clip);
+    mms.app.step("Clip");
+    for (given, is) in [(json!({ "on": true }), json!([0.0, 1.0])), (json!({ "range": [0.0, 1.0054] }), json!([0.0, 1.0054])), (json!({}), Value::Null)] {
+        let mut args = json!({ "action": "loop", "clip": id });
+        args.as_object_mut().unwrap().extend(given.as_object().unwrap().clone());
+        if is.is_null() {
+            mms.get("clips", json!({ "action": "loop", "clip": id, "range": [0.0, 0.5] }));
+        }
+        mms.step("clips", args.clone(), "Clip Loop");
+        mms.get("clips", args);
+        assert_eq!(mms.get("get_clips", json!({ "action": "list" }))["clips"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["loop"], is, "{given}");
+    }
+}
+
+#[test]
 fn an_agent_draws_a_duckers_curve_and_it_is_undone_as_the_users() {
     let mut mms = Quiet::new();
     let track = mms.app.project.tracks[0].id.0;

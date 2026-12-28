@@ -24,6 +24,7 @@ pub mod humanize;
 pub mod ids;
 mod input;
 mod join;
+mod keys;
 mod launcher;
 pub mod lfo;
 pub mod mask;
@@ -52,7 +53,7 @@ pub mod velocity;
 
 pub use bank::Banked;
 pub use input::{Monitor, TrackInput};
-pub use launcher::{MIN_ROWS as MIN_LAUNCHER_ROWS, Slot, looped};
+pub use launcher::{MIN_ROWS as MIN_LAUNCHER_ROWS, Slot, lap, looped};
 #[cfg(test)]
 pub use launcher::fill as launcher_fill;
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value, value_from as automation_from};
@@ -70,6 +71,7 @@ pub use modulator::{MAP_AMOUNT, Modulation, Modulator, Source as ModSource, leng
 pub use returns::TrackSend;
 pub use ranges::{Material, SliceBoard};
 pub use time_ranges::{TimeBoard, View};
+pub use keys::{KeySources, Turn};
 pub use source::{AudioSource, Outlet};
 pub use scale::{NOTE_NAMES, Scale, ScaleKind, nearest_note};
 pub use settings::{AudioExport, Settings, default_roots};
@@ -1267,6 +1269,11 @@ impl Project {
         seconds_per_beat(self.tempo)
     }
 
+    /// How many beats a bar of the song's first section has, which loops are fitted to.
+    pub fn bar(&self) -> f64 {
+        self.beats_per_bar as f64
+    }
+
     pub fn beats_to_seconds(&self, beats: f64) -> f64 {
         beats_to_seconds(beats, self.tempo)
     }
@@ -1793,7 +1800,7 @@ mod tests {
         }
         let beats = || (0..100).map(|i| 8.0 + i as f64 * 0.1);
         // Split, joined or played by the launcher it fades where it did.
-        let looped = launcher::looped(&whole, 8.0, 8.0, 18.0);
+        let looped = launcher::looped(&whole, 4.0, 8.0, 8.0, 18.0);
         assert!(beats().all(|b| near(looped.fade_gain(b), whole.fade_gain(b))));
         let right = p.split_clip(id, 12.6).unwrap();
         let heard = |p: &Project, b: f64| {

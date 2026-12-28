@@ -2180,6 +2180,102 @@ fn scope_devices_pass_their_sound_on_and_send_it_over_the_window() {
     assert!(idle.lines.is_empty(), "with no panel showing it, nothing is sent");
 }
 
+/// A track whose clip of a click goes round every `round` beats from the start of the song.
+fn clicking(round: f64, tempo: f64) -> (Project, Rig) {
+    let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    project.tempo = tempo;
+    let clip = &mut project.tracks[0].clips[0];
+    (clip.start, clip.length, clip.loop_region) = (0.0, 64.0, Some((0.0, round)));
+    let mut click = vec![0f32; (SR * 0.5) as usize];
+    click[100..400].iter_mut().enumerate().for_each(|(i, x)| *x = 0.5 - i as f32 / 600.0);
+    let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+    media.insert_audio(std::path::Path::new("/virtual/sine.wav"), crate::audio_data::AudioBuffer::new(SR as u32, click.clone(), click));
+    rig.media = Some(media);
+    (project, rig)
+}
+
+/// The sample each click starts at.
+fn clicks(out: &[f32]) -> Vec<usize> {
+    (1..out.len()).filter(|i| out[*i] > 0.2 && out[i - 1] < 0.02).collect()
+}
+
+#[test]
+fn a_loop_of_a_beat_stays_in_time_however_often_it_comes_round() {
+    for tempo in [120.0, 133.0, 97.3] {
+        let (project, mut rig) = clicking(1.0, tempo);
+        rig.sync(&project, false);
+        let out = capture(&mut rig, 60.0 / tempo as f32 * 48.0);
+        let at = clicks(&out);
+        assert!(at.len() >= 46, "{}", at.len());
+        let beat = SR as f64 * 60.0 / tempo;
+        for at in at {
+            let k = (at as f64 / beat).round();
+            let off = at as f64 - 100.0 - k * beat;
+            assert!(off.abs() <= 1.0, "at {tempo}, round {k}: {off} samples off");
+        }
+    }
+    // One that isn't a note value comes later and later, as one was reported: turned on, it is fitted.
+    let (mut project, mut rig) = clicking(1.0054, 120.0);
+    let clip = &mut project.tracks[0].clips[0];
+    (clip.length, clip.loop_region) = (1.0054, None);
+    clip.set_looping(true, Some(4.0));
+    assert_eq!((clip.length, clip.loop_region), (1.0, Some((0.0, 1.0))));
+    clip.length = 32.0;
+    rig.sync(&project, false);
+    let at = clicks(&capture(&mut rig, 12.0));
+    assert!(at.contains(&(100 + 20 * 24000)), "{at:?}");
+}
+
+#[test]
+fn the_scope_draws_every_device_where_in_the_song_it_sounds_however_late() {
+    use super::scope::{SUM, Traces};
+    use crate::model::{Branch, layer};
+    const BUCKETS: usize = 2400;
+    let (mut project, mut rig) = clicking(1.0, 120.0);
+    let track = project.tracks[0].id;
+    let clip = project.tracks[0].clips[0].clone();
+    let layers = project.new_id();
+    let mut device = Device::create("Audio Layer", layers).unwrap();
+    device.params[layer::level(0)].value = 1.0;
+    project.tracks[0].devices.push(device);
+    // One in a layer behind what is late, one in the layer beside, one after both; and on another track.
+    late(&mut project, track, 10);
+    project.tracks[0].devices.last_mut().unwrap().branch = Some(Branch { source: layers, output: 0 });
+    let mut scopes = Vec::new();
+    for output in [Some(0), Some(1), None] {
+        let id = project.new_id();
+        project.tracks[0].insert_in_chain(Device::create("Scope", id).unwrap(), output.map(|output| Branch { source: layers, output }), 99);
+        scopes.push(id);
+    }
+    late(&mut project, track, 5);
+    let other = project.add_track("Other");
+    let id = project.new_id();
+    project.track_mut(other).unwrap().clips.push(crate::model::Clip { id, ..clip });
+    let id = project.new_id();
+    project.track_mut(other).unwrap().devices.push(Device::create("Scope", id).unwrap());
+    scopes.push(id);
+    let (tx, mut rx) = rtrb::RingBuffer::new(1 << 18);
+    rig.renderer.connect_scopes(tx);
+    rig.shared.scope_buckets.store(BUCKETS as u32, Ordering::Relaxed);
+    rig.shared.scope_window.store(1f64.to_bits(), Ordering::Relaxed);
+    rig.sync(&project, false);
+    capture(&mut rig, 10.0);
+    let mut traces = Traces::default();
+    traces.set_window(1.0, BUCKETS);
+    while let Ok(p) = rx.pop() {
+        traces.take(p);
+    }
+    // The click is 100 samples in, ten to a stretch, and nothing before it.
+    for id in scopes.iter().chain([&SUM]) {
+        let line = &traces.lines[id];
+        let from = line.iter().position(|v| v[1] > 0.05);
+        assert!(from.is_some_and(|from| (9..=11).contains(&from)), "{id:?} starts at {from:?}");
+    }
+    let most = |id: &Uid| traces.lines[id].iter().fold(0f32, |m, v| m.max(v[1]));
+    let all: f32 = scopes.iter().map(most).sum();
+    assert!((most(&SUM) - all).abs() < 0.05 * all, "added up they are on top of each other: {} of {all}", most(&SUM));
+}
+
 /// Both channels, apart.
 fn capture_stereo(rig: &mut Rig, seconds: f32) -> (Vec<f32>, Vec<f32>) {
     let mut buf = vec![0f32; BLOCK * 2];

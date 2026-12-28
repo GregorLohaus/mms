@@ -9,6 +9,8 @@ use crate::model::AudioSource;
 /// Where on its track something is taken, by position in the snapshot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum At {
+    /// Before the track's devices.
+    Before,
     /// Out of the device in a slot.
     Device(usize),
     /// Out of the chain on an output of the device in a slot.

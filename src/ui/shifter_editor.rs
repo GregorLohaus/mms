@@ -52,7 +52,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             if choice(ui, track, device, index, labels, color) {
                 session.action_label = Some("Frequency Shifter".into());
             }
-            widgets::note_cell(ui, about);
+            widgets::explain_cell(ui, about);
         });
     };
     picks(table, track, "Mode", f::MODE, &f::MODES, if ring { "the sound times a carrier: its partials moved both ways by each of the carrier's" } else { "every partial moved by as many Hz, up or down" });
@@ -93,7 +93,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         if choice(ui, track, device, f::SYNC, &["Off", "On"], color) {
             session.action_label = Some("Frequency Shifter".into());
         }
-        widgets::note_cell(ui, "the Delay as a note value of the tempo");
+        widgets::explain_cell(ui, "the Delay as a note value of the tempo");
     });
     let mut list = vec![(f::FEEDBACK, "Feedback")];
     list.extend(if values[f::SYNC] >= 0.5 { vec![(f::DIVISION, "Division"), (f::FEEL, "Feel")] } else { vec![(f::TIME, "Delay")] });

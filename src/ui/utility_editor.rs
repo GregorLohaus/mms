@@ -147,13 +147,13 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                         session.action_label = Some("Utility".into());
                     }
                 }
-                widgets::note_cell(ui, "turns a side upside down");
+                widgets::explain_cell(ui, "turns a side upside down");
             });
             table.heading_with("DC Filter", |ui| {
                 if choice(ui, track, device, u::DC_FILTER, &["Off", "On"], color) {
                     session.action_label = Some("Utility".into());
                 }
-                widgets::note_cell(ui, "takes off a constant offset");
+                widgets::explain_cell(ui, "takes off a constant offset");
             });
         });
     });

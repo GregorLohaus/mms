@@ -165,10 +165,10 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.heading_with("Exciter", |ui| choice(ui, track, device, s::EXCITER, &s::EXCITERS, color));
             if exciter == s::BOW {
                 knobs(table, track, device, session, color, &[(s::PRESSURE, "Pressure"), (s::BOW_ATTACK, "Attack"), (s::NOISE, "Hair")]);
-                table.note("The bow sticks to the string and slips; pressing harder grinds, and its hair rasps, more before it is up to speed. A note's pressure draws the bow faster");
+                table.explain("The bow sticks to the string and slips; pressing harder grinds, and its hair rasps, more before it is up to speed. A note's pressure draws the bow faster");
             } else {
                 knobs(table, track, device, session, color, &[(s::HARDNESS, "Hardness"), (s::TENSION, "Tension"), (s::NOISE, "Scrape")]);
-                table.note("A harder pick or felt hammer is brighter, a softer note rounder. Tension starts a hard note sharp, settling as it rings down; Scrape adds pick or hammer thump");
+                table.explain("A harder pick or felt hammer is brighter, a softer note rounder. Tension starts a hard note sharp, settling as it rings down; Scrape adds pick or hammer thump");
             }
         });
         let string = theme::clip_loop();
@@ -176,12 +176,12 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.heading("String");
             knobs(table, track, device, session, string, &[(s::POSITION, "Position"), (s::DECAY, "Decay"), (s::DAMPING, "Damping"), (s::RELEASE, "Release"), (s::STIFFNESS, "Stiffness"), (s::FINGER, "Finger")]);
             table.heading_with("Touch", |ui| choice(ui, track, device, s::TOUCH, &s::TOUCHES, string));
-            table.note("Position from the bridge; Decay is how long C3 rings, longer down the keys and shorter up them, Damping takes the highs sooner. Stiffness stretches the upper partials sharp, as a piano's; Finger dulls the nut end, as on a fretless; a Touch at a node sounds that harmonic");
+            table.explain("Position from the bridge; Decay is how long C3 rings, longer down the keys and shorter up them, Damping takes the highs sooner. Stiffness stretches the upper partials sharp, as a piano's; Finger dulls the nut end, as on a fretless; a Touch at a node sounds that harmonic");
         });
         row.block(|table| {
             table.heading("Strings");
             knobs(table, track, device, session, string, &[(s::STRINGS, "Strings"), (s::DETUNE, "Detune"), (s::SYMPATHY, "Sympathy")]);
-            table.note("Up to three strings a note, coupled at the bridge or bowed together as an ensemble; Sympathy lets the sounding strings set each other ringing");
+            table.explain("Up to three strings a note, coupled at the bridge or bowed together as an ensemble; Sympathy lets the sounding strings set each other ringing");
         });
         let body = theme::violet();
         row.block(|table| {
@@ -198,13 +198,13 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             knobs(table, track, device, session, body, &[(s::BODY_AMOUNT, "Amount")]);
             table.heading("Mics");
             knobs(table, track, device, session, body, &[(s::MIC_POSITION, "Position"), (s::MIC_WIDTH, "Width"), (s::MIC_MIX, "Mix")]);
-            table.note("Two on the string, left and right, either side of their Position; Mix is them against the body");
+            table.explain("Two on the string, left and right, either side of their Position; Mix is them against the body");
         });
         let play = theme::text_dim();
         row.block(|table| {
             table.heading_with("Play", |ui| choice(ui, track, device, s::VOICES, &s::VOICE_MODES, play));
             knobs(table, track, device, session, play, &[(s::GLIDE, "Glide"), (s::VIBRATO, "Vibrato"), (s::VIBRATO_RATE, "Rate"), (s::STRUM, "Strum"), (s::TUNE, "Tune"), (s::VELOCITY, "Velocity"), (s::VOLUME, "Volume")]);
-            table.note("Mono and Legato play one note, a new one retuning the string over the Glide: a slurred pluck is a hammer-on, a slurred bow goes on bowing (Mono plucks or bows again). Vibrato comes in after the onset; Strum spreads a chord's notes, low to high");
+            table.explain("Mono and Legato play one note, a new one retuning the string over the Glide: a slurred pluck is a hammer-on, a slurred bow goes on bowing (Mono plucks or bows again). Vibrato comes in after the onset; Strum spreads a chord's notes, low to high");
             mpe(table, track, device, session);
         });
     });

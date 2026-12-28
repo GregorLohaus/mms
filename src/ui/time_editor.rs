@@ -41,7 +41,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     scope(table, device, session, SCOPE_H, false, false);
     map(table, track, device, session, time);
     knobs(table, track, device, session, theme::accent(), &[(time::SMOOTH, "Smooth"), (time::MIX, "Mix")]);
-    table.note("Across: the cycle. Up and down: how far back the input played then is, each step an eighth of a cycle. Along the top it plays as it comes, sloping down it slows (a cycle down over the cycle holds it, silent as a stopped tape is; two plays it backwards), rising it catches up. Smooth is how long it fades over to where the line jumps, before it jumps there: what starts at a jump keeps its attack.");
+    table.explain("Across: the cycle. Up and down: how far back the input played then is, each step an eighth of a cycle. Along the top it plays as it comes, sloping down it slows (a cycle down over the cycle holds it, silent as a stopped tape is; two plays it backwards), rising it catches up. Smooth is how long it fades over to where the line jumps, before it jumps there: what starts at a jump keeps its attack.");
 }
 
 fn cycle_of(track: &mut Track, device: Uid) -> Option<&mut crate::model::Cycle> {

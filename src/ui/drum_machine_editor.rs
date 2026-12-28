@@ -320,7 +320,7 @@ fn patterns(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Kit
     for edit in graph.lanes(|lane, step| p.steps[order[lane]][step] as i32 % 4) {
         p.steps[order[edit.lane]][edit.step] = edit.value as u8;
     }
-    table.note("Click a step: normal, accent, soft, off. Holding a pattern's note plays it from its first step, as Play and starting the song do.");
+    table.explain("Click a step: normal, accent, soft, off. Holding a pattern's note plays it from its first step, as Play and starting the song do.");
 }
 
 fn pattern_key(device: Uid) -> egui::Id {

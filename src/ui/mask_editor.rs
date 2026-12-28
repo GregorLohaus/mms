@@ -80,7 +80,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                     table.note(if chosen { "Mute that track to use it only as a mask" } else { "No track chosen: the picture stays whole" });
                 }
                 _ => {
-                    table.note("Masks next to one another make one: each adds to what those before it keep, takes from it, or keeps only what both do");
+                    table.explain("Masks next to one another make one: each adds to what those before it keep, takes from it, or keeps only what both do");
                 }
             }
         });

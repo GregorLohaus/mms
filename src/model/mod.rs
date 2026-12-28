@@ -573,6 +573,17 @@ impl Project {
         id
     }
 
+    /// Adds a track beside `id`, above it or below (a group with all that is in it), in the group it is in.
+    pub fn add_track_beside(&mut self, id: Uid, below: bool) -> Option<Uid> {
+        let index = self.track_index(id).filter(|i| !self.tracks[*i].is_return)?;
+        let parent = self.tracks[index].parent;
+        let at = if below { self.block_end(index) } else { index };
+        let next = self.tracks.get(at).filter(|t| t.parent == parent && !t.is_return).map(|t| t.id);
+        let added = self.add_track(self.next_track_name());
+        self.move_tracks(&[added], next, parent);
+        Some(added)
+    }
+
     /// Copies tracks (a group with everything inside it) right after their originals, with every clip,
     /// device, plugin state and automation lane. References inside a copied block follow the copy;
     /// references to tracks outside it (a sidechain from the kick, an input, a video input) stay as they were.
@@ -1695,6 +1706,22 @@ mod tests {
         let id = clip.id;
         p.track_mut(t).unwrap().clips.push(clip);
         (p, t, id)
+    }
+
+    #[test]
+    fn a_track_is_added_beside_another_in_its_group() {
+        let mut p = Project::empty();
+        let [a, b, c] = ["A", "B", "C"].map(|name| p.add_track(name));
+        let g = p.group_tracks(&[b]).unwrap();
+        let r = p.add_return(None);
+        let place = |p: &Project, id: Uid| (p.track_index(id).unwrap(), p.track(id).unwrap().parent);
+        // A, the group, B, C, the return.
+        for (beside, below, at) in [(a, false, (0, None)), (a, true, (1, None)), (b, false, (2, Some(g))), (b, true, (3, Some(g))), (g, false, (1, None)), (g, true, (3, None)), (c, true, (4, None))] {
+            let mut p = p.clone();
+            let added = p.add_track_beside(beside, below).unwrap();
+            assert_eq!(place(&p, added), at, "beside {beside:?}, below: {below}");
+        }
+        assert_eq!(p.add_track_beside(r, true), None);
     }
 
     #[test]

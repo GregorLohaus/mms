@@ -138,11 +138,13 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 synth(table, track, device, session, color);
             } else {
                 let keyed = track.devices.iter().any(|d| d.id == device && d.sidechain.is_some());
-                table.note(match (carrier, keyed) {
-                    (_, false) => "Pick the other sound as the sidechain above: without one, the input is both the voice and the carrier",
-                    (v::SIDECHAIN, _) => "The sidechain is heard, saying what the input says",
-                    _ => "The input is heard, saying what the sidechain says",
-                });
+                match (carrier, keyed) {
+                    (_, false) => {
+                        table.note("Pick the other sound as the sidechain above: without one, the input is both the voice and the carrier");
+                    }
+                    (v::SIDECHAIN, _) => table.explain("The sidechain is heard, saying what the input says"),
+                    _ => table.explain("The input is heard, saying what the sidechain says"),
+                }
             }
         });
         row.block(|table| {

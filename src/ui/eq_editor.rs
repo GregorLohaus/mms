@@ -497,13 +497,13 @@ pub(super) fn dynamic_eq(table: &mut Table<'_>, track: &mut Track, device: Uid, 
             if choice(ui, track, device, d::band(i, d::WHEN), &d::WHENS, color) {
                 session.action_label = Some("EQ Band When".into());
             }
-            widgets::note_cell(ui, if set_to.below { "it moves while its part is quieter than the threshold" } else { "it moves while its part is louder than the threshold" });
+            widgets::explain_cell(ui, if set_to.below { "it moves while its part is quieter than the threshold" } else { "it moves while its part is louder than the threshold" });
         });
         table.heading_with("Hears", |ui| {
             if choice(ui, track, device, d::band(i, d::HEARS), &d::HEARD, color) {
                 session.action_label = Some("EQ Band Hears".into());
             }
-            widgets::note_cell(ui, if set_to.keyed { "its part of the sidechain, or of the sound where none is picked" } else { "its part of the sound itself, whatever the sidechain" });
+            widgets::explain_cell(ui, if set_to.keyed { "its part of the sidechain, or of the sound where none is picked" } else { "its part of the sound itself, whatever the sidechain" });
         });
         list.extend([(d::FREQ, "Freq"), (d::GAIN, "Gain"), (d::Q, "Q"), (d::RANGE, "Range"), (d::THRESHOLD, "Threshold"), (d::ATTACK, "Attack"), (d::RELEASE, "Release")].map(|(f, name)| (d::band(i, f), name, color)));
     }

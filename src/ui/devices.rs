@@ -792,7 +792,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             let name = format!("Mix of {}", track.devices[index].name);
                             Some(widgets::card(ui, item, rect, &name, kind_color(track.devices[index].kind), Pick::No, |ui| card(ui, rect, flow, item, &name, |table| {
                                 table.heading("Mix");
-                                table.note("The outputs, mixed, go on through the track's chain");
+                                table.explain("The outputs, mixed, go on through the track's chain");
                             })).0)
                         }
                         Item::Device(index) => {
@@ -897,7 +897,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         }
                                         if kind == DeviceKind::VideoFx {
                                             if track.devices[index].generator() {
-                                                table.note("Generator: draws its own picture where the track has no clip");
+                                                table.explain("Generator: draws its own picture where the track has no clip");
                                             }
                                             input_pickers(table, &mut track.devices[index], &sources);
                                             if extras_editor(table, &mut track.devices[index]) {
@@ -956,7 +956,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                     });
                                     output_rows(table, track, index, accent, session);
                                     if name == "Scope" {
-                                        table.note("Draws what it hears in the Scope panel, and passes it on as it came");
+                                        table.explain("Draws what it hears in the Scope panel, and passes it on as it came");
                                         return;
                                     }
                                     if name == "Ducker" {

@@ -69,29 +69,29 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.line(|ui| choice(ui, track, device, o::PERCUSSION, &o::PERCUSSIONS, strike));
             table.row("Level", |ui| choice(ui, track, device, o::PERCUSSION_LEVEL, &o::PERCUSSION_LEVELS, strike));
             table.row("Decay", |ui| choice(ui, track, device, o::PERCUSSION_DECAY, &o::PERCUSSION_DECAYS, strike));
-            table.note("Struck by a note played with every other key up, on the second or third harmonic. While it is on the 1' drawbar is silent, as it takes that one's contacts; at Normal the others are 3 dB down");
+            table.explain("Struck by a note played with every other key up, on the second or third harmonic. While it is on the 1' drawbar is silent, as it takes that one's contacts; at Normal the others are 3 dB down");
             let scan = theme::violet();
             table.heading("Vibrato");
             table.line(|ui| choice(ui, track, device, o::VIBRATO, &o::VIBRATOS, scan));
-            table.note("V is a vibrato, C the chorus it makes with the sound itself, each deeper from 1 to 3. The percussion goes round it");
+            table.explain("V is a vibrato, C the chorus it makes with the sound itself, each deeper from 1 to 3. The percussion goes round it");
         });
         let keys = theme::solo();
         row.block(|table| {
             table.heading("Keys");
             knobs(table, track, device, session, keys, &[(o::CLICK, "Click"), (o::LEAKAGE, "Leakage"), (o::TUNE, "Tune"), (o::VELOCITY, "Velocity")]);
-            table.note("Click is how suddenly a key's nine contacts close, and how they bounce; Leakage how much of the other wheels comes through. At no Velocity every key is as loud, as on the original");
+            table.explain("Click is how suddenly a key's nine contacts close, and how they bounce; Leakage how much of the other wheels comes through. At no Velocity every key is as loud, as on the original");
             mpe(table, track, device, session);
         });
         let tube = theme::arm();
         row.block(|table| {
             table.heading("Amplifier");
             knobs(table, track, device, session, tube, &[(o::SWELL, "Swell"), (o::DRIVE, "Drive"), (o::TONE, "Tone"), (o::VOLUME, "Volume")]);
-            table.note("Swell is the pedal, before the tubes: further down it drives them harder, and it leaves more of the lows as it comes up");
+            table.explain("Swell is the pedal, before the tubes: further down it drives them harder, and it leaves more of the lows as it comes up");
         });
         row.block(|table| {
             table.heading_with("Speaker", |ui| choice(ui, track, device, o::SPEAKER, &o::SPEAKERS, rotors[0]));
             if direct {
-                table.note("Direct is the amplifier's own sound, past the speaker and its microphones. For a speaker that stands still, use Rotary at Stop");
+                table.explain("Direct is the amplifier's own sound, past the speaker and its microphones. For a speaker that stands still, use Rotary at Stop");
                 table.ui().disable();
             }
             table.line(|ui| choice(ui, track, device, o::ROTARY + r::SPEED, &r::SPEEDS, rotors[0]));

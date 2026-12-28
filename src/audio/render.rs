@@ -219,7 +219,8 @@ fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
     }
     for slot in &mut new.devices {
         match &mut slot.processor {
-            None => slot.processor = take_processor(old, slot.id),
+            None if slot.plays => slot.processor = take_processor(old, slot.id),
+            None => {}
             Some(Processor::NoteEffect(fx)) => {
                 if let Some(Processor::NoteEffect(mut before)) = take_processor(old, slot.id) {
                     fx.take_over(before.as_mut());

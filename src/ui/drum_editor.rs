@@ -193,7 +193,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         row.block(|table| {
             table.heading_with("Tone", |ui| choice(ui, track, device, drum::WAVE, &drum::WAVES, color));
             knobs(table, track, device, session, color, &[(drum::TONE_LEVEL, "Level"), (drum::PITCH, "Pitch"), (drum::TONE_DECAY, "Decay"), (drum::OVERTONE, "Overtone"), (drum::OVERTONE_LEVEL, "Ring"), (drum::FM, "FM"), (drum::SWEEP, "Sweep"), (drum::SWEEP_TIME, "Sweep Time"), (drum::BEND, "Bend"), (drum::BEND_TIME, "Bend Time")]);
-            table.note("FM lets the overtone bend the tone's wave; Bend is a second pitch fall under the Sweep, slower");
+            table.explain("FM lets the overtone bend the tone's wave; Bend is a second pitch fall under the Sweep, slower");
         });
         let color = noise_color();
         row.block(|table| {
@@ -201,7 +201,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.line(|ui| choice(ui, track, device, drum::NOISE_FILTER, &drum::FILTERS, color));
             table.heading_with("Slope", |ui| choice(ui, track, device, drum::NOISE_POLES, &drum::POLES, color));
             knobs(table, track, device, session, color, &[(drum::NOISE_LEVEL, "Level"), (drum::NOISE_CUTOFF, "Cutoff"), (drum::NOISE_DECAY, "Decay"), (drum::NOISE_RESO, "Reso"), (drum::NOISE_ENV, "Cutoff Env"), (drum::NOISE_ENV_TIME, "Env Time"), (drum::BURSTS, "Bursts"), (drum::BURST_GAP, "Gap")]);
-            table.note("Cutoff Env moves the cutoff up or down at the hit, falling back over its time");
+            table.explain("Cutoff Env moves the cutoff up or down at the hit, falling back over its time");
         });
         let color = metal_color();
         row.block(|table| {
@@ -213,7 +213,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 2 => "Two of the squares through a band-pass, as an 808's cowbell",
                 _ => "Six square waves, as an 808's cymbal and hats",
             };
-            table.note(about);
+            table.explain(about);
         });
         let color = model_color();
         row.block(|table| {
@@ -221,7 +221,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             table.line(|ui| choice(ui, track, device, drum::MODEL_TYPE, &drum::MODELS, color));
             model_picture(table, track, device);
             knobs(table, track, device, session, color, &[(drum::MODEL_LEVEL, "Level"), (drum::MODEL_PITCH, "Pitch"), (drum::MODEL_DECAY, "Decay"), (drum::MODEL_DAMPING, "Damping"), (drum::MODEL_POSITION, "Position"), (drum::MODEL_HARDNESS, "Hardness"), (drum::MODEL_TENSION, "Tension"), (drum::MODEL_SNARES, "Snares"), (drum::WASH, "Wash")]);
-            table.note("Struck from its middle (Position 0) to its edge; fainter lines die sooner. Wash is noise driving every mode, a cymbal's sizzle");
+            table.explain("Struck from its middle (Position 0) to its edge; fainter lines die sooner. Wash is noise driving every mode, a cymbal's sizzle");
         });
         let color = theme::clip_loop();
         row.block(|table| {
@@ -232,7 +232,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 session.action_label = Some("Load Sample".into());
             }
             knobs(table, track, device, session, color, &[(drum::SAMPLE_LEVEL, "Level"), (drum::SAMPLE_PITCH, "Pitch"), (drum::SAMPLE_START, "Start"), (drum::SAMPLE_DECAY, "Decay")]);
-            table.note("Layered over the synthesis: a real transient under a synthesized body. Played whole for a few decays, then fading over one");
+            table.explain("Layered over the synthesis: a real transient under a synthesized body. Played whole for a few decays, then fading over one");
         });
     });
     table.blocks(5, |row| {
@@ -245,12 +245,12 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
         row.block(|table| {
             table.heading("Play");
             knobs(table, track, device, session, color, &[(drum::TUNE, "Tune"), (drum::KEY_TRACK, "Key Track"), (drum::LENGTH, "Length"), (drum::ATTACK, "Attack"), (drum::FLAM, "Flam"), (drum::FLAM_TIME, "Flam Time"), (drum::VARIATION, "Variation")]);
-            table.note("C3 plays the drum as it is; Key Track moves it with the note. Attack is every part's; Flam is a softer hit before the hit; Variation wanders each hit's pitch, level, cutoff and where the model is struck");
+            table.explain("C3 plays the drum as it is; Key Track moves it with the note. Attack is every part's; Flam is a softer hit before the hit; Variation wanders each hit's pitch, level, cutoff and where the model is struck");
         });
         row.block(|table| {
             table.heading("Velocity");
             knobs(table, track, device, session, color, &[(drum::VELOCITY, "Level"), (drum::VEL_SWEEP, "Sweep"), (drum::VEL_NOISE, "Noise"), (drum::VEL_CUTOFF, "Cutoff"), (drum::VEL_DRIVE, "Drive")]);
-            table.note("What a soft hit loses: level, pitch sweep, noise, its brightness (two octaves at full) and drive");
+            table.explain("What a soft hit loses: level, pitch sweep, noise, its brightness (two octaves at full) and drive");
         });
         row.block(|table| {
             table.heading_with("Output", |ui| choice(ui, track, device, drum::DRIVE_TYPE, &drum::DRIVES, theme::accent()));
@@ -258,7 +258,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             for (index, label) in [(drum::CHOKE, "Choke"), (drum::GATE, "Gate")] {
                 table.row(label, |ui| choice(ui, track, device, index, &["Off", "On"], theme::accent()));
             }
-            table.note("Soft rounds, Hard clips, Fold turns the wave back, Crush drops bits; Tone tilts the highs against the lows into it. Choke cuts off the hit before; with Gate a hit ends Release after its note");
+            table.explain("Soft rounds, Hard clips, Fold turns the wave back, Crush drops bits; Tone tilts the highs against the lows into it. Choke cuts off the hit before; with Gate a hit ends Release after its note");
             let gated = value(track, device, drum::GATE, playhead) >= 0.5;
             if gated {
                 knobs(table, track, device, session, color, &[(drum::RELEASE, "Release")]);

@@ -273,7 +273,7 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device));
     duck_graph(table, track, device, color, live, 92.0);
     knobs(table, track, device, session, color, &[(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold"), (duck::KEY_LOW, "Key Low"), (duck::KEY_HIGH, "Key High"), (duck::BELOW, "Below")]);
-    table.note("Drag the dot for depth, the ring for the curve");
+    table.explain("Drag the dot for depth, the ring for the curve");
 }
 
 #[cfg(test)]

@@ -99,12 +99,12 @@ impl EnvShape {
     }
 
     /// A rise from 0 to 1 over `x` (0 to 1).
-    fn rise(&self, x: f64) -> f64 {
+    pub fn rise(&self, x: f64) -> f64 {
         if self.rise == 1.0 { x } else { x.powf(self.rise) }
     }
 
     /// A fall from 1 to 0 over `x`.
-    fn fall(&self, x: f64) -> f64 {
+    pub fn fall(&self, x: f64) -> f64 {
         let floor = (-self.fall).exp();
         ((-self.fall * x).exp() - floor) / (1.0 - floor)
     }

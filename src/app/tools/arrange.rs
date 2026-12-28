@@ -85,6 +85,8 @@ fn set_section(app: &mut App, args: &Args, set: impl FnOnce(&mut Section) -> Res
     app.did("Edit Section")
 }
 
+const ABOVE: Param = Param::new("above", Kind::Id, "The track it goes above, in the same group");
+const UNDER: Param = Param::new("below", Kind::Id, "The track it goes below, in the same group");
 const TRACK_NAME: Param = Param::new("name", Kind::Text, "What the track is called");
 const GROUP: Param = Param::new("group", Kind::Id, "The group it goes into, by its id; without it, out of its group");
 const VOLUME: Param = Param::new("volume", Kind::Number { least: -60.0, most: 6.0, unit: "dB" }, "How loud it is: -60 is silence");
@@ -116,8 +118,18 @@ pub static TRACKS: Tool<Run> = Tool {
     about: "Makes, groups and sets up tracks, and what they send to returns: tracks that play that through audio effects of their own, so that many share one reverb. get_state tells how they are.",
     open: false,
     actions: &[
-        changes("add", "adds an empty track after the others, and selects it; gives its id", &[TRACK_NAME], |app, _, args| {
-            let id = app.project.add_track(args.get("name").unwrap_or_else(|| app.project.next_track_name()));
+        changes("add", "adds an empty track, after the others or beside one, and selects it; gives its id", &[TRACK_NAME, ABOVE, UNDER], |app, _, args| {
+            let name = args.get("name").unwrap_or_else(|| app.project.next_track_name());
+            let beside = [(ABOVE, false), (UNDER, true)].into_iter().find(|(p, _)| args.raw(p.name).is_some());
+            let id = match beside {
+                Some((param, below)) => {
+                    let beside = app.project.tracks[app.track_at(args, param.name)?].id;
+                    let id = app.project.add_track_beside(beside, below).ok_or("a track goes beside a track, not a return")?;
+                    app.project.track_mut(id).ok_or("no such track")?.name = name;
+                    id
+                }
+                None => app.project.add_track(name),
+            };
             app.session.selection.track = Some(id);
             Ok(json!({ "track": id.0 }).into())
         }),

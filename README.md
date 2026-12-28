@@ -216,7 +216,7 @@ Makes, groups and sets up tracks, and what they send to returns: tracks that pla
 
 | Action | What it does |
 | --- | --- |
-| `add [name]` | adds an empty track after the others, and selects it; gives its id |
+| `add [name] [above] [below]` | adds an empty track, after the others or beside one, and selects it; gives its id |
 | `add_return [name]` | adds a return, and selects it; gives its id |
 | `set track [volume] [pan] [name] [mute] [solo] [inverted] [armed] [input] [monitor] [collapsed] [own_process]` | changes what is given of a track; the master track has only a volume and a pan |
 | `remove track` | removes a track, a group with the tracks in it, or a return with all that is sent to it |
@@ -228,6 +228,8 @@ Makes, groups and sets up tracks, and what they send to returns: tracks that pla
 | `move_to_group track [group]` | moves a track into a group or out of it |
 
 - `name`: What the track is called
+- `above`: The track it goes above, in the same group
+- `below`: The track it goes below, in the same group
 - `track`: For set: A track's id, or the master track's. For remove, send, select, ungroup, move_to_group: A track's id
 - `volume`: How loud it is: -60 is silence (in dB)
 - `pan`: From left (-100) to right (100)

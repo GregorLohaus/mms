@@ -143,7 +143,7 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
     let mut changed = false;
     table.heading_with("Freeze", |ui| {
         changed |= choice(ui, track, device, f::FREEZE, &["Off", "On"], color);
-        widgets::note_cell(ui, "automate it, or map a key or pedal to it");
+        widgets::explain_cell(ui, "automate it, or map a key or pedal to it");
     });
     table.heading_with("When", |ui| {
         changed |= choice(ui, track, device, f::WHEN, &f::WHENS, color);
@@ -152,15 +152,15 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
             f::TIME => "a new moment at each note value, in place with the song",
             _ => "one moment, as it is switched on; in silence, as the next sound starts",
         };
-        widgets::note_cell(ui, about);
+        widgets::explain_cell(ui, about);
     });
     table.heading_with("Mode", |ui| {
         changed |= choice(ui, track, device, f::MODE, &f::MODES, color);
-        widgets::note_cell(ui, if spectral { "the moment's spectrum: a chord hangs as it was" } else { "a cloud of pieces of the last seconds" });
+        widgets::explain_cell(ui, if spectral { "the moment's spectrum: a chord hangs as it was" } else { "a cloud of pieces of the last seconds" });
     });
     table.heading_with("Input", |ui| {
         changed |= choice(ui, track, device, f::INPUT, &f::INPUTS, color);
-        widgets::note_cell(ui, "whether what comes in is heard while a moment is held");
+        widgets::explain_cell(ui, "whether what comes in is heard while a moment is held");
     });
     if when == f::HITS {
         sidechain_row(table, track, device, sources, |_| {});

@@ -162,6 +162,8 @@ pub enum GroupAction {
     Group(Vec<Uid>),
     Ungroup(Uid),
     AddInside(Uid),
+    /// A track beside another: below it, or above.
+    AddBeside(Uid, bool),
     Move(Uid, Option<Uid>),
     Shift(Uid, bool),
     Delete(Uid),
@@ -187,6 +189,13 @@ pub fn apply_group_action(project: &mut Project, session: &mut Session, action: 
         GroupAction::AddInside(group) => {
             let id = project.add_track_in("Track", Some(group));
             session.selection.track = Some(id);
+        }
+        GroupAction::AddBeside(id, below) => {
+            if let Some(added) = project.add_track_beside(id, below) {
+                session.selection.tracks.clear();
+                session.selection.track = Some(added);
+                session.action_label = Some("Add Track".into());
+            }
         }
         GroupAction::Move(id, group) => {
             if project.move_into(id, group) {
@@ -1711,6 +1720,12 @@ impl Arranger {
                         if crate::ui::widgets::menu_item(ui, "Link Identical Clips").on_hover_text("Find clips on this track that are exact copies and link them, so editing one edits all").clicked() {
                             link_track = Some(id);
                             ui.close();
+                        }
+                        for (text, below) in [("Add Track Above", false), ("Add Track Below", true)] {
+                            if crate::ui::widgets::menu_item(ui, text).clicked() {
+                                group_action = Some(GroupAction::AddBeside(id, below));
+                                ui.close();
+                            }
                         }
                         if crate::ui::widgets::menu_item_shortcut(ui, "Group", &keymap::text(Action::Group)).clicked() {
                             group_action = Some(GroupAction::Group(if selected && chosen.len() > 1 { chosen.clone() } else { vec![id] }));

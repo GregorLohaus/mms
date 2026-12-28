@@ -294,3 +294,20 @@ fn a_devices_editor_opens_when_its_button_is_clicked() {
     desk.release(pad);
     assert_eq!(pads(&desk), 1, "clicked twice");
 }
+
+#[test]
+fn a_view_moves_to_another_panel_that_has_it_when_that_is_clicked() {
+    let mut desk = Desk::new(View::Arranger);
+    let (tabs, alone) = (Panel::Tabs("Detail".into()), Panel::View(View::Mixer));
+    desk.app.session.tabbed_panels[0].tabs = vec![View::Mixer, View::Devices];
+    let layout = desk.app.session.layouts.current_mut();
+    layout.place(alone.clone(), Dock::Center, Pos2::ZERO);
+    layout.place(tabs.clone(), Dock::Right, Pos2::ZERO);
+    let home = |desk: &Desk| desk.app.session.view_homes()[&View::Mixer].clone();
+    let other = if home(&desk) == alone.key() { tabs } else { alone };
+    let at = if other.key() == "Detail" { pos2(SIZE.x - 60.0, 600.0) } else { pos2(300.0, 700.0) };
+    desk.press(at);
+    assert_ne!(home(&desk), other.key(), "pressed");
+    desk.release(at);
+    assert_eq!(home(&desk), other.key());
+}

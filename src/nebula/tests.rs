@@ -238,11 +238,14 @@ fn the_cloud_follows_the_folders_and_takes_each_file_in_once() {
     known(&mut nebula, &roots);
     drop(nebula);
 
-    let began = Instant::now();
-    while !kept.exists() || store::load(&kept).len() != 6 {
-        assert!(began.elapsed() < Duration::from_secs(10), "it isn't kept");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let saved = || {
+        let began = Instant::now();
+        while !kept.exists() || store::load(&kept).len() != 6 {
+            assert!(began.elapsed() < Duration::from_secs(10), "it isn't kept");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    saved();
     // What is kept is taken as it is: here, a kick for what is a loop by now.
     let mut store = store::load(&kept);
     store.get_mut(&music.join("drums/a kick.wav")).unwrap().1 = Ok(Nature::Sound(heard(Kind::Kick, 0)));
@@ -255,8 +258,10 @@ fn the_cloud_follows_the_folders_and_takes_each_file_in_once() {
 
     // A cache that is none is as if there were none.
     std::fs::write(&kept, b"\x01\0\0\0rubbish").unwrap();
-    let cloud = known(&mut Nebula::kept_in(Arc::new(|| {}), Some(kept)), &roots);
+    let cloud = known(&mut Nebula::kept_in(Arc::new(|| {}), Some(kept.clone())), &roots);
     assert_eq!(cloud.stars[0].of.kind, Kind::Loop);
+    // Not while it is still being written.
+    saved();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

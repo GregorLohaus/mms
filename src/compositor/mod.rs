@@ -434,6 +434,28 @@ impl Gpu {
     }
 }
 
+/// How many numbers a segment of a stroke has, and the box a stroke is filled in.
+const SEGMENT: usize = 10;
+const BOX: usize = 12;
+
+/// Strokes masked in one pass and filled in the next: where they lie over each other, each is in a channel
+/// of the mask of its own.
+struct Batch {
+    segments: std::ops::Range<u32>,
+    /// The boxes of the strokes each channel has.
+    channels: [Vec<[f32; 4]>; 4],
+    /// Which boxes are filled one after another, and whether by what erases.
+    fills: Vec<(std::ops::Range<u32>, bool)>,
+}
+
+impl Batch {
+    /// The channel a stroke in `rect` can have; none where it lies over one in each.
+    fn channel(&self, rect: [f32; 4]) -> Option<usize> {
+        let over = |r: &[f32; 4]| r[0] < rect[2] && rect[0] < r[2] && r[1] < rect[3] && rect[1] < r[3];
+        self.channels.iter().position(|boxes| !boxes.iter().any(over))
+    }
+}
+
 struct Cached {
     pixels: Pixels,
     frame: Frame,
@@ -445,7 +467,6 @@ pub struct Compositor {
     /// Draws a moved layer into a clear frame of its own, keeping its alpha.
     raster_pipeline: wgpu::RenderPipeline,
     segment_pipeline: wgpu::RenderPipeline,
-    zero_pipeline: wgpu::RenderPipeline,
     fill_pipeline: wgpu::RenderPipeline,
     erase_pipeline: wgpu::RenderPipeline,
     stroke_layout: wgpu::BindGroupLayout,
@@ -597,19 +618,19 @@ impl Compositor {
         let glow = glow::Shader::new(&passes);
         let masks = mask::Fragments::new(&passes);
         let displaces = displace::Fragments::new(&passes);
-        // Strokes: each a mask of the most any of its segments covers, then filled with its colour.
+        // Strokes: masks of the most any of their segments covers, then filled with their colours.
         let stroke_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("stroke"), entries: &[uniform_entry(wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT)] });
         let fill_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fill"), entries: &[uniform_entry(wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT), texture_entry(1)] });
-        let ends = [wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x2] }];
+        let ends = [wgpu::VertexBufferLayout { array_stride: SEGMENT as u64 * 4, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x2, 2 => Float32x4] }];
+        let boxes = [wgpu::VertexBufferLayout { array_stride: BOX as u64 * 4, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4] }];
         let most = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max };
         let segment_pipeline = pipeline_with("segment", &stroke_layout, "vs_segment", "fs_segment", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: most, alpha: most }), &ends);
-        let zero_pipeline = pipeline("zero", &stroke_layout, "vs_rect", "fs_zero", wgpu::PrimitiveTopology::TriangleStrip, None);
-        let fill_pipeline = pipeline("fill", &fill_layout, "vs_rect", "fs_fill", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: premultiplied, alpha: premultiplied }));
+        let fill_pipeline = pipeline_with("fill", &fill_layout, "vs_fill", "fs_fill", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: premultiplied, alpha: premultiplied }), &boxes);
         // An eraser takes away as much of what is drawn as it covers.
         let away = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
-        let erase_pipeline = pipeline("erase", &fill_layout, "vs_rect", "fs_fill", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: away, alpha: away }));
+        let erase_pipeline = pipeline_with("erase", &fill_layout, "vs_fill", "fs_fill", wgpu::PrimitiveTopology::TriangleStrip, Some(wgpu::BlendState { color: away, alpha: away }), &boxes);
         let sampler = linear_clamp(device);
-        Self { layer_pipeline, raster_pipeline, segment_pipeline, zero_pipeline, fill_pipeline, erase_pipeline, stroke_layout, fill_layout, layer_layout, sampler, passes, grade, blur, key, tint, visual, glow, masks, displaces, textures: HashMap::new(), target: None, generation: 0, gpu }
+        Self { layer_pipeline, raster_pipeline, segment_pipeline, fill_pipeline, erase_pipeline, stroke_layout, fill_layout, layer_layout, sampler, passes, grade, blur, key, tint, visual, glow, masks, displaces, textures: HashMap::new(), target: None, generation: 0, gpu }
     }
 
     fn texture(&self, size: [u32; 2], usage: wgpu::TextureUsages) -> Texture {
@@ -624,7 +645,7 @@ impl Compositor {
         let pixels = match &image.pixels {
             Pixels::Raw(pixels) => pixels,
             Pixels::Drawn(strokes) => {
-                let frame = Arc::new(self.draw_strokes(strokes, image.size));
+                let frame = self.draw_strokes(strokes, image.size);
                 self.textures.insert(image.slot, Cached { pixels: image.pixels.clone(), frame });
                 return;
             }
@@ -643,31 +664,22 @@ impl Compositor {
         self.textures.insert(image.slot, Cached { pixels: image.pixels.clone(), frame });
     }
 
-    /// Draws brush strokes into a clear, premultiplied picture `size` big. Each stroke takes two
-    /// passes over the box around it: a mask of the most any of its segments covers each pixel
-    /// (so the line never doubles up where it crosses itself or its segments meet), then its colour
-    /// through that mask over what is drawn.
-    fn draw_strokes(&self, strokes: &[Stroke], size: [u32; 2]) -> Texture {
-        let picture = self.texture(size, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT);
-        let mask = self.passes.frame(size, Depth::Picture);
+    /// Draws brush strokes into a clear, premultiplied picture `size` big: a mask of the most any segment of
+    /// a stroke covers each pixel (so the line never doubles up where it crosses itself or its
+    /// segments meet), then its colour through that mask over what is drawn. As many as fit in one mask
+    /// share those two passes, for it is passes that take time to hand to the GPU.
+    fn draw_strokes(&self, strokes: &[Stroke], size: [u32; 2]) -> Frame {
+        let picture = self.passes.frame(size, Depth::Picture);
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("strokes") });
         drop(draw_into(&mut encoder, Some("strokes"), &picture.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
-        drop(draw_into(&mut encoder, Some("strokes"), &mask.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
         let (w, h) = (size[0] as f32, size[1] as f32);
         // Brush sizes are of a 1080-line frame, points fractions of the frame.
         let scale = h / 1080.0;
-        let mut ends: Vec<f32> = Vec::new();
-        let mut drawn = Vec::new();
+        let (mut segments, mut boxes): (Vec<f32>, Vec<f32>) = Default::default();
+        let mut batches: Vec<Batch> = Vec::new();
         for stroke in strokes.iter().filter(|s| !s.points.is_empty() && s.color[3] > 0) {
             let points: Vec<[f32; 2]> = stroke.points.iter().map(|p| [p[0] * w, p[1] * h]).collect();
             let radii: Vec<f32> = stroke.widths(&points, scale).into_iter().map(|width| (width * 0.5).max(0.5)).collect();
-            let first = ends.len() as u32 / 6;
-            if points.len() == 1 {
-                ends.extend([points[0][0], points[0][1], points[0][0], points[0][1], radii[0], radii[0]]);
-            }
-            for (pair, r) in points.windows(2).zip(radii.windows(2)) {
-                ends.extend([pair[0][0], pair[0][1], pair[1][0], pair[1][1], r[0], r[1]]);
-            }
             let radius = radii.iter().copied().fold(0.5, f32::max);
             let pad = radius + 2.0;
             let (x0, y0) = points.iter().fold((f32::MAX, f32::MAX), |m, p| (m.0.min(p[0]), m.1.min(p[1])));
@@ -676,34 +688,59 @@ impl Compositor {
             if rect[0] >= rect[2] || rect[1] >= rect[3] {
                 continue;
             }
-            let color = stroke.color.map(|c| c as f32 / 255.0);
-            drawn.push((first..ends.len() as u32 / 6, stroke.erase, [w, h, radius, 0.0, rect[0], rect[1], rect[2], rect[3], color[0], color[1], color[2], color[3]]));
+            let (first, filled) = ((segments.len() / SEGMENT) as u32, (boxes.len() / BOX) as u32);
+            let channel = batches.last().and_then(|b| b.channel(rect)).unwrap_or_else(|| {
+                batches.push(Batch { segments: first..first, channels: Default::default(), fills: Vec::new() });
+                0
+            });
+            let batch = batches.last_mut().expect("there is one by now");
+            let mut one = [0.0; 4];
+            one[channel] = 1.0;
+            if points.len() == 1 {
+                segments.extend([points[0][0], points[0][1], points[0][0], points[0][1], radii[0], radii[0]].iter().chain(&one));
+            }
+            for (pair, r) in points.windows(2).zip(radii.windows(2)) {
+                segments.extend([pair[0][0], pair[0][1], pair[1][0], pair[1][1], r[0], r[1]].iter().chain(&one));
+            }
+            boxes.extend(rect.into_iter().chain(stroke.color.map(|c| c as f32 / 255.0)).chain(one));
+            batch.segments.end = (segments.len() / SEGMENT) as u32;
+            batch.channels[channel].push(rect);
+            match batch.fills.last_mut() {
+                Some((fills, erase)) if *erase == stroke.erase => fills.end = filled + 1,
+                _ => batch.fills.push((filled..filled + 1, stroke.erase)),
+            }
         }
-        if !drawn.is_empty() {
-            let segments = bytes(&ends);
-            let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("segments"), size: segments.len() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-            self.gpu.queue.write_buffer(&buffer, 0, &segments);
-            for (segments, erase, values) in &drawn {
-                let uniform = self.passes.numbers(values);
-                let stroke_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.stroke_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.binding() }] });
-                let fill_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &self.fill_layout,
-                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&mask.view) }],
-                });
+        if !batches.is_empty() {
+            let mask = self.passes.frame(size, Depth::Picture);
+            let buffer = |label, values: &[f32]| {
+                let data = bytes(values);
+                let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: data.len() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                self.gpu.queue.write_buffer(&buffer, 0, &data);
+                buffer
+            };
+            let (segments, boxes) = (buffer("segments", &segments), buffer("boxes", &boxes));
+            let uniform = self.passes.numbers(&[w, h]);
+            let stroke_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.stroke_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.binding() }] });
+            let fill_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.fill_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&mask.view) }],
+            });
+            for batch in batches {
                 {
-                    let mut p = draw_into(&mut encoder, Some("strokes"), &mask.view, wgpu::LoadOp::Load);
-                    p.set_bind_group(0, &stroke_group, &[]);
-                    p.set_pipeline(&self.zero_pipeline);
-                    p.draw(0..4, 0..1);
+                    let mut p = draw_into(&mut encoder, Some("strokes"), &mask.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
                     p.set_pipeline(&self.segment_pipeline);
-                    p.set_vertex_buffer(0, buffer.slice(..));
-                    p.draw(0..4, segments.clone());
+                    p.set_bind_group(0, &stroke_group, &[]);
+                    p.set_vertex_buffer(0, segments.slice(..));
+                    p.draw(0..4, batch.segments);
                 }
                 let mut p = draw_into(&mut encoder, Some("strokes"), &picture.view, wgpu::LoadOp::Load);
-                p.set_pipeline(if *erase { &self.erase_pipeline } else { &self.fill_pipeline });
                 p.set_bind_group(0, &fill_group, &[]);
-                p.draw(0..4, 0..1);
+                p.set_vertex_buffer(0, boxes.slice(..));
+                for (fills, erase) in batch.fills {
+                    p.set_pipeline(if erase { &self.erase_pipeline } else { &self.fill_pipeline });
+                    p.draw(0..4, fills);
+                }
             }
         }
         self.passes.submit(encoder);

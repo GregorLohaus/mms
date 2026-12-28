@@ -426,3 +426,40 @@ fn effects_draw_into_the_textures_of_the_frame_before() {
     }
     assert_eq!(c.passes.pooled(), 0, "with no effect left they go");
 }
+
+#[test]
+fn many_strokes_at_once_draw_as_one_after_another() {
+    use crate::model::Stroke;
+    let Some(mut c) = compositor() else { return };
+    let mut seed = 7u64;
+    let mut random = move || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 40) as f32 / (1u64 << 24) as f32
+    };
+    // Far more over each other than are masked at once, every seventh an eraser.
+    let strokes: Vec<Stroke> = (0..40)
+        .map(|k| {
+            let (x, y) = (random(), random());
+            let color = std::array::from_fn(|i| if i == 3 { 90 + (random() * 165.0) as u8 } else { (random() * 255.0) as u8 });
+            let points = (0..6).map(|_| [x + random() * 0.4 - 0.2, y + random() * 0.4 - 0.2]).collect();
+            Stroke { erase: k % 7 == 6, ..Stroke::plain(color, 40.0 + random() * 100.0, points) }
+        })
+        .collect();
+    let mut expected = vec![[0f32; 4]; 192 * 108];
+    for stroke in &strokes {
+        let alone = drawn(&mut c, vec![Stroke { erase: false, ..stroke.clone() }]);
+        for (sum, one) in expected.iter_mut().zip(alone.chunks(4)) {
+            let a = one[3] as f32 / 255.0;
+            for i in 0..4 {
+                let own = if stroke.erase { 0.0 } else if i == 3 { a } else { one[i] as f32 / 255.0 * a };
+                sum[i] = own + sum[i] * (1.0 - a);
+            }
+        }
+    }
+    let together = drawn(&mut c, strokes);
+    for (i, (is, was)) in together.chunks(4).zip(&expected).enumerate() {
+        let a = is[3] as f32 / 255.0;
+        let premultiplied: [f32; 4] = std::array::from_fn(|i| if i == 3 { a } else { is[i] as f32 / 255.0 * a });
+        assert!(premultiplied.iter().zip(was).all(|(is, was)| (is - was).abs() < 0.03), "pixel {i}: {premultiplied:?} for {was:?}");
+    }
+}

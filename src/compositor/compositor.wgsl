@@ -253,13 +253,10 @@ fn fs_tint(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 
 // Brush strokes, in pixels of the picture they are drawn into. Each segment of a stroke is a quad
 // around it, shaded by the distance to it: a round brush, soft for a pixel at its edge.
+// Up to four strokes that lie over each other are masked at once, each in a channel of its own.
 struct StrokeFrame {
-    // the picture's width and height, the brush's radius, unused
+    // the picture's width and height
     size: vec4<f32>,
-    // the box around the stroke: left, top, right, bottom
-    rect: vec4<f32>,
-    // its colour, straight
-    color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> stroke: StrokeFrame;
@@ -275,11 +272,12 @@ struct Segment {
     @location(1) a: vec2<f32>,
     @location(2) b: vec2<f32>,
     @location(3) radii: vec2<f32>,
+    @location(4) @interpolate(flat) channel: vec4<f32>,
 };
 
 // A segment from `a` to `b`, the brush `radii.x` wide at `a` and `radii.y` at `b`.
 @vertex
-fn vs_segment(@builtin(vertex_index) i: u32, @location(0) ends: vec4<f32>, @location(1) radii: vec2<f32>) -> Segment {
+fn vs_segment(@builtin(vertex_index) i: u32, @location(0) ends: vec4<f32>, @location(1) radii: vec2<f32>, @location(2) channel: vec4<f32>) -> Segment {
     let a = ends.xy;
     let b = ends.zw;
     let reach = max(radii.x, radii.y) + 1.0;
@@ -295,6 +293,7 @@ fn vs_segment(@builtin(vertex_index) i: u32, @location(0) ends: vec4<f32>, @loca
     out.a = a;
     out.b = b;
     out.radii = radii;
+    out.channel = channel;
     return out;
 }
 
@@ -330,23 +329,27 @@ fn fs_segment(in: Segment) -> @location(0) vec4<f32> {
     // In the segment's own frame: up it, and across it.
     let p = vec2<f32>(ap.x * along.y - ap.y * along.x, dot(ap, along));
     let cover = clamp(0.5 - uneven_capsule(p, in.radii.x, in.radii.y, h), 0.0, 1.0);
-    return vec4<f32>(cover);
+    return in.channel * cover;
 }
 
+struct Filled {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+    @location(1) @interpolate(flat) channel: vec4<f32>,
+};
+
+// The box around a stroke (left, top, right, bottom), its colour, straight, and the channel its mask is in.
 @vertex
-fn vs_rect(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let x = select(stroke.rect.x, stroke.rect.z, (i & 1u) != 0u);
-    let y = select(stroke.rect.y, stroke.rect.w, (i & 2u) != 0u);
-    return stroke_clip(vec2<f32>(x, y));
+fn vs_fill(@builtin(vertex_index) i: u32, @location(0) rect: vec4<f32>, @location(1) color: vec4<f32>, @location(2) channel: vec4<f32>) -> Filled {
+    var out: Filled;
+    out.position = stroke_clip(vec2<f32>(select(rect.x, rect.z, (i & 1u) != 0u), select(rect.y, rect.w, (i & 2u) != 0u)));
+    out.color = color;
+    out.channel = channel;
+    return out;
 }
 
 @fragment
-fn fs_zero() -> @location(0) vec4<f32> {
-    return vec4<f32>(0.0);
-}
-
-@fragment
-fn fs_fill(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let a = textureLoad(stroke_mask, vec2<i32>(at.xy), 0).r * stroke.color.a;
-    return vec4<f32>(stroke.color.rgb * a, a);
+fn fs_fill(in: Filled) -> @location(0) vec4<f32> {
+    let a = dot(textureLoad(stroke_mask, vec2<i32>(in.position.xy), 0), in.channel) * in.color.a;
+    return vec4<f32>(in.color.rgb * a, a);
 }

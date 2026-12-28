@@ -27,6 +27,15 @@ const CEILING: f32 = -6.0;
 const TILT: f32 = 4.5;
 /// Points between the frequencies the spectrum is measured at; the shader interpolates between.
 const STEP: f32 = 2.0;
+/// How wide a drawn spectrum's levels are averaged about each frequency, in octaves from half of the weight
+/// to half of it on the other side.
+const AVERAGED: f32 = 1.0 / 7.0;
+/// In how many seconds a drawn level goes most of the way up to a louder one, and down to a quieter one.
+const RISE: f32 = 0.03;
+const FALL: f32 = 0.15;
+/// How opaque the fill under a drawn spectrum is, and under the faint one behind it.
+const FILL: f32 = 0.4;
+const FILL_BEHIND: f32 = 0.14;
 
 /// The effects whose editors show what they hear, as a spectrum or a stereo picture.
 pub fn shown_for(device: &str) -> bool {
@@ -57,11 +66,8 @@ fn fft() -> &'static Arc<dyn Fft<f32>> {
     PLAN.get_or_init(|| FftPlanner::new().plan_fft_forward(SIZE))
 }
 
-/// The tilted level in dB of the last `SIZE` samples at each of `freqs`, smoothed across a twelfth
-/// of an octave: an average of the bins around each frequency where they lie that close together,
-/// and between the two nearest bins where they lie further apart (in the bass), so the curve rounds
-/// off instead of stepping from bin to bin.
-pub fn levels(samples: &VecDeque<f32>, rate: f32, freqs: &[f32]) -> Option<Vec<f32>> {
+/// The power of the last `SIZE` samples in each bin, a full-scale sine's being 1.
+fn power(samples: &VecDeque<f32>) -> Option<Vec<f32>> {
     if samples.len() < SIZE {
         return None;
     }
@@ -70,7 +76,58 @@ pub fn levels(samples: &VecDeque<f32>, rate: f32, freqs: &[f32]) -> Option<Vec<f
     fft().process(&mut buffer);
     // A full-scale sine's bin reads 0 dB: the Hann window keeps half the amplitude, the FFT splits it in two.
     let scale = 4.0 / SIZE as f32;
-    let power: Vec<f32> = buffer[..=SIZE / 2].iter().map(|c| (c.norm() * scale).powi(2)).collect();
+    Some(buffer[..=SIZE / 2].iter().map(|c| (c.norm() * scale).powi(2)).collect())
+}
+
+/// The tilted level in dB of `power` at `hz`.
+fn tilted(power: f32, hz: f32) -> f32 {
+    10.0 * power.max(1e-18).log10() + TILT * (hz / 1000.0).log2()
+}
+
+/// The tilted level in dB of the last `SIZE` samples at each of `freqs`, for a spectrum that is drawn: an
+/// average of the bins about each, weighted by a bell. That is as wide everywhere on the log scale, but
+/// where the bins are further apart than that, in the bass, as wide as they are. So the curve has no corners,
+/// neither at a bin nor where one way to average ends and another begins.
+pub fn curve(samples: &VecDeque<f32>, rate: f32, freqs: &[f32]) -> Option<Vec<f32>> {
+    let power = power(samples)?;
+    let per_hz = SIZE as f32 / rate;
+    // A bell is 2.355 times as wide at half its height as its deviation.
+    let spread = (2f32.powf(AVERAGED / 2.0) - 2f32.powf(-AVERAGED / 2.0)) / 2.355;
+    Some(
+        freqs
+            .iter()
+            .map(|hz| {
+                let centre = hz * per_hz;
+                let deviation = (centre * spread).max(0.7);
+                // To where a bin 60 dB louder than those in the middle doesn't come in with a step.
+                let reach = (5.3 * deviation) as usize + 1;
+                let (mut sum, mut total) = (0.0, 0.0);
+                let mut side = |bins: &mut dyn Iterator<Item = &f32>, first: f32| {
+                    // Each weight from the one before it: a bell's falls by a factor that itself falls by the same one each time.
+                    let mut weight = (-0.5 * (first / deviation).powi(2)).exp();
+                    let mut falls = (-(first + 0.5) / (deviation * deviation)).exp();
+                    let faster = (-1.0 / (deviation * deviation)).exp();
+                    for power in bins.take(reach) {
+                        sum += power * weight;
+                        total += weight;
+                        weight *= falls;
+                        falls *= faster;
+                    }
+                };
+                let above = (centre.max(0.0) as usize + 1).min(power.len());
+                side(&mut power[above..].iter(), above as f32 - centre);
+                side(&mut power[..above].iter().rev(), centre - (above as f32 - 1.0));
+                tilted(if total > 0.0 { sum / total } else { 0.0 }, *hz)
+            })
+            .collect(),
+    )
+}
+
+/// The tilted level in dB of the last `SIZE` samples at each of `freqs`, smoothed across a twelfth
+/// of an octave: an average of the bins around each frequency where they lie that close together,
+/// and between the two nearest bins where they lie further apart (in the bass). For what follows a sound.
+pub fn levels(samples: &VecDeque<f32>, rate: f32, freqs: &[f32]) -> Option<Vec<f32>> {
+    let power = power(samples)?;
     let at = |bin: f32| {
         let i = (bin.max(0.0) as usize).min(power.len() - 2);
         let t = (bin - i as f32).clamp(0.0, 1.0);
@@ -93,7 +150,7 @@ pub fn levels(samples: &VecDeque<f32>, rate: f32, freqs: &[f32]) -> Option<Vec<f
                     let (sum, total) = (from..=to).fold((0.0, 0.0), |(s, w), k| (s + power[k] * weight(k).max(0.0), w + weight(k).max(0.0)));
                     if total > 0.0 { sum / total } else { at(centre) }
                 };
-                10.0 * mean.max(1e-18).log10() + TILT * (hz / 1000.0).log2()
+                tilted(mean, *hz)
             })
             .collect(),
     )
@@ -114,12 +171,15 @@ pub fn db_at(height: f32) -> f32 {
     FLOOR + height * (CEILING - FLOOR)
 }
 
-/// Smooths `fresh` into the levels kept under `id`: rises at once, falls over a few frames.
+/// Smooths `fresh` into the levels kept under `id`: they rise over a frame or two and fall slower.
 pub fn smoothed(ui: &Ui, id: egui::Id, fresh: Vec<f32>) -> Vec<f32> {
-    let fall = 1.0 - (-ui.input(|i| i.stable_dt) * 10.0).exp();
+    let dt = ui.input(|i| i.stable_dt).min(0.1);
+    let [rise, fall] = [RISE, FALL].map(|time| 1.0 - (-dt / time).exp());
     let mut kept: Vec<f32> = ui.data(|d| d.get_temp(id)).filter(|k: &Vec<f32>| k.len() == fresh.len()).unwrap_or_else(|| fresh.clone());
     for (k, f) in kept.iter_mut().zip(&fresh) {
-        *k = if *f > *k { *f } else { *k + (f - *k) * fall };
+        // Nothing below the plot takes time to come up from.
+        let from = k.max(FLOOR);
+        *k = from + (f.max(FLOOR) - from) * if *f > from { rise } else { fall };
     }
     ui.data_mut(|d| d.insert_temp(id, kept.clone()));
     kept
@@ -140,7 +200,7 @@ pub fn paint_two(ui: &Ui, painter: &egui::Painter, rect: Rect, device: crate::mo
     let freqs = frequencies(rect);
     let id = ui.id().with(("spectrum", device));
     let mut rows = sounds.iter().enumerate().map(|(k, samples)| {
-        let fresh = levels(samples, rate, &freqs)?;
+        let fresh = curve(samples, rate, &freqs)?;
         Some(smoothed(ui, id.with(k), fresh).into_iter().map(height).collect::<Vec<f32>>())
     });
     let (Some(Some(before)), Some(Some(after))) = (rows.next(), rows.next()) else { return };
@@ -149,7 +209,7 @@ pub fn paint_two(ui: &Ui, painter: &egui::Painter, rect: Rect, device: crate::mo
 }
 
 /// Draws two curves of heights (0 to 1, evenly spaced across `rect`) through the GPU: the first a
-/// faint fill in `before`, the second a fill in `colors` by band with a glowing line along its top,
+/// faint fill in `before`, the second an even fill in `colors` by band with a line along its top,
 /// the low colour left of the first crossover, the mid one up to the second, the high one past it
 /// (each from 0 to 1 across `rect`).
 pub fn draw(painter: &egui::Painter, rect: Rect, levels: [Vec<f32>; 2], before: Color32, colors: [Color32; 3], crossovers: [f32; 2]) {
@@ -167,7 +227,7 @@ pub fn draw(painter: &egui::Painter, rect: Rect, levels: [Vec<f32>; 2], before: 
         colors,
         crossovers,
         size: [rect.width() * ppp, rect.height() * ppp],
-        width: 1.2 * ppp,
+        width: 1.5 * ppp,
     };
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, view));
 }
@@ -264,7 +324,7 @@ impl egui_wgpu::CallbackTrait for View {
         let values: Vec<f32> = [self.before, self.colors[0], self.colors[1], self.colors[2]]
             .into_iter()
             .flat_map(encode)
-            .chain([self.crossovers[0], self.crossovers[1], columns as f32, 0.0, self.size[0], self.size[1], self.width, 0.0])
+            .chain([self.crossovers[0], self.crossovers[1], columns as f32, FILL_BEHIND, self.size[0], self.size[1], self.width, FILL])
             .collect();
         let uniform: Vec<u8> = values.into_iter().flat_map(f32::to_ne_bytes).collect();
         let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("spectrum"), size: uniform.len() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -300,5 +360,24 @@ mod tests {
         let db = levels(&samples, rate, &freqs).unwrap();
         assert!(db[1] > -8.0 && db[1] < 0.5, "a full-scale 1 kHz sine reads near 0 dB there, a little less for the smoothing: {db:?}");
         assert!(db[0] < -40.0 && db[2] < -40.0, "and little elsewhere: {db:?}");
+        let drawn = curve(&samples, rate, &freqs).unwrap();
+        assert!(drawn[1] > -10.0 && drawn[1] < 0.5 && drawn[0] < -40.0 && drawn[2] < -40.0, "drawn, it is a little wider and lower: {drawn:?}");
+    }
+
+    #[test]
+    fn a_drawn_spectrum_has_no_corners() {
+        // A chord and noise beside it, as music has.
+        let rate = 48000.0;
+        let mut seed = 7u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed as f32 / u32::MAX as f32 - 0.5
+        };
+        let samples: VecDeque<f32> = (0..SIZE).map(|i| [55.0, 82.4, 110.0, 164.8, 440.0, 1318.5].iter().map(|hz| (std::f32::consts::TAU * hz * i as f32 / rate).sin() * 0.1).sum::<f32>() + noise() * 0.1).collect();
+        let freqs = frequencies(Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 200.0)));
+        // How far a level is from half way between the two beside it, at the most: how sharp the sharpest corner is.
+        let corner = |db: Vec<f32>| db.windows(3).map(|w| (w[1] - (w[0] + w[2]) * 0.5).abs()).fold(0.0, f32::max);
+        let (drawn, followed) = (corner(curve(&samples, rate, &freqs).unwrap()), corner(levels(&samples, rate, &freqs).unwrap()));
+        assert!(drawn < 3.0 && drawn < followed / 4.0, "{drawn} dB, where averages that end at a bin have {followed}");
     }
 }

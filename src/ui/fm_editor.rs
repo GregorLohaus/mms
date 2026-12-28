@@ -343,7 +343,7 @@ fn sound_picture(table: &mut Table<'_>, track: &Track, device: Uid) {
     let below = below.shrink2(vec2(1.0, 1.0));
     super::spectrum::frequency_grid(&painter, below);
     let freqs = super::spectrum::frequencies(below);
-    let heights = |k: usize| super::spectrum::levels(&sound.samples[k], RATE, &freqs).unwrap_or_default().into_iter().map(super::spectrum::height).collect::<Vec<f32>>();
+    let heights = |k: usize| super::spectrum::curve(&sound.samples[k], RATE, &freqs).unwrap_or_default().into_iter().map(super::spectrum::height).collect::<Vec<f32>>();
     super::spectrum::draw(&painter, below, [heights(1), heights(0)], colors[1], [colors[0]; 3], [0.0, 1.0]);
     let mut left = rect.left_top() + vec2(6.0, 4.0);
     for (text, color) in [("C3 as it starts", colors[0]), ("and after half a second", colors[1])] {

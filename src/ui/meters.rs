@@ -7,7 +7,7 @@
 use eframe::egui::{self, Align2, Rect, Sense, Ui, pos2, vec2};
 
 use super::{spectrum, theme, widgets};
-use crate::audio::meter::{Analyzer, CROSSOVERS, Reading};
+use crate::audio::meter::{Analyzer, Reading};
 use crate::model::{Project, Uid};
 use crate::session::Session;
 
@@ -318,8 +318,8 @@ fn levels(ui: &mut Ui, area: Rect, panel: &MetersPanel, reading: &Reading) {
     }
 }
 
-/// The spectrum through the GPU path the EQ's analyser draws by: the latest, smoothed, in the
-/// waveform's colours by band, over its peaks held (falling slowly) as a faint fill.
+/// The spectrum through the GPU path the EQ's analyser draws by: the latest, smoothed, over its
+/// peaks held (falling slowly) as a faint fill.
 fn spectrum(ui: &mut Ui, area: Rect, panel: &MetersPanel) {
     let plot = area.shrink2(vec2(0.0, 4.0));
     ui.painter().rect_filled(plot, 0.0, theme::bg());
@@ -327,7 +327,7 @@ fn spectrum(ui: &mut Ui, area: Rect, panel: &MetersPanel) {
     caption(ui, area, "Spectrum");
     let Some(analyzer) = &panel.analyzer else { return };
     let freqs = spectrum::frequencies(plot);
-    let Some(fresh) = spectrum::levels(analyzer.spectrum(), analyzer.rate, &freqs) else { return };
+    let Some(fresh) = spectrum::curve(analyzer.spectrum(), analyzer.rate, &freqs) else { return };
     let id = egui::Id::new("meters_spectrum");
     let now = spectrum::smoothed(ui, id, fresh).into_iter().map(spectrum::height).collect::<Vec<f32>>();
     // The peaks: held a second, then falling at 12 dB a second.
@@ -345,8 +345,7 @@ fn spectrum(ui: &mut Ui, area: Rect, panel: &MetersPanel) {
         }
     }
     ui.data_mut(|d| d.insert_temp(key, (held.clone(), since)));
-    let across = |hz: f32| (spectrum::log_x(plot, hz) - plot.left()) / plot.width();
-    spectrum::draw(ui.painter(), plot, [held, now], theme::text_dim(), [theme::wave_low(), theme::wave_mid(), theme::wave_high()], CROSSOVERS.map(across));
+    spectrum::draw(ui.painter(), plot, [held, now], theme::text_dim(), [theme::accent(); 3], [1.0; 2]);
 }
 
 /// The ⚙ in the panel's corner, and the settings it opens: what it meters and which sections show.

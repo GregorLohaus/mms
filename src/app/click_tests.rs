@@ -614,6 +614,51 @@ fn a_clips_slices_join_into_one_that_sounds_as_they_did() {
 }
 
 #[test]
+fn a_drag_with_its_keys_held_sets_how_loud_a_clip_is_and_nothing_else() {
+    let file = tone("gain");
+    let mut desk = Desk::new(View::Arranger);
+    let id = desk.add_file(&file, 1.0);
+    let other = desk.add_file(&file, 5.0);
+    desk.app.arranger.axis.px_per_beat = 80.0;
+    desk.rest();
+    let keys = Modifiers::COMMAND | Modifiers::SHIFT;
+    let drag = |desk: &mut Desk, beat: f64, up: f32| {
+        let from = desk.at(0, beat);
+        desk.modifiers = keys;
+        desk.drag(from, from - vec2(-40.0, up));
+        desk.modifiers = Modifiers::NONE;
+        desk.rest();
+    };
+    let gain = |desk: &Desk, id: Uid| desk.app.project.clip(id).unwrap().gain_db(None).unwrap();
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let steps = desk.app.history.entries().len();
+    drag(&mut desk, 2.0, 15.0);
+    assert!(near(gain(&desk, id), 3.0) && near(gain(&desk, other), 0.0), "{}", gain(&desk, id));
+    let clips: Vec<_> = desk.app.project.tracks[0].clips.iter().map(|c| (c.id, c.start, c.offset)).collect();
+    assert_eq!(clips, [(id, 1.0, 0.0), (other, 5.0, 0.0)], "it stays, and none is copied");
+    assert!(desk.app.history.entries()[steps..].iter().filter(|e| e.label == "Clip Gain").count() == 1);
+
+    // Both picked: by as much each, as far down as nothing.
+    desk.app.session.selection.clips = [id, other].into();
+    drag(&mut desk, 2.0, -10.0);
+    assert!(near(gain(&desk, id), 1.0) && near(gain(&desk, other), -2.0));
+    drag(&mut desk, 2.0, -700.0);
+    let silent = |id: Uid| matches!(&desk.app.project.clip(id).unwrap().content, crate::model::ClipContent::Audio(m) if m.gain == 0.0);
+    assert!(silent(id) && silent(other));
+
+    // In a sliced one the slice under the pointer.
+    let clip = desk.app.project.clip_mut(id).unwrap();
+    clip.set_gain_db(None, 0.0);
+    assert!(clip.cut_slice(1.0));
+    desk.app.session.selection.clips = [id].into();
+    desk.rest();
+    drag(&mut desk, 2.5, 20.0);
+    let slices = desk.app.project.clip(id).unwrap().content.slices();
+    let slices: Vec<f32> = slices.iter().map(|s| crate::model::gain::db(s.gain)).collect();
+    assert!(near(slices[0], 0.0) && near(slices[1], 4.0) && near(gain(&desk, id), 0.0), "{slices:?}");
+}
+
+#[test]
 fn the_editors_timeline_is_the_arrangers_time_wherever_its_window_is() {
     let mut desk = Desk::new(View::Arranger);
     let id = desk.add_clip(ClipKind::Midi, 0, 4.0);

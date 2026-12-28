@@ -89,8 +89,9 @@ fn join_slices(parts: &[Part], start: f64, source: &Played) -> Vec<Slice> {
         let ((fin, fout), pass) = (part.clip.fades(), part.clip.pass(&part.piece));
         for (g, own) in source(part, c, c + (b - a)) {
             let (lo, _) = g.source();
-            let mut slice = Slice { id: 0, start: a + (g.start - c), length: g.end - g.start, source: lo, reversed: g.reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 };
+            let mut slice = Slice { id: 0, start: a + (g.start - c), length: g.end - g.start, source: lo, reversed: g.reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 };
             if let Some(own) = own {
+                slice.gain = own.gain;
                 if (g.start - own.start).abs() < 1e-9 {
                     slice.fade_in = own.fade_in;
                 }

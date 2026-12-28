@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2};
 
 use super::axis::TimeAxis;
+use super::gain_drag::GainDrag;
 use super::clip_editor::Span;
 use super::theme;
 use crate::keymap::{self, Action};
@@ -137,6 +138,7 @@ pub struct Strip {
     /// slices gone under one come back when it is dragged back.
     before: Option<Slices>,
     menu: Option<(Uid, u32)>,
+    gain: Option<GainDrag>,
 }
 
 /// A letter for each part of the original the slices play, so slices playing the same part read
@@ -282,7 +284,11 @@ impl Strip {
 
         if let Some(pos) = response.hover_pos() {
             match find(pos).map(|h| h.3) {
-                Some(Grab::Move) => ui.ctx().set_cursor_icon(if keymap::active(ui, Action::SliceSlip) { CursorIcon::ResizeHorizontal } else { CursorIcon::Grab }),
+                Some(Grab::Move) => ui.ctx().set_cursor_icon(match keymap::gesture_held(ui, &[Action::SliceSlip, Action::CopyDrag, Action::ClipGain]) {
+                    Some(Action::SliceSlip) => CursorIcon::ResizeHorizontal,
+                    Some(Action::ClipGain) => CursorIcon::ResizeVertical,
+                    _ => CursorIcon::Grab,
+                }),
                 Some(_) => ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal),
                 None => {}
             }
@@ -313,12 +319,18 @@ impl Strip {
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && let Some((clip, slice, shift, mut grab)) = find(origin)
-            && let Some(c) = project.clip_mut(clip)
+            && let Some(at) = project.clip(clip).map(|c| axis.for_clip(c).written(origin.x) - shift)
         {
-            if grab == Grab::Move && keymap::active(ui, Action::SliceSlip) {
+            let gesture = keymap::gesture_held(ui, &[Action::SliceSlip, Action::CopyDrag, Action::ClipGain]).filter(|_| grab == Grab::Move);
+            if gesture == Some(Action::ClipGain) {
+                self.gain = GainDrag::start(project, session, clip, at, origin.y);
+                return done;
+            }
+            let Some(c) = project.clip_mut(clip) else { return done };
+            if gesture == Some(Action::SliceSlip) {
                 grab = Grab::Slip;
             }
-            let copy = grab == Grab::Move && keymap::active(ui, Action::CopyDrag);
+            let copy = gesture == Some(Action::CopyDrag);
             let grid = axis.for_clip(c);
             let slices = c.content.slices_mut();
             let s = slices.get(slice).copied();
@@ -331,6 +343,9 @@ impl Strip {
                 self.drag = Some(Drag { clip, slice, shift, grab, from: grid.written(origin.x), start: s.start, source: s.source, meet, to: None, copy });
                 session.slices = Some((clip, BTreeSet::from([slice])));
             }
+        }
+        if let (Some(gain), Some(pos)) = (&self.gain, response.interact_pointer_pos().filter(|_| response.dragged())) {
+            done = Some(gain.drag(ui.ctx(), project, pos.y));
         }
         if let Some(d) = self.drag
             && let Some(pos) = response.interact_pointer_pos()
@@ -416,6 +431,7 @@ impl Strip {
                 }
             }
             self.drag = None;
+            self.gain = None;
             self.before = None;
         }
 

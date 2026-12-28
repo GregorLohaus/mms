@@ -662,7 +662,7 @@ fn regions(track: &Track, b: &mut Builder) -> Vec<Region> {
                         end,
                         offset,
                         shift,
-                        gain: m.gain,
+                        gain: m.gain * stretch.gain,
                         markers,
                         slices: cuts
                             .iter()

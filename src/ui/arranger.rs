@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 
 use super::automation::lane_editor;
+use super::gain_drag::GainDrag;
 use super::axis::{self, TimeAxis};
 use super::cursor::Grip;
 use super::{theme, widgets};
@@ -56,6 +57,7 @@ enum Drag {
         looping: bool,
         region: Option<(f64, f64)>,
     },
+    Gain(super::gain_drag::GainDrag),
     /// Stretching a clip from its end: the clip as it was, to stretch anew each frame.
     Stretch {
         base: Box<Clip>,
@@ -994,14 +996,19 @@ impl Arranger {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let shift = keymap::active(ui, Action::AddToSelection);
-            let copy = keymap::active(ui, Action::CopyDrag);
+            let gesture = keymap::gesture_held(ui, &[Action::CopyDrag, Action::ClipGain]);
+            let copy = gesture == Some(Action::CopyDrag);
             self.drag = match self.hit_clip(project, rows, origin) {
                 Some((id, edge)) => {
                     if !session.selection.clips.contains(&id) {
-                        session.selection.select_clip(id, shift);
+                        session.selection.select_clip(id, shift && gesture.is_none());
                     }
                     session.pick_clip(project, id);
                     match edge {
+                        Edge::Body if gesture == Some(Action::ClipGain) => {
+                            let content = project.clip(id).map(|c| c.content_at(self.axis.for_clip(c).written(origin.x) - c.start));
+                            content.and_then(|at| GainDrag::start(project, session, id, at, origin.y)).map_or(Drag::None, Drag::Gain)
+                        }
                         Edge::Body => {
                             let mut copies = Vec::new();
                             if copy {
@@ -1119,6 +1126,7 @@ impl Arranger {
                     }
                     super::cursor::trim(ui.ctx(), *edge == Edge::Right, if *looping { Grip::Loop } else { Grip::Trim });
                 }
+                Drag::Gain(gain) => session.action_label = Some(gain.drag(ui.ctx(), project, pos.y).into()),
                 Drag::Stretch { base } => {
                     let length = (snap.apply(self.axis.beat(pos.x), bypass) - base.start).max(snap.min_length());
                     let spb = project.seconds_per_beat();

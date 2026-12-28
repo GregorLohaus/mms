@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::Color32;
 
-use super::{Melody, PitchEdits, PitchNote, Uid, ids};
+use super::{Melody, PitchEdits, PitchNote, Uid, gain, ids};
 use super::automation::{AutomationPoint, AutomationShape, segment as automation_segment, value_at as automation_value};
 use super::device::Param;
 use super::slices::Slices;
@@ -1590,6 +1590,25 @@ impl Clip {
         }
     }
 
+    /// How loud it is of its own, or slice `slice` of it is on top of that, in dB (see `gain`); none
+    /// where it plays no file or has no such slice.
+    pub fn gain_db(&self, slice: Option<u32>) -> Option<f32> {
+        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &self.content else { return None };
+        slice.map_or(Some(m.gain), |id| m.slices.get(id).map(|s| s.gain)).map(gain::db)
+    }
+
+    /// Sets what `gain_db` gives. Says whether there is such a slice.
+    pub fn set_gain_db(&mut self, slice: Option<u32>, db: f32) -> bool {
+        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut self.content else { return false };
+        match slice {
+            Some(id) => m.slices.set_gain(id, gain::of_db(db)),
+            None => {
+                m.gain = gain::of_db(db);
+                true
+            }
+        }
+    }
+
     /// Has slice `id` fade in and out for so long: at the clip's own edge, the clip. Says whether
     /// there is such a slice.
     pub fn set_slice_fades(&mut self, id: u32, fade_in: Option<f64>, fade_out: Option<f64>) -> bool {
@@ -1605,11 +1624,11 @@ impl Clip {
 
     /// What of its files sounds at `c` of its content, as it is heard: in each slice playing there
     /// each take the comp plays there (two where it switches), as the take, the second of its file
-    /// and the gain that its fades, its slices' and their crossfades leave it.
+    /// and the gain that its own, its fades, its slices' and their crossfades leave it.
     pub fn sounding(&self, c: f64, seconds_per_beat: f64) -> Vec<(u32, f64, f32)> {
         let (ClipContent::Audio(m) | ClipContent::Video(m)) = &self.content else { return Vec::new() };
-        let gain = self.content_gain(c);
-        m.sounding(c, self.visible_content(), seconds_per_beat).into_iter().map(|(take, at, g)| (take, at, g * gain)).collect()
+        let loud = self.content_gain(c) * m.gain;
+        m.sounding(c, self.visible_content(), seconds_per_beat).into_iter().map(|(take, at, g)| (take, at, g * loud)).collect()
     }
 
     /// How loud its fades leave the moment `content` of its content: as it is outside what it plays.

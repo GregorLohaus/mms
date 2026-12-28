@@ -2821,6 +2821,14 @@ pub fn volume_slider(ui: &mut Ui, db: &mut f32) -> Response {
     fill_slider(ui, egui::Slider::new(db, -60.0..=6.0).suffix(" dB").fixed_decimals(1))
 }
 
+/// How loud a clip or a slice is of its own, in dB, in the rest of a row (see `model::gain`).
+pub fn gain_cell(ui: &mut Ui, db: &mut f32) -> Response {
+    use crate::model::gain;
+    let shown = |v: f64, _| gain::told(gain::of_db(v as f32));
+    let read = |text: &str| text.trim().trim_end_matches("dB").trim().parse().ok().or(text.trim().eq_ignore_ascii_case("off").then_some(gain::OFF as f64));
+    fill(ui, egui::DragValue::new(db).range(gain::OFF..=gain::MOST).speed(0.1).custom_formatter(shown).custom_parser(read))
+}
+
 /// How far something has come (from 0 to 1), as a bar across the rest of a row with `text` on it.
 pub fn progress(ui: &mut Ui, done: f32, text: impl Into<egui::WidgetText>) -> Response {
     let bar = egui::ProgressBar::new(done).text(text).corner_radius(0.0).fill(theme::accent().gamma_multiply(0.35));

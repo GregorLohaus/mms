@@ -352,7 +352,7 @@ mod tests {
         if let ClipContent::Midi(m) = &mut clip.content {
             let notes = [(49, 0.0, 1.0), (50, 4.0, 1.0), (49, 8.0, 1.0), (51, 8.0, 12.0), (52, 20.0, 2.0), (51, 22.0, 1.0), (50, 23.0, 1.0)];
             m.notes = notes.iter().enumerate().map(|(i, (p, s, l))| Note { id: i as u32 + 1, ..Note::new(*p, *s, *l, 0.8) }).collect();
-            let slice = |id, start, source| Slice { id, start, length: 8.0, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 };
+            let slice = |id, start, source| Slice { id, start, length: 8.0, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 };
             m.slices = Slices::from_saved(vec![slice(1, 0.0, 0.0), slice(7, 8.0, 9.0), slice(10, 16.0, 16.0), slice(11, 24.0, 16.0)], (0.0, 32.0), Vec::new());
         }
         let id = clip.id;

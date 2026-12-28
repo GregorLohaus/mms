@@ -115,10 +115,10 @@ pub static LIBRARY: Tool<Run> = Tool {
             let language = written_in(args)?;
             Ok(json!({ "language": "Luau", "device": language.device(), "guide": language.guide(), "definitions": language.definitions() }).into())
         }),
-        reads("script_examples", "whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound; basses, pads, keys, bells, strings and drums", &[SCRIPT_OF, FIND], script_examples),
+        reads("script_examples", "whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with: the presets there are", &[SCRIPT_OF, FIND], script_examples),
         reads("projects", "the projects that are open, a tab each", &[], projects),
         reads("audio_inputs", "the device mms records from and what a track's input can be", &[], audio_inputs),
-        reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those", &[INPUT_OF], audio_sources),
+        reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, their devices, the outputs of these and the devices in the chains on them", &[INPUT_OF], audio_sources),
         reads("midi_inputs", "the MIDI devices, and whether mms listens to them", &[], midi_inputs),
         reads("settings", "mms's settings, and those of the project", &[], settings),
         reads("themes", "the colour themes", &[], themes),
@@ -278,6 +278,7 @@ fn clips(app: &mut App, _: &egui::Context, args: &Args) -> Did {
             "linked_as": c.link.map(|l| l.0),
             "muted": c.muted,
             "fades": Some([round(c.fades().0), round(c.fades().1)]).filter(|f| *f != [0.0, 0.0]),
+            "gain_db": c.gain_db(None).map(|db| round(db)).filter(|db| *db != 0.0),
             "holds": content(c),
         })
     });
@@ -350,6 +351,7 @@ fn slices(app: &mut App, _: &egui::Context, args: &Args) -> Did {
             "source": round(s.source),
             "reversed": s.reversed,
             "fades": Some([round(s.fade_in), round(s.fade_out)]).filter(|f| *f != [0.0, 0.0]),
+            "gain_db": Some(round(crate::model::gain::db(s.gain))).filter(|db| *db != 0.0),
             "crossfade_in": Some(round(slices.crossfade_in(s.id))).filter(|c| *c > 0.0),
         })
     });

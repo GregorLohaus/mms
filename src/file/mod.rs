@@ -564,6 +564,7 @@ fn clip_element(clip: &Clip) -> Element {
             .attr_opt("fadeIn", (s.fade_in > 0.0).then_some(s.fade_in))
             .attr_opt("fadeOut", (s.fade_out > 0.0).then_some(s.fade_out))
             .attr_opt("crossfade", (s.crossfade > 0.0).then_some(s.crossfade))
+            .attr_opt("gain", (s.gain != 1.0).then_some(s.gain))
     })))
 }
 
@@ -937,6 +938,7 @@ fn read_clip(el: &Element, ids: &mut Ids) -> Result<Clip, String> {
                     fade_in: c.parse_or("fadeIn", 0.0)?,
                     fade_out: c.parse_or("fadeOut", 0.0)?,
                     crossfade: c.parse_or("crossfade", 0.0)?,
+                    gain: c.parse_or("gain", 1.0)?,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

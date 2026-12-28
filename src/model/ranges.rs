@@ -330,7 +330,7 @@ impl ClipContent {
         };
         // As slices: the clip's there, cut to the range, or one playing it as it is.
         let slices: Vec<super::Slice> = if self.slices().is_empty() {
-            vec![super::Slice { id: 0, start: a, length: b - a, source: a, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 }]
+            vec![super::Slice { id: 0, start: a, length: b - a, source: a, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 }]
         } else {
             self.slices()
                 .iter()
@@ -663,7 +663,7 @@ mod range_tests {
 
     #[test]
     fn notes_written_into_slices_take_only_what_starts_there() {
-        let slice = |id, start, length, source, reversed| crate::model::Slice { id, start, length, source, reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 };
+        let slice = |id, start, length, source, reversed| crate::model::Slice { id, start, length, source, reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 };
         let pasted = [Note::new(62, 0.0, 1.0, 0.8)];
         // Held over where the range begins inside a slice, it was heard before it: it stays, as
         // in an unsliced clip.
@@ -706,7 +706,7 @@ mod border_tests {
     use crate::model::{AutomationPoint, ClipKind, ExpressionKind, MediaRef, MidiData, Slice, Slices, Uid};
 
     fn slice(id: u32, start: f64, length: f64, source: f64) -> Slice {
-        Slice { id, start, length, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 }
+        Slice { id, start, length, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 }
     }
 
     fn clip(content: ClipContent, slices: Vec<Slice>) -> Clip {

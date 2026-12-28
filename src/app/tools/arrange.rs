@@ -115,7 +115,7 @@ const TAKEN: Param = Param::new("taken", Kind::Choice(|| vec!["pre", "post"]), "
 pub static TRACKS: Tool<Run> = Tool {
     name: "tracks",
     title: "Tracks",
-    about: "Makes, groups and sets up tracks, and what they send to returns: tracks that play that through audio effects of their own, so that many share one reverb. get_state tells how they are.",
+    about: "Makes, groups and sets up tracks, and what they send to returns, tracks whose effects many share. get_state tells how they are.",
     open: false,
     actions: &[
         changes("add", "adds an empty track, after the others or beside one, and selects it; gives its id", &[TRACK_NAME, ABOVE, UNDER], |app, _, args| {
@@ -244,7 +244,7 @@ const CLIP_LENGTH: Param = Param::new("length", Kind::Number { least: 0.03125, m
 const MUTED: Param = Param::new("muted", Kind::Flag, "It is there but not heard or seen");
 const FILE_TRACK: Param = Param::new("track", Kind::Id, "A track's id; without it, a new track or, for a clip there is, the one it is on");
 /// What a clip has set.
-const SET_CLIP: &[Param] = &[CLIP, CLIP_NAME, CLIP_START, CLIP_LENGTH, MUTED, FILE_TRACK];
+const SET_CLIP: &[Param] = &[CLIP, CLIP_NAME, CLIP_START, CLIP_LENGTH, MUTED, CLIP_GAIN, FILE_TRACK];
 const KIND: Param = Param::new("kind", Kind::Choice(|| vec!["midi", "audio", "video", "animation"]), "What it holds").needed();
 const ENTRY: Param = Param::new("entry", Kind::Id, "A clip in the clip bank, by its id there (get_song bank)").needed();
 const ENTRIES: Param = Param::new("entries", Kind::List(&Kind::Id), "Clips in the clip bank, by their ids there").needed();
@@ -275,7 +275,7 @@ pub static CLIPS: Tool<Run> = Tool {
             app.project.tracks[track].clips.push(clip);
             made(app, id)
         }),
-        changes("set", "changes what is given of a clip: renames, moves, trims or mutes it", SET_CLIP, set_clip),
+        changes("set", "changes what is given of a clip: renames, moves, trims or mutes it, sets how loud it is", SET_CLIP, set_clip),
         changes("remove", "deletes clips", &[CLIP_IDS], |app, _, args| {
             let clips = app.clips_at(args)?;
             app.project.remove_clips(&clips);
@@ -381,6 +381,11 @@ fn set_clip(app: &mut App, _: &eframe::egui::Context, args: &Args) -> Did {
         app.project.move_clip_to_track(id, track);
     }
     let clip = app.clip_mut(args)?;
+    if let Some(db) = args.get("gain")
+        && !clip.set_gain_db(None, db)
+    {
+        return Err("only an audio or video clip has a gain".into());
+    }
     clip.name = args.get("name").unwrap_or_else(|| clip.name.clone());
     clip.start = args.get("start").unwrap_or(clip.start);
     clip.length = args.get("length").unwrap_or(clip.length);
@@ -404,6 +409,7 @@ fn media_mut<'a>(app: &'a mut App, args: &Args) -> Result<&'a mut MediaRef, Stri
     }
 }
 
+const CLIP_GAIN: Param = Param::new("gain", Kind::Number { least: crate::model::gain::OFF as f64, most: crate::model::gain::MOST as f64, unit: "dB" }, "How loud it is of its own; -60 is off");
 const SLICED: Param = Param::new("sliced", Kind::Flag, "By cutting the clip into slices, which leaves what it is made of as it is. Without it, its notes or frames themselves change");
 const AT_CONTENT: Param = Param::new("at", Kind::any("beats of the content"), "Where in the clip").needed();
 
@@ -506,12 +512,16 @@ pub static SLICES: Tool<Run> = Tool {
         changes("crossfade", "fades a slice into the one after it", &[CLIP, SLICE, RIGHT, LENGTH], |app, _, args| {
             sliced(app, args, "Crossfade", |c| Ok(c.content.slices_mut().crossfade(args.need("slice")?, args.need("right")?, args.need("length")?).is_some()))
         }),
-        changes("fade", "sets how long a slice fades in or out; at the clip's own start or end, how long the clip does", &[CLIP, SLICE, FADE, LENGTH], |app, _, args| {
+        changes("fade", "sets how long a slice fades in or out", &[CLIP, SLICE, FADE, LENGTH], |app, _, args| {
             sliced(app, args, "Fade", |c| {
                 let length = Some(args.need("length")?);
                 let (fade_in, fade_out) = if args.need::<String>("fade")? == "in" { (length, None) } else { (None, length) };
                 Ok(c.set_slice_fades(args.need("slice")?, fade_in, fade_out))
             })
+        }),
+        changes("gain", "sets how loud slices of a sound are, on top of the clip", &[CLIP, SLICE_IDS, Param { needed: true, ..CLIP_GAIN }], |app, _, args| {
+            let (ids, db) = (args.need::<Vec<u32>>("slices")?, args.need("gain")?);
+            sliced(app, args, "Slice Gain", |c| Ok(ids.iter().all(|id| c.gain_db(Some(*id)).is_some()) && ids.iter().all(|id| c.set_gain_db(Some(*id), db))))
         }),
         changes("join", "makes slices one; gives its id", &[CLIP, SLICE_IDS], |app, _, args| {
             let joined = app.clip_mut(args)?.join_slices(&args.need::<Vec<u32>>("slices")?).ok_or("those slices can't be joined: fewer than two, or a file's that don't play on from each other, which take the clips tool's join of the time they are in")?;
@@ -818,7 +828,7 @@ pub static EDIT: Tool<Run> = Tool {
             let step = crate::ops::duplicate_time(&mut app.project, &mut app.session.selection);
             on_time(app, step)
         }),
-        changes("join", "makes the clips in the selected time one on each track; gives their ids. One clip's slices become one slice; where they don't play on from each other, what is heard is written to a file for it, and get_state tells when it is done", &[], |app, _, _| {
+        changes("join", "makes the clips in the selected time one on each track; gives their ids. Slices become one; if that takes a file, get_state bouncing tells when it is written", &[], |app, _, _| {
             let Some(step) = crate::ops::join_time(&mut app.project, &mut app.session)? else { return Ok(json!({ "writing": true }).into()) };
             app.step(step);
             Ok(json!({ "clips": app.session.selection.clips }).into())
@@ -840,7 +850,7 @@ pub static EDIT: Tool<Run> = Tool {
             app.session.bounce_request = true;
             done()
         }),
-        changes("sample", "makes a sample of what an audio or video clip plays, as dropping it on a sampler does: its own file where it plays all of that as it is, else a new one. get_state's mms_said gives the path when it is there, to load in a device", &[CLIP], |app, _, args| {
+        changes("sample", "gives a file of what an audio or video clip plays, to load in a device: get_state mms_said has its path when it is there", &[CLIP], |app, _, args| {
             let clip = app.clip_at(args)?;
             if !crate::clip_sample::sounds(clip) {
                 return Err("only audio and video clips play a file to take as a sample".into());

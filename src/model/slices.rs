@@ -27,6 +27,8 @@ pub struct Slice {
     pub fade_out: f64,
     /// How long it crossfades with the slice that ends where it starts, centred on the cut.
     pub crossfade: f64,
+    /// What its sound is multiplied by, on top of the clip's gain (see `gain`).
+    pub gain: f32,
 }
 
 /// What plays at a moment: a moment of the original, played backwards or not, and how much of it
@@ -39,8 +41,8 @@ pub struct Voice {
     pub weight: f32,
 }
 
-/// A stretch one slice plays, past its own edges where it crossfades, with how it fades in and
-/// out: from `from` and to `to`, which are its own ends however little of it the stretch is.
+/// A stretch one slice plays, past its own edges where it crossfades, with its gain and how it fades
+/// in and out: from `from` and to `to`, which are its own ends however little of it the stretch is.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Stretch {
     pub segment: Segment,
@@ -48,13 +50,14 @@ pub struct Stretch {
     pub to: f64,
     pub fade_in: f64,
     pub fade_out: f64,
+    pub gain: f32,
 }
 
 impl Stretch {
-    /// How loud its fades leave `c` of the content.
-    fn gain(&self, c: f64) -> f64 {
+    /// How loud its gain and fades leave `c` of the content.
+    fn gain_at(&self, c: f64) -> f64 {
         let rise = |at: f64, length: f64| if length > 1e-9 { super::fade_curve((at / length).clamp(0.0, 1.0)) } else { 1.0 };
-        rise(c - self.from, self.fade_in) * rise(self.to - c, self.fade_out)
+        self.gain as f64 * rise(c - self.from, self.fade_in) * rise(self.to - c, self.fade_out)
     }
 }
 
@@ -268,7 +271,7 @@ impl Slices {
         if self.list.is_empty() && extent.1 - extent.0 > MIN_LENGTH {
             self.extent = extent;
             let id = self.fresh();
-            self.list.push(Slice { id, start: extent.0, length: extent.1 - extent.0, source: extent.0, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 });
+            self.list.push(Slice { id, start: extent.0, length: extent.1 - extent.0, source: extent.0, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 });
         }
     }
 
@@ -337,7 +340,7 @@ impl Slices {
     /// clip's; the original itself when there are no slices.
     pub fn stretches(&self, a: f64, b: f64, edges: (f64, f64)) -> Vec<(Stretch, Option<&Slice>)> {
         if self.list.is_empty() {
-            return self.parts(a, b).into_iter().map(|(segment, _)| (Stretch { segment, from: a, to: b, fade_in: 0.0, fade_out: 0.0 }, None)).collect();
+            return self.parts(a, b).into_iter().map(|(segment, _)| (Stretch { segment, from: a, to: b, fade_in: 0.0, fade_out: 0.0, gain: 1.0 }, None)).collect();
         }
         let (first, last) = self.at_edges(edges);
         let is = |edge: Option<&Slice>, s: &Slice| edge.is_some_and(|e| e.id == s.id);
@@ -352,20 +355,20 @@ impl Slices {
             let segment = Segment { start, end, base: s.play(start), reversed: s.reversed };
             let fade_in = if x_in > 0.0 { x_in } else if is(first, s) { 0.0 } else { s.fade_in };
             let fade_out = if x_out > 0.0 { x_out } else if is(last, s) { 0.0 } else { s.fade_out };
-            out.push((Stretch { segment, from, to, fade_in, fade_out }, Some(s)));
+            out.push((Stretch { segment, from, to, fade_in, fade_out, gain: s.gain }, Some(s)));
         }
         out
     }
 
     /// What sounds at `c` of the content: each slice playing there (two where slices crossfade), as
-    /// the moment of the original it plays and its gain from its fades and crossfades, as the audio
+    /// the moment of the original it plays and its gain from its own, its fades and crossfades, as the audio
     /// plays them (see `stretches`, and there for `edges`).
     pub fn sounding(&self, c: f64, edges: (f64, f64)) -> Vec<(f64, f32)> {
         if self.list.is_empty() {
             return vec![(c, 1.0)];
         }
         let there = |t: &Stretch| c >= t.from - 1e-9 && c < t.to - 1e-9;
-        self.stretches(f64::NEG_INFINITY, f64::INFINITY, edges).into_iter().filter(|(t, _)| there(t)).filter_map(|(t, s)| Some((s?.play(c), t.gain(c) as f32))).collect()
+        self.stretches(f64::NEG_INFINITY, f64::INFINITY, edges).into_iter().filter(|(t, _)| there(t)).filter_map(|(t, s)| Some((s?.play(c), t.gain_at(c) as f32))).collect()
     }
 
     /// Where in the content `p` of the original plays: in every slice playing it, with the slice;
@@ -444,7 +447,7 @@ impl Slices {
     /// there. Gives its id.
     pub fn insert(&mut self, start: f64, length: f64, source: f64) -> u32 {
         let id = self.fresh();
-        self.list.push(Slice { id, start, length, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 });
+        self.list.push(Slice { id, start, length, source, reversed: false, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 });
         self.place(id, start);
         id
     }
@@ -502,7 +505,7 @@ impl Slices {
         picked.sort_by(|a, b| a.start.total_cmp(&b.start));
         let (first, last) = (picked[0], picked[picked.len() - 1]);
         let on = |a: &Slice, b: &Slice| {
-            (a.end() - b.start).abs() < 1e-9 && a.reversed == b.reversed && if a.reversed { (b.source_end() - a.source).abs() < 1e-9 } else { (a.source_end() - b.source).abs() < 1e-9 }
+            (a.end() - b.start).abs() < 1e-9 && a.reversed == b.reversed && a.gain == b.gain && if a.reversed { (b.source_end() - a.source).abs() < 1e-9 } else { (a.source_end() - b.source).abs() < 1e-9 }
         };
         let length = last.end() - first.start;
         let joined = if picked.windows(2).all(|w| on(&w[0], &w[1])) {
@@ -642,6 +645,13 @@ impl Slices {
         true
     }
 
+    /// Sets how loud a slice is, on top of its clip.
+    pub fn set_gain(&mut self, id: u32, gain: f32) -> bool {
+        let Some(s) = self.get_mut(id) else { return false };
+        s.gain = gain;
+        true
+    }
+
     pub fn set_fades(&mut self, id: u32, fade_in: Option<f64>, fade_out: Option<f64>) -> bool {
         let Some(s) = self.get_mut(id) else { return false };
         if let Some(f) = fade_in {
@@ -753,6 +763,7 @@ impl Slices {
             && (s.end() - self.extent.1).abs() < 1e-9
             && s.fade_in == 0.0
             && s.fade_out == 0.0
+            && s.gain == 1.0
         {
             self.list.clear();
         }
@@ -773,7 +784,7 @@ impl Slices {
         let right = self.list.iter().position(|s| (s.start - at).abs() < 1e-9);
         let (Some(l), Some(r)) = (left, right) else { return true };
         let (ls, rs) = (self.list[l], self.list[r]);
-        let continues = ls.reversed == rs.reversed && ls.fade_out == 0.0 && rs.fade_in == 0.0 && rs.crossfade == 0.0 && if ls.reversed { (rs.source_end() - ls.source).abs() < 1e-6 } else { (ls.source_end() - rs.source).abs() < 1e-6 };
+        let continues = ls.reversed == rs.reversed && ls.gain == rs.gain && ls.fade_out == 0.0 && rs.fade_in == 0.0 && rs.crossfade == 0.0 && if ls.reversed { (rs.source_end() - ls.source).abs() < 1e-6 } else { (ls.source_end() - rs.source).abs() < 1e-6 };
         if !continues {
             return false;
         }

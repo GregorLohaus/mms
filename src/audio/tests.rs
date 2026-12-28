@@ -1727,11 +1727,32 @@ fn a_clip_and_the_slice_at_its_edge_fade_once_and_as_drawn() {
         assert_eq!(clip.fades(), (1.0, 0.0));
     };
     let levels = heard_and_drawn(faded, 3.5);
-    for (k, (heard, drawn)) in levels.iter().enumerate() {
+    // But for the moment where a slice starts, which is eased into.
+    for (k, (heard, drawn)) in levels.iter().enumerate().filter(|(k, _)| *k != 198) {
         assert!((heard - drawn).abs() < 0.03, "at {}: {heard} heard, {drawn} drawn", (k + 2) as f64 / 100.0);
     }
     let half = levels[48].0;
     assert!((half - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.02, "one fade, not two: {half}");
+}
+
+#[test]
+fn a_slices_gain_is_heard_and_drawn_on_top_of_its_clips_through_crossfades_and_loops() {
+    let set = |clip: &mut crate::model::Clip| {
+        let slices = clip.content.slices_mut();
+        let after = slices.cut(1.0, (0.0, 2.0)).unwrap();
+        let first = slices.at(0.5).unwrap().id;
+        slices.crossfade(first, after, 0.5);
+        slices.slip(after, 0.5);
+        slices.crossfade(first, after, 0.5);
+        clip.loop_region = Some((0.0, 2.0));
+        assert!(clip.set_gain_db(None, 6.0) && clip.set_gain_db(Some(after), -12.0));
+    };
+    let levels = heard_and_drawn(set, 4.0);
+    for (k, (heard, drawn)) in levels.iter().enumerate().filter(|(k, _)| (*k as i32 - 198).abs() > 2) {
+        assert!((heard - drawn).abs() < 0.04, "at {}: {heard} heard, {drawn} drawn", (k + 2) as f64 / 100.0);
+    }
+    let near = |at: usize, db: f32| (levels[at - 2].0 - crate::model::gain::of_db(db)).abs() < 0.02;
+    assert!(near(50, 6.0) && near(150, -6.0) && near(250, 6.0) && near(350, -6.0));
 }
 
 #[test]

@@ -1878,7 +1878,7 @@ mod tests {
             ClipContent::Animation(d) => (0..16).for_each(|k| d.add_stroke(k as f64, Stroke::plain([0, 0, 0, 255], 4.0, vec![[k as f32 / 16.0, 0.5]]))),
             ClipContent::Audio(m) | ClipContent::Video(m) => m.path = Some("/tone.wav".into()),
         }
-        let slice = |id, start, length, source, reversed| Slice { id, start, length, source, reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0 };
+        let slice = |id, start, length, source, reversed| Slice { id, start, length, source, reversed, fade_in: 0.0, fade_out: 0.0, crossfade: 0.0, gain: 1.0 };
         let list = vec![slice(1, 0.0, 4.0, 0.0, false), slice(2, 4.0, 4.0, 8.0, true), slice(3, 8.0, 4.0, 4.0, false), slice(4, 13.0, 3.0, 13.0, false)];
         *clip.content.slices_mut() = Slices::from_saved(list, (0.0, 16.0), Vec::new());
         let id = clip.id;
@@ -1902,6 +1902,7 @@ mod tests {
             // Over one border, over two, a whole slice, up to a border, from one, off the beat, and
             // over a gap.
             for (a, b) in [(3.0, 5.0), (7.0, 9.0), (3.0, 9.0), (4.0, 8.0), (6.0, 8.0), (8.0, 9.0), (2.5, 5.5), (7.25, 8.75), (11.5, 13.5), (0.0, 5.0), (12.0, 13.0)] {
+                let borders = [4.0, 8.0, 12.5].iter().any(|at| a < *at && b > *at) && a < 12.0;
                 let steps = |keys: &[(Option<f64>, (Event, Modifiers))]| {
                     let (mut project, mut session, id) = bordered(kind);
                     let (ctx, mut editor, mut media) = (egui::Context::default(), ClipEditor::default(), MediaCache::new(std::sync::Arc::new(|| {})));
@@ -1925,6 +1926,10 @@ mod tests {
                     frame(&mut project, &mut session, None);
                     let mut history = History::start(&project, &session.selection, "Start");
                     let mut states = vec![plays_there(&project)];
+                    // A sound's slices that don't play on from each other wait for a file to be one.
+                    let joins = keys.iter().any(|(_, (e, _))| matches!(e, Event::Key { key: Key::J, .. }));
+                    let writes = joins && kind == ClipKind::Audio && borders;
+                    let mut asked = false;
                     for (at, press) in keys {
                         if let Some(at) = at {
                             session.selection.time = Some(TimeSelection { start: 8.0 + at, end: 8.0 + at + b - a });
@@ -1932,6 +1937,7 @@ mod tests {
                         session.action_label = None;
                         frame(&mut project, &mut session, Some(press.clone()));
                         frame(&mut project, &mut session, None);
+                        asked |= session.join_request.take().is_some();
                         history.commit(&mut project, &session.selection, false, session.action_label.take());
                         states.push(plays_there(&project));
                     }
@@ -1943,7 +1949,7 @@ mod tests {
                     let undone = plays_there(&project) == states[0];
                     history.jump(entries, &mut project, &mut session.selection).unwrap();
                     let redone = plays_there(&project) == *states.last().unwrap();
-                    (states.pop().unwrap(), clips, apart && undone && redone)
+                    (states.pop().unwrap(), clips, apart && undone && redone && asked == writes)
                 };
                 let before = steps(&[]).0;
                 let index = |c: f64| (c * 4.0).round() as usize;
@@ -1953,7 +1959,7 @@ mod tests {
                 let nothing = matches!(kind, ClipKind::Audio | ClipKind::Video) && before[ia..ib].iter().all(Vec::is_empty);
                 let mut check = |name: &str, (after, clips, sound): (Vec<Vec<String>>, usize, bool), expected: Vec<Vec<String>>| {
                     // The range joined is a clip of its own, between what is left of the one it was in.
-                    let sound = sound && clips == if name == "join" && !nothing { 2 + usize::from(a > 0.0) } else { 1 };
+                    let sound = sound && clips == if name == "join" && !nothing && !(borders && kind == ClipKind::Audio) { 2 + usize::from(a > 0.0) } else { 1 };
                     let off: Vec<String> = (0..64).filter(|&k| after[k] != expected[k]).map(|k| format!("{}: {:?} not {:?}", k as f64 * 0.25, after[k], expected[k])).collect();
                     if !off.is_empty() || !sound {
                         wrong.push(format!("{kind:?} {} {a}..{b} {name}: {}{}", if single { "clip" } else { "timeline" }, if sound { "" } else { "not as many clips as there should be, overlapping slices or history; " }, off.join(", ")));

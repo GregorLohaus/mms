@@ -157,10 +157,10 @@ Tells what there is on this computer to make music with, and how mms is set up.
 | `similar_files path [count]` | the files in the browser's folders that sound most like a sample there, or for a video look most like it, the most alike first; `off` is how far off they are, under about 0.5 much the same |
 | `dx7_voices path` | the voices in a DX7's file (.syx), for device_content fm_voice |
 | `script_language [of]` | how a Script (notes), an Audio Script (an effect on a sound) or an Instrument Script (what a note sounds like) is written, and all that may be used in one, declared and told of |
-| `script_examples [of] [find]` | whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound; basses, pads, keys, bells, strings and drums |
+| `script_examples [of] [find]` | whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with: the presets there are |
 | `projects` | the projects that are open, a tab each |
 | `audio_inputs` | the device mms records from and what a track's input can be |
-| `audio_sources [track]` | what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those |
+| `audio_sources [track]` | what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, their devices, the outputs of these and the devices in the chains on them |
 | `midi_inputs` | the MIDI devices, and whether mms listens to them |
 | `settings` | mms's settings, and those of the project |
 | `themes` | the colour themes |
@@ -226,7 +226,7 @@ Sets what goes for the whole song or a section of it: tempo, time signature, swi
 
 ### `tracks`
 
-Makes, groups and sets up tracks, and what they send to returns: tracks that play that through audio effects of their own, so that many share one reverb. get_state tells how they are.
+Makes, groups and sets up tracks, and what they send to returns, tracks whose effects many share. get_state tells how they are.
 
 | Action | What it does |
 | --- | --- |
@@ -268,7 +268,7 @@ Makes, moves, opens, links and fills clips of the arrangement. get_clips tells o
 | Action | What it does |
 | --- | --- |
 | `add track kind start length` | adds an empty clip to a track; gives its id |
-| `set clip [name] [start] [length] [muted] [track]` | changes what is given of a clip: renames, moves, trims or mutes it |
+| `set clip [name] [start] [length] [muted] [gain] [track]` | changes what is given of a clip: renames, moves, trims or mutes it, sets how loud it is |
 | `remove clips` | deletes clips |
 | `import path beat [track]` | adds a media or MIDI file as a clip; gives its id |
 | `place entry beat [track]` | adds a clip from the clip bank; gives its id |
@@ -289,6 +289,7 @@ Makes, moves, opens, links and fills clips of the arrangement. get_clips tells o
 - `clip`: A clip's id
 - `name`: What the clip is called; those linked to it too
 - `muted`: It is there but not heard or seen
+- `gain`: How loud it is of its own; -60 is off (in dB)
 - `clips`: The ids of clips
 - `path`: A file's whole path
 - `beat`: Where in the song (in beats)
@@ -332,6 +333,7 @@ Cuts a clip's content into slices and arranges them. Times are in beats of the c
 | `reverse_range clip start end` | plays a range of the clip backwards |
 | `crossfade clip slice right length` | fades a slice into the one after it |
 | `fade clip slice fade length` | sets how long a slice fades in or out |
+| `gain clip slices gain` | sets how loud slices of a sound are, on top of the clip |
 | `join clip slices` | makes slices one; gives its id |
 | `link clip slice slices` | has slices play the same part of the original as `slice` |
 | `unlink clip slices` | gives slices a part of their own |
@@ -350,6 +352,7 @@ Cuts a clip's content into slices and arranges them. Times are in beats of the c
 - `length`: How long it is (in beats)
 - `fade`: Which of its fades
 - `slices`: The ids of slices
+- `gain`: How loud it is of its own; -60 is off (in dB)
 
 ### `clip_timing`
 
@@ -419,10 +422,11 @@ Selects time in the arrangement and works on it, as the Edit menu does, and goes
 | `paste [beat]` | puts what was copied in the arrangement |
 | `delete_time` | deletes what is in the selected time |
 | `duplicate_time` | repeats the selected time after itself |
-| `join` | makes the clips in the selected time one on each track; gives their ids |
+| `join` | makes the clips in the selected time one on each track; gives their ids. Slices become one; if that takes a file, get_state bouncing tells when it is written |
 | `split` | splits clips at the ends of the selected time, else the selected clips at the playhead |
 | `slice clip beat` | splits one clip there |
 | `bounce` | renders the selected time or clips to a file, in their place; get_state tells when it is done |
+| `sample clip` | gives a file of what an audio or video clip plays, to load in a device: get_state mms_said has its path when it is there |
 | `tool tool` | picks the mouse's tool |
 | `grid grid` | sets the grid that edits snap to |
 
@@ -675,7 +679,7 @@ Writes the steps an Acid Synth plays, or those an Arpeggiator plays its keys by.
 
 ### `script`
 
-Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect: patterns, generators that need no notes coming in, and what is done to notes that do. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them, put together as you like. An Instrument Script is an instrument: it says what a note sounds like, of waves, FM, strings, things struck, samples, filters and envelopes, and what is done to all notes after. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample. How late a sound comes out of one is worked out and made up for by itself.
+Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect: patterns, generators that need no notes coming in, and what is done to notes that do. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them, put together as you like. An Instrument Script is an instrument: it says what a note sounds like, of waves, FM, strings, samples, filters and envelopes. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample.
 
 | Action | What it does |
 | --- | --- |
@@ -1798,6 +1802,8 @@ A clip plays its own timeline, its **content**, from its offset, and may loop a 
 - **Fades** of the clip itself are at its edges. Looped, they are at its loop's: every pass fades in and out, wherever the clip is cut or made longer.
 - **Material** is what slices play: a MIDI clip's notes, a drawing's frames, a stretch of an audio or video file. A clip keeps its material on one timeline, and each slice points at a stretch of it.
 - Placing a slice over others cuts them back or splits them, as clips do on a track. **Duplicate** makes a slice sharing the original's material: editing a note heard through either changes both. **Copy and paste** sliced into the clip they came from makes linked slices too, playing the same material; pasted into another clip, which can't share it, they get a copy of their own. For a file the copy is the same stretch of the file, so a file's slices paste only into a clip of that file. **Unlink** gives a slice (or every one picked) a copy of its own; **Link** makes the picked slices play what the right-clicked one plays, sharing its material from then on. A note drawn where no slice is, or a frame painted there, gets a new slice filling the gap, with material of its own. **Join** (Cmd+J) makes the picked slices one slice: slices that play on from each other (each the next stretch of the same material, the same way) as they are; a MIDI clip's others as what they play, set down as material of its own; a drawing's only when they play on from each other. A sound's that don't are written to a file when all of the clip's are picked, or when the time they are in is selected (see Join Range).
+
+**How loud** an audio or video clip is of its own, from off to +48 dB: Cmd+Shift-drag its middle up or down, in the arranger or the audio editor, by tenths of a dB, which show beside the pointer while the wave follows. In a sliced clip it is the slice under the pointer that changes, on top of the clip's gain; of several clips or slices picked all change by as much. The clip's settings have a row for each.
 
 At a clip's own start and end there is one fade, the clip's, also where a slice starts or ends there: it is set in the lane, and the slice's in the strip are those at its other edges.
 

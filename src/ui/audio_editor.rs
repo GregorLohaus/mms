@@ -6,13 +6,14 @@ use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2,
 };
 
+use super::gain_drag::GainDrag;
 use super::axis::{self, TimeAxis};
 use super::clip_editor::{Span, shade_outside, spans};
 use super::{theme, widgets};
 use crate::audio_data::{AudioBuffer, Band, BeatGrid};
 use crate::keymap::{self, Action};
 use crate::media_cache::{Flow, MediaCache};
-use crate::model::{Clip, ClipContent, MediaRef, PictureMode, Project, StretchMode, Uid};
+use crate::model::{gain, Clip, ClipContent, MediaRef, PictureMode, Project, StretchMode, Uid};
 use crate::session::{Focus, Session, Snap, Tool};
 
 pub const CONTROLS_W: f32 = 240.0;
@@ -110,6 +111,7 @@ pub struct AudioEditor {
     marker: Option<(Uid, u32, f64, Option<u32>)>,
     strip: super::slices::Strip,
     fade_drag: Option<(Uid, FadeHandle, f64)>,
+    gain: Option<GainDrag>,
     moving: Option<(Uid, f64)>,
     /// What the lane snaps to as it last showed, for warping to its grid.
     snap: Snap,
@@ -260,6 +262,7 @@ impl Default for AudioEditor {
             marker: None,
             strip: Default::default(),
             fade_drag: None,
+            gain: None,
             moving: None,
             snap: Snap::Off,
             takes: Default::default(),
@@ -269,6 +272,7 @@ impl Default for AudioEditor {
 
 impl AudioEditor {
     pub fn reset(&mut self) {
+        self.gain = None;
         self.marker = None;
         self.fade_drag = None;
         self.moving = None;
@@ -337,6 +341,7 @@ impl AudioEditor {
         let mut label = None;
         let mut apply: Option<Apply> = None;
         let mut close = false;
+        let picked = session.slices.as_ref().filter(|(c, _)| *c == clip_id).map(|(_, ids)| ids);
         widgets::table_in(ui, ("audio_controls", clip_id), rect, |table| {
             let Some(clip) = project.clip_mut(clip_id) else { return };
             let (length, offset) = (clip.length, clip.offset);
@@ -358,7 +363,24 @@ impl AudioEditor {
                     (None, Some(e)) => table.row("Audio", |ui| widgets::warning_cell(ui, e)),
                     _ => table.text("Audio", "Decoding…"),
                 };
-                table.row("Gain", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut m.gain, 0.0..=2.0).fixed_decimals(2)));
+                let mut db = gain::db(m.gain);
+                if table.row("Gain", |ui| widgets::gain_cell(ui, &mut db)).changed() {
+                    m.gain = gain::of_db(db);
+                    label = Some("Clip Gain");
+                }
+                // The slices picked, all by as much as the first.
+                if let Some(ids) = picked
+                    && let Some(was) = m.slices.iter().find(|s| ids.contains(&s.id)).map(|s| gain::db(s.gain))
+                {
+                    let mut db = was;
+                    if table.row("Slice gain", |ui| widgets::gain_cell(ui, &mut db)).changed() {
+                        for id in ids {
+                            let now = m.slices.get(*id).map_or(was, |s| gain::db(s.gain));
+                            m.slices.set_gain(*id, gain::of_db(now + db - was));
+                        }
+                        label = Some("Slice Gain");
+                    }
+                }
                 if table.switch("Loop", &mut looped).changed() {
                     label = Some("Clip Loop");
                 }
@@ -753,7 +775,9 @@ impl AudioEditor {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let target = hit(origin.x);
-            if origin.y < header.bottom()
+            if keymap::gesture_held(ui, &[Action::ClipGain]).is_some() {
+                self.gain = target.and_then(|(i, s)| GainDrag::start(project, session, items[i].id, items[i].axis.written(origin.x) - s.shift, origin.y));
+            } else if origin.y < header.bottom()
                 && let Some((i, _)) = target
             {
                 self.moving = Some((items[i].id, axis.beat(origin.x) - items[i].start));
@@ -795,6 +819,9 @@ impl AudioEditor {
             && let Some(pos) = response.interact_pointer_pos()
         {
             let content = |shift: f64| snap.apply(axis.beat(pos.x), bypass) - shift;
+            if let Some(gain) = &self.gain {
+                label = Some(gain.drag(ui.ctx(), project, pos.y));
+            }
             if let Some((cid, grab)) = self.moving {
                 let start = snap.apply(axis.beat(pos.x) - grab, bypass).max(0.0);
                 if let Some(clip) = project.clip_mut(cid) {
@@ -834,6 +861,7 @@ impl AudioEditor {
             }
         }
         if response.drag_stopped() {
+            self.gain = None;
             self.marker = None;
             self.fade_drag = None;
             self.moving = None;

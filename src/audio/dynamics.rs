@@ -13,22 +13,32 @@ const DUCK_LEAST: f64 = 0.001;
 /// How long the Ducker takes to come to rest at the end of a return that would stop dead, in seconds.
 const DUCK_LAND: f64 = 0.005;
 
-/// How long the Ducker takes all the way down with its Attack at `attack`, in seconds: a quarter longer,
-/// as it eases in and out, so it is nine tenths of the way there after the Attack.
-pub fn duck_down(attack: f64) -> f64 {
-    (attack * 1.25).max(DUCK_LEAST)
+/// How long the Ducker takes all the way down and back up again, in seconds, with its Attack at
+/// `attack` and its Length at `length`, or synced to `beat` seconds. Down takes a quarter longer than
+/// the Attack, as it eases in and out, so it is nine tenths of the way there after it. The Length is the
+/// way up alone; a note value is all of it, from the hit, so that it is back up on the beat.
+pub fn duck_times(attack: f64, length: f64, beat: Option<f64>) -> [f64; 2] {
+    let down = (attack * 1.25).max(DUCK_LEAST);
+    match beat {
+        Some(whole) => {
+            let down = down.min(whole * 0.5);
+            [down, whole - down]
+        }
+        None => [down, length],
+    }
 }
 
-/// How far down the Ducker is `t` seconds after a hit, as a share of its Amount, from `from`, where the
-/// hit found it. Down it eases in and out over `down` (see `duck_down`); up it goes over `length` as a
-/// power of what is left, `power` (see `duck_power`), and where that would end in a corner (a power
-/// under 2) the last of it bends to a stop.
-fn duck_depth(t: f64, down: f64, length: f64, power: f64, from: f64) -> f64 {
-    if t < down {
-        return from + (1.0 - from) * (0.5 - 0.5 * (PI * t / down).cos());
-    }
-    let length = length.max(1e-6);
-    let (left, last) = ((1.0 - (t - down) / length).max(0.0), (DUCK_LAND / length).min(0.5));
+/// How far down the Ducker is `t` seconds after a hit on its way down, over `down`, as a share of its
+/// Amount: it eases in and out from `from`, where the hit found it.
+fn duck_fall(t: f64, down: f64, from: f64) -> f64 {
+    from + (1.0 - from) * (0.5 - 0.5 * (PI * t / down).cos())
+}
+
+/// The same on its way back up, with `left` (1 to 0) of it to go and `length` seconds all of it: a power
+/// of what is left, `power` (see `duck_power`), and where that would end in a corner (a power under 2)
+/// the last of it bends to a stop.
+fn duck_rise(left: f64, length: f64, power: f64) -> f64 {
+    let (left, last) = (left.max(0.0), (DUCK_LAND / length.max(1e-6)).min(0.5));
     if left >= last || power >= 2.0 {
         return left.powf(power);
     }
@@ -44,8 +54,9 @@ fn duck_power(curve: f64) -> f64 {
 }
 
 /// What the Ducker turns down to `t` seconds after a hit out of rest, as its editor draws it.
-pub fn duck_gain(t: f64, down: f64, length: f64, curve: f64, amount: f64) -> f64 {
-    1.0 - amount.clamp(0.0, 1.0) * duck_depth(t, down, length, duck_power(curve), 0.0)
+pub fn duck_gain(t: f64, [down, up]: [f64; 2], curve: f64, amount: f64) -> f64 {
+    let depth = if t < down { duck_fall(t, down, 0.0) } else { duck_rise(1.0 - (t - down) / up.max(1e-6), up, duck_power(curve)) };
+    1.0 - amount.clamp(0.0, 1.0) * depth
 }
 
 /// How long the Ducker holds a peak of its key, and how fast it lets go of it after (a time constant),
@@ -211,15 +222,25 @@ impl KeyCuts {
     }
 }
 
-/// Turns down what passes through it at each hit of its key, all of it or what is below a frequency,
+/// A way down and back up again since a hit.
+struct Duck {
+    /// How long ago the hit was, in seconds, and how far down that found it.
+    t: f64,
+    from: f64,
+    /// How much of the whole way is gone, 0 to 1, each sample its share of what the whole takes just
+    /// then: so it ends on the beat, and goes on from where it is, when the tempo or the Length changes.
+    gone: f64,
+    /// What of that was gone once it was all the way down.
+    fell: Option<f64>,
+}
+
+/// Turns down what passes through it, all of it or what is below a frequency, at each hit of its key,
 /// and lets it back up.
 pub struct Ducker {
     hits: Hits,
-    /// How long ago the last hit was, in seconds, until it is back up; how far down it is (0 to 1), and
-    /// how far that hit found it.
-    t: Option<f64>,
+    /// The last hit's, until it is back up, and how far down it is (0 to 1).
+    duck: Option<Duck>,
     depth: f64,
-    from: f64,
     ears: KeyCuts,
     shelf: LowShelf,
     glides: Glides,
@@ -228,7 +249,7 @@ pub struct Ducker {
 
 impl Default for Ducker {
     fn default() -> Self {
-        Self { hits: Hits::default(), t: None, depth: 0.0, from: 0.0, ears: KeyCuts::default(), shelf: LowShelf::default(), glides: Glides::new(), last: None }
+        Self { hits: Hits::default(), duck: None, depth: 0.0, ears: KeyCuts::default(), shelf: LowShelf::default(), glides: Glides::new(), last: None }
     }
 }
 
@@ -245,13 +266,14 @@ impl Effect for Ducker {
         let mut probe = super::Probe { gain: 1.0, ..Default::default() };
         let threshold = db_to_gain(param(params, d::THRESHOLD, -30.0));
         self.ears.set(param(params, d::KEY_LOW, 20.0), param(params, d::KEY_HIGH, 20000.0), sr);
+        let beat = d::TIMING.beats(params).map(|beats| crate::model::beats_to_seconds(beats, ctx.tempo.max(1.0)));
         let glide = self.glides.begin(params, ctx.len);
         let shape = |i: usize| {
             let share = |index: usize, fallback: f64| glide.at(index, i, fallback) / 100.0;
-            (share(d::AMOUNT, 80.0).clamp(0.0, 1.0), duck_down(glide.at(d::ATTACK, i, 2.0) / 1000.0), glide.at(d::LENGTH, i, 220.0) / 1000.0, duck_power(share(d::CURVE, 40.0)))
+            (share(d::AMOUNT, 80.0).clamp(0.0, 1.0), duck_times(glide.at(d::ATTACK, i, 2.0) / 1000.0, glide.at(d::LENGTH, i, 220.0) / 1000.0, beat), duck_power(share(d::CURVE, 40.0)))
         };
         let bends = glide.moved([d::AMOUNT, d::LENGTH, d::CURVE, d::ATTACK]);
-        let (mut amount, mut down, mut length, mut power) = shape(ctx.len.saturating_sub(1));
+        let (mut amount, mut times, mut power) = shape(ctx.len.saturating_sub(1));
         let sweeps = glide.moved([d::BELOW]);
         let whole = !sweeps && param(params, d::BELOW, 20000.0) > 19999.0;
         let pace = HitPace::new(sr);
@@ -259,16 +281,23 @@ impl Effect for Ducker {
             let heard = self.ears.hear([key.l[i] as f64, key.r[i] as f64]);
             if self.hits.next(heard, threshold, &pace) {
                 // From where it is: a hit before it is back up doesn't let it up first.
-                (self.t, self.from) = (Some(0.0), self.depth);
+                self.duck = Some(Duck { t: 0.0, from: self.depth, gone: 0.0, fell: None });
             }
             if bends {
-                (amount, down, length, power) = shape(i);
+                (amount, times, power) = shape(i);
             }
-            if let Some(t) = &mut self.t {
-                *t += pace.dt;
-                self.depth = duck_depth(*t, down, length, power, self.from);
-                if *t > down + length {
-                    (self.t, self.depth) = (None, 0.0);
+            if let Some(duck) = &mut self.duck {
+                let [down, up] = times;
+                duck.t += pace.dt;
+                duck.gone += pace.dt / (down + up);
+                self.depth = if duck.fell.is_none() && duck.t < down {
+                    duck_fall(duck.t, down, duck.from)
+                } else {
+                    let fell = *duck.fell.get_or_insert(duck.gone);
+                    duck_rise((1.0 - duck.gone) / (1.0 - fell).max(1e-6), up, power)
+                };
+                if duck.gone >= 1.0 {
+                    (self.duck, self.depth) = (None, 0.0);
                 }
             }
             let gain = 1.0 - amount * self.depth;

@@ -605,17 +605,33 @@ impl Device {
     }
 }
 
+/// The Ducker: each hit of its key takes the sound down and lets it back up over the Length, in
+/// milliseconds or with Sync on a note value at the song's tempo.
 pub mod duck {
     pub const AMOUNT: usize = 0;
     pub const LENGTH: usize = 1;
-    pub const CURVE: usize = 2;
-    pub const ATTACK: usize = 3;
-    pub const THRESHOLD: usize = 4;
+    pub const SYNC: usize = 2;
+    pub const DIVISION: usize = 3;
+    pub const FEEL: usize = 4;
+    pub const CURVE: usize = 5;
+    pub const ATTACK: usize = 6;
+    pub const THRESHOLD: usize = 7;
     /// What of the key it listens to: between a low and a high cut.
-    pub const KEY_LOW: usize = 5;
-    pub const KEY_HIGH: usize = 6;
+    pub const KEY_LOW: usize = 8;
+    pub const KEY_HIGH: usize = 9;
     /// Only what is below this is ducked; at its top, everything.
-    pub const BELOW: usize = 7;
+    pub const BELOW: usize = 10;
+
+    pub const TIMING: super::super::division::Timing = super::super::division::Timing { time: LENGTH, sync: SYNC, division: DIVISION, feel: FEEL };
+
+    /// Whether `param` does anything with Sync on or off.
+    pub fn in_use(synced: bool, param: usize) -> bool {
+        match param {
+            LENGTH => !synced,
+            DIVISION | FEEL => synced,
+            _ => true,
+        }
+    }
 }
 
 pub mod kick {
@@ -2314,6 +2330,9 @@ impl Device {
                 vec![
                     Param::new("Amount", 0.0, 100.0, 80.0, "%"),
                     Param::with_curve("Length", 20.0, 2000.0, 220.0, "ms", Curve::Square),
+                    Param::choice("Sync", &["Off", "On"], 0),
+                    Param::choice("Division", &note_value_names(), 2),
+                    Param::choice("Feel", &feel_names(), 0),
                     Param::new("Curve", -100.0, 100.0, 40.0, "%"),
                     Param::with_curve("Attack", 0.0, 50.0, 2.0, "ms", Curve::Square),
                     Param::new("Threshold", -60.0, 0.0, -30.0, "dB"),

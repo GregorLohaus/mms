@@ -1205,6 +1205,65 @@ mod effect_tests {
         assert!(low < -18.0 && (left(150.0) + 3.0).abs() < 0.3 && high > -0.1, "50 Hz {low:.1} dB, 1 kHz {high:.2} dB");
     }
 
+    /// What a Ducker synced to `division` with a `feel` turns down to, sample by sample, after a hit at
+    /// 0.1 s, at the tempo `tempo` gives for each moment.
+    fn synced_duck(edits: &[(usize, f32)], seconds: f32, tempo: impl Fn(f32) -> f64) -> Vec<f32> {
+        let mut e = vec![(duck::SYNC, 1.0), (duck::AMOUNT, 100.0), (duck::CURVE, -100.0)];
+        e.extend_from_slice(edits);
+        let (p, mut fx, mut out) = (values("Ducker", &e), Ducker::default(), Vec::new());
+        for block in 0..(at(seconds) / SLICE) as u64 {
+            let (mut buf, mut key) = (Block { l: [1.0; SLICE], r: [1.0; SLICE] }, Block::default());
+            for i in 0..SLICE {
+                let t = block as usize * SLICE + i;
+                key.l[i] = if (at(0.1)..at(0.105)).contains(&t) { 0.8 } else { 0.0 };
+            }
+            fx.process_with(&ctx(SLICE, block * SLICE as u64, tempo((block * SLICE as u64) as f32 / RATE)), &p, &mut buf, Some(&key), &[]);
+            out.extend_from_slice(&buf.l);
+        }
+        out
+    }
+
+    /// How long after the hit it is back up, in seconds.
+    fn back_up(gain: &[f32]) -> f64 {
+        (gain.iter().rposition(|g| *g < 0.9999).unwrap() + 1 - at(0.1)) as f64 / RATE as f64
+    }
+
+    #[test]
+    fn a_synced_ducker_is_back_up_on_the_beat_at_any_tempo() {
+        for tempo in [60.0, 93.7, 120.0, 174.0, 240.0] {
+            for (division, feel, beats) in [(2.0, 0.0, 1.0), (3.0, 0.0, 0.5), (3.0, 1.0, 0.75), (2.0, 2.0, 2.0 / 3.0), (5.0, 0.0, 0.125)] {
+                for attack in [0.0, 50.0] {
+                    let whole = beats * 60.0 / tempo;
+                    let gain = synced_duck(&[(duck::DIVISION, division), (duck::FEEL, feel), (duck::ATTACK, attack)], 0.2 + whole as f32, |_| tempo);
+                    let off = (back_up(&gain) - whole) * 1000.0;
+                    assert!((-0.2..0.05).contains(&off), "{beats} beats at {tempo}: {off:.3} ms off, with an Attack of {attack} ms");
+                    assert!(gain.iter().copied().fold(1.0, f32::min) < 0.01, "and was all the way down");
+                }
+            }
+        }
+        // Without Sync the note value makes no difference, and the Length none with it.
+        assert_eq!(synced_duck(&[(duck::SYNC, 0.0), (duck::DIVISION, 0.0)], 0.5, |_| 120.0), synced_duck(&[(duck::SYNC, 0.0)], 0.5, |_| 90.0));
+        assert_eq!(synced_duck(&[(duck::LENGTH, 1000.0)], 0.5, |_| 120.0), synced_duck(&[], 0.5, |_| 120.0));
+    }
+
+    #[test]
+    fn a_synced_ducker_keeps_to_the_beat_when_the_tempo_changes_on_its_way() {
+        for (before, after) in [(120.0, 60.0), (120.0, 174.0), (90.0, 180.0)] {
+            for attack in [2.0, 50.0] {
+                // A quarter of a second after the hit; what of the beat is left is played at the new tempo.
+                let change = (at(0.35) / SLICE * SLICE) as f32 / RATE;
+                let gone = (change - 0.1) as f64 * before / 60.0;
+                let due = (change - 0.1) as f64 + (1.0 - gone) * 60.0 / after;
+                let gain = synced_duck(&[(duck::CURVE, 0.0), (duck::ATTACK, attack)], 1.5, |t| if t < change - 1e-4 { before } else { after });
+                // A straight line back up ends in a bend: it is all but there in the last quarter of a millisecond.
+                let off = (back_up(&gain) - due) * 1000.0;
+                assert!((-0.6..0.05).contains(&off), "{before} to {after}: {off:.3} ms off");
+                let jump = gain[at(0.2)..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+                assert!(jump < 0.0002, "it goes on from where it was: by {jump} in a sample");
+            }
+        }
+    }
+
     #[test]
     fn the_reverb_diffuses_and_freezes_the_eq_places_its_bands_and_the_chorus_syncs() {
         let hall = |edits: &[(usize, f32)]| {

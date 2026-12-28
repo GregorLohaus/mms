@@ -1,7 +1,7 @@
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
 use super::devices::{duck_graph, sidechain_row};
-use super::synth_editor::knobs;
+use super::synth_editor::{choice, knobs, value};
 use super::theme;
 use super::widgets::{self, Table};
 use crate::audio::Probe;
@@ -263,17 +263,24 @@ pub(super) fn legend(ui: &mut Ui, heard: &str) {
     }
 }
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, sources: &[crate::model::Outlet]) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, tempo: f64, sources: &[crate::model::Outlet]) {
     table.set_width(WIDTH);
     let color = theme::solo();
     sidechain_row(table, track, device, sources, |ui| {
         widgets::at_end(ui, |ui| legend(ui, "Sidechain"));
     });
     scope(table, device, session, SCOPE_H, true, true);
-    let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device));
-    duck_graph(table, track, device, color, live, 92.0);
-    knobs(table, track, device, session, color, &[(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold"), (duck::KEY_LOW, "Key Low"), (duck::KEY_HIGH, "Key High"), (duck::BELOW, "Below")]);
-    table.explain("Drag the dot for depth, the ring for the curve");
+    duck_graph(table, track, device, color, session, tempo, 92.0);
+    let synced = value(track, device, duck::SYNC, session.transport.playhead).round() as usize == 1;
+    table.heading_with("Sync", |ui| {
+        if choice(ui, track, device, duck::SYNC, &["Off", "On"], color) {
+            session.action_label = Some("Ducker".into());
+        }
+        widgets::explain_cell(ui, "On, the Length is a note value at the song's tempo, and it is back up that long after the hit. Drag the dot for the depth, the ring for the curve");
+    });
+    let all = [(duck::AMOUNT, "Amount"), (duck::LENGTH, "Length"), (duck::DIVISION, "Division"), (duck::FEEL, "Feel"), (duck::CURVE, "Curve"), (duck::ATTACK, "Attack"), (duck::THRESHOLD, "Threshold"), (duck::KEY_LOW, "Key Low"), (duck::KEY_HIGH, "Key High"), (duck::BELOW, "Below")];
+    let used: Vec<(usize, &str)> = all.into_iter().filter(|(index, _)| duck::in_use(synced, *index)).collect();
+    knobs(table, track, device, session, color, &used);
 }
 
 #[cfg(test)]

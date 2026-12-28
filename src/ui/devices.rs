@@ -140,38 +140,40 @@ pub(super) fn input_pickers(table: &mut Table<'_>, device: &mut Device, sources:
     }
 }
 
-pub(super) fn duck_graph(table: &mut Table<'_>, track: &mut Track, device: Uid, color: Color32, live: Option<crate::audio::Probe>, height: f32) {
+/// What a Ducker turns down to after a hit until it is back up, with its depth and its curve to drag.
+pub(super) fn duck_graph(table: &mut Table<'_>, track: &mut Track, device: Uid, color: Color32, session: &Session, tempo: f64, height: f32) {
+    use super::synth_editor::value;
+    use crate::audio::dynamics::{duck_gain, duck_times};
     use crate::model::duck;
+    let playhead = session.transport.playhead;
+    let live = session.probes.get(&device).and_then(|h| h.back().copied()).filter(|_| session.hearing(device));
     let (painter, response) = table.graph("Duck", height, Sense::click_and_drag());
     let rect = response.rect;
-    let get = |track: &Track, i: usize| track.param(ParamTarget::Device { device, param: i }).map_or(0.0, |p| p.denormalize(p.value));
-    let (amount, length, curve, down) = (get(track, duck::AMOUNT) / 100.0, get(track, duck::LENGTH) / 1000.0, get(track, duck::CURVE) / 100.0, crate::audio::dynamics::duck_down(get(track, duck::ATTACK) as f64 / 1000.0) as f32);
+    let values: Vec<f32> = (0..=duck::BELOW).map(|i| value(track, device, i, playhead)).collect();
+    let (amount, curve) = (values[duck::AMOUNT] / 100.0, values[duck::CURVE] as f64 / 100.0);
+    let beat = duck::TIMING.beats(&values).map(|beats| crate::model::beats_to_seconds(beats, tempo));
+    let times = duck_times(values[duck::ATTACK] as f64 / 1000.0, values[duck::LENGTH] as f64 / 1000.0, beat);
     let plot = rect.shrink2(vec2(6.0, 5.0));
-    let span = down + length;
-    let x = |t: f32| plot.left() + (t / span.max(1e-6)) * plot.width();
+    // Across, 0 to 1: the time since the hit.
+    let gain = |across: f32| duck_gain(across as f64 * (times[0] + times[1]), times, curve, amount as f64) as f32;
     let y = |g: f32| plot.top() + (1.0 - g) * plot.height();
-    let mid = down + length * 0.5;
-    let depth = pos2(x(down), y(1.0 - amount));
-    let bend = pos2(x(mid), y(crate::audio::dynamics::duck_gain(mid as f64, down as f64, length as f64, curve as f64, amount as f64) as f32));
+    let on = |across: f32| pos2(plot.left() + across * plot.width(), y(gain(across)));
     painter.line_segment([pos2(plot.left(), y(1.0)), pos2(plot.right(), y(1.0))], Stroke::new(1.0_f32, theme::grid_beat()));
-    let points: Vec<egui::Pos2> = (0..=64)
-        .map(|i| {
-            let t = i as f32 / 64.0 * span;
-            pos2(x(t), y(crate::audio::dynamics::duck_gain(t as f64, down as f64, length as f64, curve as f64, amount as f64) as f32))
-        })
-        .collect();
+    let points: Vec<egui::Pos2> = (0..=64).map(|i| on(i as f32 / 64.0)).collect();
     for pair in points.windows(2) {
         painter.add(egui::Shape::convex_polygon(vec![pos2(pair[0].x, plot.top()), pos2(pair[1].x, plot.top()), pair[1], pair[0]], color.gamma_multiply(0.15), Stroke::NONE));
     }
     painter.add(egui::Shape::line(points, Stroke::new(1.8_f32, color)));
     if let Some(p) = live {
-        let gy = y(p.gain);
-        painter.line_segment([pos2(plot.left(), gy), pos2(plot.right(), gy)], Stroke::new(1.0_f32, theme::text().gamma_multiply(0.7)));
+        painter.hline(plot.x_range(), y(p.gain), Stroke::new(1.0_f32, theme::text().gamma_multiply(0.7)));
         if p.gain < 0.98 {
             painter.circle_filled(pos2(plot.left() + 3.0, plot.bottom() - 3.0), 3.0, theme::arm());
         }
     }
-    let held = widgets::handles(&painter, &response, &[Handle::new(duck::AMOUNT, "Amount", depth, color).anywhere(), Handle::new(duck::CURVE, "Curve", bend, color).bends().anywhere()]);
+    let fallen = (times[0] / (times[0] + times[1])) as f32;
+    let depth = Handle::new(duck::AMOUNT, "Amount", on(fallen), color).anywhere();
+    let bend = Handle::new(duck::CURVE, "Curve", on((1.0 + fallen) * 0.5), color).bends().anywhere();
+    let held = widgets::handles(&painter, &response, &[depth, bend]);
     if let Some((index, pos)) = held.dragged() {
         let level = ((plot.bottom() - pos.y) / plot.height()).clamp(0.0, 1.0);
         let value = if index == duck::AMOUNT {
@@ -184,7 +186,10 @@ pub(super) fn duck_graph(table: &mut Table<'_>, track: &mut Track, device: Uid, 
             p.value = p.normalize(value * 100.0);
         }
     }
-    painter.text(rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{:.0}% · {:.0} ms", amount * 100.0, length * 1000.0), FontId::proportional(9.5), theme::text_dim());
+    let ms = beat.map_or(values[duck::LENGTH], |seconds| seconds as f32 * 1000.0);
+    let said = format!("{:.0}% · {}", amount * 100.0, super::echoes::time_text(track, device, duck::TIMING, playhead, ms));
+    // Where the line hardly comes: under its way up.
+    painter.text(rect.right_bottom() - vec2(6.0, 4.0), Align2::RIGHT_BOTTOM, said, FontId::proportional(9.5), theme::text_dim());
 }
 
 pub fn card_params(device: &Device) -> Vec<usize> {
@@ -243,15 +248,16 @@ pub fn card_params(device: &Device) -> Vec<usize> {
 }
 
 /// Whether a parameter does anything in the device's state: a Band Split's crossovers above its
-/// bands, a layer device's levels and pans past its layers, or what a Visualizer draws otherwise by,
-/// do not.
+/// bands, a layer device's levels and pans past its layers, what a Visualizer draws otherwise by, or
+/// the one of a Ducker's lengths it doesn't take, do not.
 fn in_use(device: &Device, param: usize) -> bool {
-    use crate::model::{displace, layer, mask, split, visualizer};
+    use crate::model::{displace, duck, layer, mask, split, visualizer};
     match device.name.as_str() {
         _ if device.plugin.is_some() => true,
         "Band Split" => param == split::BANDS || param < split::crossover(device.bands() - 1),
         _ if device.is_layer() => param < layer::level(device.layers()),
         "Visualizer" => visualizer::used(|index| device.choice(index), param),
+        "Ducker" => duck::in_use(device.choice(duck::SYNC) == 1, param),
         "Displace" => displace::in_use(device.choice(displace::SOURCE), device.choice(displace::FORM), param),
         "Mask" => mask::in_use(device.choice(mask::SHAPE), device.choice(mask::POINTS) + mask::LEAST, param),
         _ => true,
@@ -714,7 +720,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
     let master = track_id == project.master.id;
     let sources = video_sources(project, track_id);
     let (keys, sounds) = (project.key_sources(track_id), project.ear_sources(track_id));
-    let (time, beats_per_bar) = (super::axis::SongTime::of(project), project.beats_per_bar);
+    let (time, beats_per_bar, tempo) = (super::axis::SongTime::of(project), project.beats_per_bar, project.tempo);
     // Escape leaves mapping modulators first, and only then lets the devices go.
     let leaves_mapping = session.mapping.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape));
     if leaves_mapping {
@@ -960,8 +966,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                         return;
                                     }
                                     if name == "Ducker" {
-                                        let live = session.probes.get(&id).and_then(|h| h.back().copied()).filter(|_| session.hearing(id));
-                                        duck_graph(table, track, id, accent, live, 48.0);
+                                        duck_graph(table, track, id, accent, session, tempo, 48.0);
                                     }
                                     if track.devices[index].takes_track() {
                                         input_pickers(table, &mut track.devices[index], &sources);

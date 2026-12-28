@@ -217,7 +217,7 @@ impl TryFrom<Written> for Effect {
         let mut sets = Vec::new();
         for s in w.sets {
             let at = find(&device, &s.param)?;
-            if device.latency_param() == Some(at) {
+            if device.latency_params().contains(&at) {
                 return Err(format!("{} of {} can't move: it is how late it is", s.param, w.device));
             }
             sets.push((at, s.by, s.times));

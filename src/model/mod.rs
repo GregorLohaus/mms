@@ -319,7 +319,7 @@ impl Track {
     /// track can't send.
     pub fn automatable(&self, target: ParamTarget) -> bool {
         match target {
-            ParamTarget::Device { device, param } => self.devices.iter().find(|d| d.id == device).is_none_or(|d| d.latency_param() != Some(param)),
+            ParamTarget::Device { device, param } => self.devices.iter().find(|d| d.id == device).is_none_or(|d| !d.latency_params().contains(&param)),
             ParamTarget::Send(to) => self.send(to).is_some(),
             _ => true,
         }

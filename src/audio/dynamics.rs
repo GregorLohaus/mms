@@ -12,6 +12,8 @@ const RMS_WINDOW: f64 = 0.01;
 const DUCK_LEAST: f64 = 0.001;
 /// How long the Ducker takes to come to rest at the end of a return that would stop dead, in seconds.
 const DUCK_LAND: f64 = 0.005;
+/// How long the Ducker takes to go from one Mode, or one Lookahead, to another, in seconds.
+const DUCK_SWITCH: f64 = 0.01;
 
 /// How long the Ducker takes all the way down and back up again, in seconds, with its Attack at
 /// `attack` and its Length at `length`, or synced to `beat` seconds. Down takes a quarter longer than
@@ -57,6 +59,12 @@ fn duck_power(curve: f64) -> f64 {
 pub fn duck_gain(t: f64, [down, up]: [f64; 2], curve: f64, amount: f64) -> f64 {
     let depth = if t < down { duck_fall(t, down, 0.0) } else { duck_rise(1.0 - (t - down) / up.max(1e-6), up, duck_power(curve)) };
     1.0 - amount.clamp(0.0, 1.0) * depth
+}
+
+/// What the Ducker turns down to in Ring Mod while its key is at `key`: by as much as that takes up of
+/// full scale, so the two together never go past it.
+pub fn ring_gain(key: f64, amount: f64) -> f64 {
+    1.0 - amount * key.abs().min(1.0)
 }
 
 /// How long the Ducker holds a peak of its key, and how fast it lets go of it after (a time constant),
@@ -234,22 +242,77 @@ struct Duck {
     fell: Option<f64>,
 }
 
-/// Turns down what passes through it, all of it or what is below a frequency, at each hit of its key,
-/// and lets it back up.
+/// How far one side of the Ducker is turned down in Ring Mod with a lookahead: the highest its key gets
+/// within it, averaged over it. Each of the values averaged is at least as high as the key is where the
+/// sound is that comes out now, so there is as much room as without, and what turned down with the wave
+/// slides from peak to peak. Under a kick what that adds to a sound above 300 Hz is 26 dB under it with
+/// none, 34 at 1 ms, 56 at 5 and 64 at 10; a tone whose half a cycle is within it (50 Hz at 10 ms) holds it
+/// down as if it stood still. The mean alone would let the peaks through, up to 3.5 dB over.
+struct Room {
+    peaks: PeakHold,
+    slide: Mean,
+}
+
+impl Room {
+    fn new(sample_rate: f64) -> Self {
+        Self { peaks: PeakHold::new(sample_rate), slide: Mean::new((crate::model::lookahead::MOST as f64 * sample_rate).ceil() as usize + 1) }
+    }
+
+    /// Starts over for a lookahead of `ahead` samples.
+    fn start(&mut self, ahead: usize) {
+        self.peaks.recent.clear();
+        self.slide.start(ahead + 1, 0.0);
+    }
+
+    fn next(&mut self, level: f64, ahead: usize) -> f64 {
+        self.slide.next(self.peaks.next(level, ahead as u64 + 1))
+    }
+}
+
+/// Turns down what passes through it, all of it or what is below a frequency: at each hit of its key,
+/// letting it back up after, or in Ring Mod by as much as the key's own waveform reaches, sample by
+/// sample or ahead of it (see `Room`). The bass music producers' ring mod sidechain is that: the sound multiplied by its key
+/// rectified and turned over. The rectified key has partials without end, and those past the highest
+/// the output holds fold back: 90 dB under the sound for a kick, 75 for a distorted 808, 45 for a snare's
+/// noise, under the noise itself. Run faster to be rid of them it would be late, and what the lowpass on
+/// the way back rounds off goes past full scale again.
 pub struct Ducker {
     hits: Hits,
     /// The last hit's, until it is back up, and how far down it is (0 to 1).
     duck: Option<Duck>,
     depth: f64,
+    /// The Mode it is in, and how many samples it looks ahead; none before the first block.
+    way: Option<(usize, usize)>,
+    ahead: Lookahead<[f64; 2]>,
+    rooms: [Room; 2],
+    /// What each side is turned down to, how far that was from what the way it went to asked for, and how
+    /// much of that is left (1 to 0).
+    gains: [f64; 2],
+    off: [f64; 2],
+    left: f64,
     ears: KeyCuts,
     shelf: LowShelf,
     glides: Glides,
     last: Option<super::Probe>,
 }
 
-impl Default for Ducker {
-    fn default() -> Self {
-        Self { hits: Hits::default(), duck: None, depth: 0.0, ears: KeyCuts::default(), shelf: LowShelf::default(), glides: Glides::new(), last: None }
+impl Ducker {
+    pub fn new(sample_rate: f64) -> Self {
+        Self {
+            hits: Hits::default(),
+            duck: None,
+            depth: 0.0,
+            way: None,
+            ahead: Lookahead::new(sample_rate),
+            rooms: [Room::new(sample_rate), Room::new(sample_rate)],
+            gains: [1.0; 2],
+            off: [0.0; 2],
+            left: 0.0,
+            ears: KeyCuts::default(),
+            shelf: LowShelf::default(),
+            glides: Glides::new(),
+            last: None,
+        }
     }
 }
 
@@ -258,7 +321,14 @@ impl Effect for Ducker {
 
     fn process_keyed(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, key: Option<&Block>) {
         use crate::model::duck as d;
+        let ring = param(params, d::MODE, 0.0).round() as usize == d::RING;
+        let ahead = if ring { crate::model::lookahead::samples(param(params, d::LOOKAHEAD, 0.0) as f32, ctx.sample_rate) } else { 0 };
+        self.ahead.hold(ahead);
         let Some(key) = key else {
+            // As late as with one.
+            for (l, r) in buf.l.iter_mut().zip(&mut buf.r).take(ctx.len) {
+                [*l, *r] = self.ahead.pass([*l as f64, *r as f64]).map(|v| v as f32);
+            }
             self.last = None;
             return;
         };
@@ -277,6 +347,11 @@ impl Effect for Ducker {
         let sweeps = glide.moved([d::BELOW]);
         let whole = !sweeps && param(params, d::BELOW, 20000.0) > 19999.0;
         let pace = HitPace::new(sr);
+        let way = (ring as usize, ahead);
+        let turns = self.way.is_some_and(|was| was != way);
+        if self.way.replace(way) != Some(way) && ahead > 0 {
+            self.rooms.iter_mut().for_each(|room| room.start(ahead));
+        }
         for i in 0..ctx.len {
             let heard = self.ears.hear([key.l[i] as f64, key.r[i] as f64]);
             if self.hits.next(heard, threshold, &pace) {
@@ -301,20 +376,39 @@ impl Effect for Ducker {
                 }
             }
             let gain = 1.0 - amount * self.depth;
+            // Each side makes room for the key's same side, so neither goes past full scale with it.
+            let mut gains = match (ring, ahead) {
+                (false, _) => [gain; 2],
+                (true, 0) => heard.map(|k| ring_gain(k, amount)),
+                (true, _) => std::array::from_fn(|side| ring_gain(self.rooms[side].next(heard[side].abs().min(1.0), ahead), amount)),
+            };
+            if turns && i == 0 {
+                (self.off, self.left) = (std::array::from_fn(|side| self.gains[side] - gains[side]), 1.0);
+            }
+            if self.left > 0.0 {
+                self.left = (self.left - pace.dt / DUCK_SWITCH).max(0.0);
+                let share = 0.5 - 0.5 * (PI * self.left).cos();
+                gains = std::array::from_fn(|side| (gains[side] + self.off[side] * share).clamp(0.0, 1.0));
+            }
+            self.gains = gains;
+            let sound = self.ahead.pass([buf.l[i] as f64, buf.r[i] as f64]);
             probe.key = probe.key.max(heard[0].abs().max(heard[1].abs()) as f32);
-            probe.input = probe.input.max(buf.l[i].abs().max(buf.r[i].abs()));
+            probe.input = probe.input.max(sound[0].abs().max(sound[1].abs()) as f32);
             if whole {
-                buf.l[i] = (buf.l[i] as f64 * gain) as f32;
-                buf.r[i] = (buf.r[i] as f64 * gain) as f32;
+                buf.l[i] = (sound[0] * gains[0]) as f32;
+                buf.r[i] = (sound[1] * gains[1]) as f32;
             } else {
                 if i == 0 || sweeps && i.is_multiple_of(STRETCH) {
                     self.shelf.set(glide.at(d::BELOW, i, 20000.0), sr);
                 }
-                buf.l[i] = self.shelf.run(buf.l[i] as f64, 0, gain) as f32;
-                buf.r[i] = self.shelf.run(buf.r[i] as f64, 1, gain) as f32;
+                buf.l[i] = self.shelf.run(sound[0], 0, gains[0]) as f32;
+                buf.r[i] = self.shelf.run(sound[1], 1, gains[1]) as f32;
             }
             probe.output = probe.output.max(buf.l[i].abs().max(buf.r[i].abs()));
-            probe.gain = probe.gain.min(gain as f32);
+            probe.gain = probe.gain.min(gains[0].min(gains[1]) as f32);
+            if ring {
+                probe.most = probe.most.max(gains[0].max(gains[1]) as f32);
+            }
         }
         self.last = Some(probe);
     }
@@ -493,9 +587,41 @@ pub(super) struct Lookahead<T> {
     frames: Vec<T>,
     write: usize,
     delay: usize,
+    /// What it was before it was last set to another, and how far over from it it has gone.
+    was: usize,
+    crossing: super::snapshot::Crossing,
+    /// How many frames have gone in since the last that wasn't silent; none before the first.
+    silent: Option<usize>,
 }
 
-impl<T: Copy + Default> Lookahead<T> {
+/// What a Lookahead holds back: a frame, or several that go together.
+pub(super) trait Frame: Copy + Default {
+    /// What is `share` (0 to 1) of the way from this to `to`.
+    fn towards(self, to: Self, share: f64) -> Self;
+    fn is_silent(&self) -> bool;
+}
+
+impl Frame for f64 {
+    fn towards(self, to: Self, share: f64) -> Self {
+        self + (to - self) * share
+    }
+
+    fn is_silent(&self) -> bool {
+        *self == 0.0
+    }
+}
+
+impl<T: Frame> Frame for [T; 2] {
+    fn towards(self, to: Self, share: f64) -> Self {
+        std::array::from_fn(|i| self[i].towards(to[i], share))
+    }
+
+    fn is_silent(&self) -> bool {
+        self.iter().all(T::is_silent)
+    }
+}
+
+impl<T: Frame> Lookahead<T> {
     pub(super) fn new(sample_rate: f64) -> Self {
         Self::with_room(sample_rate, 0)
     }
@@ -503,31 +629,36 @@ impl<T: Copy + Default> Lookahead<T> {
     /// Room for the longest lookahead and `extra` samples more.
     fn with_room(sample_rate: f64, extra: usize) -> Self {
         let len = (crate::model::lookahead::MOST as f64 * sample_rate).ceil() as usize + 1 + extra;
-        Self { frames: vec![T::default(); len], write: 0, delay: 0 }
+        Self { frames: vec![T::default(); len], write: 0, delay: 0, was: 0, crossing: Default::default(), silent: None }
     }
 
-    /// Sets the lookahead from the device's choice; a change starts it again from silence.
+    /// Sets the lookahead from the device's choice; while it plays it goes over to another (see `Crossing`).
     pub(super) fn set(&mut self, choice: f64, sample_rate: f64) {
         self.hold(crate::model::lookahead::samples(choice as f32, sample_rate as f32));
     }
 
-    /// Holds frames back `delay` samples; a change starts it again from silence.
+    /// Holds frames back `delay` samples.
     fn hold(&mut self, delay: usize) {
         let delay = delay.min(self.frames.len() - 1);
         if delay != self.delay {
+            // With nothing in it that is heard, what comes is late at once.
+            if self.silent.is_some_and(|silent| silent <= self.frames.len()) {
+                (self.was, self.crossing) = (self.delay, super::snapshot::Crossing::to(delay));
+            }
             self.delay = delay;
-            self.frames.fill(T::default());
         }
     }
 
     /// Takes a frame in and gives back the one from `delay` frames before.
     pub(super) fn pass(&mut self, frame: T) -> T {
-        if self.delay == 0 {
-            return frame;
-        }
         let len = self.frames.len();
+        self.silent = if frame.is_silent() { self.silent.map(|silent| silent.saturating_add(1)) } else { Some(0) };
         self.frames[self.write] = frame;
-        let out = self.frames[(self.write + len - self.delay) % len];
+        let back = |delay: usize| self.frames[(self.write + len - delay) % len];
+        let mut out = back(self.delay);
+        if let Some(over) = self.crossing.next() {
+            out = back(self.was).towards(out, over);
+        }
         self.write = (self.write + 1) % len;
         out
     }
@@ -1495,7 +1626,7 @@ mod dynamics_tests {
                 let mut tails = Vec::new();
                 for mode in [makeup::MANUAL, makeup::AUTO] {
                     let mut device = Device::create(name, Uid(1)).unwrap();
-                    let mut edits = vec![(device.latency_param().unwrap(), choice as f32)];
+                    let mut edits = vec![(device.latency_params()[0], choice as f32)];
                     if name == "Compressor" {
                         edits.extend([(c::THRESHOLD, -36.0), (c::RATIO, 8.0), (c::RELEASE, 10.0), (c::MAKEUP_MODE, mode as f32)]);
                     } else {

@@ -259,30 +259,102 @@ impl TrackSnapshot {
     }
 }
 
+/// How a delay goes from what it was to another without a click or a gap: it plays on as it was
+/// until what the new one plays has come in, then fades over. All that change together by as much
+/// go over together, so what is in step stays so.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Crossing {
+    /// Samples until it is over.
+    left: usize,
+}
+
+impl Crossing {
+    /// How long it fades, in samples: about 10 ms.
+    const FADE: usize = 480;
+
+    /// To a delay of `delay` samples.
+    pub(super) fn to(delay: usize) -> Self {
+        Self { left: delay + Self::FADE }
+    }
+
+    /// How far over it is at the next sample, 0 to 1; none once it is all the way.
+    pub(super) fn next(&mut self) -> Option<f64> {
+        self.left = self.left.checked_sub(1)?;
+        Some(0.5 + 0.5 * (std::f64::consts::PI * (self.left as f64 / Self::FADE as f64).min(1.0)).cos())
+    }
+
+    /// Whether it hasn't started to fade.
+    fn waits(&self) -> bool {
+        self.left > Self::FADE
+    }
+}
+
 #[derive(Default)]
-pub struct DelayLine {
+struct Ring {
     buffer: Vec<[f32; 2]>,
     at: usize,
 }
 
+impl Ring {
+    fn pass(&mut self, frame: [f32; 2]) -> [f32; 2] {
+        if self.buffer.is_empty() {
+            return frame;
+        }
+        let out = std::mem::replace(&mut self.buffer[self.at], frame);
+        self.at = (self.at + 1) % self.buffer.len();
+        out
+    }
+}
+
+#[derive(Default)]
+pub struct DelayLine {
+    ring: Ring,
+    /// What it goes on from, where that held back by another time, until it has gone over.
+    was: Ring,
+    crossing: Crossing,
+    /// How many samples at least have gone in since the last that weren't silent; none before the first.
+    silent: Option<usize>,
+}
+
 impl DelayLine {
     pub fn new(samples: usize) -> Self {
-        Self { buffer: vec![[0.0; 2]; samples], at: 0 }
+        Self { ring: Ring { buffer: vec![[0.0; 2]; samples], at: 0 }, ..Self::default() }
     }
 
     pub fn len(&self) -> usize {
-        self.buffer.len()
+        self.ring.buffer.len()
+    }
+
+    /// Takes over from the line that was in its place, what that still holds with it.
+    pub fn go_on(&mut self, old: &mut DelayLine) {
+        if self.len() == old.len() {
+            std::mem::swap(self, old);
+            return;
+        }
+        // With nothing in it that is heard there is nothing to go on from: what comes is late at once.
+        if old.silent.is_none_or(|silent| silent > old.len().max(old.crossing.left)) {
+            return;
+        }
+        self.silent = old.silent;
+        // What is heard of it: one that hasn't gone over yet is still the one before.
+        std::mem::swap(&mut self.was, if old.crossing.waits() { &mut old.was } else { &mut old.ring });
+        self.crossing = Crossing::to(self.len());
     }
 
     pub fn process(&mut self, block: &mut Block, len: usize) {
-        if self.buffer.is_empty() {
+        let sounds = block.l[..len].iter().chain(&block.r[..len]).any(|x| *x != 0.0);
+        self.silent = if sounds { Some(0) } else { self.silent.map(|silent| silent.saturating_add(len)) };
+        if self.len() == 0 && self.crossing.left == 0 {
             return;
         }
         for i in 0..len {
-            let out = self.buffer[self.at];
-            self.buffer[self.at] = [block.l[i], block.r[i]];
+            let frame = [block.l[i], block.r[i]];
+            let mut out = self.ring.pass(frame);
+            if let Some(over) = self.crossing.next() {
+                let was = self.was.pass(frame);
+                out = std::array::from_fn(|side| was[side] + (out[side] - was[side]) * over as f32);
+            }
             (block.l[i], block.r[i]) = (out[0], out[1]);
-            self.at = (self.at + 1) % self.buffer.len();
         }
     }
 }
@@ -866,7 +938,7 @@ pub fn build(
                         let Some(slot) = tracks[edge.to].devices.iter_mut().find(|s| s.id == id) else { continue };
                         slot.sidechain = Some(from);
                         // One that comes later than it is wanted can't be lined up without holding
-                        // the track back. An instrument plays ahead of all that is late.
+                        // the track back, which only what has to meet it does. An instrument plays ahead of all that is late.
                         if !slot.instrument {
                             slot.key_delay = line;
                         }

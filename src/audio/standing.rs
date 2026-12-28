@@ -242,7 +242,7 @@ pub(crate) mod tests {
             let mut devices = vec![Device::create(name, project.new_id()).unwrap()];
             if late {
                 let mut limiter = Device::create("Limiter", project.new_id()).unwrap();
-                let lookahead = limiter.latency_param().unwrap();
+                let lookahead = limiter.latency_params()[0];
                 limiter.params[lookahead].value = 1.0;
                 assert!(limiter.builtin_latency(48000.0) > 200, "late enough to tell");
                 devices.push(limiter);

@@ -574,7 +574,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Transient Shaper" => Processor::Effect(Box::new(super::transient::TransientShaper::new(sample_rate as f64))),
         "Scope" => Processor::Effect(Box::new(super::scope::Pass)),
         "Utility" => Processor::Effect(Box::new(super::utility::Utility::new(sample_rate as f64))),
-        "Ducker" => Processor::Effect(Box::new(super::dynamics::Ducker::default())),
+        "Ducker" => Processor::Effect(Box::new(super::dynamics::Ducker::new(sample_rate as f64))),
         "Auto Filter" => Processor::Effect(Box::new(super::auto_filter::AutoFilter::new(sample_rate as f64))),
         "Chorus" => Processor::Effect(Box::new(super::chorus::Chorus::new(sample_rate as f64))),
         "Freeze" => Processor::Effect(Box::new(super::freeze::Freeze::new(sample_rate as f64))),
@@ -1122,7 +1122,7 @@ mod effect_tests {
             e.extend_from_slice(edits);
             let p = values("Ducker", &e);
             let key = |t: f32| if (t % 0.5) < 0.05 { (std::f32::consts::TAU * 5000.0 * t).sin() * 0.8 } else { 0.0 };
-            let (l, _) = through(&mut Ducker::default(), &p, 0.6, sine(300.0, 0.5), Some(&key));
+            let (l, _) = through(&mut Ducker::new(RATE as f64), &p, 0.6, sine(300.0, 0.5), Some(&key));
             db(rms(&l[at(0.5)..at(0.55)]))
         };
         assert!(ducked(&[(duck::KEY_HIGH, 300.0)]) > ducked(&[]) + 6.0, "a key above the high cut doesn't duck: {:.1} against {:.1}", ducked(&[(duck::KEY_HIGH, 300.0)]), ducked(&[]));
@@ -1150,7 +1150,7 @@ mod effect_tests {
         };
         // What passes is steady, so what comes out is the gain: how often it goes down in 8 kicks.
         let ducks = |edits: &[(usize, f32)], key: &dyn Fn(f32) -> f32| {
-            let (g, _) = through(&mut Ducker::default(), &values("Ducker", edits), 3.2, |_| (1.0, 1.0), Some(key));
+            let (g, _) = through(&mut Ducker::new(RATE as f64), &values("Ducker", edits), 3.2, |_| (1.0, 1.0), Some(key));
             g.windows(2).filter(|w| w[0] > 0.5 && w[1] <= 0.5).count()
         };
         // Following each half cycle of a low tone, and only what was twice as loud as before, it went
@@ -1165,7 +1165,7 @@ mod effect_tests {
     fn a_hit_before_the_ducker_is_back_up_takes_it_down_from_where_it_is() {
         let key = |t: f32| if t % 0.1 < 0.005 { (std::f32::consts::TAU * 1000.0 * t).sin() * 0.8 } else { 0.0 };
         let p = values("Ducker", &[(duck::AMOUNT, 100.0), (duck::LENGTH, 500.0), (duck::CURVE, 0.0)]);
-        let (g, _) = through(&mut Ducker::default(), &p, 1.0, |_| (1.0, 1.0), Some(&key));
+        let (g, _) = through(&mut Ducker::new(RATE as f64), &p, 1.0, |_| (1.0, 1.0), Some(&key));
         // It comes back a fifth of the way between hits. Starting each from all the way up, it jumped to
         // 0.89 first, by 0.70 in a millisecond.
         let loudest = g[at(0.1)..].iter().copied().fold(0.0, f32::max);
@@ -1179,7 +1179,7 @@ mod effect_tests {
         // was -11, -38 and -51 going down in a straight line, and -22 coming back up to a corner.
         let click = |edits: &[(usize, f32)], from: f32, to: f32| {
             let key = |t: f32| if (0.105..0.11).contains(&t) { 0.8 } else { 0.0 };
-            let (l, _) = through(&mut Ducker::default(), &values("Ducker", edits), 0.5, sine(50.0, 1.0), Some(&key));
+            let (l, _) = through(&mut Ducker::new(RATE as f64), &values("Ducker", edits), 0.5, sine(50.0, 1.0), Some(&key));
             let mut high = [Biquad::default(); 2];
             high.iter_mut().for_each(|b| b.highpass(1000.0, RATE as f64));
             let out: Vec<f32> = l.iter().map(|x| high.iter_mut().fold(*x as f64, |v, b| b.run(v, 0)) as f32).collect();
@@ -1197,7 +1197,7 @@ mod effect_tests {
         let p = values("Ducker", &[(duck::AMOUNT, 100.0), (duck::CURVE, -100.0), (duck::LENGTH, 500.0), (duck::BELOW, 150.0)]);
         let left = |hz: f32| {
             let input = sine(hz, 0.5);
-            let (l, _) = through(&mut Ducker::default(), &p, 0.4, &input, Some(&key));
+            let (l, _) = through(&mut Ducker::new(RATE as f64), &p, 0.4, &input, Some(&key));
             assert!((0..at(0.1)).all(|i| (l[i] - input(i as f32 / RATE).0).abs() < 1e-6), "at rest {hz} Hz passes as it is");
             db(rms(&l[at(0.2)..at(0.3)])) - db(0.5 / std::f32::consts::SQRT_2)
         };
@@ -1205,12 +1205,122 @@ mod effect_tests {
         assert!(low < -18.0 && (left(150.0) + 3.0).abs() < 0.3 && high > -0.1, "50 Hz {low:.1} dB, 1 kHz {high:.2} dB");
     }
 
+    /// Noise between `-top` and `top`, each sample its own by its time and `side`.
+    fn hiss(t: f32, side: u64, top: f32) -> f32 {
+        (scrambled((t * RATE).round() as u64 * 2 + side) as f32 / u32::MAX as f32 * 2.0 - 1.0) * top
+    }
+
+    #[test]
+    fn in_ring_mod_the_sound_makes_room_for_its_key_sample_by_sample_and_the_two_stay_within_full_scale() {
+        // Loud noise under a key of loud noise, unlike on both sides, as far apart as they come.
+        let play = |edits: &[(usize, f32)], loud: f32| {
+            let mut e = vec![(duck::MODE, duck::RING as f32), (duck::AMOUNT, 100.0)];
+            e.extend_from_slice(edits);
+            let (p, mut fx) = (values("Ducker", &e), Ducker::new(RATE as f64));
+            let mut frames = Vec::new();
+            for block in 0..200u64 {
+                let (mut buf, mut key) = (Block::default(), Block::default());
+                for i in 0..SLICE {
+                    let t = (block * SLICE as u64 + i as u64) as f32 / RATE;
+                    (buf.l[i], buf.r[i]) = (hiss(t, 0, 1.0), hiss(t, 1, 1.0));
+                    (key.l[i], key.r[i]) = (hiss(t + 1.0, 0, loud), hiss(t + 1.0, 1, loud));
+                }
+                let input = buf.clone();
+                fx.process_with(&ctx(SLICE, block * SLICE as u64, 120.0), &p, &mut buf, Some(&key), &[]);
+                frames.extend((0..SLICE).flat_map(|i| [[input.l[i], key.l[i], buf.l[i]], [input.r[i], key.r[i], buf.r[i]]]));
+            }
+            frames
+        };
+        let law = |frames: &[[f32; 3]], amount: f32| frames.iter().map(|[x, k, y]| (x * (1.0 - amount * k.abs().min(1.0)) - y).abs()).fold(0.0, f32::max);
+        let sum = |frames: &[[f32; 3]]| frames.iter().map(|[_, k, y]| (k + y).abs()).fold(0.0, f32::max);
+        let whole = play(&[], 1.0);
+        assert!(law(&whole, 1.0) < 1e-6 && sum(&whole) <= 1.0 + 1e-6, "off the law by {:e}, together up to {}", law(&whole, 1.0), sum(&whole));
+        assert!(law(&play(&[(duck::AMOUNT, 50.0)], 1.0), 0.5) < 1e-6, "half as far at half the Amount");
+        // Past full scale the key leaves no room, and doesn't turn the sound over.
+        assert!(law(&play(&[], 2.0), 1.0) < 1e-6);
+        // What shapes an envelope, and what a hit has to be over, makes no difference.
+        assert_eq!(play(&[(duck::THRESHOLD, 0.0), (duck::LENGTH, 2000.0), (duck::SYNC, 1.0), (duck::CURVE, -100.0), (duck::ATTACK, 50.0)], 1.0), whole);
+        assert!(play(&[], 0.0).iter().all(|[x, _, y]| x == y), "with the key silent it passes to the bit");
+    }
+
+    #[test]
+    fn looking_ahead_ring_mod_leaves_as_much_room_and_roughens_the_sound_less() {
+        let ring = |ahead: usize| values("Ducker", &[(duck::MODE, duck::RING as f32), (duck::AMOUNT, 100.0), (duck::LOOKAHEAD, ahead as f32)]);
+        let late = |ahead: usize| crate::model::lookahead::samples(ahead as f32, RATE);
+        for ahead in 0..crate::model::lookahead::CHOICES.len() {
+            // Noise as loud as it goes, in bursts, under noise as loud: as late as it says, what comes out
+            // and the key as late never go past full scale together.
+            let burst = |t: f32| (hiss(t + 1.0, 0, if t % 0.1 < 0.03 { 1.0 } else { 0.1 }), hiss(t + 1.0, 1, 1.0));
+            let (l, r) = through(&mut Ducker::new(RATE as f64), &ring(ahead), 0.5, |t| (hiss(t, 0, 1.0), hiss(t, 1, 1.0)), Some(&|t| burst(t).0));
+            let most = (late(ahead)..l.len()).map(|i| l[i].abs().max(r[i].abs()) + burst((i - late(ahead)) as f32 / RATE).0.abs()).fold(0.0, f32::max);
+            assert!(most <= 1.0 + 1e-6, "{ahead}: together up to {most}");
+            let (l, _) = through(&mut Ducker::new(RATE as f64), &ring(ahead), 0.1, |t| (hiss(t, 0, 1.0), 0.0), Some(&|_| 0.0));
+            assert!((late(ahead)..l.len()).all(|i| l[i] == hiss((i - late(ahead)) as f32 / RATE, 0, 1.0)), "with the key silent it passes to the bit");
+            // Nothing keys it: as late as with a key.
+            let (l, _) = through(&mut Ducker::new(RATE as f64), &ring(ahead), 0.1, |t| (hiss(t, 0, 1.0), 0.0), None);
+            assert!((late(ahead)..l.len()).all(|i| l[i] == hiss((i - late(ahead)) as f32 / RATE, 0, 1.0)));
+        }
+        // What a key of 80 Hz adds to a tone of 100 Hz above 500 Hz, in dB under what is left of the tone.
+        let added = |ahead: usize| {
+            let (l, _) = through(&mut Ducker::new(RATE as f64), &ring(ahead), 0.6, sine(100.0, 1.0), Some(&|t| 0.9 * (std::f32::consts::TAU * 80.0 * t).sin()));
+            let mut cut = [Biquad::default(); 4];
+            cut.iter_mut().for_each(|b| b.highpass(500.0, RATE as f64));
+            let high: Vec<f32> = l.iter().map(|x| cut.iter_mut().fold(*x as f64, |v, b| b.run(v, 0)) as f32).collect();
+            db(rms(&high[at(0.2)..])) - db(rms(&l[at(0.2)..]))
+        };
+        let added = [0, 1, 2, 3].map(added);
+        assert!(added[0] > -34.0 && added[1] < added[0] - 1.0 && added[2] < -35.0 && added[3] < -80.0, "{added:?}");
+    }
+
+    #[test]
+    fn the_duckers_key_cuts_and_duck_below_work_in_ring_mod_too() {
+        let left = |edits: &[(usize, f32)], hz: f32, key_hz: f32| {
+            let mut e = vec![(duck::MODE, duck::RING as f32), (duck::AMOUNT, 100.0)];
+            e.extend_from_slice(edits);
+            let (l, _) = through(&mut Ducker::new(RATE as f64), &values("Ducker", &e), 0.5, sine(hz, 0.5), Some(&|t| (std::f32::consts::TAU * key_hz * t).sin()));
+            db(rms(&l[at(0.2)..])) - db(0.5 / std::f32::consts::SQRT_2)
+        };
+        // 1 less a sine rectified is 0.476 in the root mean square: 1 - 4/pi + 1/2, its root.
+        assert!((left(&[], 1000.0, 50.0) + 6.44).abs() < 0.1, "{:.2}", left(&[], 1000.0, 50.0));
+        assert!(left(&[(duck::KEY_HIGH, 200.0)], 1000.0, 5000.0) > -0.1, "a key over the high cut leaves it alone");
+        assert!(left(&[(duck::BELOW, 150.0)], 3000.0, 50.0) > -0.1 && left(&[(duck::BELOW, 1000.0)], 60.0, 50.0) < -5.0, "only the lows make room: {:.2} and {:.2}", left(&[(duck::BELOW, 150.0)], 3000.0, 50.0), left(&[(duck::BELOW, 1000.0)], 60.0, 50.0));
+    }
+
+    #[test]
+    fn the_ducker_goes_from_one_mode_to_the_other_without_a_click() {
+        // A steady key holds Ring Mod down by 0.8, and the envelope is long back up: what is above 1 kHz
+        // of a 50 Hz tone while it goes over, and back, in dB under the tone. At once it was -5.
+        let key = |t: f32| if t > 0.01 { 0.8 } else { 0.0 };
+        let mut fx = Ducker::new(RATE as f64);
+        let mut high = [Biquad::default(); 2];
+        high.iter_mut().for_each(|b| b.highpass(1000.0, RATE as f64));
+        let (mut loudest, mut levels) = (0f64, Vec::new());
+        for block in 0..(at(1.0) / SLICE) as u64 {
+            let time = |i: usize| (block * SLICE as u64 + i as u64) as f32 / RATE;
+            let ring = (0.5025..0.7525).contains(&time(0));
+            let (mut buf, mut keyed) = (Block::default(), Block::default());
+            for i in 0..SLICE {
+                (buf.l[i], keyed.l[i]) = (sine(50.0, 1.0)(time(i)).0, key(time(i)));
+            }
+            let p = values("Ducker", &[(duck::MODE, if ring { 1.0 } else { 0.0 }), (duck::AMOUNT, 100.0)]);
+            fx.process_with(&ctx(SLICE, block * SLICE as u64, 120.0), &p, &mut buf, Some(&keyed), &[]);
+            for i in 0..SLICE {
+                let v = high.iter_mut().fold(buf.l[i] as f64, |v, b| b.run(v, 0)).abs();
+                loudest = if time(i) > 0.45 { loudest.max(v) } else { loudest };
+            }
+            levels.push(peak(&buf, SLICE));
+        }
+        let most = |from: f32, to: f32| levels[at(from) / SLICE..at(to) / SLICE].iter().copied().fold(0.0, f32::max);
+        assert!((most(0.6, 0.7) - 0.2).abs() < 0.01 && most(0.8, 0.9) > 0.99, "it went over and back");
+        assert!(db(loudest as f32) < -70.0, "{:.1} dB", db(loudest as f32));
+    }
+
     /// What a Ducker synced to `division` with a `feel` turns down to, sample by sample, after a hit at
     /// 0.1 s, at the tempo `tempo` gives for each moment.
     fn synced_duck(edits: &[(usize, f32)], seconds: f32, tempo: impl Fn(f32) -> f64) -> Vec<f32> {
         let mut e = vec![(duck::SYNC, 1.0), (duck::AMOUNT, 100.0), (duck::CURVE, -100.0)];
         e.extend_from_slice(edits);
-        let (p, mut fx, mut out) = (values("Ducker", &e), Ducker::default(), Vec::new());
+        let (p, mut fx, mut out) = (values("Ducker", &e), Ducker::new(RATE as f64), Vec::new());
         for block in 0..(at(seconds) / SLICE) as u64 {
             let (mut buf, mut key) = (Block { l: [1.0; SLICE], r: [1.0; SLICE] }, Block::default());
             for i in 0..SLICE {

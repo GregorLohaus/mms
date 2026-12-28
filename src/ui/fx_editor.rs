@@ -116,7 +116,7 @@ pub(super) fn makeup_row(table: &mut Table<'_>, track: &mut Track, device: Uid, 
 }
 
 /// A compressor's or a gate's lookahead, which makes the device as late.
-fn lookahead_row(table: &mut Table<'_>, track: &mut Track, device: Uid, index: usize, session: &mut Session, color: Color32) {
+pub(super) fn lookahead_row(table: &mut Table<'_>, track: &mut Track, device: Uid, index: usize, session: &mut Session, color: Color32) {
     table.heading_with("Lookahead", |ui| {
         if choice(ui, track, device, index, &lookahead::CHOICES, color) {
             session.action_label = Some("Set Lookahead".into());

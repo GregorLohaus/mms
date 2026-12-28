@@ -605,30 +605,38 @@ impl Device {
     }
 }
 
-/// The Ducker: each hit of its key takes the sound down and lets it back up over the Length, in
-/// milliseconds or with Sync on a note value at the song's tempo.
+/// The Ducker: in Envelope each hit of its key takes the sound down and lets it back up over the
+/// Length, in milliseconds or with Sync on a note value at the song's tempo; in Ring Mod the sound makes
+/// room for the key's own waveform, sample by sample.
 pub mod duck {
-    pub const AMOUNT: usize = 0;
-    pub const LENGTH: usize = 1;
-    pub const SYNC: usize = 2;
-    pub const DIVISION: usize = 3;
-    pub const FEEL: usize = 4;
-    pub const CURVE: usize = 5;
-    pub const ATTACK: usize = 6;
-    pub const THRESHOLD: usize = 7;
+    pub const MODE: usize = 0;
+    pub const AMOUNT: usize = 1;
+    pub const LENGTH: usize = 2;
+    pub const SYNC: usize = 3;
+    pub const DIVISION: usize = 4;
+    pub const FEEL: usize = 5;
+    pub const CURVE: usize = 6;
+    pub const ATTACK: usize = 7;
+    pub const THRESHOLD: usize = 8;
     /// What of the key it listens to: between a low and a high cut.
-    pub const KEY_LOW: usize = 8;
-    pub const KEY_HIGH: usize = 9;
+    pub const KEY_LOW: usize = 9;
+    pub const KEY_HIGH: usize = 10;
     /// Only what is below this is ducked; at its top, everything.
-    pub const BELOW: usize = 10;
+    pub const BELOW: usize = 11;
+    pub const LOOKAHEAD: usize = 12;
+    pub const MODES: [&str; 2] = ["Envelope", "Ring Mod"];
+    pub const ENVELOPE: usize = 0;
+    pub const RING: usize = 1;
 
     pub const TIMING: super::super::division::Timing = super::super::division::Timing { time: LENGTH, sync: SYNC, division: DIVISION, feel: FEEL };
 
-    /// Whether `param` does anything with Sync on or off.
-    pub fn in_use(synced: bool, param: usize) -> bool {
+    /// Whether `param` does anything in `mode`, with Sync on or off.
+    pub fn in_use(mode: usize, synced: bool, param: usize) -> bool {
         match param {
-            LENGTH => !synced,
-            DIVISION | FEEL => synced,
+            LENGTH => mode == ENVELOPE && !synced,
+            DIVISION | FEEL => mode == ENVELOPE && synced,
+            SYNC | CURVE | ATTACK | THRESHOLD => mode == ENVELOPE,
+            LOOKAHEAD => mode == RING,
             _ => true,
         }
     }
@@ -1975,19 +1983,20 @@ impl Device {
 
     /// The parameter that sets how late it makes its sound, which neither automation nor a
     /// modulator moves: a compressor's lookahead.
-    pub fn latency_param(&self) -> Option<usize> {
+    pub fn latency_params(&self) -> &'static [usize] {
         match self.name.as_str() {
-            _ if self.plugin.is_some() => None,
-            "Compressor" => Some(compressor::LOOKAHEAD),
-            "Multiband" => Some(multiband::LOOKAHEAD),
-            "Limiter" => Some(limiter::LOOKAHEAD),
-            "De-esser" => Some(de_esser::LOOKAHEAD),
-            "Gate" => Some(gate::LOOKAHEAD),
-            "Reverb" => Some(reverb::MODE),
-            "Harmonizer" => Some(super::harmonizer::MODE),
-            "Pitch Shifter" => Some(pitch_shifter::MODE),
-            "String Synth" => Some(strings::BODY),
-            _ => None,
+            _ if self.plugin.is_some() => &[],
+            "Compressor" => &[compressor::LOOKAHEAD],
+            "Multiband" => &[multiband::LOOKAHEAD],
+            "Limiter" => &[limiter::LOOKAHEAD],
+            "De-esser" => &[de_esser::LOOKAHEAD],
+            "Gate" => &[gate::LOOKAHEAD],
+            "Ducker" => &[duck::MODE, duck::LOOKAHEAD],
+            "Reverb" => &[reverb::MODE],
+            "Harmonizer" => &[super::harmonizer::MODE],
+            "Pitch Shifter" => &[pitch_shifter::MODE],
+            "String Synth" => &[strings::BODY],
+            _ => &[],
         }
     }
 
@@ -2018,6 +2027,12 @@ impl Device {
         }
     }
 
+    /// Whether what it plays through waits for its key where that is later: in Ring Mod a Ducker turns down
+    /// with the key's own wave, a few samples off it would turn down beside its peaks.
+    pub fn meets_key(&self) -> bool {
+        self.on() && self.plugin.is_none() && self.name == "Ducker" && self.choice(duck::MODE) == duck::RING
+    }
+
     /// How late a built-in device makes its sound, in samples at `sample_rate`: a compressor's
     /// lookahead, the Polysynth's coming down from the rate its voices run at.
     pub fn builtin_latency(&self, sample_rate: f32) -> u32 {
@@ -2044,6 +2059,8 @@ impl Device {
                 "Rotary" => return crate::audio::rotary::EFFECT_LATENCY as u32,
                 "Organ" => return crate::audio::organ::LATENCY as u32,
                 "Beat Repeat" => return crate::audio::beat_repeat::LATENCY as u32,
+                // Only Ring Mod looks ahead.
+                "Ducker" if self.choice(duck::MODE) != duck::RING => return 0,
                 // Convolving, it is a partition late; a hall isn't.
                 "Reverb" => return if self.params.get(reverb::MODE).is_some_and(|p| p.denormalize(p.value).round() as usize == reverb::CONVOLUTION) { crate::audio::convolve::PARTITION as u32 } else { 0 },
                 // A sampled body is a partition late too.
@@ -2051,7 +2068,7 @@ impl Device {
                 _ => {}
             }
         }
-        let lookahead = self.latency_param().and_then(|i| self.params.get(i)).map_or(0, |p| lookahead::samples(p.denormalize(p.value), sample_rate) as u32);
+        let lookahead = self.latency_params().last().and_then(|i| self.params.get(*i)).map_or(0, |p| lookahead::samples(p.denormalize(p.value), sample_rate) as u32);
         // The Limiter finds its peaks between samples on a copy at a higher rate, which takes this long.
         let between = if self.name == "Limiter" && self.plugin.is_none() { crate::audio::oversample::DELAY as u32 } else { 0 };
         lookahead + between
@@ -2328,6 +2345,7 @@ impl Device {
             "Ducker" => (
                 DeviceKind::AudioFx,
                 vec![
+                    Param::choice("Mode", &duck::MODES, duck::ENVELOPE),
                     Param::new("Amount", 0.0, 100.0, 80.0, "%"),
                     Param::with_curve("Length", 20.0, 2000.0, 220.0, "ms", Curve::Square),
                     Param::choice("Sync", &["Off", "On"], 0),
@@ -2339,6 +2357,7 @@ impl Device {
                     Param::with_curve("Key Low Cut", 20.0, 2000.0, 20.0, "Hz", Curve::Log),
                     Param::with_curve("Key High Cut", 200.0, 20000.0, 20000.0, "Hz", Curve::Log),
                     Param::with_curve("Duck Below", 50.0, 20000.0, 20000.0, "Hz", Curve::Log),
+                    Param::choice("Lookahead", &lookahead::CHOICES, 0),
                 ],
             ),
             "Multiband" => (DeviceKind::AudioFx, multiband_params()),

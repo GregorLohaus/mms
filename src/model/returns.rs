@@ -121,7 +121,7 @@ impl Project {
             }
             for (k, d) in t.devices.iter().enumerate().filter(|(_, d)| !d.draws_sound()) {
                 let Some(from) = d.sidechain.and_then(|key| self.source_track(key)).filter(|from| *from != i) else { continue };
-                graph.edges.push(Edge { firm: false, ..Edge::new(from, i, Flow::Key(k)) });
+                graph.edges.push(Edge { firm: false, met: t.devices[k].meets_key(), ..Edge::new(from, i, Flow::Key(k)) });
             }
         }
         for (i, t) in self.tracks.iter().chain(std::iter::once(&self.master)).enumerate() {

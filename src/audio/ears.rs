@@ -142,8 +142,8 @@ impl Ear {
     /// Goes on where the same one among `old` was.
     pub fn go_on(&mut self, old: &mut [Ear]) {
         let Some(old) = old.iter_mut().find(|o| self.same(o)) else { return };
-        if self.listens == old.listens && self.delay.len() == old.delay.len() {
-            std::mem::swap(&mut self.delay, &mut old.delay);
+        if self.listens == old.listens {
+            self.delay.go_on(&mut old.delay);
         }
         if let (Kind::Follows(_, new), Kind::Follows(_, old)) = (&mut self.kind, &mut old.kind) {
             std::mem::swap(&mut new.state, &mut old.state);

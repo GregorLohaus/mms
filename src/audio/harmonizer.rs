@@ -506,7 +506,7 @@ mod tests {
             }
         }
         assert_eq!([h::LINE, h::CHORDS].map(|mode| latency(mode, 48000.0)), [1556, 6151]);
-        assert_eq!(device(&[]).latency_param(), Some(h::MODE), "the mode isn't automated: its latency is planned");
+        assert_eq!(device(&[]).latency_params(), [h::MODE], "the mode isn't automated: its latency is planned");
     }
 
     /// A voice in unison comes when the dry does, to the sample, and one with a Delay that much later.

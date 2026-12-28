@@ -194,7 +194,7 @@ pub mod tests {
             let (track, id) = playing(&mut project, device, &[(notes[0], 1.0, 0.25), (notes[1], 2.0, 0.25), (notes[0], 6.0, 0.25), (notes[0], 6.5, 0.25)]);
             if late {
                 let mut limiter = Device::create("Limiter", project.new_id()).unwrap();
-                let lookahead = limiter.latency_param().unwrap();
+                let lookahead = limiter.latency_params()[0];
                 limiter.params[lookahead].value = 1.0;
                 project.track_mut(track).unwrap().devices.push(limiter);
             }

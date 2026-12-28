@@ -997,7 +997,7 @@ impl Arranger {
                     if !session.selection.clips.contains(&id) {
                         session.selection.select_clip(id, shift);
                     }
-                    session.open_clip(project, id, Some(crate::ui::layout::View::Arranger));
+                    session.pick_clip(project, id);
                     match edge {
                         Edge::Body => {
                             if copy {

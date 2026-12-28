@@ -1023,10 +1023,9 @@ impl Session {
         self.pad_editors.retain(|(device, pad)| stays((*device, Some(*pad))));
     }
 
-    /// Opens clip `id` in the editor. `from`, the view it was opened from (a click there): the
-    /// editor shows only in another panel, never in place of that view (see `show_view_beside`). An
-    /// animation clip brings the window of the Paint panel up as well, where there is one.
-    pub fn open_clip(&mut self, project: &Project, id: Uid, from: Option<crate::ui::layout::View>) {
+    /// Has clip `id` be the one the editor shows, where that is in sight, and brings nothing up: what
+    /// a drag of it does, which a window coming up would be in the way of.
+    pub fn pick_clip(&mut self, project: &Project, id: Uid) {
         // A slot's clip isn't on the timeline: nothing picked there goes with it, nor does the view of
         // a track's timeline show it.
         if project.slot_of(id).is_some() {
@@ -1043,6 +1042,13 @@ impl Session {
         }
         self.selection.editor_clip = Some(id);
         self.selection.track = project.clip_track(id).map(|t| t.id);
+    }
+
+    /// Opens clip `id` in the editor. `from`, the view it was opened from (a click there): the
+    /// editor shows only in another panel, never in place of that view (see `show_view_beside`). An
+    /// animation clip brings the window of the Paint panel up as well, where there is one.
+    pub fn open_clip(&mut self, project: &Project, id: Uid, from: Option<crate::ui::layout::View>) {
+        self.pick_clip(project, id);
         self.show_from(crate::ui::layout::View::Editor, from);
         if project.clip(id).is_some_and(|c| c.kind() == crate::model::ClipKind::Animation) {
             self.show_paint_window();
@@ -1113,6 +1119,8 @@ impl Session {
 
     /// Brings `view` up from a click in `from`: in the panels placed now that have it, but not in one
     /// showing `from`, which goes on showing it. With no other panel to show it in, nothing changes.
+    /// A click is what egui says is one (`Response::clicked`), let go where it was pressed and within
+    /// `max_click_duration`: a press, which may yet be a drag, brings nothing up.
     pub fn show_view_beside(&mut self, view: crate::ui::layout::View, from: crate::ui::layout::View) {
         use crate::ui::layout::Panel;
         let layout = self.layouts.current();

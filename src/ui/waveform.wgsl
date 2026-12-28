@@ -6,7 +6,7 @@
 struct Wave {
     // premultiplied, already in the framebuffer's encoding
     color: vec4<f32>,
-    // column count, height in pixels, tint (0 flat, 1 spectrum, 2 loudness), unused
+    // column count, height in pixels, tint (0 flat, 1 spectrum, 2 loudness), opacity of a tinted one
     info: vec4<f32>,
     // spectrum: bass, mids, highs; loudness: quiet, unused, loud
     c1: vec4<f32>,
@@ -64,5 +64,5 @@ fn fs_wave(in: Varying) -> @location(0) vec4<f32> {
         let high = clamp(column.w, 0.0, 1.0 - low);
         color = wave.c1 * low + wave.c2 * (1.0 - low - high) + wave.c3 * high;
     }
-    return color * coverage;
+    return color * coverage * wave.info.w;
 }

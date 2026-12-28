@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 
 use super::axis::{SongTime, Steps};
 use super::step_row::{self, Graph, Lane, Shows, Timing};
-use super::synth_editor::{NO_SAMPLE, film_row, knob, value, waveform};
+use super::synth_editor::{NO_SAMPLE, film_row, knob, sample_picture, value};
 use super::widgets::{List, Table};
 use super::{theme, widgets};
 use crate::media_cache::MediaCache;
@@ -128,7 +128,7 @@ fn groups(source: Source) -> Vec<(&'static str, Vec<usize>)> {
             ("Envelope", vec![kick::ATTACK, kick::HOLD, kick::DECAY, kick::CURVE]),
             ("Output", vec![kick::DRIVE_MODE, kick::DRIVE, kick::CRUSH, kick::TONE, kick::VELOCITY, kick::OUTPUT]),
         ],
-        Source::Sample => vec![("Sample", vec![dm::sample::TUNE, dm::sample::START, dm::sample::DECAY, dm::sample::VELOCITY])],
+        Source::Sample => vec![("Sample", vec![dm::sample::GAIN, dm::sample::TUNE, dm::sample::START, dm::sample::DECAY, dm::sample::VELOCITY])],
     }
 }
 
@@ -139,7 +139,8 @@ fn sound(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Kit, p
         let sample = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.get(pad).cloned().flatten());
         let buffer = sample.as_ref().and_then(|m| media.played(m));
         let (painter, graph) = table.graph("Sample", SAMPLE_H, Sense::hover());
-        waveform(&painter, graph.rect, buffer.as_deref(), color.gamma_multiply(0.8), NO_SAMPLE);
+        let gain = kit.pads[pad].real().get(dm::sample::GAIN).copied().unwrap_or_default();
+        sample_picture(&painter, graph.rect, buffer.as_deref(), gain, color.gamma_multiply(0.8), NO_SAMPLE);
         let loaded = film_row(table, "Load a sample for the pad", "An audio or video file for the pad to play, or drop one on it; a video shows as its track's picture", sample.as_ref());
         if let Some(path) = widgets::file_drop(&graph, color).or(loaded) {
             load_sample(track, device, pad, path, kit);

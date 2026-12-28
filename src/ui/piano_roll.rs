@@ -904,10 +904,10 @@ impl PianoRoll {
         changed.then_some("Note Pan")
     }
 
-    /// Where a note's curve of `kind` goes: the rect the lane editor lays it out in, and the part of
-    /// its values that rect shows. Pitch follows the rows, so a slide goes through the notes it
-    /// passes; pressure and timbre rise from the note's foot over a few rows.
-    fn curve_area(&self, grid: Rect, note: &Note, kind: ExpressionKind) -> (Rect, (f32, f32)) {
+    /// Where a note's curve of `kind` goes: the rect the lane editor lays it out in. Pitch follows the
+    /// rows, so a slide goes through the notes it passes; pressure and timbre rise from the note's foot
+    /// over a few rows.
+    fn curve_area(&self, grid: Rect, note: &Note, kind: ExpressionKind) -> Rect {
         use super::automation::PAD;
         let r = self.note_rect(grid, note);
         let (x0, x1) = (r.left(), r.right().max(r.left() + 1.0));
@@ -915,20 +915,41 @@ impl PianoRoll {
             ExpressionKind::Pitch => {
                 let (lo, hi) = kind.range();
                 let (top, bottom) = (self.pitch_cy(grid, note.pitch as f32 + hi), self.pitch_cy(grid, note.pitch as f32 + lo));
-                (Rect::from_x_y_ranges(x0..=x1, top - PAD..=bottom + PAD), (0.0, 1.0))
+                Rect::from_x_y_ranges(x0..=x1, top - PAD..=bottom + PAD)
             }
             _ => {
                 let height = (self.note_h * 3.0).max(36.0);
-                (Rect::from_x_y_ranges(x0..=x1, r.bottom() - height - PAD..=r.bottom() + PAD), (0.0, 1.0))
+                Rect::from_x_y_ranges(x0..=x1, r.bottom() - height - PAD..=r.bottom() + PAD)
             }
         }
+    }
+
+    /// How far up its area each value of a note's curve is: evenly, but for the pitch where the roll is
+    /// folded, whose rows are any number of semitones apart. There each row shown is where it is, and
+    /// the pitches between two are spread between them.
+    fn curve_places(&self, note: &Note, kind: ExpressionKind) -> Vec<[f32; 2]> {
+        let mut places = super::automation::EVEN.to_vec();
+        if let (ExpressionKind::Pitch, Some(rows)) = (kind, &self.rows) {
+            let own = note.pitch as f32;
+            let (lo, hi) = kind.range();
+            let (foot, top) = (self.row_of(own + lo), self.row_of(own + hi));
+            let between = rows.iter().rev().map(|p| *p as f32).filter(|p| *p > own + lo && *p < own + hi);
+            places.splice(1..1, between.map(|p| [kind.normalize(p - own), (foot - self.row_of(p)) / (foot - top)]));
+        }
+        places
     }
 
     /// Where a note's curve of `kind` passes at `at`, a fraction of the note.
     fn curve_pos(&self, grid: Rect, note: &Note, kind: ExpressionKind, at: f32, normalized: f32) -> Pos2 {
         use super::automation::PAD;
-        let (rect, (lo, hi)) = self.curve_area(grid, note, kind);
-        let y = rect.bottom() - PAD - (normalized - lo) / (hi - lo) * (rect.height() - PAD * 2.0);
+        let rect = self.curve_area(grid, note, kind);
+        let y = match kind {
+            ExpressionKind::Pitch => {
+                let (lo, hi) = kind.range();
+                self.pitch_cy(grid, note.pitch as f32 + lo + normalized * (hi - lo))
+            }
+            _ => rect.bottom() - PAD - normalized * (rect.height() - PAD * 2.0),
+        };
         pos2(rect.left() + at * rect.width(), y)
     }
 
@@ -995,7 +1016,7 @@ impl PianoRoll {
             // Otherwise the curve being edited stays while the pointer is over its lane, so its
             // handles can be reached wherever they are pulled to.
             let staying = self.curve_note.filter(|id| {
-                notes.iter().find(|n| n.id == *id).is_some_and(|n| pointer.is_some_and(|p| self.curve_area(grid, n, kind).0.expand(HANDLE_R).contains(p)))
+                notes.iter().find(|n| n.id == *id).is_some_and(|n| pointer.is_some_and(|p| self.curve_area(grid, n, kind).expand(HANDLE_R).contains(p)))
             });
             // Editing expression, a click on a note works on its curve, wherever on it.
             let under = pointer.and_then(|p| self.hit(grid, notes, p)).map(|h| notes[h.0].id);
@@ -1027,7 +1048,7 @@ impl PianoRoll {
         }
 
         let i = active?;
-        let (rect, span) = self.curve_area(grid, &notes[i], kind);
+        let (rect, places) = (self.curve_area(grid, &notes[i], kind), self.curve_places(&notes[i], kind));
         let note = &mut notes[i];
         let rest = kind.normalize(kind.rest());
         // Pulling a curve out of a note without one starts it at rest.
@@ -1041,7 +1062,7 @@ impl PianoRoll {
             off => off,
         };
         let step = (kind == ExpressionKind::Pitch).then(|| kind.normalize(1.0) - kind.normalize(0.0));
-        let lane = super::automation::Lane { span, bars: None, step, beats: (0.0, 1.0), fill: false, adds: true };
+        let lane = super::automation::Lane { places: &places, bars: None, step, beats: (0.0, 1.0), fill: false, adds: true };
         let color = light(color_of(i));
         let id = ui.id().with("note_curve");
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(grid));
@@ -1250,5 +1271,51 @@ mod tests {
             assert_eq!(hover(&ctx, &mut roll, &mut notes, grid, at), Some(1), "step {k} at {at:?} lost the curve");
         }
         assert_eq!(hover(&ctx, &mut roll, &mut notes, grid, pos2(700.0, 500.0)), None, "away from its lane, it lets go");
+    }
+
+    #[test]
+    fn a_pitch_curve_goes_through_the_rows_shown_and_is_edited_where_it_is_drawn() {
+        let grid = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let kind = ExpressionKind::Pitch;
+        let note = Note { id: 1, slide: vec![AutomationPoint::new(0.0, 0.5), AutomationPoint::new(1.0, kind.normalize(-3.0))], ..Note::new(65, 1.0, 4.0, 0.8) };
+        // D minor's rows, and only a few that are far apart.
+        let minor: Vec<u8> = (0..128u8).rev().filter(|p| [2, 4, 5, 7, 9, 10, 0].contains(&(p % 12))).collect();
+        for rows in [None, Some(minor), Some(vec![77, 65, 62, 50])] {
+            let folded = rows.is_some();
+            let mut roll = PianoRoll { rows, note_h: 20.0, ..Default::default() };
+            roll.scroll_y = roll.row_of(65.0) * 20.0 - 300.0;
+            let middle = |pitch: u8| roll.note_rect(grid, &Note::new(pitch, 1.0, 1.0, 0.8)).center().y;
+            for pitch in [77u8, 65, 62, 50] {
+                let at = roll.curve_pos(grid, &note, kind, 0.5, kind.normalize(pitch as f32 - 65.0)).y;
+                assert!((at - middle(pitch)).abs() < 0.01, "{folded}: {pitch} at {at}, its row at {}", middle(pitch));
+            }
+            // Halfway from one row to the next, halfway between them.
+            let half = roll.curve_pos(grid, &note, kind, 0.5, kind.normalize(-1.5)).y;
+            let around = if roll.row_of(64.0) == roll.row_of(65.0) + 1.0 && folded { (middle(64), middle(62), 0.25) } else { (middle(65), middle(62), 0.5) };
+            assert!((half - (around.0 + (around.1 - around.0) * around.2)).abs() < 0.01, "{folded}: {half} between {around:?}");
+            // A point pressed and pulled about is where the pointer is, at every height.
+            let ctx = egui::Context::default();
+            let frame = |roll: &mut PianoRoll, notes: &mut Vec<Note>, events: Vec<egui::Event>| {
+                let input = egui::RawInput { screen_rect: Some(grid), events, ..Default::default() };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        roll.curves(ui, grid, notes, kind, crate::session::Snap::Off, true, &|_| Color32::WHITE);
+                    });
+                });
+            };
+            let mut notes = vec![note.clone()];
+            let from = roll.curve_pos(grid, &note, kind, 1.0, kind.normalize(-3.0));
+            let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(&mut roll, &mut notes, vec![egui::Event::PointerMoved(from)]);
+            frame(&mut roll, &mut notes, vec![egui::Event::PointerMoved(from)]);
+            frame(&mut roll, &mut notes, vec![press(from, true)]);
+            for pitch in [77u8, 62, 50, 65] {
+                let to = pos2(from.x, roll.row_y(grid, roll.row_of(pitch as f32)) + roll.note_h * 0.5);
+                frame(&mut roll, &mut notes, vec![egui::Event::PointerMoved(to)]);
+                let value = notes[0].slide.last().unwrap().value;
+                assert!((value - kind.normalize(pitch as f32 - 65.0)).abs() < 1e-5, "{folded}: pulled onto {pitch}: {value}");
+                assert!((roll.curve_pos(grid, &notes[0], kind, 1.0, value).y - to.y).abs() <= 0.51, "{folded}: {pitch}");
+            }
+        }
     }
 }

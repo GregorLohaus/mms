@@ -131,7 +131,7 @@ fn graph(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
     painter.line_segment([pos2(plot.left(), plot.bottom()), pos2(plot.right(), plot.bottom())], Stroke::new(1.0_f32, theme::grid_beat()));
 
     let wave = cached_wave(ui, "kick_wave", device, &values(track, device), samples, span);
-    super::preview::paint_samples(&painter, plot, &wave, &|px| (t_at(px) * RATE) as f64, track.color.gamma_multiply(0.55));
+    super::preview::paint_samples(&painter, plot, &wave, &|px| (t_at(px) * RATE) as f64, 0.0, track.color.gamma_multiply(0.55));
 
     let steps = 220;
     let amp: Vec<Pos2> = (0..=steps)
@@ -212,7 +212,7 @@ fn click_preview(table: &mut Table<'_>, track: &Track, device: Uid, samples: &[O
     let wave = AudioBuffer::new(wave.rate, normalized.clone(), normalized);
     let plot = rect.shrink2(vec2(4.0, 2.0));
     let per_px = wave.len() as f64 / plot.width() as f64;
-    super::preview::paint_samples(&painter, plot, &wave, &|x| (x - plot.left()) as f64 * per_px, theme::arm());
+    super::preview::paint_samples(&painter, plot, &wave, &|x| (x - plot.left()) as f64 * per_px, 0.0, theme::arm());
 }
 
 /// The click types as buttons. Sample plays the loaded sample, asking for one if none is loaded yet.

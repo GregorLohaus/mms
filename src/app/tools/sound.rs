@@ -828,7 +828,7 @@ const SET_ZONE: &[Param] = &[
     Param::new("velocity_fade", Kind::Numbers(&["soft", "hard"]), "Over how many it fades at either end"),
     Param::new("tune", Kind::any("cents"), "How far it is moved from its pitch"),
     Param::new("tracking", Kind::any("percent"), "How far its pitch follows the keys"),
-    Param::new("gain", Kind::any("dB"), "How much louder it is"),
+    SAMPLE_GAIN,
     Param::new("pan", Kind::within(-100.0, 100.0), "From left to right"),
     Param::new("start", Kind::from_zero("seconds"), "Where in the file it starts"),
     Param::new("end", Kind::from_zero("seconds"), "Where in the file it ends; 0 for the file's end"),
@@ -840,6 +840,7 @@ const SET_ZONE: &[Param] = &[
     Param::new("choke", Kind::INDEX, "A note cuts off the others of its group; 0 is none"),
     Param::new("play", Kind::Choice(|| ZonePlay::ALL.map(ZonePlay::key).to_vec()), "As long as its note, its whole length, or when a note is let go"),
 ];
+const SAMPLE_GAIN: Param = Param::new("gain", Kind::Number { least: -crate::model::Param::SAMPLE_GAIN as f64, most: crate::model::Param::SAMPLE_GAIN as f64, unit: "dB" }, "How much louder its sample is");
 const CUTS: Param = Param::new("cuts", Kind::Choice(|| Cuts::ALL.into_iter().map(|c| c.key()).collect()), "At its hits, into equal parts, or by hand").needed();
 const CUTS_AT: Param = Param::new("at", Kind::List(&Kind::from_zero("seconds")), "With cuts hand: where, in the file");
 const SENSITIVITY: Param = Param::new("sensitivity", Kind::within(0.0, 1.0), "The more, the fainter a hit it is cut at").needed();
@@ -904,6 +905,10 @@ pub static SAMPLER: Tool<Run> = Tool {
         }),
         changes("first_key", "sets the key of the first slice, the others going up from it", &[DEVICE, FIRST_KEY], |app, _, args| {
             sampler_mut(app, args)?.slicing.first = key(&args.need::<String>("key")?)?;
+            app.did("Edit Slices")
+        }),
+        changes("loop_gain", "sets how loud the loop itself is", &[DEVICE, SAMPLE_GAIN.needed()], |app, _, args| {
+            sampler_mut(app, args)?.slicing.gain = args.need("gain")?;
             app.did("Edit Slices")
         }),
         changes("whole_slices", "has a slice play to its end however short its note is, or not", &[DEVICE, ON.needed()], |app, _, args| {

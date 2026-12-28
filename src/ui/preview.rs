@@ -542,20 +542,22 @@ fn loudness(energy: f32) -> f32 {
     ((10.0 * energy.log10() + 48.0) / 48.0).clamp(0.0, 1.0)
 }
 
-/// How waveforms are coloured, by the setting: `color` (the track's) or by their spectrum or loudness.
+/// How waveforms are coloured, by the setting: `color` (the track's) or by their spectrum or loudness,
+/// as see-through as `color` is.
 fn wave_tint(color: Color32) -> super::waveform::Tint {
+    let opacity = color.a() as f32 / 255.0;
     match theme::wave_colors() {
         theme::WaveColors::Track => super::waveform::Tint::Flat(color),
-        theme::WaveColors::Spectrum => super::waveform::Tint::Spectrum,
-        theme::WaveColors::Loudness => super::waveform::Tint::Loudness,
+        theme::WaveColors::Spectrum => super::waveform::Tint::Spectrum(opacity),
+        theme::WaveColors::Loudness => super::waveform::Tint::Loudness(opacity),
     }
 }
 
 /// The weights a column of `tint` carries, from the energy of its bass, mids and highs.
 fn tint_weights(tint: super::waveform::Tint, [low, mid, high]: [f32; 3]) -> (f32, f32) {
     match tint {
-        super::waveform::Tint::Spectrum => spectrum_weights(low, mid, high),
-        super::waveform::Tint::Loudness => (loudness(low + mid + high), 0.0),
+        super::waveform::Tint::Spectrum(_) => spectrum_weights(low, mid, high),
+        super::waveform::Tint::Loudness(_) => (loudness(low + mid + high), 0.0),
         super::waveform::Tint::Flat(_) => (0.0, 0.0),
     }
 }
@@ -603,12 +605,44 @@ pub fn paint_columns(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, 
     super::waveform::paint_tinted(painter, band, columns, tint);
 }
 
-/// Draws `buffer` across `rect`, `pos_at` giving the sample each x plays (NaN where nothing does).
-pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, pos_at: &dyn Fn(f32) -> f64, color: Color32) {
+/// Draws `buffer` across `rect`, `gain` dB louder than it is, `pos_at` giving the sample each x plays
+/// (NaN where nothing does).
+pub fn paint_samples(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, pos_at: &dyn Fn(f32) -> f64, gain: f32, color: Color32) {
+    let gain = crate::audio::dsp::db_to_gain(gain as f64) as f32;
     paint_mix(painter, rect, buffer, &|x| {
         let p = pos_at(x);
-        if p.is_finite() { vec![(p, 1.0)] } else { Vec::new() }
+        if p.is_finite() { vec![(p, gain)] } else { Vec::new() }
     }, color);
+}
+
+/// The bands of `paint_mix`, a column each `px` wide from `left`: each from the lowest to the highest
+/// it goes between its edges, so it meets the ones beside it.
+fn mix_columns(buffer: &AudioBuffer, at: &dyn Fn(f32) -> Vec<(f64, f32)>, left: f32, px: f32, count: usize, tint: super::waveform::Tint) -> Vec<[f32; 4]> {
+    let gap = [super::waveform::GAP[0], super::waveform::GAP[1], 0.0, 0.0];
+    (0..count)
+        .map(|k| {
+            let x = left + k as f32 * px;
+            let (now, next) = (at(x), at(x + px));
+            let (mut lo, mut hi, mut bands, mut any) = (0.0f32, 0.0f32, [0.0f32; 3], false);
+            for (i, &(p, gain)) in now.iter().enumerate() {
+                let q = next.get(i).map_or(p, |v| v.0);
+                let (a, b) = (p.min(q), p.max(q));
+                // As far as the next column starts, so the two always meet.
+                let Some([l, h]) = buffer.range(a, b.floor() + 1.0) else { continue };
+                any = true;
+                lo += l * gain;
+                hi += h * gain;
+                let [bl, bm, bh] = buffer.bands(a, b).unwrap_or_default();
+                let energy = gain * gain;
+                bands = [bands[0] + bl * energy, bands[1] + bm * energy, bands[2] + bh * energy];
+            }
+            if !any {
+                return gap;
+            }
+            let (wa, wb) = tint_weights(tint, bands);
+            [lo.clamp(-1.0, 1.0) * 0.96, hi.clamp(-1.0, 1.0) * 0.96, wa, wb]
+        })
+        .collect()
 }
 
 /// Draws `buffer` across `rect` as it sounds: `at` gives, for each x, every stretch of it sounding
@@ -632,30 +666,7 @@ pub fn paint_mix(painter: &egui::Painter, rect: Rect, buffer: &AudioBuffer, at: 
         // added in at its gain.
         let band = Rect::from_x_y_ranges(visible.x_range(), rect.y_range());
         let tint = wave_tint(color);
-        let gap = [super::waveform::GAP[0], super::waveform::GAP[1], 0.0, 0.0];
-        let columns = (0..super::waveform::columns_for(painter, band))
-            .map(|k| {
-                let x = band.left() + k as f32 * px;
-                let (now, next) = (at(x), at(x + px));
-                let (mut lo, mut hi, mut bands, mut any) = (0.0f32, 0.0f32, [0.0f32; 3], false);
-                for (i, &(p, gain)) in now.iter().enumerate() {
-                    let q = next.get(i).map_or(p, |v| v.0);
-                    let (a, b) = (p.min(q), p.max(q));
-                    let Some([l, h]) = buffer.range(a, b) else { continue };
-                    any = true;
-                    lo += l * gain;
-                    hi += h * gain;
-                    let [bl, bm, bh] = buffer.bands(a, b).unwrap_or_default();
-                    let energy = gain * gain;
-                    bands = [bands[0] + bl * energy, bands[1] + bm * energy, bands[2] + bh * energy];
-                }
-                if !any {
-                    return gap;
-                }
-                let (wa, wb) = tint_weights(tint, bands);
-                [lo.clamp(-1.0, 1.0) * 0.96, hi.clamp(-1.0, 1.0) * 0.96, wa, wb]
-            })
-            .collect();
+        let columns = mix_columns(buffer, at, band.left(), px, super::waveform::columns_for(painter, band), tint);
         super::waveform::paint_tinted(painter, band, columns, tint);
         return;
     }
@@ -968,9 +979,28 @@ mod tests {
         let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 60.0));
         let pos_at = |x: f32| (x as f64 / 400.0).fract() * n as f64;
         let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| paint_samples(&ui.painter().with_clip_rect(rect), rect, &buffer, &pos_at, Color32::WHITE));
+            egui::CentralPanel::default().show(ctx, |ui| paint_samples(&ui.painter().with_clip_rect(rect), rect, &buffer, &pos_at, 0.0, Color32::WHITE));
         });
         assert!(output.shapes.len() < 2000, "{} shapes", output.shapes.len());
+    }
+
+    #[test]
+    fn a_waveforms_columns_meet_the_ones_beside_them() {
+        // A kick driven flat: long flat tops with steep ways between them, then a low tail; and one
+        // that jumps from each sample to the next.
+        let kick: Vec<f32> = (0..24000).map(|i| ((60.0 * (1.0 - (-(i as f32) / 4000.0).exp())).sin() * 4.0 * (-(i as f32) / 6000.0).exp()).clamp(-1.0, 1.0)).collect();
+        let jumps: Vec<f32> = (0..1600).map(|i| if i % 2 == 0 { 0.9 } else { -0.9 }).collect();
+        for samples in [kick, jumps] {
+            let buffer = AudioBuffer::new(48000, samples.clone(), samples);
+            for (scale, width) in [(1.0f32, 200.0f32), (2.0, 200.0), (1.0, 317.0), (2.0, 317.0), (1.0, 800.0), (2.0, 400.0)] {
+                let per_point = buffer.len() as f64 / width as f64;
+                let columns = mix_columns(&buffer, &|x| vec![((x - 10.0) as f64 * per_point, 1.0)], 10.0, 1.0 / scale, (width * scale) as usize, crate::ui::waveform::Tint::Flat(Color32::WHITE));
+                assert!(columns.iter().all(|c| c[0] <= c[1]), "{scale}x, {width} wide: none is empty");
+                for (k, pair) in columns.windows(2).enumerate() {
+                    assert!(pair[0][0] <= pair[1][1] && pair[1][0] <= pair[0][1], "{scale}x, {width} wide: {:?} at {k} doesn't meet {:?}", pair[0], pair[1]);
+                }
+            }
+        }
     }
 }
 

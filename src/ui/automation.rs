@@ -20,23 +20,31 @@ use crate::keymap::{self, Action};
 pub const PAD: f32 = 4.0;
 const HIT: f32 = 6.0;
 
-/// Where a lane's values go: its rect, and the part of 0 to 1 shown bottom to top.
+/// Values spread evenly over a lane's height.
+pub const EVEN: [[f32; 2]; 2] = [[0.0, 0.0], [1.0, 1.0]];
+
+/// Where a lane's values go: its rect, and how far up it each value is (see `Lane::places`).
 #[derive(Clone, Copy)]
-struct Area {
+struct Area<'a> {
     rect: Rect,
-    span: (f32, f32),
+    places: &'a [[f32; 2]],
 }
 
-impl Area {
+/// What `places` have at `x`, going from their column `from` to the other, straight between two.
+fn placed(places: &[[f32; 2]], x: f32, from: usize) -> f32 {
+    let i = places.partition_point(|p| p[from] < x).clamp(1, places.len() - 1);
+    let (a, b) = (places[i - 1], places[i]);
+    a[1 - from] + (x - a[from]) / (b[from] - a[from]) * (b[1 - from] - a[1 - from])
+}
+
+impl Area<'_> {
     fn y(&self, value: f32) -> f32 {
-        let (lo, hi) = self.span;
-        self.rect.bottom() - PAD - (value - lo) / (hi - lo) * (self.rect.height() - PAD * 2.0)
+        self.rect.bottom() - PAD - placed(self.places, value, 0) * (self.rect.height() - PAD * 2.0)
     }
 
     fn value(&self, y: f32) -> f32 {
-        let (lo, hi) = self.span;
         let k = ((self.rect.bottom() - PAD - y) / (self.rect.height() - PAD * 2.0)).clamp(0.0, 1.0);
-        lo + k * (hi - lo)
+        placed(self.places, k, 1)
     }
 }
 
@@ -110,7 +118,7 @@ fn sample(area: &Area, axis: &TimeAxis, points: &[AutomationPoint], index: usize
         return;
     }
     out.push(pos2(from, area.y(segment(a.value, &b, ((axis.written(from) - a.beat) / (b.beat - a.beat).max(1e-9)).max(0.0)))));
-    let step = if b.shape == AutomationShape::Curve && b.tension == 0.0 { to - from } else { 1.0 };
+    let step = if b.shape == AutomationShape::Curve && b.tension == 0.0 && area.places.len() == 2 { to - from } else { 1.0 };
     let mut x = from + step;
     while x < to {
         let t = (axis.written(x) - a.beat) / (b.beat - a.beat).max(1e-9);
@@ -125,8 +133,9 @@ fn sample(area: &Area, axis: &TimeAxis, points: &[AutomationPoint], index: usize
 
 /// How a lane of points is laid out and edited, past what automation needs.
 pub struct Lane<'a> {
-    /// The part of the values, 0 to 1, shown bottom to top.
-    pub span: (f32, f32),
+    /// How far up its height values are, both 0 to 1 and rising, straight between two of them:
+    /// `EVEN`, or uneven where it lies over rows that are.
+    pub places: &'a [[f32; 2]],
     /// The bars its background and grid are painted with under the line, the axis's swing moving
     /// the grid as it moves the points; without, the lane draws over what is there.
     pub bars: Option<&'a crate::model::Bars>,
@@ -169,13 +178,13 @@ impl Span {
     pub fn edit(&self, ui: &mut Ui, painter: &egui::Painter, id: egui::Id, points: &mut Vec<AutomationPoint>, param: &Param, color: Color32, bars: Option<&crate::model::Bars>, step: Option<f32>) -> Response {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(self.rect));
         child.set_clip_rect(self.rect.intersect(painter.clip_rect()));
-        let lane = Lane { span: (0.0, 1.0), bars, step, beats: (0.0, self.length), fill: true, adds: true };
+        let lane = Lane { places: &EVEN, bars, step, beats: (0.0, self.length), fill: true, adds: true };
         edit_points(&mut child, self.rect, id, points, param, &self.axis, self.snap, color, &lane, true)
     }
 
     /// Where `value` is at `beat`.
     pub fn at(&self, beat: f64, value: f32) -> Pos2 {
-        pos2(self.axis.x_written(beat), Area { rect: self.rect, span: (0.0, 1.0) }.y(value))
+        pos2(self.axis.x_written(beat), Area { rect: self.rect, places: &EVEN }.y(value))
     }
 
     /// Marks where it is played now.
@@ -199,7 +208,7 @@ pub fn lane_editor(
     editable: bool,
     adds: bool,
 ) -> Response {
-    let lane = Lane { span: (0.0, 1.0), bars: Some(bars), step: None, beats: (0.0, f64::MAX), fill: true, adds };
+    let lane = Lane { places: &EVEN, bars: Some(bars), step: None, beats: (0.0, f64::MAX), fill: true, adds };
     edit_points(ui, rect, id, points, param, axis, snap, color, &lane, editable)
 }
 
@@ -219,7 +228,7 @@ pub fn edit_points(
     lane: &Lane,
     editable: bool,
 ) -> Response {
-    let area = &Area { rect, span: lane.span };
+    let area = &Area { rect, places: lane.places };
     let mut response = ui.interact(rect, id, if editable { Sense::click_and_drag() } else { Sense::click() });
     super::widgets::name_area(&response, &format!("{} curve", param.name));
     // Drawn over something else, points at its ends show whole.

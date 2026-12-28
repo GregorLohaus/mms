@@ -16,14 +16,14 @@ const ROW: usize = 1024;
 pub const GAP: [f32; 2] = [1.0, -1.0];
 
 /// How the columns are coloured. Spectrum and Loudness read the weights in each column and use the
-/// theme's wave colours.
+/// theme's wave colours, as opaque as they say (0 to 1).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tint {
     Flat(Color32),
     /// Columns carry [low, high, bass share, highs share].
-    Spectrum,
+    Spectrum(f32),
     /// Columns carry [low, high, level 0..1, _].
-    Loudness,
+    Loudness(f32),
 }
 
 /// How many columns `paint` expects across `rect`: one per physical pixel.
@@ -44,12 +44,12 @@ pub fn paint_tinted(painter: &Painter, rect: Rect, columns: Vec<[f32; 4]>, tint:
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let ctx = painter.ctx();
     let p = super::theme::current();
-    let (mode, color, extra) = match tint {
-        Tint::Flat(c) => (0.0, c, [c; 3]),
-        Tint::Spectrum => (1.0, p.wave_mid, [p.wave_low, p.wave_mid, p.wave_high]),
-        Tint::Loudness => (2.0, p.wave_loud, [p.wave_quiet, p.wave_quiet, p.wave_loud]),
+    let (mode, color, extra, opacity) = match tint {
+        Tint::Flat(c) => (0.0, c, [c; 3], 1.0),
+        Tint::Spectrum(opacity) => (1.0, p.wave_mid, [p.wave_low, p.wave_mid, p.wave_high], opacity),
+        Tint::Loudness(opacity) => (2.0, p.wave_loud, [p.wave_quiet, p.wave_quiet, p.wave_loud], opacity),
     };
-    let wave = Wave { id: NEXT.fetch_add(1, Ordering::Relaxed), pass: ctx.cumulative_pass_nr(), columns, color, extra, mode, height: rect.height() * ctx.pixels_per_point() };
+    let wave = Wave { id: NEXT.fetch_add(1, Ordering::Relaxed), pass: ctx.cumulative_pass_nr(), columns, color, extra, mode, opacity, height: rect.height() * ctx.pixels_per_point() };
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, wave));
 }
 
@@ -60,6 +60,7 @@ struct Wave {
     color: Color32,
     extra: [Color32; 3],
     mode: f32,
+    opacity: f32,
     height: f32,
 }
 
@@ -149,7 +150,7 @@ impl egui_wgpu::CallbackTrait for Wave {
         // Color32 is premultiplied sRGB; an sRGB framebuffer wants it linear.
         let encode = |c: Color32| if p.srgb { Rgba::from(c).to_array() } else { c.to_array().map(|v| v as f32 / 255.0) };
         let mut values: Vec<f32> = encode(self.color).to_vec();
-        values.extend([n as f32, self.height, self.mode, 0.0]);
+        values.extend([n as f32, self.height, self.mode, self.opacity]);
         for c in self.extra {
             values.extend(encode(c));
         }

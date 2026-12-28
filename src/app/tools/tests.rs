@@ -428,6 +428,8 @@ fn an_agent_sets_up_a_sampler() {
     mms.get("sampler", json!({ "action": "set_zone", "device": device, "zone": copy, "keys": [48, 64], "loop": "forward", "end": 1.5, "tracking": 50 }));
     mms.get("sampler", json!({ "action": "remove_zones", "device": device, "zones": [zone] }));
     mms.get("sampler", json!({ "action": "cut", "device": device, "cuts": "hand", "at": [0.5, 1.25] }));
+    mms.step("sampler", json!({ "action": "loop_gain", "device": device, "gain": 18 }), "Edit Slices");
+    assert!(mms.call("sampler", json!({ "action": "set_zone", "device": device, "zone": copy, "gain": 60 })).is_err(), "past what a sample is turned up by");
     mms.get("sampler", json!({ "action": "plays", "device": device, "plays": "slices" }));
     let told = mms.get("get_device", json!({ "action": "zones", "device": device }));
     assert_eq!(told["plays"], "slices");
@@ -436,7 +438,7 @@ fn an_agent_sets_up_a_sampler() {
     mms.step("sampler", json!({ "action": "set_zone", "device": device, "zone": copy, "end": 0 }), "Edit Zone");
     assert_eq!(mms.get("get_device", json!({ "action": "zones", "device": device }))["zones"][0]["end"], Value::Null);
     assert!(mms.call("sampler", json!({ "action": "remove_zones", "device": device, "zones": [zone] })).unwrap_err().contains("no zone"));
-    sampler(&mut mms, &mut |s| assert_eq!(s.slicing.hand, [0.5, 1.25]));
+    sampler(&mut mms, &mut |s| assert_eq!((&s.slicing.hand[..], s.slicing.gain), (&[0.5, 1.25][..], 18.0)));
 }
 
 const LIBRARY_ACTIONS: [&str; 11] = ["devices", "script_language", "plugins", "missing_plugins", "files", "projects", "audio_sources", "midi_inputs", "settings", "themes", "layouts"];

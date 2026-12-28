@@ -397,11 +397,11 @@ fn a_clips_changed_notes_are_heard_looped_copied_at_another_tempo_and_from_the_l
     project.set_slot(track, 0, clip);
     let (mut launch, mut transport) = (crate::launch::Launch::default(), crate::session::Transport::default());
     transport.playing = true;
-    launch.advance(&project, &transport);
+    launch.advance(&project, &mut transport);
     launch.launch(&project, &mut transport, track, 0);
     transport.playhead = 4.5;
-    launch.advance(&project, &transport);
-    let heard = crate::launch::heard(&project, &launch.heard_clips(&project, &transport));
+    launch.advance(&project, &mut transport);
+    let heard = crate::launch::heard(&project, &launch.heard_clips(&project, &transport), false);
     let mut fresh = Rig::new();
     fresh.media = rig.media.take();
     fresh.sync(&heard, false);
@@ -2359,12 +2359,12 @@ fn a_track_plays_its_launched_slot_in_place_of_its_clips() {
         let mut transport = crate::session::Transport::default();
         transport.playing = true;
         transport.playhead = 1.0;
-        launch.advance(&project, &transport);
+        launch.advance(&project, &mut transport);
         launch.launch(&project, &mut transport, track, 0);
         transport.playhead = 4.5;
-        launch.advance(&project, &transport);
+        launch.advance(&project, &mut transport);
         launch.stop(&project, &transport, track);
-        let heard = crate::launch::heard(&project, &launch.heard_clips(&project, &transport));
+        let heard = crate::launch::heard(&project, &launch.heard_clips(&project, &transport), false);
         rig.sync(&heard, false);
         rig.commands.push(Command::Play { count_in: 0.0 }).ok();
         let out = capture(&mut rig, 6.0);
@@ -2432,12 +2432,12 @@ fn the_launcher_plays_alone_without_the_timeline_or_its_automation() {
             let mut transport = crate::session::Transport::default();
             transport.playing = true;
             transport.playhead = 1.0;
-            launch.advance(project, &transport);
+            launch.advance(project, &mut transport);
             launch.launch(project, &mut transport, track, 0);
             transport.playhead = 4.5;
-            launch.advance(project, &transport);
+            launch.advance(project, &mut transport);
             launch.stop(project, &transport, track);
-            rig.sync(&crate::launch::heard(project, &launch.heard_clips(project, &transport)), false);
+            rig.sync(&crate::launch::heard(project, &launch.heard_clips(project, &transport), false), false);
             rig.commands.push(Command::Play { count_in: 0.0 }).ok();
             capture(&mut rig, 6.0)
         };

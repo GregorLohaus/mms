@@ -1630,6 +1630,59 @@ fn fades_around_a_cut_dip_the_audio_there() {
     assert!(at_cut < before * 0.15 && before > 0.2 && after > 0.2, "cut {at_cut} before {before} after {after}");
 }
 
+/// How loud a clip of a file that is as loud all along is heard at each hundredth of a second, and how
+/// loud it is drawn there.
+fn heard_and_drawn(edit: impl FnOnce(&mut crate::model::Clip), seconds: f32) -> Vec<(f32, f32)> {
+    use crate::model::ClipContent;
+    let mut project = Project::empty();
+    project.tempo = 60.0;
+    let t = project.add_track("Audio");
+    let path = std::path::PathBuf::from("/virtual/level.wav");
+    let mut clip = project.new_clip(crate::model::ClipKind::Audio, 0.0, seconds as f64);
+    if let ClipContent::Audio(m) = &mut clip.content {
+        m.path = Some(path.clone());
+    }
+    edit(&mut clip);
+    project.track_mut(t).unwrap().clips.push(clip.clone());
+    let mut rig = Rig::new();
+    let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+    let level = vec![0.2; (SR * 8.0) as usize];
+    media.insert_audio(&path, crate::audio_data::AudioBuffer::new(SR as u32, level.clone(), level));
+    rig.media = Some(media);
+    rig.sync(&project, false);
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let out = capture(&mut rig, seconds);
+    (2..(seconds * 100.0) as usize - 2)
+        .map(|k| {
+            let at = k as f64 / 100.0;
+            let drawn = clip.sounding(clip.content_at(at), 1.0).iter().map(|s| s.2).sum();
+            (out[(at * SR as f64) as usize].abs() / 0.2, drawn)
+        })
+        .collect()
+}
+
+#[test]
+fn a_clip_and_the_slice_at_its_edge_fade_once_and_as_drawn() {
+    // As joining and trimming left one: the clip fades in, and so does the slice that starts with it;
+    // and at its end one whose own end lies past the clip's.
+    let faded = |clip: &mut crate::model::Clip| {
+        let slices = clip.content.slices_mut();
+        let after = slices.cut(2.0, (0.0, 4.0)).unwrap();
+        let first = slices.at(1.0).unwrap().id;
+        slices.set_fades(first, Some(0.5), Some(0.5));
+        slices.set_fades(after, None, Some(1.0));
+        clip.fade_in = 1.0;
+        clip.length = 3.5;
+        assert_eq!(clip.fades(), (1.0, 0.0));
+    };
+    let levels = heard_and_drawn(faded, 3.5);
+    for (k, (heard, drawn)) in levels.iter().enumerate() {
+        assert!((heard - drawn).abs() < 0.03, "at {}: {heard} heard, {drawn} drawn", (k + 2) as f64 / 100.0);
+    }
+    let half = levels[48].0;
+    assert!((half - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.02, "one fade, not two: {half}");
+}
+
 #[test]
 fn slides_bend_the_note_they_belong_to() {
     let (mut project, keys, _) = synth_project();

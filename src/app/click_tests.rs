@@ -371,8 +371,11 @@ fn sound(path: &std::path::Path) -> Vec<f32> {
     crate::audio_data::decode(path, 48000).unwrap().left.clone()
 }
 
+/// How far apart two sounds as long as each other are at most, but for their ends, which are eased
+/// into and out of each time they are played.
 fn differ(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).skip(80).take(a.len() - 160).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
 }
 
 #[test]
@@ -406,7 +409,7 @@ fn a_clip_dropped_on_a_devices_editor_is_its_sample_and_stays_where_it_was() {
     }
     let sampler = desk.open("Sampler");
     desk.app.project.tracks[0].devices.iter_mut().find(|d| d.id == sampler).unwrap().sampler.as_mut().unwrap().slices = true;
-    let onto = desk.find("Load Loop…").center_top() - vec2(0.0, 30.0);
+    let onto = desk.find("Load Loop…").center_bottom() + vec2(0.0, 60.0);
     let from = desk.at(0, 1.0 + half / 2.0);
     // Dragged as a copy, no copy is left behind either.
     desk.modifiers = Modifiers::COMMAND;
@@ -425,7 +428,9 @@ fn a_clip_dropped_on_a_devices_editor_is_its_sample_and_stays_where_it_was() {
     // On the map of its zones, the key it is dropped on is its own.
     let device = desk.app.project.tracks[0].devices.iter_mut().find(|d| d.id == sampler).unwrap();
     device.sampler.as_mut().unwrap().slices = false;
-    let map = desk.find("Zones");
+    desk.find("Zones");
+    // Its tab is called so too, and the list beside it.
+    let map = desk.named.iter().filter(|(n, _)| n == "Zones").map(|n| n.1).max_by(|a, b| a.area().total_cmp(&b.area())).unwrap();
     desk.rest();
     desk.drag(from, map.center());
     desk.until("the zone", |app| app.project.tracks[0].devices.last().and_then(|d| d.sampler.as_ref()).is_some_and(|s| s.zones.len() == 1));
@@ -491,7 +496,6 @@ fn a_clips_slices_join_into_one_that_sounds_as_they_did() {
     let labels: Vec<_> = desk.app.history.entries()[steps - 1..].iter().map(|e| e.label.clone()).collect();
     assert_eq!(labels[1..], ["Join Slices"], "one step after {}", labels[0]);
     let after = heard(&mut desk);
-    assert_eq!(before.len(), after.len());
     assert!(differ(&before, &after) < 0.01, "{}", differ(&before, &after));
     let _ = desk.app.go_to_step(steps - 1);
     desk.frame(vec![]);
@@ -509,8 +513,8 @@ fn the_editors_timeline_is_the_arrangers_time_wherever_its_window_is() {
     let mut seen = Vec::new();
     for at in [pos2(300.0, 300.0), pos2(700.0, 420.0)] {
         desk.app.session.layouts.current_mut().place(Panel::View(View::Editor), Dock::Window, at);
-        desk.app.session.layouts.current_mut().window_mut(&Panel::View(View::Editor)).unwrap().rect[2..].copy_from_slice(&[600.0, 300.0]);
-        desk.ctx.memory_mut(|m| m.reset_areas());
+        desk.app.session.layouts.current_mut().window_mut(&Panel::View(View::Editor)).unwrap().rect = [at.x, at.y, 600.0, 300.0];
+        desk.ctx.memory_mut(|m| *m = Default::default());
         desk.app.session.show_view(View::Editor);
         (0..5).for_each(|_| desk.frame(vec![]));
         let (axis, arranger) = (desk.app.editor.timeline_axis(), &desk.app.arranger.axis);

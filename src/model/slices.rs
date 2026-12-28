@@ -1021,4 +1021,21 @@ mod tests {
         slices.remove(last);
         assert_eq!(slices.frames(&starts, 0.0, 4.0).last(), Some(&(2.0, None)));
     }
+
+    #[test]
+    fn the_fade_at_a_clips_edge_is_set_whichever_of_the_two_is_asked() {
+        let mut p = crate::model::Project::empty();
+        let mut clip = p.new_clip(crate::model::ClipKind::Audio, 0.0, 8.0);
+        let second = clip.content.slices_mut().cut(4.0, (0.0, 8.0)).unwrap();
+        let first = clip.content.slices().at(1.0).unwrap().id;
+        clip.content.slices_mut().set_fades(first, Some(0.5), Some(0.25));
+        clip.fade_in = 1.0;
+        assert_eq!(clip.fades(), (1.0, 0.0), "one at each edge");
+        clip.set_fades(Some(0.25), None);
+        assert_eq!(clip.fades(), (0.25, 0.0), "and none under it that is longer");
+        assert!(clip.set_slice_fades(first, Some(2.0), Some(1.0)) && clip.set_slice_fades(second, Some(0.5), Some(3.0)));
+        assert_eq!(clip.fades(), (2.0, 3.0), "a slice's at the clip's edge is the clip's");
+        let own = |id: u32| clip.content.slices().get(id).map(|s| (s.fade_in, s.fade_out)).unwrap();
+        assert_eq!((own(first), own(second)), ((0.0, 1.0), (0.5, 0.0)), "at its other edge its own");
+    }
 }

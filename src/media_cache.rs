@@ -1411,6 +1411,14 @@ impl MediaCache {
         self.generation += 1;
     }
 
+    /// Lets go of the sound at `path` unless something plays it: it was only listened to in passing.
+    pub fn spare(&mut self, path: &Path) {
+        let unused = |entry: &mut AudioEntry| entry.retuned.is_empty() && entry.buffer.as_ref().is_none_or(|b| b.as_ref().is_ok_and(|b| Arc::strong_count(b) == 1));
+        if self.audio.get_mut(path).is_some_and(unused) {
+            self.audio.remove(path);
+        }
+    }
+
     /// Lets go of what is known of the audio at `path`, so it is read from its file again.
     pub fn forget(&mut self, path: &Path) {
         self.audio.remove(path);

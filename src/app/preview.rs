@@ -2,6 +2,7 @@
 //! looped (a whole number of grid steps long) and started on the song's next beat. Its tempo is
 //! found and the loop made in the background first.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -9,6 +10,9 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use crate::audio_data::AudioBuffer;
 use crate::model::StretchMode;
 use crate::session::{PreviewCommand, PreviewTake};
+
+/// How many files played last are kept ready to be played again.
+const RECENT: usize = 32;
 
 /// What a loop is made from: the file, how it plays and the output's rate.
 #[derive(Clone, PartialEq)]
@@ -29,6 +33,9 @@ pub(super) struct Previewer {
     made: Option<(Key, Arc<AudioBuffer>)>,
     /// Loops made before, kept until the engine has let go of them.
     old: Vec<Arc<AudioBuffer>>,
+    /// The files played last, the last at the end: those before them are let go of, for one can go
+    /// through thousands.
+    recent: VecDeque<PathBuf>,
 }
 
 impl super::App {
@@ -47,12 +54,26 @@ impl super::App {
         Some(PreviewTake::new(found, duration, self.project.tempo, self.session.snap()))
     }
 
+    fn keep_recent(&mut self, path: &std::path::Path) {
+        let recent = &mut self.previewer.recent;
+        recent.retain(|p| p != path);
+        recent.push_back(path.to_path_buf());
+        if recent.len() > RECENT
+            && let Some(old) = recent.pop_front()
+        {
+            self.video.spare(&old);
+        }
+    }
+
     pub(super) fn sync_preview(&mut self) {
         self.previewer.old.retain(|b| Arc::strong_count(b) > 1);
         // Turned in the panel, the settings or by an agent, it is heard at once.
         self.audio.set_preview_volume(crate::config::settings().preview_volume);
         match self.session.preview_command.take() {
-            Some(PreviewCommand::Play(path, from)) => self.previewer.wanted = Some((path, from)),
+            Some(PreviewCommand::Play(path, from)) => {
+                self.keep_recent(&path);
+                self.previewer.wanted = Some((path, from));
+            }
             Some(PreviewCommand::Stop) => {
                 self.previewer.wanted = None;
                 self.audio.preview_stop();

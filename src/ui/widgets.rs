@@ -64,13 +64,8 @@ fn warning_text(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text).size(NOTE_TEXT).color(theme::arm())
 }
 
-/// A caption beside a control: dim, small, and cut short with "…" (its whole text on hover)
-/// where there is no room for it.
-pub fn caption(ui: &mut Ui, text: impl Into<String>) -> Response {
-    ui.add(egui::Label::new(note_text(text)).truncate())
-}
-
-/// A `caption` saying something is wrong.
+/// Beside a control, that something is wrong: small, and cut short with "…" (its whole text on
+/// hover) where there is no room for it.
 pub fn warning(ui: &mut Ui, text: impl Into<String>) -> Response {
     ui.add(egui::Label::new(warning_text(text)).truncate())
 }
@@ -1076,19 +1071,6 @@ pub fn menu_item(ui: &mut Ui, text: impl Into<String>) -> Response {
     menu_row(ui, text.into().into(), false, false, MenuEnd::Nothing)
 }
 
-/// A `menu_choice` with the buttons `end` adds `at_end` of its row (what deletes it).
-pub fn menu_choice_with(ui: &mut Ui, selected: bool, text: impl Into<String>, end: impl FnOnce(&mut Ui)) -> Response {
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let row = vec2(ui.available_width(), theme::ROW_H);
-    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = -1.0;
-        mark_row(ui);
-        at_end(ui, end);
-        menu_choice(ui, selected, text)
-    })
-    .inner
-}
-
 /// An action in a menu with its shortcut at the end of the row.
 pub fn menu_item_shortcut(ui: &mut Ui, text: impl Into<String>, shortcut: &str) -> Response {
     menu_row(ui, text.into().into(), false, false, MenuEnd::Shortcut(shortcut))
@@ -1251,7 +1233,11 @@ impl<'a> ListRow<'a> {
     }
 
     pub fn show(self, table: &mut Table<'_>) -> Response {
-        let ui = table.ui();
+        self.cell(table.ui())
+    }
+
+    /// The same in what is left of a table's line, beside the buttons `at_end` of it.
+    pub fn cell(self, ui: &mut Ui) -> Response {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_H), self.sense);
         response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), self.selected, self.label));
         let painter = ui.painter_at(rect);

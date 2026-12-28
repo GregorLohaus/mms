@@ -13,7 +13,18 @@ pub struct Entry {
     pub label: String,
     pub time: u64,
     pub ops: Vec<Op>,
+    /// What it did to plugins that `ops` don't tell.
+    pub states: Vec<StateChange>,
     pub parent: usize,
+}
+
+/// A plugin put into another state, by a preset: what its parameters don't tell of it, which the
+/// project's XML hasn't.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StateChange {
+    pub device: Uid,
+    pub before: Arc<[u8]>,
+    pub after: Arc<[u8]>,
 }
 
 /// A step someone else took in a project shared with them: shown in its place among one's own, but
@@ -214,6 +225,10 @@ pub struct History {
     theirs: Vec<Theirs>,
     /// What the steps taken here since others were last told are called.
     told: Vec<String>,
+    /// What the next step does to plugins' states.
+    changed: Vec<StateChange>,
+    /// The states plugins are to be put into since the last jumps.
+    due: HashMap<Uid, Arc<[u8]>>,
 }
 
 pub fn base() -> Element {
@@ -256,6 +271,8 @@ impl History {
             shared: None,
             theirs: Vec::new(),
             told: Vec::new(),
+            changed: Vec::new(),
+            due: HashMap::new(),
         }
     }
 
@@ -264,7 +281,7 @@ impl History {
         if ops.is_empty() {
             return Self::of(Vec::new(), 0, project, selection);
         }
-        let mut history = Self::of(vec![Entry { label: label.into(), time: now_ms(), ops, parent: 0 }], 1, project, selection);
+        let mut history = Self::of(vec![Entry { label: label.into(), time: now_ms(), ops, states: Vec::new(), parent: 0 }], 1, project, selection);
         history.active.insert(0, 1);
         history
     }
@@ -350,11 +367,21 @@ impl History {
         &self.doc
     }
 
+    /// Has the next step change a plugin's state too.
+    pub fn note_state(&mut self, change: StateChange) {
+        self.changed.push(change);
+    }
+
+    /// The states plugins are to be put into, after `jump`.
+    pub fn take_due(&mut self) -> HashMap<Uid, Arc<[u8]>> {
+        std::mem::take(&mut self.due)
+    }
+
     /// Makes what changed since the last step a step, called `label` or by what it did. The clip
     /// bank takes in the clips it made or changed as part of it, so taking it back takes that back
     /// too.
     pub fn commit(&mut self, project: &mut Project, selection: &Selection, interacting: bool, label: Option<String>) {
-        if interacting || (self.stable.0 == *project && self.stable.1 == *selection) {
+        if interacting || (self.changed.is_empty() && self.stable.0 == *project && self.stable.1 == *selection) {
             return;
         }
         project.update_bank(&self.stable.0);
@@ -362,19 +389,20 @@ impl History {
         let next = written(project, selection);
         let ops = diff(std::mem::replace(&mut self.doc, Element::new("")), &next, nothing);
         self.doc = next;
-        if ops.is_empty() {
+        let states = std::mem::take(&mut self.changed);
+        if ops.is_empty() && states.is_empty() {
             return;
         }
         self.revision += 1;
         let label = label.unwrap_or_else(|| describe(&ops, &self.doc));
-        if ops.iter().any(in_project) {
+        if !states.is_empty() || ops.iter().any(in_project) {
             self.tell(label.clone());
         }
         let time = now_ms();
         let merged = self.cursor > 0
             && self.cursor == self.entries.len()
             && self.entries.last().is_some_and(|last| {
-                last.label == label && time.saturating_sub(last.time) < MERGE_WINDOW && mergeable(&last.ops, &ops)
+                states.is_empty() && last.states.is_empty() && last.label == label && time.saturating_sub(last.time) < MERGE_WINDOW && mergeable(&last.ops, &ops)
             });
         if merged {
             let last = self.entries.last_mut().unwrap();
@@ -390,7 +418,7 @@ impl History {
                 return;
             }
         } else {
-            self.entries.push(Entry { label, time, ops, parent: self.cursor });
+            self.entries.push(Entry { label, time, ops, states, parent: self.cursor });
             self.active.insert(self.cursor, self.entries.len());
         }
         self.cursor = self.entries.len();
@@ -415,8 +443,12 @@ impl History {
         for &position in descent.iter().rev() {
             made.push((position, changes::redo(&mut doc, &self.entries[position - 1].ops)));
         }
-        let changed = made.iter().any(|(_, ops)| !ops.is_empty());
         let (back, forth) = (made.len() - descent.len(), descent.len());
+        let mut due = HashMap::new();
+        for (i, (position, _)) in made.iter().enumerate() {
+            due.extend(self.entries[position - 1].states.iter().map(|s| (s.device, if i < back { &s.before } else { &s.after }.clone())));
+        }
+        let changed = !due.is_empty() || made.iter().any(|(_, ops)| !ops.is_empty());
         let label = |position: usize| &self.entries[position - 1].label;
         let said = match (back, forth) {
             (1, 0) => format!("Undo {}", label(self.cursor)),
@@ -431,9 +463,10 @@ impl History {
         self.cursor = target;
         self.jumps += 1;
         self.revision += 1;
-        if made.iter().any(|(_, ops)| ops.iter().any(in_project)) {
+        if !due.is_empty() || made.iter().any(|(_, ops)| ops.iter().any(in_project)) {
             self.tell(said);
         }
+        self.due.extend(due);
         for (position, ops) in made {
             self.entries[position - 1].ops = ops;
         }
@@ -567,13 +600,28 @@ pub struct Saved {
     pub theirs: Vec<Theirs>,
 }
 
+/// Where in the project file a state of a step is, called after what is in it: one step's before is
+/// often another's after.
+fn state_entry(state: &[u8]) -> String {
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(state);
+    format!("history/{}.state", hash.iter().take(16).map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// The states the steps of `history` have, each once, by where they are in the project file.
+pub fn states(history: &History) -> std::collections::BTreeMap<String, &Arc<[u8]>> {
+    history.entries.iter().flat_map(|e| &e.states).flat_map(|s| [&s.before, &s.after]).map(|state| (state_entry(state), state)).collect()
+}
+
 pub fn to_element(history: &History) -> Element {
     Element::new("history")
         .attr("version", VERSION)
         .attr("cursor", history.cursor)
         .attr_opt("shared", history.shared)
         .children(history.entries.iter().map(|e| {
-            Element::new("entry").attr("label", &e.label).attr("parent", e.parent).attr("time", e.time).children(e.ops.iter().map(Op::to_element))
+            Element::new("entry").attr("label", &e.label).attr("parent", e.parent).attr("time", e.time).children(e.ops.iter().map(Op::to_element)).children(e.states.iter().map(|s| {
+                Element::new("state").attr("device", s.device.0).attr("before", state_entry(&s.before)).attr("after", state_entry(&s.after))
+            }))
         }))
         .children(history.theirs.iter().map(|t| {
             Element::new("theirs")
@@ -586,16 +634,26 @@ pub fn to_element(history: &History) -> Element {
         }))
 }
 
-pub fn from_element(el: &Element) -> Result<Option<Saved>, String> {
+/// Reads a history, `blobs` giving what is in the project file by name.
+pub fn from_element(el: &Element, blobs: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<Option<Saved>, String> {
     if el.parse_or("version", 0)? != VERSION {
         return Ok(None);
     }
     let mut entries = Vec::new();
+    let mut read: HashMap<String, Arc<[u8]>> = HashMap::new();
+    let mut state = |el: &Element, key: &str| {
+        let name = el.get(key)?;
+        if !read.contains_key(name) {
+            read.insert(name.to_string(), blobs(name)?.into());
+        }
+        read.get(name).cloned()
+    };
     for (i, e) in el.all("entry").enumerate() {
         entries.push(Entry {
             label: e.get("label").unwrap_or("Edit").to_string(),
             time: e.parse_or("time", 0)?,
-            ops: e.children.iter().map(Op::from_element).collect::<Result<_, _>>()?,
+            ops: e.children.iter().filter(|c| c.name != "state").map(Op::from_element).collect::<Result<_, _>>()?,
+            states: e.all("state").filter_map(|s| Some(StateChange { device: Uid(s.get("device")?.parse().ok()?), before: state(s, "before")?, after: state(s, "after")? })).collect(),
             parent: e.parse_or("parent", i)?.min(i),
         });
     }
@@ -755,7 +813,7 @@ mod tests {
         history.redo(&mut project, &mut selection);
         assert_eq!((history.cursor(), project.tempo), (3, 90.0));
         assert_eq!(history.replay(2).unwrap().0.tempo, 100.0);
-        let restored = History::restore(from_element(&to_element(&history)).unwrap().unwrap(), &project, &selection);
+        let restored = History::restore(from_element(&to_element(&history), &mut |_| None).unwrap().unwrap(), &project, &selection);
         assert_eq!(restored.redo_target(), None);
         assert_eq!(restored.parent_of(3), Some(1));
     }

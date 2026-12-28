@@ -250,6 +250,8 @@ impl App {
         let (action, args) = tool.check(given)?;
         if action.effect != Effect::Reads {
             crate::report::note(format!("{by}, an agent: {}", noted(tool, action, &args)));
+            // Each call is a step of its own.
+            self.settle_preset();
         }
         Ok((action.effect, (action.run)(self, ctx, &args)?))
     }

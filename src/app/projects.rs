@@ -63,6 +63,7 @@ impl App {
     /// Takes the project in front out of the app's fields, unloading its plugins; an empty
     /// project stands in until another is put in front.
     fn park(&mut self) -> Parked {
+        self.settle_preset();
         let plugins = self.audio.swap_project(HashMap::new());
         self.video.ofx.unload_all();
         let blank = Project::empty();
@@ -156,6 +157,7 @@ impl App {
     /// Closes the project in front without asking, bringing its neighbour forward; the last one
     /// open gives way to a new project.
     pub(super) fn close_front(&mut self) {
+        self.settling = None;
         if self.parked.len() == 1 {
             self.audio.swap_project(HashMap::new());
             self.video.ofx.unload_all();

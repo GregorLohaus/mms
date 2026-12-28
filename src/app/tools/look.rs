@@ -463,12 +463,10 @@ fn modulators(app: &mut App, _: &egui::Context, args: &Args) -> Did {
 }
 
 fn presets(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let (_, owner) = super::sound::presets_of(app, args)?;
     let (_, d) = app.device_at(args)?;
-    if !crate::presets::supported(d) {
-        return Err(if d.plugin.is_some() { "a plugin keeps its own presets" } else { "it has nothing to set" }.into());
-    }
-    let list: Vec<Value> = crate::presets::list(&d.name, d.kind).iter().map(|p| told(json!({ "name": p.name, "about": p.description, "file": p.path }))).collect();
-    Ok(told(json!({ "on": d.preset, "changed_since": d.preset.is_some() && crate::presets::edited(d), "presets": list })).into())
+    let list: Vec<Value> = crate::presets::list(&owner).iter().map(|p| told(json!({ "name": p.name, "about": p.description, "file": p.path }))).collect();
+    Ok(told(json!({ "on": d.preset, "changed_since": (d.preset.is_some() && d.plugin.is_none()).then(|| crate::presets::edited(d)), "presets": list })).into())
 }
 
 /// Which kind of script is asked about.
@@ -481,7 +479,7 @@ fn written_in(args: &Args) -> Result<Language, String> {
 fn script_examples(_: &mut App, _: &egui::Context, args: &Args) -> Did {
     let find = args.get::<String>("find").unwrap_or_default().to_lowercase();
     let device = written_in(args)?.device();
-    let all = crate::presets::list(device, crate::model::Device::create(device, crate::model::Uid(0)).ok_or("there is no such device")?.kind);
+    let all = crate::presets::list(&crate::presets::Owner::of(&crate::model::Device::create(device, crate::model::Uid(0)).ok_or("there is no such device")?));
     let found = all.iter().filter(|p| p.name.to_lowercase().contains(&find));
     Ok(json!({ "examples": found.map(|p| told(json!({ "name": p.name, "about": p.description, "script": p.script.as_ref().map(|s| &*s.text) }))).collect::<Vec<_>>() }).into())
 }
@@ -657,6 +655,7 @@ fn value(app: &mut App, _: &egui::Context, args: &Args) -> Did {
 }
 
 fn history(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    app.settle_preset();
     let (mine, theirs) = (app.history.entries(), app.history.theirs());
     if let Some(n) = args.get::<usize>("entry") {
         let entry = mine.get(n - 1).ok_or_else(|| format!("no step {n}: there are {}", mine.len()))?;

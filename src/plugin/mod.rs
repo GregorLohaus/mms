@@ -1,6 +1,8 @@
 #[cfg(target_os = "macos")]
 mod au_host;
 mod clap_host;
+#[cfg(test)]
+pub mod fake;
 #[cfg(unix)]
 pub mod remote;
 pub mod scan;
@@ -374,6 +376,21 @@ pub fn device_params(infos: &[ParamInfo]) -> Vec<Param> {
         .collect()
 }
 
+/// Sets the parameters of `device` to what its plugin says they are.
+pub fn follow(device: &mut Device, infos: &[ParamInfo]) {
+    let count = infos.len();
+    let mut next = 0;
+    for param in &mut device.params {
+        // They come in the order the device has them, so the next one is nearly always the one.
+        let Some(at) = (next..count).chain(0..next).find(|i| infos[*i].id == param.id) else { continue };
+        next = at + 1;
+        let value = param.normalize(infos[at].value as f32);
+        if (value - param.value).abs() > 1e-5 {
+            param.value = value;
+        }
+    }
+}
+
 struct Slot {
     process: Process,
     instance: Box<dyn Instance>,
@@ -388,7 +405,7 @@ struct Slot {
 }
 
 /// How long a plugin may take to say how its parameters are after it was put into a state.
-const SETTLES: Duration = Duration::from_millis(500);
+pub const SETTLES: Duration = Duration::from_millis(500);
 
 /// How soon to look again while a plugin waits to restart.
 const RESTART_POLL: Duration = Duration::from_millis(10);
@@ -954,6 +971,10 @@ impl PluginHost {
         project
     }
 
+    pub fn loaded(&self, id: Uid) -> bool {
+        self.slots.contains_key(&id)
+    }
+
     /// The state a loaded plugin is in.
     pub fn state(&mut self, id: Uid) -> Option<Vec<u8>> {
         self.slots.get_mut(&id)?.instance.save_state()
@@ -970,6 +991,29 @@ impl PluginHost {
             slot.pushed = slot.instance.params().into_iter().map(|p| (p.id, p.value)).collect();
             slot.settling = Some(Instant::now() + SETTLES);
         }
+    }
+
+    /// Has the plugin of the device `id` do `what`, a preset's loading: gives the state it was in
+    /// before, which it is put back into should that fail. What it says of its parameters from then
+    /// on is the preset's doing.
+    fn set_to(&mut self, id: Uid, what: impl FnOnce(&mut dyn Instance) -> Result<(), String>) -> Result<Vec<u8>, String> {
+        let slot = self.slots.get_mut(&id).ok_or("The plugin isn't loaded")?;
+        if slot.instance.crashed() {
+            return Err("The plugin crashed".into());
+        }
+        let before = slot.instance.save_state().ok_or("The plugin doesn't tell its state")?;
+        let done = what(&mut *slot.instance);
+        if done.is_err() {
+            slot.instance.load_state(&before);
+        }
+        slot.pushed = slot.instance.params().into_iter().map(|p| (p.id, p.value)).collect();
+        slot.settling = None;
+        done.map(|()| before)
+    }
+
+    /// Puts a plugin into the state a preset has (see `set_to`).
+    pub fn load_state(&mut self, id: Uid, state: &[u8]) -> Result<Vec<u8>, String> {
+        self.set_to(id, |plugin| plugin.load_state(state).then_some(()).ok_or_else(|| "The plugin didn't take it".into()))
     }
 
     /// Unloads every plugin, for a project going into the background. Says what state each was

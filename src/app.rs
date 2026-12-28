@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Frame, Key, Margin, ViewportCommand};
 
 mod multiplayer;
+pub mod presets;
 mod preview;
 mod projects;
 mod report;
@@ -88,6 +89,8 @@ pub struct App {
     parked: Vec<Option<Box<projects::Parked>>>,
     front: usize,
     reporter: report::Reporter,
+    /// The plugin last put into a preset, until it has settled in it.
+    settling: Option<presets::Settling>,
 }
 
 pub fn new_project() -> (Project, crate::session::Selection) {
@@ -170,6 +173,7 @@ impl App {
             parked: vec![None],
             front: 0,
             reporter: Default::default(),
+            settling: None,
         };
         app.session.selection = selection;
         app.placed = app.project.placement();
@@ -246,6 +250,7 @@ impl App {
     }
 
     fn save_to(&mut self, path: PathBuf) -> bool {
+        self.settle_preset();
         let path = if path.extension().is_some_and(|e| e == file::EXTENSION) {
             path
         } else {
@@ -786,14 +791,7 @@ impl App {
                 PluginEvent::Restart => {}
                 PluginEvent::Rescan => {
                     if let Some(infos) = self.audio.plugins.rescan_params(device_id) {
-                        for info in infos {
-                            if let Some(param) = device.params.iter_mut().find(|p| p.id == info.id) {
-                                let value = param.normalize(info.value as f32);
-                                if (value - param.value).abs() > 1e-5 {
-                                    param.value = value;
-                                }
-                            }
-                        }
+                        crate::plugin::follow(device, &infos);
                     }
                 }
             }
@@ -1242,12 +1240,10 @@ impl App {
             self.session.last_grid = self.session.grid;
         }
         if undo {
-            self.history.undo(&mut self.project, &mut self.session.selection);
-            self.session.selection.prune(&self.project);
+            self.undo();
         }
         if redo {
-            self.history.redo(&mut self.project, &mut self.session.selection);
-            self.session.selection.prune(&self.project);
+            self.redo();
         }
         if view {
             self.session.layouts.cycle();
@@ -1562,10 +1558,21 @@ impl eframe::App for App {
             ctx.request_repaint_after(SCRIPT_RESTS);
         }
         let interacting = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input() && !rested || recorder.is_some() || audio_recorder.is_some();
-        let label = if interacting { None } else { session.action_label.take() };
-        history.commit(project, &session.selection, interacting, label);
-        if let Some(target) = session.history_jump.take() {
-            let _ = history.jump(target, project, &mut session.selection);
+        let jump = session.history_jump.take();
+        self.preset_requests();
+        // Whatever is pressed next isn't part of loading a preset any more.
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            self.settle_preset();
+        }
+        let settles = self.preset_settles();
+        if let Some(left) = settles {
+            ctx.request_repaint_after(left);
+        }
+        let interacting = interacting || settles.is_some();
+        let label = if interacting { None } else { self.session.action_label.take() };
+        self.history.commit(&mut self.project, &self.session.selection, interacting, label);
+        if let Some(target) = jump {
+            let _ = self.go_to_step(target);
         }
         self.sync_multiplayer(ctx);
         self.file_ui(ctx);

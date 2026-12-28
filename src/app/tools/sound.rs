@@ -304,57 +304,43 @@ const PRESET: Param = Param::new("name", Kind::Text, "The preset's name").needed
 pub static PRESETS: Tool<Run> = Tool {
     name: "presets",
     title: "Presets",
-    about: "Loads and keeps presets of mms's own devices. get_device presets lists them.",
+    about: "Loads and keeps presets of devices, plugins as well as mms's own. get_device presets lists them.",
     open: false,
     actions: &[
         changes("load", "sets a device to a preset; tells what of it couldn't be had here", &[DEVICE, PRESET], |app, _, args| {
-            let (name, kind) = presets_of(app, args)?;
+            let (device, owner) = presets_of(app, args)?;
             let wanted: String = args.need("name")?;
-            let preset = crate::presets::find(&name, kind, &wanted).ok_or_else(|| format!("no preset {wanted} for {name} (get_device presets lists them)"))?;
-            let unknown = apply_preset(app, args, &preset)?;
-            app.step(format!("Load Preset {}", preset.name));
+            let preset = crate::presets::find(&owner, &wanted).ok_or_else(|| format!("it has no preset {wanted} (get_device presets lists them)"))?;
+            let unknown = app.load_preset(device, &preset)?;
             Ok(told(json!({ "done": true, "not_on_this_device": unknown, "samples_not_found": preset.missing_samples() })).into())
         }),
         changes("next", "goes to the next preset; gives its name", &[DEVICE], |app, _, args| step_preset(app, args, 1)),
         changes("previous", "goes to the one before", &[DEVICE], |app, _, args| step_preset(app, args, -1)),
         loses("save", "keeps how a device is set as a preset of the user's, over one of that name; gives its file", &[DEVICE, PRESET], |app, _, args| {
-            presets_of(app, args)?;
-            let name: String = args.need("name")?;
-            let device = app.device_mut(args)?;
-            let path = crate::presets::save(device, &name)?;
-            device.preset = Some(name.trim().to_string());
-            Ok(json!({ "path": path }).into())
+            let (device, _) = presets_of(app, args)?;
+            Ok(json!({ "path": app.save_preset(device, &args.need::<String>("name")?)? }).into())
         }),
         loses("delete", "deletes one of the user's presets", &[DEVICE, PRESET], |app, _, args| {
-            let (name, kind) = presets_of(app, args)?;
-            crate::presets::delete(&name, kind, &args.need::<String>("name")?)?;
+            crate::presets::delete(&presets_of(app, args)?.1, &args.need::<String>("name")?)?;
             done()
         }),
     ],
 };
 
-/// What presets the device given has: those of its name and kind.
-fn presets_of(app: &App, args: &Args) -> Result<(String, DeviceKind), String> {
+/// The device given, and what its presets are kept by.
+pub(super) fn presets_of(app: &App, args: &Args) -> Result<(Uid, crate::presets::Owner), String> {
     let (_, device) = app.device_at(args)?;
     if !crate::presets::supported(device) {
-        return Err(if device.plugin.is_some() { "a plugin keeps its own presets" } else { "it has nothing to set" }.into());
+        return Err("it has nothing to set".into());
     }
-    Ok((device.name.clone(), device.kind))
-}
-
-/// Sets the device given to `preset`; tells what of it the device doesn't have.
-fn apply_preset(app: &mut App, args: &Args, preset: &crate::presets::Preset) -> Result<Vec<String>, String> {
-    let (track, device) = app.device_at(args)?;
-    let (track, device) = (track.id, device.id);
-    app.project.track_mut(track).and_then(|t| t.with_params_by_name(device, |d| preset.apply(d))).ok_or_else(|| "no such device".into())
+    Ok((device.id, crate::presets::Owner::of(device)))
 }
 
 fn step_preset(app: &mut App, args: &Args, by: i32) -> Did {
-    let (name, _) = presets_of(app, args)?;
+    let (id, _) = presets_of(app, args)?;
     let (_, device) = app.device_at(args)?;
-    let preset = crate::presets::step(device, by).ok_or_else(|| format!("{name} has no presets"))?;
-    apply_preset(app, args, &preset)?;
-    app.step(format!("Load Preset {}", preset.name));
+    let preset = crate::presets::step(device, by).ok_or_else(|| format!("{} has no presets", device.name))?;
+    app.load_preset(id, &preset)?;
     Ok(json!({ "name": preset.name }).into())
 }
 
@@ -684,7 +670,7 @@ pub static KIT: Tool<Run> = Tool {
             let (pad, wanted) = (pad(args)?, args.need::<String>("preset")?);
             let kit = kit_mut(app, args)?;
             let synth = drum_machine::source_device(kit.pads[pad].source).ok_or("a sample pad takes a sample, not a preset")?;
-            let preset = crate::presets::find(synth, DeviceKind::Instrument, &wanted).ok_or_else(|| format!("no {synth} preset {wanted}"))?;
+            let preset = crate::presets::find(&crate::presets::Owner::Device(synth.to_string(), DeviceKind::Instrument), &wanted).ok_or_else(|| format!("no {synth} preset {wanted}"))?;
             kit.pads[pad].take_preset(&preset);
             // A kick's click is the pad's sample.
             if kit.pads[pad].source == Source::Kick

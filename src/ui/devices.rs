@@ -890,6 +890,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                     }
                                                 }
                                             }
+                                            super::presets::menu(ui, track, id, session);
                                         });
                                         output_rows(table, track, index, accent, session);
                                         if track.devices[index].takes_key() {

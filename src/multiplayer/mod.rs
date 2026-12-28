@@ -28,7 +28,9 @@ use crate::file::xml::Element;
 
 pub use copy::Copy;
 pub use cursor::{Cursor, On, Spot};
-pub use net::{Event, Hosting, Line, Phase, Transfer, Who, finish, host, join};
+pub use net::{Event, Hosting, Line, Phase, Route, Transfer, Who, finish, host_over, join};
+#[cfg(test)]
+pub use net::join_over;
 pub use room::states_of;
 pub use wire::{Report, Said, State, Told, Welcome};
 

@@ -207,7 +207,7 @@ fn pad_panel(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Ki
             let response = widgets::segment(ui, false, "Presets…").on_hover_text(format!("Take one of the {device_name} presets as this pad's sound"));
             egui::Popup::menu(&response).id(response.id.with(("pad_sound", pad))).show(|ui| {
                 widgets::long_list(ui, |ui| {
-                    for preset in crate::presets::listed(device_name, crate::model::DeviceKind::Instrument).iter() {
+                    for preset in crate::presets::listed(&crate::presets::Owner::Device(device_name.to_string(), crate::model::DeviceKind::Instrument)).iter() {
                         if super::presets::row(ui, preset, kit.pads[pad].preset.as_deref()).clicked() {
                             kit.pads[pad].take_preset(preset);
                             // A kick's click is the pad's sample.

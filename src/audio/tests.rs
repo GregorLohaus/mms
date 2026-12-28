@@ -49,6 +49,16 @@ impl Rig {
         assert!(self.commands.push(Command::Snapshot(snapshot)).is_ok());
     }
 
+    /// Hands over the project with `id` left out of what plays, as a plugin restarting is.
+    fn sync_without(&mut self, project: &Project, id: Uid) {
+        self.known.remove(&id);
+        let mut snapshot = snapshot::build(project, false, None, SR, &mut self.known, None, self.media.as_mut(), &mut self.regions);
+        self.known.remove(&id);
+        let slot = snapshot.tracks.iter_mut().flat_map(|t| &mut t.devices).find(|d| d.id == id).unwrap();
+        (slot.processor, slot.plays, slot.enabled) = (None, false, false);
+        assert!(self.commands.push(Command::Snapshot(snapshot)).is_ok());
+    }
+
     /// Like `sync`, with the mix made `latency` samples late as a plugin would make it.
     fn sync_late(&mut self, project: &Project, latency: u32) {
         let mut snapshot = snapshot::build(project, false, None, SR, &mut self.known, None, self.media.as_mut(), &mut self.regions);
@@ -75,6 +85,28 @@ impl Rig {
     fn playhead(&self) -> f64 {
         f64::from_bits(self.shared.playhead.load(Ordering::Relaxed))
     }
+}
+
+/// A plugin whose latency changes is activated again once the engine has let go of its processor. The
+/// slot that stands in for it meanwhile took it over, and it never played again.
+#[test]
+fn a_plugin_restarting_has_its_processor_let_go_of() {
+    let mut project = Project::empty();
+    let track = project.add_track("Track");
+    let id = project.new_id();
+    project.track_mut(track).unwrap().insert_device(crate::model::Device::create("Polysynth", id).unwrap());
+    let mut rig = Rig::new();
+    let held = |s: &Snapshot| s.tracks.iter().flat_map(|t| &t.devices).any(|d| d.id == id && d.processor.is_some());
+    rig.sync(&project, false);
+    rig.run(0.05);
+    while rig.garbage.pop().is_ok() {}
+    // As long as it isn't restarting, it goes from each snapshot to the next.
+    rig.sync(&project, false);
+    rig.run(0.05);
+    assert!(!held(&rig.garbage.pop().unwrap()), "one that plays on was let go of");
+    rig.sync_without(&project, id);
+    rig.run(0.05);
+    assert!(held(&rig.garbage.pop().unwrap()), "the engine kept the processor of a plugin restarting");
 }
 
 #[test]

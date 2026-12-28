@@ -100,6 +100,9 @@ fn ears(track: &Track, slots: &[DeviceSlot], sample_rate: f32) -> Vec<Ear> {
 pub struct DeviceSlot {
     pub id: Uid,
     pub enabled: bool,
+    /// Whether it has a processor, here or in the snapshot before: a plugin that isn't installed has
+    /// none, nor does one restarting, which must let go of the one it had.
+    pub plays: bool,
     pub instrument: bool,
     /// Whether sound goes into it, rather than notes.
     pub effect: bool,
@@ -616,6 +619,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
             Some(DeviceSlot {
                 id: d.id,
                 enabled: d.on() && there,
+                plays: there,
                 instrument: d.kind == crate::model::DeviceKind::Instrument,
                 effect: d.kind == crate::model::DeviceKind::AudioFx,
                 // Found once every track is in (see `build`).

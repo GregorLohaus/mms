@@ -28,7 +28,7 @@ const WHAT: Param = Param::new("what", Kind::Choice(|| vec!["device", "modulator
 const WHICH_OUTPUT: Param = Param { needed: true, about: "Which output, from 1", ..OUTPUT };
 const DEVICES_: Param = Param::new("devices", Kind::List(&Kind::Id), "The ids of devices of one track").needed();
 const AFTER: Param = Param::new("after", Kind::Id, "The device they go after, by its id; without it, the last places they fit");
-const KEY_SOURCE: Param = Param::new("source", Kind::Text, "What it listens to, by its key (get_library audio_sources), on another track than its own but for a Visualizer");
+const KEY_SOURCE: Param = Param::new("source", Kind::Text, "What it listens to, by its key (get_library audio_sources with `device`)");
 const PICTURE_OF: Param = Param::new("from_track", Kind::Id, "The track whose picture it is, by its id");
 const INPUT: Param = Param::new("input", Kind::Text, "What the input is called (get_device inputs)").needed();
 
@@ -590,7 +590,7 @@ pub(super) fn stretch(args: &Args) -> Result<Option<(f64, f64)>, String> {
 pub static SCRIPT: Tool<Run> = Tool {
     name: "script",
     title: "Scripts",
-    about: "Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect: patterns, generators that need no notes coming in, and what is done to notes that do. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them, put together as you like. An Instrument Script is an instrument: it says what a note sounds like, of waves, FM, strings, things struck, samples, filters and envelopes, and what is done to all notes after. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first: it tells how one is written and declares all there is; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample. How late a sound comes out of one is worked out and made up for by itself.",
+    about: "Writes what a Script, an Audio Script or an Instrument Script does. A Script is a note effect or a generator of notes. An Audio Script is an effect on a sound: filters, echoes, rooms, mms's own effects and what moves them. An Instrument Script says what a note sounds like: waves, FM, strings, things struck, samples, filters, envelopes. A script is Luau with types, and returns its notes, its sound or its instrument: return input:transpose(Interval.Octave), or return input:lowpass { cutoff = 800 }. Read get_library script_language for the device first; get_library script_examples has whole ones to start from. After writing, get_device notes tells what a Script plays, and get_device script what is written. Its knobs are the device's parameters, and the samples an Instrument Script names are filled with the action sample.",
     open: false,
     actions: &[
         changes("write", "writes the whole script; tells what is wrong in it, where what was right before plays on, and its knobs", &[DEVICE, SCRIPT_TEXT], |app, ctx, args| {

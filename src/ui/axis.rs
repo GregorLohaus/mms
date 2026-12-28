@@ -505,6 +505,13 @@ pub fn click_locate(ui: &eframe::egui::Ui, response: &eframe::egui::Response, ax
     }
 }
 
+/// The bar, in beats, a loop turned on now is fitted to (see `Clip::natural_loop`): none while nothing
+/// snaps to the grid, when it is as long as what it is of.
+pub fn loop_steps(ui: &eframe::egui::Ui, session: &crate::session::Session, project: &crate::model::Project) -> Option<f64> {
+    let free = session.grid == crate::session::Grid::Off || crate::keymap::active(ui, crate::keymap::Action::SnapBypass);
+    (!free).then(|| project.bar())
+}
+
 /// The beat a click with the Time tool puts the playhead at, on the grid.
 pub fn click_beat(ui: &eframe::egui::Ui, response: &eframe::egui::Response, axis: &TimeAxis, session: &crate::session::Session) -> Option<f64> {
     if session.tool != crate::session::Tool::Time || !response.clicked() {

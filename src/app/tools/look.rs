@@ -87,6 +87,7 @@ pub static SONG: Tool<Run> = Tool {
     ],
 };
 
+const KEY_OF: Param = Param { needed: false, about: "Only what can key this device", ..super::DEVICE };
 const INPUT_OF: Param = Param { needed: false, about: "Only what the track with this id can have for its input", ..super::TRACK };
 const IN_FOLDER: Param = Param { needed: false, about: "A folder's whole path; without it, the browser's folders", ..super::PATH };
 
@@ -106,7 +107,7 @@ pub static LIBRARY: Tool<Run> = Tool {
         reads("plugins", "the plugins found here", &[FIND], plugins),
         reads("missing_plugins", "the plugins the project has that aren't here, and what plays in their place", &[], missing_plugins),
         reads("files", "the folders and media files in a folder", &[IN_FOLDER], files),
-        reads("sounds", "the samples and videos in the browser's folders, all their subfolders too, by what they sound like, as the Nebula panel shows them: each one's kind, and for a sound its length in seconds, how often something is struck in it, its pitch in Hz if it has one, and how bright (the middle of its spectrum in Hz) and noisy (0 to 1) it is", &[SOUND_KIND, FIND, MOST], sounds),
+        reads("sounds", "the samples and videos in the browser's folders, all their subfolders too, by what they sound like, as the Nebula panel shows them: each one's kind, and a sound's length in seconds, hits, pitch in Hz, brightness (the middle of its spectrum in Hz) and noisiness (0 to 1)", &[SOUND_KIND, FIND, MOST], sounds),
         reads("similar_files", "the files in the browser's folders that sound most like a sample there, or for a video look most like it, the most alike first; `off` is how far off they are, under about 0.5 much the same", &[SIMILAR_TO, MOST], similar_files),
         reads("dx7_voices", "the voices in a DX7's file (.syx), for device_content fm_voice", &[super::PATH], |_, _, args| {
             Ok(json!({ "voices": voices(args)?.iter().map(|v| v.name.trim()).collect::<Vec<_>>() }).into())
@@ -115,10 +116,10 @@ pub static LIBRARY: Tool<Run> = Tool {
             let language = written_in(args)?;
             Ok(json!({ "language": "Luau", "device": language.device(), "guide": language.guide(), "definitions": language.definitions() }).into())
         }),
-        reads("script_examples", "whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with, the presets there are: basslines, chords, arpeggios, melodies, drums and what is played on keys; echoes, rooms, movement, dirt and what follows another sound; basses, pads, keys, bells, strings and drums", &[SCRIPT_OF, FIND], script_examples),
+        reads("script_examples", "whole Scripts, Audio Scripts or Instrument Scripts to learn from and start with, the presets there are", &[SCRIPT_OF, FIND], script_examples),
         reads("projects", "the projects that are open, a tab each", &[], projects),
         reads("audio_inputs", "the device mms records from and what a track's input can be", &[], audio_inputs),
-        reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device that listens to another: the tracks, and within each what comes out after its fader, its devices, their outputs and the devices in the chains on those", &[INPUT_OF], audio_sources),
+        reads("audio_sources", "what in the project sound can be taken from, for a track's input or a device's key: the tracks, and within each what goes into its devices, what comes after its fader, its devices, their outputs and the chains on those. What has no key is there for what is in it", &[INPUT_OF, KEY_OF], audio_sources),
         reads("midi_inputs", "the MIDI devices, and whether mms listens to them", &[], midi_inputs),
         reads("settings", "mms's settings, and those of the project", &[], settings),
         reads("themes", "the colour themes", &[], themes),
@@ -874,11 +875,16 @@ fn audio_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Did {
 
 fn audio_sources(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let outlets = match args.get::<u64>(INPUT_OF.name) {
+        _ if args.raw(KEY_OF.name).is_some() => {
+            let (track, device) = app.device_at(args)?;
+            app.project.key_sources(track.id).of(device.id).cloned().collect()
+        }
         Some(id) => app.project.input_sources(app.project.track_index(Uid(id)).ok_or_else(|| format!("no track {id} (get_state lists them)"))?),
         None => app.project.outlets(),
     };
+    // One that can't be picked itself is there for what is in it.
     fn listed(outlets: &[Outlet]) -> Value {
-        outlets.iter().map(|o| json!({ "name": o.name, "key": o.source.key(), "within": listed(&o.within) })).collect()
+        outlets.iter().map(|o| json!({ "name": o.name, "key": o.offered.then(|| o.source.key()), "within": listed(&o.within) })).collect()
     }
     Ok(json!({ "sources": told(listed(&outlets)) }).into())
 }

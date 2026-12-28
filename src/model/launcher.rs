@@ -19,24 +19,39 @@ pub struct Slot {
 
 /// `clip` played from `origin` over and over, as heard from `from` to `to`: a clip of the arranger
 /// that starts at `from` and loops the clip's loop, or the whole clip where it has none, in step
-/// with where it started, each pass with its fades. Within one pass of a clip without a loop it is that clip, cut short.
-pub fn looped(clip: &Clip, origin: f64, from: f64, to: f64) -> Clip {
+/// with where it started, each pass with its fades. The whole clip goes round in whole musical steps
+/// (see `Clip::natural_loop`), a bar being `bar` beats. Within one pass of a clip without a loop it is
+/// that clip, cut short.
+pub fn looped(clip: &Clip, bar: f64, origin: f64, from: f64, to: f64) -> Clip {
     let length = (to - from).max(0.0);
-    if clip.active_loop().is_none() && (from - origin).abs() < 1e-9 && length <= clip.length + 1e-9 {
+    let region = round(clip, bar);
+    if clip.active_loop().is_none() && (from - origin).abs() < 1e-9 && length <= region.1 - region.0 + 1e-9 {
         let mut whole = clip.clone();
         whole.start = from;
         if length < clip.length - 1e-9 {
             whole.length = length;
-            whole.fade_out = 0.0;
+            if length < region.1 - region.0 - 1e-9 {
+                whole.fade_out = 0.0;
+            }
         }
         return whole;
     }
-    let region = clip.active_loop().unwrap_or((clip.offset, clip.offset + clip.length));
     let mut out = Clip { loop_region: Some(region), ..clip.clone() };
     out.offset = out.content_at(from - origin);
     out.start = from;
     out.length = length;
     out
+}
+
+/// What of its content a slot's clip goes round in: its loop, or the whole clip.
+fn round(clip: &Clip, bar: f64) -> (f64, f64) {
+    clip.active_loop().unwrap_or_else(|| clip.natural_loop(Some(bar)))
+}
+
+/// How long a slot's clip takes to come round, a bar being `bar` beats.
+pub fn lap(clip: &Clip, bar: f64) -> f64 {
+    let (a, b) = round(clip, bar);
+    (b - a).max(1e-6)
 }
 
 impl Project {
@@ -152,7 +167,7 @@ impl Project {
             return None;
         }
         let index = self.track_index(track).filter(|t| self.tracks[*t].takes_clips())?;
-        let mut piece = looped(clip, origin, from, to);
+        let mut piece = looped(clip, self.bar(), origin, from, to);
         piece.id = self.new_id();
         let id = piece.id;
         self.tracks[index].clips.push(piece);
@@ -306,31 +321,38 @@ mod tests {
             let mut clip = project.new_clip(kind, 0.0, 4.0);
             fill(&mut clip, 1);
             // Once through from the start: the clip as it is.
-            let once = looped(&clip, 8.0, 8.0, 12.0);
+            let once = looped(&clip, 4.0, 8.0, 8.0, 12.0);
             assert_eq!((once.start, once.length, once.offset, once.loop_region), (8.0, 4.0, 0.0, None), "{kind:?}");
-            let short = looped(&clip, 8.0, 8.0, 10.0);
+            let short = looped(&clip, 4.0, 8.0, 8.0, 10.0);
             assert_eq!((short.length, short.loop_region), (2.0, None));
             // Over and over: looped over the whole clip.
-            let long = looped(&clip, 8.0, 8.0, 18.0);
+            let long = looped(&clip, 4.0, 8.0, 8.0, 18.0);
             assert_eq!((long.start, long.length, long.loop_region), (8.0, 10.0, Some((0.0, 4.0))), "{kind:?}");
             assert_eq!(long.pieces().len(), 3);
             // Heard from later than it started: where it has got to by then.
-            let later = looped(&clip, 8.0, 13.0, 20.0);
+            let later = looped(&clip, 4.0, 8.0, 13.0, 20.0);
             assert_eq!((later.start, later.offset), (13.0, 1.0), "{kind:?}");
-            let earlier = looped(&clip, 8.0, 6.0, 20.0);
+            let earlier = looped(&clip, 4.0, 8.0, 6.0, 20.0);
             assert_eq!(earlier.offset, 2.0, "{kind:?}: before it, as it would have been");
             // A clip with a loop of its own loops that.
             let mut own = clip.clone();
             own.loop_region = Some((1.0, 2.0));
             own.offset = 1.0;
-            let l = looped(&own, 0.0, 2.5, 6.0);
+            let l = looped(&own, 4.0, 0.0, 2.5, 6.0);
             assert_eq!((l.loop_region, l.offset), (Some((1.0, 2.0)), 1.5), "{kind:?}");
         }
+        // One that isn't a note value long comes round in time all the same.
+        let mut project = Project::empty();
+        let clip = project.new_clip(ClipKind::Audio, 0.0, 1.0054);
+        let round = looped(&clip, 4.0, 8.0, 8.0, 40.0);
+        assert_eq!((round.loop_region, lap(&clip, 4.0)), (Some((0.0, 1.0)), 1.0));
+        assert_eq!(round.pieces().last().unwrap().start, 39.0);
+        assert_eq!(looped(&clip, 4.0, 8.0, 8.0, 9.0).pieces().len(), 1);
         // A MIDI clip's notes come round with its loop.
         let mut project = Project::empty();
         let mut clip = project.new_clip(ClipKind::Midi, 0.0, 2.0);
         fill(&mut clip, 0);
-        let laid: Vec<f64> = looped(&clip, 4.0, 4.0, 10.0).laid_notes(&|_| true).iter().map(|n| n.start).collect();
+        let laid: Vec<f64> = looped(&clip, 4.0, 4.0, 4.0, 10.0).laid_notes(&|_| true).iter().map(|n| n.start).collect();
         assert_eq!(laid, [4.0, 6.0, 8.0]);
     }
 

@@ -6,7 +6,7 @@ use crate::session::Session;
 
 pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
     let bpb = project.beats_per_bar;
-    let bars = project.bars();
+    let (bars, bar) = (project.bars(), axis::loop_steps(ui, session, project));
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| widgets::tables(ui, |ui| {
         let clip_id = session
             .selection
@@ -47,7 +47,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session) {
                 }
                 let mut looped = clip.loop_region.is_some();
                 if table.switch("Loop", &mut looped).changed() {
-                    clip.loop_region = looped.then_some((clip.offset, clip.offset + clip.length));
+                    clip.set_looping(looped, bar);
                 }
                 if let Some((a, b)) = &mut clip.loop_region {
                     let hi = *b - 1.0 / 32.0;

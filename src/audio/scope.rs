@@ -11,6 +11,7 @@ use rtrb::Producer;
 
 use super::dsp::{Biquad, Block, Context, Effect};
 use super::oversample::hermite;
+use super::snapshot::DelayLine;
 use crate::audio_data::Band;
 use crate::model::Uid;
 
@@ -38,13 +39,22 @@ pub struct Point {
 /// song goes faster than the tempo the window was laid out for.
 const SKIPS: usize = 8;
 
-/// The sample of a device's sound that came last, and the stretch it is in.
-#[derive(Clone, Copy, Default)]
+/// A device's sound on its way to the panel.
+#[derive(Default)]
 pub struct Gather {
+    /// Holds it back to be as late as the mix, wherever the device is: so what sounds together is
+    /// drawn, and added up, together.
+    pub line: DelayLine,
+    trail: Trail,
+}
+
+/// The sample of a sound that came last, and the stretch it is in.
+#[derive(Clone, Copy, Default)]
+struct Trail {
     last: Option<(usize, f32)>,
 }
 
-impl Gather {
+impl Trail {
     /// Sends `x` for stretch `bucket` of `buckets`, and a straight line to it for those skipped since
     /// the last.
     fn take(&mut self, id: Uid, x: f32, bucket: usize, buckets: usize, tx: &mut Producer<Point>) {
@@ -70,7 +80,9 @@ pub struct Tap {
     buckets: usize,
     sum: Block,
     summed: bool,
-    sum_gather: Gather,
+    sum_trail: Trail,
+    /// How late the mix is, in samples: what comes now is of so much earlier in the song.
+    late: u32,
     /// The loudest sample of the block's sounds so far, and for how many samples there was none before.
     loudest: f32,
     quiet: usize,
@@ -95,9 +107,11 @@ impl Tap {
         self.tx = Some(tx);
     }
 
-    /// Starts a block, with the window the panel shows (0 for none) and how many stretches it keeps.
-    pub fn begin(&mut self, window: f64, buckets: usize) {
+    /// Starts a block, with the window the panel shows (0 for none), how many stretches it keeps and
+    /// how late the mix is.
+    pub fn begin(&mut self, window: f64, buckets: usize, late: u32) {
         self.window = window;
+        self.late = late;
         self.buckets = buckets.clamp(1, MOST);
         if self.summed {
             self.sum.clear();
@@ -108,7 +122,8 @@ impl Tap {
     /// The stretch sample `i` of the block falls in: by the song's beat while it plays, else by the
     /// tempo from the renderer's frames, so a note played with the song stopped still draws.
     fn bucket(&self, ctx: &Context, i: usize) -> usize {
-        let beat = if ctx.playing { ctx.beat + i as f64 * ctx.beats_per_sample } else { crate::model::seconds_to_beats((ctx.frame + i as u64) as f64 / ctx.sample_rate as f64, ctx.tempo) };
+        let i = i as f64 - self.late as f64;
+        let beat = if ctx.playing { ctx.beat + i * ctx.beats_per_sample } else { crate::model::seconds_to_beats((ctx.frame as f64 + i) / ctx.sample_rate as f64, ctx.tempo) };
         (((beat / self.window).rem_euclid(1.0) * self.buckets as f64) as usize).min(self.buckets - 1)
     }
 
@@ -123,6 +138,8 @@ impl Tap {
         if self.window <= 0.0 {
             return;
         }
+        let mut block = block.clone();
+        gather.line.process(&mut block, ctx.len);
         self.loudest = (0..ctx.len).fold(self.loudest, |most, i| most.max(block.l[i].abs()).max(block.r[i].abs()));
         let shows = self.shows(ctx);
         for i in 0..ctx.len {
@@ -130,7 +147,7 @@ impl Tap {
             self.sum.l[i] += x;
             let bucket = self.bucket(ctx, i);
             if shows && let Some(tx) = &mut self.tx {
-                gather.take(id, x, bucket, self.buckets, tx);
+                gather.trail.take(id, x, bucket, self.buckets, tx);
             }
         }
         self.summed = true;
@@ -153,7 +170,7 @@ impl Tap {
         for i in 0..ctx.len {
             let bucket = self.bucket(ctx, i);
             if let Some(tx) = &mut self.tx {
-                self.sum_gather.take(SUM, self.sum.l[i], bucket, self.buckets, tx);
+                self.sum_trail.take(SUM, self.sum.l[i], bucket, self.buckets, tx);
             }
         }
     }
@@ -481,10 +498,10 @@ mod tests {
     #[test]
     fn a_window_with_more_stretches_than_samples_has_no_holes() {
         let (mut tx, mut rx) = rtrb::RingBuffer::new(4096);
-        let (mut gather, mut traces) = (Gather::default(), Traces::default());
+        let (mut trail, mut traces) = (Trail::default(), Traces::default());
         traces.set_window(1.0, 1000);
         for k in 0..700 {
-            gather.take(Uid(1), 1.0, (k * 3 / 2) % 1000, 1000, &mut tx);
+            trail.take(Uid(1), 1.0, (k * 3 / 2) % 1000, 1000, &mut tx);
         }
         while let Ok(p) = rx.pop() {
             traces.take(p);

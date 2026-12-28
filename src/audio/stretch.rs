@@ -115,9 +115,9 @@ fn kernel64(table: &[f64], x: f64) -> f64 {
 const NEAR: usize = 8;
 
 /// What a sound holds at `pos` (in its samples), between them, read as clips are read but in 64 bit,
-/// for devices: `at` gives both sides of sample `i`. Moving `step` of its samples a sample, faster
+/// for devices: `at` gives both sides of sample `i`, or as many channels as there are. Moving `step` of its samples a sample, faster
 /// than its own rate, it is lowpassed below the new Nyquist frequency, so nothing folds back.
-pub fn sinc(pos: f64, step: f64, at: impl Fn(i64) -> [f64; 2]) -> [f64; 2] {
+pub fn sinc<const N: usize>(pos: f64, step: f64, at: impl Fn(i64) -> [f64; N]) -> [f64; N] {
     between(kernel_table(), ZEROS, pos, step, at)
 }
 
@@ -134,7 +134,7 @@ pub fn near(pos: f64, step: f64, at: impl Fn(i64) -> [f64; 2]) -> [f64; 2] {
 }
 
 /// What a sound holds at `pos` through the kernel in `table`, `zeros` zero crossings to either side.
-fn between(table: &[f64], zeros: usize, pos: f64, step: f64, at: impl Fn(i64) -> [f64; 2]) -> [f64; 2] {
+fn between<const N: usize>(table: &[f64], zeros: usize, pos: f64, step: f64, at: impl Fn(i64) -> [f64; N]) -> [f64; N] {
     let base = pos.floor();
     let frac = pos - base;
     let i = base as i64;
@@ -143,12 +143,13 @@ fn between(table: &[f64], zeros: usize, pos: f64, step: f64, at: impl Fn(i64) ->
         return at(i);
     }
     let half = ((zeros as f64 / cutoff).ceil() as i64).min(64);
-    let mut out = [0.0; 2];
+    let mut out = [0.0; N];
     for k in -half + 1..=half {
         let w = kernel64(table, (k as f64 - frac) * cutoff) * cutoff;
         if w != 0.0 {
-            let [l, r] = at(i + k);
-            out = [out[0] + l * w, out[1] + r * w];
+            for (out, x) in out.iter_mut().zip(at(i + k)) {
+                *out += x * w;
+            }
         }
     }
     out

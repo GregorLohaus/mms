@@ -3,7 +3,7 @@
 
 use eframe::egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 
-use super::echoes::{Echoes, echoes};
+use super::echoes::{self, Echoes, echoes};
 use super::fx_editor::{SIDE_W, before_after, latest, set};
 use super::piano_roll::note_name;
 use super::spectrum::{frequency_grid, log_x, x_hz};
@@ -38,12 +38,13 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             voice(table, track, device, session, &values, [color, right]);
         });
         row.block(|table| {
-            table.title("Echoes", "each moved as far again");
+            table.heading("Echoes");
+            table.explain(format!("Each is moved as far again. {} A double-click on a handle puts it back.", echoes::TIME_TOLD));
             let first = crate::model::delay::lasts(p::TIMING.beats(&values), values[p::TIME] as f64, tempo) as f32 * 1000.0;
             // They come no closer than the sound is late.
             let least = track.devices.iter().find(|d| d.id == device).map_or(0.0, |d| d.builtin_latency(48000.0) as f32 / 48.0);
             let step = values[p::SEMITONES] + values[p::CENTS] / 100.0;
-            let shape = Echoes { label: NAME, timing: p::TIMING, feedback: p::FEEDBACK, first, every: first.max(least), level: values[p::FEEDBACK] / 100.0, mix: values[p::MIX] / 100.0 };
+            let shape = Echoes { label: NAME, timing: p::TIMING, feedback: p::FEEDBACK, first, every: first.max(least), level: values[p::FEEDBACK] / 100.0, mix: values[p::MIX] / 100.0, own: 0..0 };
             echoes(table, track, device, session, tempo, PICTURE_H, &shape, |k| (color, Some(moved(step * k as f32))));
         });
     });

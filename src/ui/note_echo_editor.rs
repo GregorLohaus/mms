@@ -2,8 +2,6 @@
 //! keyboard to play it with and to see them sound on, and under it what each echo is of the one
 //! before it.
 
-use eframe::egui::Color32;
-
 use super::echoes::{self, Graph};
 use super::piano::{Mark, Piano, Shown};
 use super::piano_roll::note_name;
@@ -35,7 +33,8 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let first = ms(settings.gap(1, 1.0, tempo).unwrap_or(0.0));
     let shade = |velocity: f32| color.gamma_multiply(0.4 + 0.6 * velocity);
 
-    table.title("Echoes", "drag the first echo for the time, the second for the velocity");
+    table.heading("Echoes");
+    table.explain("Drag the foot of the first echo for the time, and the ring on the second for how hard each is of the one before it. A double-click on a handle puts it back.");
     let end = all.iter().map(|(at, length, ..)| ms(at + length)).fold(0.0, f32::max);
     let graph = Graph::new(table, device, echoes::HEIGHT, (end * 1.05).clamp(500.0, 16000.0).max(first * 2.2));
     let own = if settings.through { note } else { note.gamma_multiply(0.3) };
@@ -50,9 +49,13 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     for (at, length, pitch, velocity) in &all {
         graph.held(ms(*at), ms(*length), *velocity, name(graph.x(ms(*at)), *pitch), shade(*velocity));
     }
-    let handle = |k: usize, sets: usize, name: &'static str, color: Color32| all.get(k).map(|(at, .., velocity)| Handle::new(sets, name, eframe::egui::pos2(graph.x(ms(*at)), graph.y(*velocity)), color));
-    let on: Vec<Handle<'_, usize>> = [handle(0, echo::TIME, "Time", color), handle(1, echo::VELOCITY, "Velocity", second)].into_iter().flatten().collect();
-    if let Some((index, pos)) = handles(&graph.painter, &graph.response, &on).dragged() {
+    let velocities = all.get(1).map(|(at, .., velocity)| Handle::new(echo::VELOCITY, "Velocity", eframe::egui::pos2(graph.x(ms(*at)), graph.y(*velocity)), second).bends());
+    let on: Vec<Handle<'_, usize>> = velocities.into_iter().chain((!all.is_empty()).then(|| graph.foot(echo::TIME, first))).collect();
+    let held = handles(&graph.painter, &graph.response, &on);
+    if let Some(on) = held.on.filter(|_| graph.response.double_clicked()) {
+        echoes::reset(track, device, echo::TIMING, on.sets);
+        session.action_label = Some("Note Echo".into());
+    } else if let Some((index, pos)) = held.dragged() {
         if index == echo::TIME {
             echoes::set_time(track, device, echo::TIMING, settings.beats.is_some(), graph.ms(pos.x), tempo);
         } else if let Some(p) = track.param_mut(ParamTarget::Device { device, param: index }) {

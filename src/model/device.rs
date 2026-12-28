@@ -765,12 +765,39 @@ pub mod delay {
     pub const DUCK: usize = 12;
     pub const OFFSET: usize = 13;
     pub const SATURATION: usize = 14;
+    /// How loud each of the first echoes is by itself, -1 to 1 in percent (see `heard`).
+    pub const ECHO: usize = 15;
+    pub const ECHOES: usize = 8;
     pub const MODES: [&str; 2] = ["Stereo", "Ping-Pong"];
     pub const PING_PONG: usize = 1;
     /// The longest echo it keeps room for.
     pub const MAX_SECONDS: f32 = 6.0;
 
+    /// The most of a sound that goes round again, and how loud an echo is at the top of its level, over
+    /// the sound it is of: 12 dB.
+    pub const MOST_FEEDBACK: f64 = 0.98;
+    pub const LOUDEST: f64 = 4.0;
+
     pub const TIMING: super::super::division::Timing = super::super::division::Timing { time: TIME, sync: SYNC, division: DIVISION, feel: FEEL };
+
+    /// How loud an echo is that the feedback leaves at `given`, with its own level at `level`: as it is
+    /// given at 0, silent at -1 and `LOUDEST` at 1, whatever is given, so there is something to turn up
+    /// with no feedback too.
+    pub fn heard(level: f64, given: f64) -> f64 {
+        if level < 0.0 { given * (1.0 + level) } else { given + (LOUDEST - given) * level * level }
+    }
+
+    /// The level that has an echo given at `given` as loud as `heard`.
+    pub fn level_for(heard: f64, given: f64) -> f64 {
+        let level = if heard >= given { ((heard - given) / (LOUDEST - given)).sqrt() } else { heard / given - 1.0 };
+        level.clamp(-1.0, 1.0)
+    }
+
+    /// The last of the echoes with a level that is moved off what the feedback gives it, counted from
+    /// one, or 0 with none.
+    pub fn last_moved(params: &[f32]) -> usize {
+        params.iter().skip(ECHO).take(ECHOES).rposition(|v| *v != 0.0).map_or(0, |k| k + 1)
+    }
 
     /// How long an echo of `beats` takes at `tempo`, in seconds, or one of `ms` with no beats.
     pub fn lasts(beats: Option<f64>, ms: f64, tempo: f64) -> f64 {
@@ -2457,9 +2484,8 @@ impl Device {
             "Audio Layer" => (DeviceKind::AudioFx, layer::params()),
             "Instrument Layer" => (DeviceKind::Instrument, layer::params()),
             "Band Split" => (DeviceKind::AudioFx, split::params()),
-            "Delay" => (
-                DeviceKind::AudioFx,
-                vec![
+            "Delay" => (DeviceKind::AudioFx, {
+                let mut params = vec![
                     Param::with_curve("Time", 1.0, 2000.0, 375.0, "ms", Curve::Log),
                     Param::new("Feedback", 0.0, 100.0, 35.0, "%"),
                     Param::new("Mix", 0.0, 100.0, 25.0, "%"),
@@ -2475,8 +2501,10 @@ impl Device {
                     Param::new("Duck", 0.0, 100.0, 0.0, "%"),
                     Param::new("Offset", -50.0, 50.0, 0.0, "%"),
                     Param::new("Saturation", 0.0, 100.0, 0.0, "%"),
-                ],
-            ),
+                ];
+                params.extend((1..=delay::ECHOES).map(|k| Param::new(&format!("Echo {k}"), -100.0, 100.0, 0.0, "%")));
+                params
+            }),
             "Time" => (
                 DeviceKind::AudioFx,
                 vec![

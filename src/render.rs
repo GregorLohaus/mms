@@ -798,7 +798,13 @@ mod tests {
         for hit in [5, 15] {
             assert!(lit[hit + 1] > 2 * lit[hit - 1] && lit[hit + 1] > lit[hit + 4], "at {hit}: {lit:?}");
         }
-        assert!(std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().ends_with(".heard") || !f.file_name().to_string_lossy().contains(&format!("-{}-", std::process::id()))), "what was heard is cleared away");
+        // Other tests may be exporting too just now, which clear theirs away in their turn.
+        let left = || std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().any(|f| f.file_name().to_string_lossy().ends_with(".heard") && f.file_name().to_string_lossy().contains(&format!("-{}-", std::process::id())));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while left() {
+            assert!(std::time::Instant::now() < until, "what was heard is cleared away");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

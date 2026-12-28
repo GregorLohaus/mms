@@ -352,6 +352,12 @@ impl Effect for Phaser {
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, phase: self.lfo.phase(), turn: self.lfo.turn(), swept: self.swept.map(|octaves| 2f64.powf(centre + octaves) as f32), ..Default::default() });
     }
 
+    fn rested(&mut self, _samples: u32) {
+        // The LFO moved on: it starts from where the notches are now, not from where they were.
+        (self.settings, self.leaving) = (None, None);
+        self.chain.sides = [Side::default(); 2];
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

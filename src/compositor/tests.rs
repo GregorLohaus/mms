@@ -377,8 +377,10 @@ fn onion_skins_tint_a_frame_keeping_its_shape() {
     let strokes = Arc::new(vec![line([255, 0, 0, 255], &[[0.25, 0.5], [0.75, 0.5]])]);
     let skin = c.process(&Image { slot: 12, pixels: Pixels::Drawn(strokes), size: [192, 108] }, &[Effect::Tint([0.5, 0.75, 1.0, 0.5])]).unwrap();
     let at = (54 * 192 + 96) * 4;
-    assert_eq!(skin[at + 3], 128, "half see-through");
-    assert!(skin[at].abs_diff(128) <= 1 && skin[at + 1].abs_diff(191) <= 1 && skin[at + 2] == 255, "in the tint: {:?}", &skin[at..at + 4]);
+    // Half of 255 lies between two: which it is, is up to the GPU.
+    assert!(skin[at + 3].abs_diff(128) <= 1, "half see-through: {}", skin[at + 3]);
+    // Divided by that half, a bit of a colour is two.
+    assert!(skin[at].abs_diff(128) <= 2 && skin[at + 1].abs_diff(191) <= 2 && skin[at + 2].abs_diff(255) <= 2, "in the tint: {:?}", &skin[at..at + 4]);
     assert_eq!(skin[(5 * 192 + 5) * 4 + 3], 0, "and clear where nothing is drawn");
 }
 

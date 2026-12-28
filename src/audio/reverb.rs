@@ -446,6 +446,19 @@ impl Effect for Reverb {
         self.process_with(ctx, params, buf, None, &[]);
     }
 
+    fn rests(&self, _ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>]) -> Option<super::rest::After> {
+        let after = param(params, r::PRE_DELAY, 0.0) / 1000.0;
+        if self.mode == r::CONVOLUTION {
+            let lasts = samples.first().and_then(|s| s.as_ref()).map_or(0.0, |s| s.duration());
+            return Some(super::rest::After::fed(after + lasts + 0.5));
+        }
+        // Frozen, what it holds never ends, heard or not.
+        let holds = param(params, r::FREEZE, 0.0) >= 0.5 && param(params, r::MIX, 20.0) < 1.0;
+        let rings = super::rest::After::fed(after + 1.0 + 2.2 * param(params, r::DECAY, 2.5));
+        // The longest way round its lines, at the largest Size.
+        (!holds).then(|| rings.or_silent(after + 0.4, param(params, r::MIX, 20.0) / 100.0))
+    }
+
     fn process_with(&mut self, ctx: &Context, params: &[f32], buf: &mut Block, _key: Option<&Block>, samples: &[Option<Arc<AudioBuffer>>]) {
         let input = peak(buf, ctx.len);
         self.run(ctx, params, buf, samples);

@@ -8,6 +8,7 @@ mod irgen;
 mod pkg;
 mod run;
 mod sandboxed;
+mod windows;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -19,6 +20,8 @@ cargo xtask download                   builds a disk image of mms to download, i
 cargo xtask pkg                        builds a package of mms in the App Sandbox, in target/pkg
 cargo xtask test-sandboxed [ARGS]...   runs mms's tests in the App Sandbox; the arguments go to the tests
 cargo xtask cask VERSION ZIP           prints the Homebrew cask for a release
+cargo xtask asio COMMAND [ARGS]...     runs cargo (run, test, check...) on mms with ASIO, on Windows
+cargo xtask exe                        builds mms.exe with ASIO, in target/exe
 cargo xtask irgen                      makes the impulse responses of the Reverb's IR presets, in target/irgen";
 
 fn main() -> ExitCode {
@@ -44,6 +47,8 @@ fn go(args: &[&str]) -> run::Result<ExitCode> {
     match args {
         ["ffmpeg"] => ffmpeg::build()?,
         ["bundle"] => bundle::build()?,
+        ["asio", args @ ..] => windows::asio(args)?,
+        ["exe"] => windows::exe()?,
         ["download"] => download::build()?,
         ["irgen"] => irgen::make()?,
         ["pkg"] => pkg::build()?,

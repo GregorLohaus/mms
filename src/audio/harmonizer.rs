@@ -127,6 +127,8 @@ pub struct Harmonizer {
     quick: Lfo,
     /// Samples until all that is worked out again.
     left: usize,
+    /// It rested until now: the voices are at once where they would have got to.
+    fresh: bool,
     /// How many samples late what comes in is.
     late: f64,
     glides: Glides,
@@ -152,6 +154,7 @@ impl Harmonizer {
             slow: Lfo::default(),
             quick: Lfo::default(),
             left: 0,
+            fresh: false,
             late: 0.0,
             glides: Glides::new(),
             last: None,
@@ -174,7 +177,7 @@ impl Harmonizer {
             let interval = h::interval(params, k, mask, note);
             let loud = if interval.is_some() { level(own(h::LEVEL)) * voices * SQRT_2 } else { 0.0 };
             let angle = ((own(h::PAN) / 100.0 * spread).clamp(-1.0, 1.0) + 1.0) * FRAC_PI_4;
-            let unheard = !voice.sings();
+            let unheard = !voice.sings() || self.fresh;
             voice.gain.ask([angle.cos(), angle.sin()].map(|side| side * loud));
             if let Some(interval) = interval {
                 let at_once = unheard || mode == h::LINE && pitch.is_none();
@@ -201,6 +204,7 @@ impl Harmonizer {
                 pitches[k] = (pitch + voice.interval.at + voice.off) as f32;
             }
         }
+        self.fresh = false;
         let kept = self.pitches.len();
         self.pitches[stretch % kept] = pitches;
         let dry = level(now(h::DRY));
@@ -228,6 +232,15 @@ fn alike(voices: &[Voice; h::COUNT], dry: f64, rate: f64) -> f64 {
 }
 
 impl Effect for Harmonizer {
+    fn rests(&self, _ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        Some(super::rest::After::fed(1.0 + (h::MOST_DELAY + h::MOST_TIMING) as f64 / 1000.0))
+    }
+
+    fn rested(&mut self, samples: u32) {
+        self.since += samples as usize;
+        (self.left, self.fresh) = (0, true);
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

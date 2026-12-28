@@ -287,6 +287,9 @@ impl NoteShift<'_> {
 
 pub trait Instrument: Send {
     fn note_on(&mut self, note: NoteOn, params: &[f32]);
+    /// When it may rest, as an effect's (`Effect::rests`): None while a note sounds or is held, or
+    /// something in it is to play notes.
+    fn rests(&self, ctx: &Context, params: &[f32]) -> Option<super::rest::After>;
     /// The parameters each note's expressions move, for an instrument that plays them note by
     /// note; given before each block.
     fn express(&mut self, _routes: &[Route]) {}
@@ -349,6 +352,13 @@ pub trait Instrument: Send {
 
 pub trait Effect: Send {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block);
+    /// When it may rest, with nothing going into it nor coming out: once nothing is left in it that
+    /// could still be heard. None while it does something without being given anything.
+    fn rests(&self, _ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        Some(super::rest::After::fed(0.5))
+    }
+    /// It runs again after it rested for `samples`, for an effect that counts what goes by.
+    fn rested(&mut self, _samples: u32) {}
     /// The device's cycle, for an effect shaped by one; given before each block.
     fn follow(&mut self, _cycle: &crate::model::Cycle) {}
     /// How many samples late what reaches it is, by the devices before it, for an effect that keeps to

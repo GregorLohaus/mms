@@ -12,6 +12,7 @@ luau = { path = "luau" }
 clap-sys = "0.5"
 midir = "0.11.1"
 cpal = "0.18"
+audio_thread_priority = { version = "0.35", default-features = false }
 eframe = { version = "0.33", features = ["wgpu"] }
 libc = "0.2.191"
 libloading = "0.8"
@@ -65,6 +66,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 x11rb = "0.13"
 
 [target.'cfg(windows)'.dependencies]
+# What cpal uses for ASIO: for the drivers' own windows.
+asio-sys = { version = "0.4", optional = true }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -73,6 +76,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -81,7 +86,7 @@ default = ["pipewire", "pulseaudio", "realtime"]
 pipewire = ["cpal/pipewire"]
 pulseaudio = ["cpal/pulseaudio"]
 jack = ["cpal/jack"]
-asio = ["cpal/asio"]
+asio = ["cpal/asio", "dep:asio-sys"]
 realtime = ["cpal/realtime-dbus"]
 # For developing mms: reports of what went wrong go to a Claude Code session here (src/report.rs).
 report = []
@@ -94,3 +99,6 @@ opt-level = 2
 
 [build-dependencies]
 cc = "1"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

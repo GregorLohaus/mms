@@ -103,7 +103,7 @@ fn extras_editor(table: &mut Table<'_>, device: &mut Device) -> bool {
             mode => {
                 table.row(&extra.label.clone(), |ui| {
                     if matches!(mode, "file" | "folder") && widgets::at_end(ui, |ui| widgets::segment(ui, false, "…").on_hover_text("Browse").clicked()) {
-                        let dialog = rfd::FileDialog::new();
+                        let dialog = crate::platform::file_dialog();
                         let picked = if mode == "file" { dialog.pick_file() } else { dialog.pick_folder() };
                         if let Some(path) = picked {
                             crate::sandbox::keep(&path);

@@ -119,6 +119,11 @@ pub struct Rotors {
 }
 
 impl Rotors {
+    /// Whether both turn at the speed they are asked for.
+    fn steady(&self) -> bool {
+        self.each.iter().all(|r| r.run.is_none())
+    }
+
     /// Turns them through a block: where the horn and the drum are at its start and its end, in turns (a
     /// whole one facing the microphones), asked to turn at `speeds`, changing speed in `run_up` of the
     /// time a real cabinet's take. While it is `quiet` nobody hears where they are, so where the song
@@ -200,6 +205,11 @@ pub struct Cabinet {
 }
 
 impl Cabinet {
+    /// Whether its rotors turn at the speeds they are asked for.
+    pub fn steady(&self) -> bool {
+        self.rotors.steady()
+    }
+
     pub fn new(rate: f64) -> Self {
         let farthest = 2.0 * (WALLS[1].max(WALLS[0]) + r::HORN_RADIUS) + 0.1;
         let reach = farthest / SOUND * rate + 2.0 * LATENCY as f64;
@@ -348,6 +358,10 @@ impl Effect for Rotary {
             (*left, *right) = (l as f32, r as f32);
         }
         self.last = Some(super::Probe { input, output: peak(buf, n), gain: 1.0, turns: self.cabinet.turns(), ..Default::default() });
+    }
+
+    fn rests(&self, _ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        self.cabinet.steady().then(|| super::rest::After::fed(0.5))
     }
 
     fn probe(&self) -> Option<super::Probe> {

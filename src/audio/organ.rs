@@ -596,6 +596,10 @@ impl Instrument for Organ {
         self.keys.kill_all(&mut self.pressed);
     }
 
+    fn rests(&self, _ctx: &Context, _params: &[f32]) -> Option<super::rest::After> {
+        (!self.pressed.iter().any(|key| key.note.active) && self.cabinet.steady()).then(|| super::rest::After::fed(REST + 0.5))
+    }
+
     fn render(&mut self, ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>], out: &mut Block) {
         let (n, rate) = (ctx.len, ctx.sample_rate as f64);
         let glide = self.glides.begin(params, n);

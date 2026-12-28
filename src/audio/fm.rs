@@ -491,6 +491,10 @@ impl Instrument for FmSynth {
         self.keys.kill_all(&mut self.voices);
     }
 
+    fn rests(&self, _ctx: &Context, _params: &[f32]) -> Option<super::rest::After> {
+        (!self.voices.iter().any(|v| v.note.active)).then(|| super::rest::After::fed(0.5))
+    }
+
     fn render(&mut self, ctx: &Context, params: &[f32], _samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let sr = ctx.sample_rate as f64;
         let knobs = self.glides.begin(params, ctx.len);
@@ -905,20 +909,28 @@ mod tests {
     fn its_feedback_is_a_dx7s() {
         // Its own recurrence, at its own rate, at its feedback of 3, 5 and, as it turns to noise with the
         // note still in it, 7.
+        const WINDOW: usize = 16384;
+        const WINDOWS: usize = 8;
+        // How loud a harmonic is in the last windows. As noise it is up to 2 dB louder in one than in the
+        // next, and which depends on the last bit of every sine: only their mean is the same everywhere.
+        let mean = |x: &[f32], hz: f64, rate: f32| {
+            let windows = x[x.len() - WINDOW * WINDOWS..].chunks(WINDOW);
+            10.0 * (windows.map(|w| 10f64.powf(loud(w, hz, rate) / 10.0)).sum::<f64>() / WINDOWS as f64).log10()
+        };
         for points in [60.0, 76.0, 92.0] {
             let reach = TAU * fm::FURTHEST * fm::gain(points as f64);
             let (mut a, mut b) = (0.0, 0.0);
-            let theirs: Vec<f32> = (0..32768)
+            let theirs: Vec<f32> = (0..WINDOW * (WINDOWS + 1))
                 .map(|i| {
                     (a, b) = ((TAU * 220.0 / 49096.0 * i as f64 + reach * (a + b) / 2.0).sin(), a);
                     (a * LOUD) as f32
                 })
                 .collect();
             for rate in [44100.0, 48000.0, 96000.0] {
-                let ours = note_at(&plain(&[(fm::amount(0, 0), points)]), 57, NOMINAL, 0.8, rate, 4);
-                let (partials, near) = if points > 80.0 { (2, 2.0) } else { (8, 1.0) };
+                let ours = note_at(&plain(&[(fm::amount(0, 0), points)]), 57, NOMINAL, 3.2, rate, 4);
+                let (partials, near) = if points > 80.0 { (2, 1.5) } else { (8, 1.0) };
                 for k in 1..=partials {
-                    let (is, want) = (loud(&ours[ours.len() - 16384..], 220.0 * k as f64, rate), loud(&theirs[16384..], 220.0 * k as f64, 49096.0));
+                    let (is, want) = (mean(&ours, 220.0 * k as f64, rate), mean(&theirs, 220.0 * k as f64, 49096.0));
                     assert!((is - want).abs() < near || want < -80.0, "{points} at {rate}, harmonic {k}: {is} for {want}");
                 }
             }

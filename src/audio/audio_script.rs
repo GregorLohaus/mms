@@ -735,6 +735,11 @@ impl Effect for AudioScript {
         self.bars.copy(bars);
     }
 
+    fn rests(&self, _ctx: &Context, _params: &[f32], _samples: &[Option<Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        let still = self.leaves == 0 && !self.graph.sounds() && self.faded >= (FADE * self.rate) as usize;
+        still.then_some(super::rest::After { fed: RINGS + 2.0 * LONGEST, heard: LONGEST + 0.1 })
+    }
+
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         self.process_keyed(ctx, params, buf, None);
     }

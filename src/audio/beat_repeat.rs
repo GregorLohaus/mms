@@ -508,6 +508,11 @@ impl Effect for BeatRepeat {
         self.bars.copy(bars);
     }
 
+    fn rests(&self, ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        // While the song plays it repeats what its lines catch, silence too, so it follows them.
+        (!ctx.playing && !self.holding && self.repeat.is_none()).then(|| super::rest::After::fed(1.0))
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

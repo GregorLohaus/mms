@@ -292,6 +292,8 @@ pub mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!((grey(&mut media, 0.5).unwrap() - 50).abs() <= 5);
+        // Windows keeps a file for as long as something has it open.
+        drop(media);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

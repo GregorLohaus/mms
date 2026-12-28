@@ -896,6 +896,7 @@ fn settings(app: &mut App, _: &egui::Context, _: &Args) -> Did {
             "clip_opacity": (c.clip_opacity * 100.0).round(),
             "oversampling": c.oversampling.key(),
             "render_oversampling": c.render_oversampling.key(),
+            "audio_threads": c.audio_threads,
             "name": c.person(),
             "relay": c.relay,
             "audio_input": c.audio_input.as_deref().unwrap_or("auto"),

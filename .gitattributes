@@ -1,0 +1,3 @@
+# Sources are compiled in and compared byte for byte (scripts, presets, the README): the same everywhere,
+# whatever core.autocrlf says on Windows.
+* text=auto eol=lf

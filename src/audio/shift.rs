@@ -928,8 +928,9 @@ mod tests {
                     let (start, later) = (bend(&y[..12000]), bend(&y[12000..20000]));
                     let own = bend(&x) * 2f64.powf(f64::max(pitch, formant) / 6.0);
                     // Grains read so much faster leave gaps between the pulses of a voice this low, and the
-                    // first two may lie differently about them than the rest.
-                    let more = if hz == 75.0 && (pitch, formant) == (0.0, 7.0) { 0.006 } else { 0.0015 };
+                    // first two may lie differently about them than the rest. The rest is what rounding makes of
+                    // it, which isn't the same on every processor.
+                    let more = if hz == 75.0 && (pitch, formant) == (0.0, 7.0) { 0.006 } else { 0.002 };
                     assert!(start < 2.0 * later.max(own) + more, "{hz} Hz from {silence} moved {pitch}, its formants {formant}: bent by {start:.5} as it starts, by {later:.5} further on");
                 }
             }

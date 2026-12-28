@@ -1,6 +1,6 @@
 //! The app's own mouse cursors: a few plain shapes in one colour around the hot spot, without outlines.
-//! On macOS they are drawn once into images that the system moves with the mouse, so they never
-//! trail behind it; elsewhere they are painted on top of every frame, over the hidden system cursor.
+//! On macOS and Windows they are drawn once into images that the system moves with the mouse, so they
+//! never trail behind it; elsewhere they are painted on top of every frame, over the hidden system cursor.
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
@@ -252,7 +252,14 @@ pub fn paint(ctx: &egui::Context) {
         let scale = ctx.pixels_per_point();
         mac::show(&parts, scale, scale / ctx.native_pixels_per_point().unwrap_or(scale));
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        // As there. That the window has the system's arrow is overruled where the system asks for it.
+        let _ = at;
+        ctx.set_cursor_icon(CursorIcon::Default);
+        win::show(&parts, ctx.pixels_per_point());
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         use eframe::egui::{Pos2, Shape, Stroke};
         ctx.set_cursor_icon(CursorIcon::None);
@@ -342,42 +349,159 @@ fn rasterize(parts: &Parts, scale: f32) -> (Vec<u8>, usize, usize, Vec2) {
     (pixels, w, h, -bounds.min.to_vec2())
 }
 
+/// What tells a cursor from the others drawn, `scale` pixels to the point and `zoom` times its size.
+#[cfg(any(target_os = "macos", windows))]
+fn key(parts: &Parts, scale: f32, zoom: f32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut bits: Vec<u32> = vec![scale.to_bits(), zoom.to_bits()];
+    let mut float = |v: f32| bits.push(v.to_bits());
+    for part in parts {
+        let (points, extra, color): (&[Vec2], [f32; 3], _) = match part {
+            Part::Fill(p, c) => (p, [0.0; 3], c),
+            Part::Line(p, closed, w, c) => (p, [1.0, *closed as u8 as f32, *w], c),
+            Part::Ring(center, r, w, c) => (std::slice::from_ref(center), [2.0, *r, *w], c),
+        };
+        for p in points {
+            float(p.x);
+            float(p.y);
+        }
+        extra.iter().for_each(|v| float(*v));
+        float(f32::from_bits(u32::from_le_bytes(color.to_array())));
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bits.hash(&mut h);
+    h.finish()
+}
+
+#[cfg(windows)]
+mod win {
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{BI_BITFIELDS, BITMAPV5HEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, GetCursorPos, HCURSOR, HTCLIENT, ICONINFO, SetCursor, WM_NCDESTROY, WM_SETCURSOR, WindowFromPoint};
+
+    use super::Parts;
+
+    thread_local! {
+        static CURSORS: RefCell<HashMap<u64, HCURSOR>> = RefCell::new(HashMap::new());
+        /// The one shown over the window, once there is one; null hides it.
+        static SHOWN: Cell<Option<HCURSOR>> = const { Cell::new(None) };
+        static ANSWERING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Makes the cursor with these shapes the window's, `scale` pixels to the point.
+    pub fn show(parts: &Parts, scale: f32) {
+        let Some(window) = crate::platform::window() else { return };
+        let window = window as HWND;
+        if !ANSWERING.replace(true) {
+            // SAFETY: the window is this thread's, and `answer` is there for as long as mms runs.
+            unsafe { SetWindowSubclass(window, Some(answer), 1, 0) };
+        }
+        let cursor = if parts.is_empty() {
+            ptr::null_mut()
+        } else {
+            let key = super::key(parts, scale, 1.0);
+            match CURSORS.with_borrow(|c| c.get(&key).copied()).or_else(|| make(parts, scale)) {
+                Some(cursor) => {
+                    CURSORS.with_borrow_mut(|c| c.insert(key, cursor));
+                    cursor
+                }
+                None => return,
+            }
+        };
+        SHOWN.set(Some(cursor));
+        // The system only asks when the mouse moves, and not at all while a button is held. Over another
+        // window, as a plugin's, the cursor is that one's.
+        // SAFETY: plain questions to the system; the cursor is never destroyed.
+        unsafe {
+            let mut at = POINT { x: 0, y: 0 };
+            if GetCapture() == window || (GetCursorPos(&mut at) != 0 && WindowFromPoint(at) == window) {
+                SetCursor(cursor);
+            }
+        }
+    }
+
+    /// Answers which cursor the window has before winit does, which would say the arrow at each move of
+    /// the mouse. At the window's edges it stays the system's.
+    unsafe extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARAM, id: usize, _: usize) -> LRESULT {
+        unsafe {
+            match message {
+                WM_SETCURSOR if w as HWND == window && (l as u32 & 0xffff) == HTCLIENT => {
+                    if let Some(cursor) = SHOWN.get() {
+                        SetCursor(cursor);
+                        return 1;
+                    }
+                }
+                WM_NCDESTROY => {
+                    RemoveWindowSubclass(window, Some(answer), id);
+                }
+                _ => {}
+            }
+            DefSubclassProc(window, message, w, l)
+        }
+    }
+
+    pub(super) fn make(parts: &Parts, scale: f32) -> Option<HCURSOR> {
+        let (pixels, w, h, hot) = super::rasterize(parts, scale);
+        let header = BITMAPV5HEADER {
+            bV5Size: size_of::<BITMAPV5HEADER>() as u32,
+            bV5Width: w as i32,
+            // From the top down.
+            bV5Height: -(h as i32),
+            bV5Planes: 1,
+            bV5BitCount: 32,
+            bV5Compression: BI_BITFIELDS,
+            bV5RedMask: 0x00ff_0000,
+            bV5GreenMask: 0x0000_ff00,
+            bV5BlueMask: 0x0000_00ff,
+            bV5AlphaMask: 0xff00_0000,
+            ..Default::default()
+        };
+        // SAFETY: the system makes room for `w * h` pixels of four bytes, rows packed, which are filled
+        // from ours. The cursor has copies of both pictures, which are let go of here.
+        unsafe {
+            let mut data = ptr::null_mut();
+            let color = CreateDIBSection(ptr::null_mut(), (&raw const header).cast(), DIB_RGB_COLORS, &mut data, ptr::null_mut(), 0);
+            if color.is_null() || data.is_null() {
+                return None;
+            }
+            // Ours are multiplied by how opaque they are, those of a cursor aren't.
+            let straight = |v: u8, a: u8| if a == 0 { 0 } else { (v as u32 * 255 / a as u32).min(255) as u8 };
+            for (to, from) in std::slice::from_raw_parts_mut(data.cast::<u8>(), pixels.len()).chunks_exact_mut(4).zip(pixels.chunks_exact(4)) {
+                let [r, g, b, a] = [from[0], from[1], from[2], from[3]];
+                to.copy_from_slice(&[straight(b, a), straight(g, a), straight(r, a), a]);
+            }
+            // Nothing is masked: how opaque each pixel is says it all. Its rows are of whole 16 bits.
+            let clear = vec![0u8; w.div_ceil(16) * 2 * h];
+            let mask = CreateBitmap(w as i32, h as i32, 1, 1, clear.as_ptr().cast());
+            let info = ICONINFO { fIcon: 0, xHotspot: (hot.x * scale) as u32, yHotspot: (hot.y * scale) as u32, hbmMask: mask, hbmColor: color };
+            let cursor = CreateIconIndirect(&info);
+            DeleteObject(color);
+            DeleteObject(mask);
+            (!cursor.is_null()).then_some(cursor)
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::cell::RefCell;
     use std::collections::HashMap;
-    use std::hash::{Hash, Hasher};
 
     use objc2::AllocAnyThread;
     use objc2::rc::Retained;
     use objc2_app_kit::{NSBitmapImageRep, NSCursor, NSDeviceRGBColorSpace, NSImage};
     use objc2_foundation::{NSPoint, NSSize};
 
-    use super::{Part, Parts};
+    use super::{Parts, key};
 
     thread_local! {
         static CURSORS: RefCell<HashMap<u64, Retained<NSCursor>>> = RefCell::new(HashMap::new());
-    }
-
-    fn key(parts: &Parts, scale: f32, zoom: f32) -> u64 {
-        let mut bits: Vec<u32> = vec![scale.to_bits(), zoom.to_bits()];
-        let mut float = |v: f32| bits.push(v.to_bits());
-        for part in parts {
-            let (points, extra, color): (&[eframe::egui::Vec2], [f32; 3], _) = match part {
-                Part::Fill(p, c) => (p, [0.0; 3], c),
-                Part::Line(p, closed, w, c) => (p, [1.0, *closed as u8 as f32, *w], c),
-                Part::Ring(center, r, w, c) => (std::slice::from_ref(center), [2.0, *r, *w], c),
-            };
-            for p in points {
-                float(p.x);
-                float(p.y);
-            }
-            extra.iter().for_each(|v| float(*v));
-            float(f32::from_bits(u32::from_le_bytes(color.to_array())));
-        }
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        bits.hash(&mut h);
-        h.finish()
     }
 
     /// Makes the cursor with these shapes the system's, `scale` pixels to the point and `zoom`
@@ -458,6 +582,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_takes_a_cursor_with_its_hot_spot() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
+        let parts = shapes(CursorIcon::ResizeHorizontal, None);
+        let hot = rasterize(&parts, 1.5).3;
+        let cursor = win::make(&parts, 1.5).unwrap();
+        // SAFETY: the cursor was just made, and the room for what is said of it is ours.
+        let info = unsafe {
+            let mut info: ICONINFO = std::mem::zeroed();
+            assert!(GetIconInfo(cursor, &mut info) != 0);
+            info
+        };
+        assert_eq!((info.fIcon, info.xHotspot, info.yHotspot), (0, (hot.x * 1.5) as u32, (hot.y * 1.5) as u32));
+        assert!(!info.hbmColor.is_null(), "it is in colour");
     }
 
     #[test]

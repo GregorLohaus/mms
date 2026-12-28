@@ -5,7 +5,7 @@ use crate::model::{ClipContent, ClipKind, Project, Uid};
 
 /// Asks for a file of `kind`, under `title`.
 pub fn pick(kind: ClipKind, title: &str) -> Option<PathBuf> {
-    rfd::FileDialog::new()
+    crate::platform::file_dialog()
         .set_title(title)
         .add_filter(format!("{} files", kind.label()), kind.extensions())
         .add_filter("All files", &["*"])
@@ -21,18 +21,18 @@ fn samples() -> impl Iterator<Item = &'static str> {
 /// Asks for one sample for a Drum Machine or a Sampler, under `title`.
 pub fn pick_sample(title: &str) -> Option<PathBuf> {
     let kinds: Vec<&str> = samples().collect();
-    rfd::FileDialog::new().set_title(title).add_filter("Audio and video files", &kinds).add_filter("All files", &["*"]).pick_file().inspect(|path| crate::sandbox::keep(path))
+    crate::platform::file_dialog().set_title(title).add_filter("Audio and video files", &kinds).add_filter("All files", &["*"]).pick_file().inspect(|path| crate::sandbox::keep(path))
 }
 
 /// Asks for samples for a Sampler, or an SFZ instrument.
 pub fn pick_samples() -> Vec<PathBuf> {
     let kinds: Vec<&str> = samples().chain(["sfz"]).collect();
-    rfd::FileDialog::new().set_title("Add samples").add_filter("Audio, video and SFZ instruments", &kinds).add_filter("All files", &["*"]).pick_files().unwrap_or_default()
+    crate::platform::file_dialog().set_title("Add samples").add_filter("Audio, video and SFZ instruments", &kinds).add_filter("All files", &["*"]).pick_files().unwrap_or_default()
 }
 
 /// Asks for a folder, under `title`.
 pub fn pick_folder(title: &str) -> Option<PathBuf> {
-    rfd::FileDialog::new().set_title(title).pick_folder()
+    crate::platform::file_dialog().set_title(title).pick_folder()
 }
 
 pub fn import_file(

@@ -604,6 +604,20 @@ impl Effect for Vocoder {
         self.last = Some(probe);
     }
 
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        Some(super::rest::After::fed(1.5 + 14.0 * param(params, v::RELEASE, 50.0) / 1000.0))
+    }
+
+    fn rested(&mut self, samples: u32) {
+        // The carrier's waves go on through it, and it is told of no jump.
+        self.sample += samples as i64;
+        for note in &mut self.synth.notes {
+            for (phase, step) in note.phase.iter_mut().zip(note.step) {
+                *phase = (*phase + step * samples as f64).rem_euclid(1.0);
+            }
+        }
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

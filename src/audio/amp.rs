@@ -530,6 +530,15 @@ impl Effect for Amp {
         self.last = Some(super::Probe { key: (driven[0].max(driven[1]) * db_to_gain(-DRIVEN_DB as f64)) as f32, input, output: peak(buf, n), gain: supply as f32, makeup: auto.then(|| self.makeup.db() as f32), ..Default::default() });
     }
 
+    fn rests(&self, _ctx: &Context, _params: &[f32], _samples: &[Option<Arc<AudioBuffer>>]) -> Option<super::rest::After> {
+        // Once its power supply has filled up again.
+        Some(super::rest::After::fed(1.5))
+    }
+
+    fn rested(&mut self, samples: u32) {
+        self.makeup.rested(samples);
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

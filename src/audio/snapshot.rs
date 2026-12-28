@@ -141,6 +141,8 @@ pub struct DeviceSlot {
     /// Samples left in which the device still reports what it hears (probes, taps) with the song
     /// stopped: sound in or out starts them again.
     pub hearing: u32,
+    /// How long it has had nothing to do.
+    pub rest: super::rest::Rest,
     pub params: Vec<ParamSource>,
     pub values: Vec<f32>,
     /// The parameters each note's expressions move, for an instrument that plays them note by note.
@@ -156,8 +158,8 @@ pub struct TrackState {
     /// from −1 to 1 around its middle; what moves a device's parameters by it where the device
     /// doesn't play notes apart.
     pub expression: [f32; 3],
+    /// What it is playing; once it has played, what goes on to where it plays.
     pub block: Block,
-    pub bus: Block,
     pub out: Block,
     pub ahead: Option<super::render::Given>,
     /// The ends of notes a note effect made of keys still held, when it was taken away.
@@ -208,6 +210,16 @@ pub struct SendSlot {
     pub gains: [f32; 2],
     /// How many samples of what was sent are still in `delay`.
     pub held: usize,
+    /// What it sends of the slice, when there is anything.
+    pub block: Block,
+    pub sent: bool,
+}
+
+/// Something played into a track: another's sound, or what that sends it by the send given.
+#[derive(Clone, Copy)]
+pub struct Feed {
+    pub track: usize,
+    pub send: Option<usize>,
 }
 
 pub struct TrackSnapshot {
@@ -226,6 +238,8 @@ pub struct TrackSnapshot {
     /// It plays what others play into its bus, as a group and a return do.
     pub fed: bool,
     pub dest: Option<usize>,
+    /// What plays into its bus, in the order it is added up in.
+    pub feeds: Vec<Feed>,
     pub sends: Vec<SendSlot>,
     pub state: TrackState,
     /// Plugin delay compensation: holds the track back so it lines up with slower tracks where it's summed.
@@ -371,7 +385,10 @@ pub struct Snapshot {
     pub scales: Vec<(f64, Option<crate::model::Scale>)>,
     /// The song's swing: automation and modulators are read where the playhead is written.
     pub swing: crate::model::Swing,
-    pub order: Vec<usize>,
+    /// The order the tracks are played in, and which wait for which.
+    pub plan: super::crew::Plan,
+    /// The tracks that play straight into the master, in that order.
+    pub mixed: Vec<usize>,
     pub loop_range: (f64, f64),
     pub looping: bool,
     pub tracks: Vec<TrackSnapshot>,
@@ -769,6 +786,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                 outputs: Vec::new(),
                 output_delays: Vec::new(),
                 hearing: 0,
+                rest: Default::default(),
                 params,
                 processor,
             })
@@ -786,6 +804,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
         }
     }
     TrackSnapshot {
+        feeds: Vec::new(),
         id: track.id,
         regions: if with_notes { regions(track, b) } else { Vec::new() },
         notes,
@@ -803,7 +822,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
             .iter()
             .filter_map(|send| {
                 let amount = ParamSource::new(track, ParamTarget::Send(send.to))?;
-                Some(SendSlot { to: send.to, dest: None, amount, pre: send.pre, heard: false, delay: DelayLine::default(), gains: [0.0; 2], held: 0 })
+                Some(SendSlot { to: send.to, dest: None, amount, pre: send.pre, heard: false, delay: DelayLine::default(), gains: [0.0; 2], held: 0, block: Block::default(), sent: false })
             })
             .collect(),
         state: TrackState::default(),
@@ -960,7 +979,21 @@ pub fn build(
     for (track, ears) in tracks.iter_mut().chain(std::iter::once(&mut master)).zip(ears) {
         track.ears = ears;
     }
-    let order = graph.order().into_iter().filter(|n| *n < project.tracks.len()).collect();
+    let order: Vec<usize> = graph.order().into_iter().filter(|n| *n < tracks.len()).collect();
+    // What goes into each, from those played before it: what one played later sends comes too late.
+    let mut mixed = Vec::new();
+    for (p, &from) in order.iter().enumerate() {
+        let sends = tracks[from].sends.iter().enumerate().map(|(k, s)| (s.dest, Some(k)));
+        let goes: Vec<_> = std::iter::once((tracks[from].dest, None)).chain(sends).collect();
+        for (to, send) in goes {
+            match to {
+                Some(to) if order[p + 1..].contains(&to) => tracks[to].feeds.push(Feed { track: from, send }),
+                None if send.is_none() => mixed.push(from),
+                _ => {}
+            }
+        }
+    }
+    let plan = super::crew::Plan::new(order, graph.edges.iter().map(|e| (e.from, e.to)));
     for track in tracks.iter_mut().filter(|t| t.armed && t.takes.is_some()) {
         track.kept = Some(tap::Kept::new(latency, sample_rate));
     }
@@ -975,7 +1008,8 @@ pub fn build(
         loop_range: project.loop_range,
         looping,
         tracks,
-        order,
+        plan,
+        mixed,
         master,
     })
 }

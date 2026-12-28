@@ -488,6 +488,17 @@ impl TransientShaper {
 }
 
 impl Effect for TransientShaper {
+    fn rests(&self, _ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        // Once what it knows of the last hits has worn off.
+        Some(super::rest::After::fed(3.0))
+    }
+
+    fn rested(&mut self, samples: u32) {
+        // Its frames fall where they would have.
+        self.at = (self.at + samples as usize) % self.n;
+        self.count = (self.count + samples as usize) % self.hop;
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

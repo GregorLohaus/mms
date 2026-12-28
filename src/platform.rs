@@ -103,6 +103,67 @@ pub fn attach_console() {
     }
 }
 
+/// The app's window, for what of Windows wants to know it: its cursor, and whose the system's dialogs are.
+#[cfg(windows)]
+static WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(windows)]
+pub fn window() -> Option<isize> {
+    Some(WINDOW.load(std::sync::atomic::Ordering::Relaxed)).filter(|w| *w != 0)
+}
+
+/// Takes note of the app's window as it opens, and on Windows gives it the icon mms.exe has.
+pub fn opened(cc: &eframe::CreationContext<'_>) {
+    #[cfg(windows)]
+    {
+        use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LoadImageW, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON};
+        let Ok(RawWindowHandle::Win32(handle)) = cc.window_handle().map(|h| h.as_raw()) else { return };
+        let window = handle.hwnd.get();
+        WINDOW.store(window, std::sync::atomic::Ordering::Relaxed);
+        for (which, size) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            // SAFETY: the window is live and this thread's. The icon is the first in mms.exe (build.rs), if
+            // there is one, and kept.
+            unsafe {
+                let size = GetSystemMetrics(size);
+                let icon = LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as *const u16, IMAGE_ICON, size, size, 0);
+                if !icon.is_null() {
+                    SendMessageW(window as _, WM_SETICON, which as usize, icon as isize);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = cc;
+}
+
+/// A dialog of the system's to pick files with. On Windows it belongs to the app's window: without one it
+/// could go behind it, where mms would seem to hang.
+pub fn file_dialog() -> rfd::FileDialog {
+    let dialog = rfd::FileDialog::new();
+    #[cfg(windows)]
+    {
+        use eframe::wgpu::rwh::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle};
+        struct Owner(std::num::NonZeroIsize);
+        impl HasWindowHandle for Owner {
+            fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+                // SAFETY: the app's window is there until mms ends.
+                Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(self.0))) })
+            }
+        }
+        impl HasDisplayHandle for Owner {
+            fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+                Ok(DisplayHandle::windows())
+            }
+        }
+        if let Some(window) = window().and_then(std::num::NonZeroIsize::new) {
+            return dialog.set_parent(&Owner(window));
+        }
+    }
+    dialog
+}
+
 pub const FD_READ: u32 = 1;
 pub const FD_WRITE: u32 = 2;
 pub const FD_ERROR: u32 = 4;

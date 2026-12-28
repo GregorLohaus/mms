@@ -27,13 +27,13 @@ pub const LICENCES: &str = "target/ffmpeg-macos/licences";
 /// The oldest macOS that mms.app says it runs on.
 pub const OLDEST_MACOS: &str = "11.0";
 
-struct Source {
+pub struct Source {
     /// Of the folder in the archive, and of the archive but for `ending`.
-    name: &'static str,
-    ending: &'static str,
+    pub name: &'static str,
+    pub ending: &'static str,
     /// The folder it is had from.
-    from: &'static str,
-    sha256: &'static str,
+    pub from: &'static str,
+    pub sha256: &'static str,
 }
 
 /// The version Homebrew has: what mms decodes with either is the same to the sample.
@@ -143,7 +143,7 @@ fn jobs() -> String {
 }
 
 /// Leaves an archive in `downloads` only once its checksum is right.
-fn fetch(source: &Source, downloads: &Path) -> Result<PathBuf> {
+pub fn fetch(source: &Source, downloads: &Path) -> Result<PathBuf> {
     let name = format!("{}{}", source.name, source.ending);
     let archive = downloads.join(&name);
     if !archive.is_file() {

@@ -183,6 +183,11 @@ impl Effect for AutoFilter {
         self.last = Some(super::Probe { key: loud as f32, input, output: peak(buf, n), gain: 1.0, phase: self.lfo.phase(), turn: self.lfo.turn(), swept: hz.map(|hz| hz as f32), ..Default::default() });
     }
 
+    fn rested(&mut self, _samples: u32) {
+        // The LFO moved on: it starts from where the cutoff is now, not from where it was.
+        self.pitch = None;
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

@@ -156,6 +156,16 @@ impl KPower {
         self.power = 0.0;
         self.filled = 0;
     }
+
+    /// Goes on by `samples` of silence, giving none of the steps they end: how many those are.
+    pub fn skip(&mut self, samples: usize) -> usize {
+        let filled = self.filled + samples;
+        if filled >= self.step {
+            self.power = 0.0;
+        }
+        self.filled = filled % self.step;
+        filled / self.step
+    }
 }
 
 /// Loudness as BS.1770-4 measures it, in steps of 100 ms: the momentary loudness over the last

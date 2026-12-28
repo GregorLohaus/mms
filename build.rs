@@ -3,6 +3,17 @@ fn main() {
     cc::Build::new().file("src/ofx/varargs.c").warnings(true).compile("ofx_varargs");
     built_in_themes();
     built_in_presets();
+    #[cfg(windows)]
+    icon();
+}
+
+/// Gives mms.exe its icon, and what its properties say of it.
+#[cfg(windows)]
+fn icon() {
+    println!("cargo:rerun-if-changed=assets/mms.ico");
+    let mut resource = winresource::WindowsResource::new();
+    resource.set_icon("assets/mms.ico").set("ProductName", "mms").set("FileDescription", "mms");
+    resource.compile().expect("the icon goes into mms.exe");
 }
 
 /// Every theme in `themes/` becomes a built-in one: `$OUT_DIR/themes.rs` lists their texts.

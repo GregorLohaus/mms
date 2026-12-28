@@ -98,6 +98,10 @@ impl Instrument for InstrumentLayer {
     fn note_on(&mut self, _note: NoteOn, _params: &[f32]) {}
     fn release_all(&mut self) {}
     fn kill_all(&mut self) {}
+    fn rests(&self, _ctx: &Context, _params: &[f32]) -> Option<super::rest::After> {
+        Some(super::rest::After::fed(0.5))
+    }
+
     fn render(&mut self, _ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<AudioBuffer>>], _out: &mut Block) {}
 
     fn mix_output(&mut self, ctx: &Context, params: &[f32], output: usize, block: &mut Block) {

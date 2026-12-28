@@ -295,6 +295,8 @@ pub struct KickSynth {
     /// The crush's step it last held, counted from the renderer's first frame, so every copy holds
     /// the same samples.
     held_step: u64,
+    /// The frame the next block starts at, unless it rests until later.
+    next: u64,
     /// The rumble in the middle, and what is between its sides with its low end cut.
     rumble: Tail,
     sides: Tail,
@@ -315,6 +317,7 @@ impl KickSynth {
             low_cut: Biquad::default(),
             held_sample: [0.0; 2],
             held_step: u64::MAX,
+            next: 0,
             rumble: Tail::new(1.0),
             sides: Tail::new(RUMBLE_APART),
             sides_cut: Biquad::default(),
@@ -458,11 +461,21 @@ impl Instrument for KickSynth {
         }
     }
 
+    fn rests(&self, _ctx: &Context, params: &[f32]) -> Option<super::rest::After> {
+        let rumbles = 3.0 * param(params, kick::RUMBLE_DECAY, 800.0) / 1000.0;
+        (!self.voices.iter().any(|v| v.active)).then(|| super::rest::After::fed(0.5 + rumbles))
+    }
+
     fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let s = Settings::read(params);
         let sample = samples.first().and_then(|b| b.as_ref()).filter(|_| s.click == kick::SAMPLE_CLICK);
         let sample_end = sample.map_or(0.0, |b| b.duration()).min(s.click_decay * 10.0);
         let sample_lp = 1.0 - (-TAU * s.click_tone.min(ctx.sample_rate as f64 * 0.49) / ctx.sample_rate as f64).exp();
+        if ctx.frame != self.next {
+            // It rested: the crush goes on from the step this falls in, which held silence.
+            (self.held_step, self.held_sample) = (u64::MAX, [0.0; 2]);
+        }
+        self.next = ctx.frame + ctx.len as u64;
         let sr = ctx.sample_rate as f64;
         let dt = 1.0 / sr;
         let click_g = (PI * s.click_tone.clamp(20.0, sr * 0.45) / sr).tan();

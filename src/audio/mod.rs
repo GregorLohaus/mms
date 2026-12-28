@@ -4,7 +4,11 @@ pub mod arp;
 pub mod auto_filter;
 pub mod bands;
 pub mod beat_repeat;
+#[cfg(all(windows, feature = "asio"))]
+mod asio;
 mod body;
+pub mod crew;
+mod sink;
 mod cabinet;
 mod chord;
 mod chorus;
@@ -68,6 +72,7 @@ pub mod psola;
 pub mod retune;
 pub mod reverb;
 mod render;
+pub mod rest;
 pub mod rotary;
 pub mod sample;
 pub mod sampler;
@@ -402,8 +407,16 @@ pub struct Status {
     pub buffer: Option<u32>,
 }
 
+/// The stream that plays, for as long as it is kept.
+enum Playing {
+    Cpal { _stream: cpal::Stream },
+    #[cfg(all(windows, feature = "asio"))]
+    Asio(asio::Stream),
+}
+
 struct Running {
-    _stream: cpal::Stream,
+    stream: Playing,
+    device: cpal::Device,
     commands: rtrb::Producer<Command>,
     garbage: rtrb::Consumer<Box<Snapshot>>,
     meters: rtrb::Consumer<Meter>,
@@ -428,7 +441,7 @@ struct Running {
 /// What tracks record and monitor, as open.
 #[derive(Default)]
 struct Capture {
-    device: Option<(cpal::Stream, capture::Opened, input::Silence)>,
+    device: Option<(Box<dyn std::any::Any>, capture::Opened, input::Silence)>,
     system: Option<(capture::System, input::Silence)>,
     /// Why the device or the system's sound couldn't be opened: not tried again until the settings
     /// change or the engine starts again.
@@ -475,6 +488,15 @@ pub struct AudioEngine {
     running: Option<Running>,
     shared: Arc<Shared>,
     stream_error: Arc<Mutex<Option<String>>>,
+    /// The driver wants the stream opened again.
+    reset: Arc<std::sync::atomic::AtomicBool>,
+    /// When it last was for that, so that a driver that never has enough isn't followed forever.
+    reset_at: Option<std::time::Instant>,
+    /// The ASIO driver whose window is open while nothing plays on it.
+    #[cfg(all(windows, feature = "asio"))]
+    panel: Option<asio::Held>,
+    /// Has the app draw again, and so see to what the driver says.
+    waker: Waker,
     known: snapshot::Known,
     regions: HashSet<snapshot::RegionKey>,
     /// What the snapshot playing was built from: the project, looping, the media generation, the
@@ -510,9 +532,14 @@ pub fn available_hosts() -> Vec<HostId> {
     cpal::available_hosts()
 }
 
-pub use capture::{input_devices, silence_hint};
+/// The host used where the settings name none, among `hosts`: the system's own.
+pub fn automatic_host(hosts: &[HostId]) -> Option<HostId> {
+    hosts.iter().copied().find(|h| !capture::one_at_a_time(Some(*h)))
+}
 
-pub fn output_devices(host: HostId) -> Vec<String> {
+pub use capture::silence_hint;
+
+fn output_devices(host: HostId) -> Vec<String> {
     cpal::host_from_id(host)
         .ok()
         .and_then(|h| h.output_devices().ok())
@@ -523,7 +550,12 @@ pub fn output_devices(host: HostId) -> Vec<String> {
 impl AudioEngine {
     pub fn new(waker: Waker) -> Self {
         let mut engine = Self {
-            plugins: PluginHost::new(waker),
+            plugins: PluginHost::new(waker.clone()),
+            waker,
+            reset: Default::default(),
+            reset_at: None,
+            #[cfg(all(windows, feature = "asio"))]
+            panel: None,
             running: None,
             shared: Arc::new(Shared::default()),
             stream_error: Arc::new(Mutex::new(None)),
@@ -548,6 +580,52 @@ impl AudioEngine {
         engine.set_preview_volume(crate::config::settings().preview_volume);
         engine.restart();
         engine
+    }
+
+    /// The devices of `host` there are to play on, and to record from. Where the one that plays is in the
+    /// way of asking for the others, it stops for that long.
+    pub fn devices(&mut self, host: HostId) -> (Vec<String>, Vec<String>) {
+        let stopped = self.is_running() && capture::one_at_a_time(self.settings.host) && capture::one_at_a_time(Some(host));
+        if stopped {
+            self.stop();
+        }
+        if capture::one_at_a_time(Some(host)) {
+            self.close_panel();
+        }
+        let devices = (output_devices(host), capture::input_devices(host));
+        if stopped {
+            self.restart();
+        }
+        devices
+    }
+
+    /// Whether the driver chosen has a window of its own, in which its devices and buffer are set.
+    pub fn has_panel(&self) -> bool {
+        capture::one_at_a_time(self.settings.host)
+    }
+
+    /// Opens that window. What is changed there the driver tells of itself, or Restart takes up.
+    pub fn show_panel(&mut self) {
+        #[cfg(all(windows, feature = "asio"))]
+        {
+            if self.running.is_none() && self.panel.is_none() {
+                match asio::load(self.settings.device.as_deref()) {
+                    Ok(held) => self.panel = Some(held),
+                    Err(e) => return self.error = Some(e),
+                }
+            }
+            if let Err(e) = asio::show_panel() {
+                self.error = Some(e);
+            }
+        }
+    }
+
+    /// Lets go of a driver held for its window alone, for another to be loaded.
+    fn close_panel(&mut self) {
+        #[cfg(all(windows, feature = "asio"))]
+        {
+            self.panel = None;
+        }
     }
 
     pub fn is_running(&self) -> bool {
@@ -614,6 +692,7 @@ impl AudioEngine {
         self.synced = None;
         self.meters.clear();
         self.capture = Capture::default();
+        self.close_panel();
         match self.open() {
             Ok(()) => self.error = None,
             Err(e) => self.error = Some(e),
@@ -674,6 +753,8 @@ impl AudioEngine {
         // Two seconds of a dozen modulators, and of four Visualizers.
         let (reports, heard) = ears::Reports::new(1 << 15, 1 << 13, 1 << 13);
         renderer.connect_heard(reports);
+        // With threads of its own ahead of all else, as the device's is.
+        renderer.share(crew::Crew::new(Some(config.sample_rate)), false);
         self.restarted = true;
         let (bands_tx, bands_rx) = rtrb::RingBuffer::new(128);
         renderer.connect_bands(bands_tx);
@@ -684,29 +765,19 @@ impl AudioEngine {
         let (pieces_tx, pieces_rx) = rtrb::RingBuffer::new(1 << 15);
         let (readers_tx, readers_rx) = rtrb::RingBuffer::new(16);
         renderer.connect_inputs(samples_tx, pieces_tx, readers_tx);
-        let stream = match format {
-            SampleFormat::F32 => self.build::<f32>(&device, &config, renderer),
-            SampleFormat::F64 => self.build::<f64>(&device, &config, renderer),
-            SampleFormat::I16 => self.build::<i16>(&device, &config, renderer),
-            SampleFormat::I32 => self.build::<i32>(&device, &config, renderer),
-            SampleFormat::U16 => self.build::<u16>(&device, &config, renderer),
-            other => return Err(format!("Unsupported sample format {other}")),
-        }?;
-        stream.play().map_err(|e| e.to_string())?;
+        let (stream, buffer, format) = self.start_on(&device, &config, format, renderer)?;
 
         self.status = Some(Status {
             host: host.id().name().to_string(),
             device: device.to_string(),
             sample_rate: config.sample_rate,
             channels: config.channels,
-            format: format.to_string(),
-            buffer: match config.buffer_size {
-                cpal::BufferSize::Fixed(n) => Some(n),
-                cpal::BufferSize::Default => None,
-            },
+            format,
+            buffer,
         });
         self.running = Some(Running {
-            _stream: stream,
+            stream,
+            device,
             commands: commands_tx,
             garbage: garbage_rx,
             meters: meters_rx,
@@ -730,6 +801,62 @@ impl AudioEngine {
         Ok(())
     }
 
+    /// Has `renderer` play on `device`: the stream, its buffer where it is known, and its format.
+    fn start_on(&self, device: &cpal::Device, config: &cpal::StreamConfig, format: SampleFormat, renderer: Renderer) -> Result<(Playing, Option<u32>, String), String> {
+        #[cfg(all(windows, feature = "asio"))]
+        if capture::one_at_a_time(self.settings.host) {
+            let mut renderer = renderer;
+            let shared = self.shared.clone();
+            let signals = asio::Signals {
+                reset: self.reset.clone(),
+                dropout: Box::new(move || {
+                    shared.xruns.fetch_add(1, Ordering::Relaxed);
+                }),
+                waker: self.waker.clone(),
+            };
+            let frames = match self.settings.buffer {
+                BufferSize::Fixed(n) => Some(n),
+                BufferSize::Default => None,
+            };
+            let stream = asio::Stream::open(&device.to_string(), config.channels as usize, config.sample_rate, frames, signals, move |data, delay| {
+                renderer.set_output_delay(delay);
+                renderer.process(data);
+            })?;
+            let (frames, format) = (stream.frames, stream.format.to_string());
+            return Ok((Playing::Asio(stream), Some(frames), format));
+        }
+        let stream = match format {
+            SampleFormat::F32 => self.build::<f32>(device, config, renderer),
+            SampleFormat::F64 => self.build::<f64>(device, config, renderer),
+            SampleFormat::I16 => self.build::<i16>(device, config, renderer),
+            SampleFormat::I32 => self.build::<i32>(device, config, renderer),
+            SampleFormat::I24 => self.build::<cpal::I24>(device, config, renderer),
+            SampleFormat::U16 => self.build::<u16>(device, config, renderer),
+            other => return Err(format!("Unsupported sample format {other}")),
+        }?;
+        stream.play().map_err(|e| e.to_string())?;
+        let buffer = match config.buffer_size {
+            cpal::BufferSize::Fixed(n) => Some(n),
+            cpal::BufferSize::Default => None,
+        };
+        Ok((Playing::Cpal { _stream: stream }, buffer, format.to_string()))
+    }
+
+    /// Opens the input device: an ASIO driver that plays is heard as well, there being no other then.
+    fn open_input(&self, rate: u32) -> Result<(Box<dyn std::any::Any>, input::Reader, capture::Opened), String> {
+        match self.running.as_ref().map(|r| (&r.stream, &r.device)) {
+            #[cfg(all(windows, feature = "asio"))]
+            Some((Playing::Asio(stream), device)) => {
+                let (listening, reader, channels) = stream.listen()?;
+                Ok((Box::new(listening), reader, capture::Opened { name: device.to_string(), channels }))
+            }
+            _ => {
+                let (stream, reader, opened) = capture::open_device(self.settings.host, self.input_device.as_deref(), self.settings.device.as_deref(), rate)?;
+                Ok((Box::new(stream), reader, opened))
+            }
+        }
+    }
+
     fn build<T: SizedSample + FromSample<f32>>(
         &self,
         device: &cpal::Device,
@@ -738,6 +865,7 @@ impl AudioEngine {
     ) -> Result<cpal::Stream, String> {
         let errors = self.stream_error.clone();
         let shared = self.shared.clone();
+        let waker = self.waker.clone();
         let rate = config.sample_rate as f64;
         device
             .build_output_stream::<T, _, _>(
@@ -752,13 +880,16 @@ impl AudioEngine {
                 move |err| {
                     if err.kind() == cpal::ErrorKind::Xrun {
                         shared.xruns.fetch_add(1, Ordering::Relaxed);
-                    } else if let Ok(mut slot) = errors.try_lock() {
-                        *slot = Some(err.to_string());
+                        return;
                     }
+                    if let Ok(mut slot) = errors.try_lock() {
+                        *slot = Some(capture::explain(&err));
+                    }
+                    waker();
                 },
                 Some(Duration::from_secs(3)),
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| capture::explain(&e))
     }
 
     fn send(&mut self, command: Command) -> bool {
@@ -1041,7 +1172,8 @@ impl AudioEngine {
         let host = self.settings.host;
         let output = self.settings.device.clone();
         let wanted = self.input_device.clone();
-        let probed = self.capture.probed.get_or_insert_with(|| capture::probe(host, wanted.as_deref(), output.as_deref())).clone();
+        let only = self.running.as_ref().map(|r| &r.device).filter(|_| capture::one_at_a_time(host));
+        let probed = self.capture.probed.get_or_insert_with(|| capture::probe(host, wanted.as_deref(), output.as_deref(), only)).clone();
         let system = self.capture.system_probed.get_or_insert_with(|| capture::system_available(host)).clone();
         let open = self.capture.device.as_ref().map(|(_, o, _)| (o.name.clone(), o.channels));
         let silent = self.capture.device.as_ref().is_some_and(|(_, _, s)| s.only());
@@ -1062,7 +1194,7 @@ impl AudioEngine {
         let takes = |f: &dyn Fn(TrackInput) -> bool| project.tracks.iter().any(|t| t.takes_clips() && f(t.input));
         let (device, system) = (takes(&|i| matches!(i, TrackInput::Mono(_) | TrackInput::Stereo(_))), takes(&|i| i == TrackInput::System));
         if device && self.capture.device.is_none() && self.capture.device_error.is_none() {
-            match capture::open_device(self.settings.host, self.input_device.as_deref(), self.settings.device.as_deref(), rate) {
+            match self.open_input(rate) {
                 Ok((stream, reader, opened)) => {
                     let silence = reader.silence();
                     if self.send(Command::DeviceInput(Some(Box::new(reader)))) {
@@ -1112,6 +1244,14 @@ impl AudioEngine {
     }
 
     pub fn sync(&mut self, project: &Project, looping: bool, media: &mut crate::media_cache::MediaCache) {
+        if self.reset_at.is_none_or(|at| at.elapsed() > Duration::from_secs(2)) && self.reset.swap(false, Ordering::Relaxed) {
+            self.restart();
+            // What it said is seen to.
+            if let Ok(mut slot) = self.stream_error.lock() {
+                *slot = None;
+            }
+            self.reset_at = Some(std::time::Instant::now());
+        }
         self.sync_capture(project);
         let Some(running) = &mut self.running else { return };
         while let Ok(old) = running.readers.pop() {

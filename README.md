@@ -12,6 +12,16 @@ brew install --cask gregorlohaus/tap/mms
 
 This also puts the `mms` command in the PATH, to open a project (`mms song.mmsp`). mms reads and writes audio and video files with `ffmpeg`, which the app brings along. It looks for `ffmpeg` beside its own executable first, then in the PATH, then where Homebrew has it, so a build of your own (`cargo run`) uses the one you have installed.
 
+On Windows, build it: with Rust and the C++ tools of Visual Studio installed,
+
+```sh
+cargo xtask exe
+```
+
+makes `target/exe/mms.exe`, which starts on a 64-bit Windows 10 or 11 with a processor that has AVX2 (Intel's since 2013, AMD's since 2015) and has ASIO beside WASAPI (Settings → Audio → Driver). It needs `ffmpeg` and `ffprobe` beside it or in the PATH (`winget install Gyan.FFmpeg`). `cargo xtask asio run` (or `test`, `check`…) is `cargo run` with ASIO; plain `cargo run` works as well and has WASAPI alone. The first time either fetches Steinberg's ASIO SDK and libclang into `target/asio`. The SDK is under the GPL 3 or a licence that Steinberg signs, so handing out an `mms.exe` with it takes one of the two.
+
+An ASIO driver is used alone: its inputs are what tracks record, no other can be used beside it, and Rescan stops the sound for a moment. Driver Settings opens its own window, where one such as ASIO4ALL or FL Studio ASIO is told which devices to play on and record; when its buffer or rate is changed there, mms opens it again. ASIO4ALL takes its devices from every other program, so System Audio is silent on those; FL Studio ASIO and WASAPI share theirs. Plugins can't have a process of their own on Windows yet.
+
 ## Release
 
 Pushing a tag releases the version it names:
@@ -30,7 +40,7 @@ The tag goes on to GitHub with the push mirror. There the tests run, `mms.app` i
 
 For macOS to open it on other Macs without a detour through System Settings, it takes a *Developer ID Application* certificate in the keychain, which comes with the Apple Developer Program, and once `xcrun notarytool store-credentials mms`. With those, `cargo xtask download` also has Apple notarize the app and the image; without, it says so and signs ad hoc.
 
-Sources: [the pipeline](.github/workflows/release.yml), [the bundle](xtask/src/bundle.rs), [its ffmpeg](xtask/src/ffmpeg.rs), [the package](xtask/src/pkg.rs), [the download](xtask/src/download.rs), [the cask](xtask/src/cask.rs).
+Sources: [the pipeline](.github/workflows/release.yml), [the bundle](xtask/src/bundle.rs), [its ffmpeg](xtask/src/ffmpeg.rs), [the package](xtask/src/pkg.rs), [the download](xtask/src/download.rs), [the cask](xtask/src/cask.rs), [Windows](xtask/src/windows.rs).
 
 ## Agents
 
@@ -1053,7 +1063,7 @@ Changes mms's settings, which go for every project, and the few of the project. 
 
 | Action | What it does |
 | --- | --- |
-| `set [preview_autoplay] [preview_volume] [auto_stretch] [audio_export] [video_quality] [device_params] [device_sort] [clip_opacity] [oversampling] [render_oversampling] [name] [relay] [audio_input] [metronome] [comping] [count_in] [input_quantize] [render_format] [render_height] [render_fps] [render_tail]` | sets what is given |
+| `set [preview_autoplay] [preview_volume] [auto_stretch] [audio_export] [video_quality] [device_params] [device_sort] [clip_opacity] [oversampling] [render_oversampling] [audio_threads] [name] [relay] [audio_input] [metronome] [comping] [count_in] [input_quantize] [render_format] [render_height] [render_fps] [render_tail]` | sets what is given |
 | `theme theme` | changes the colours |
 | `waveform_colors colors` | sets what waveforms are coloured by |
 | `top_bar item on` | shows something in the top bar or hides it |
@@ -1074,6 +1084,7 @@ Changes mms's settings, which go for every project, and the few of the project. 
 - `clip_opacity`: How solid clips are in the arrangement (in percent)
 - `oversampling`: How much faster than the output distortion and synths run while playing
 - `render_oversampling`: The same for exports
+- `audio_threads`: On how many threads the tracks play and render: 0 for as many as the computer runs at once
 - `name`: What others in a session see the user as
 - `relay`: The address of a relay of the user's own for sessions; empty for public ones
 - `audio_input`: The device to record from by its name, or auto
@@ -1222,7 +1233,9 @@ Every track, group and return has a send for each return: how much of it goes th
 - A track's copy sends as it does. Removing a return takes what is sent to it away as well, with its automation and modulation, in one step of the history.
 - What a return still plays after its tracks have ended is in a rendered file as every device's tail is.
 
-Sources: [returns](src/model/returns.rs), [what goes where, in which order and how late](src/model/graph.rs), [mixing](src/audio/render.rs).
+Sources: [returns](src/model/returns.rs), [what goes where, in which order and how late](src/model/graph.rs), [mixing](src/audio/render.rs), [on several threads](src/audio/crew.rs), [resting devices](src/audio/rest.rs).
+
+Tracks play on as many threads as the computer runs at once, or as many as Settings → Audio → Threads says, and sound the same on any number. A built-in device that nothing goes into and nothing comes out of rests, whether the song plays or not, once what is left in it (echoes, a tail, a release) can no longer be heard. What follows the song by itself goes on while it plays: a Beat Repeat, an Acid Synth's sequencer, a Freeze that is on, a Saturator's hiss.
 
 ### Taking sound from another track
 

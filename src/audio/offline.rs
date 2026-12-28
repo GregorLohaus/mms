@@ -33,7 +33,8 @@ impl Offline {
         let (mut commands, commands_rx) = rtrb::RingBuffer::new(8);
         let (garbage_tx, garbage) = rtrb::RingBuffer::new(8);
         let (meters_tx, meters) = rtrb::RingBuffer::new(64);
-        let renderer = Renderer::new(sample_rate, 2, commands_rx, garbage_tx, meters_tx, shared);
+        let mut renderer = Renderer::new(sample_rate, 2, commands_rx, garbage_tx, meters_tx, shared);
+        renderer.share(super::crew::Crew::new(None), true);
         let skip = snapshot.latency as usize;
         let _ = commands.push(Command::Snapshot(snapshot));
         let _ = commands.push(Command::Seek { beat: start, seq: 1 });

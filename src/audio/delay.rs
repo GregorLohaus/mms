@@ -27,6 +27,8 @@ pub struct Delay {
     /// The wobble's depth as it settles, in samples, and its phase.
     depth: f64,
     phase: f64,
+    /// How far that goes in a sample.
+    pace: f64,
     cuts: Cuts,
     /// The dry's level the echoes duck under, and how much of them is heard.
     env: f64,
@@ -43,6 +45,7 @@ impl Delay {
             bounce: 0.0,
             depth: 0.0,
             phase: 0.0,
+            pace: 0.0,
             cuts: Cuts::default(),
             env: 0.0,
             heard: 1.0,
@@ -58,6 +61,16 @@ impl Delay {
 }
 
 impl Effect for Delay {
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        let feedback = (param(params, d::FEEDBACK, 35.0) / 100.0).clamp(0.0, 0.98);
+        let turn = d::lasts(d::TIMING.beats(params), param(params, d::TIME, 375.0), _ctx.tempo) * 1.5 + param(params, d::MOD_DEPTH, 0.0) / 1000.0;
+        Some(super::rest::After::echoes(turn, feedback).or_silent(turn, param(params, d::MIX, 25.0) / 100.0))
+    }
+
+    fn rested(&mut self, samples: u32) {
+        self.phase = (self.phase + self.pace * samples as f64).fract();
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }
@@ -78,6 +91,7 @@ impl Effect for Delay {
         let (settle, switch, duck_attack) = (self.settle(SETTLE), self.settle(SWITCH), self.settle(DUCK_ATTACK));
         let duck_release = 1.0 - self.settle(DUCK_RELEASE);
         let rate = param(params, d::MOD_RATE, 0.5);
+        self.pace = rate / self.rate;
         for i in 0..ctx.len {
             if self.tape.run() {
                 self.cuts.set(glide.at(d::LOW_CUT, i, LOWEST), glide.at(d::HIGH_CUT, i, HIGHEST), self.rate);

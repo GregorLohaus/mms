@@ -359,6 +359,12 @@ fn plugins_run_where_their_track_and_settings_put_them() {
     project.track_mut(b).unwrap().own_process = true;
 
     let shared = places(&project, &[]);
+    if cfg!(not(unix)) {
+        // Only there can a plugin have a process of its own as yet: elsewhere such a project still plays.
+        let placed = places(&project, &["clap:crashy".to_string()]);
+        assert!(placed.len() == 3 && placed.values().all(|p| *p == Process::Shared), "{placed:?}");
+        return;
+    }
     assert_eq!(shared[&Uid(100)], Process::Shared, "plugins run in mms unless told otherwise");
     let placed = places(&project, &["clap:crashy".to_string()]);
     assert_eq!(placed[&Uid(101)], Process::Own(Uid(101)), "an isolated plugin gets a process of its own");

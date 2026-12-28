@@ -758,6 +758,21 @@ impl Instrument for Polysynth {
         self.keys.kill_all(&mut self.voices);
     }
 
+    fn rests(&self, _ctx: &Context, params: &[f32]) -> Option<super::rest::After> {
+        use super::rest::After;
+        if self.arp.busy() || self.voices.iter().any(|v| v.note.active) {
+            return None;
+        }
+        let mut after = After::fed(0.5);
+        if param(params, poly::DELAY_MIX, 0.0) > 0.0 {
+            after = after.and(After::echoes(crate::model::delay::MAX_SECONDS as f64 / 2.0, (param(params, poly::DELAY_FEEDBACK, 40.0) / 100.0).clamp(0.0, 0.98)));
+        }
+        if param(params, poly::REVERB_MIX, 0.0) > 0.0 {
+            after = after.and(After::fed(1.0 + 2.2 * param(params, poly::REVERB_DECAY, 2.5)));
+        }
+        Some(after)
+    }
+
     fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let sr = ctx.sample_rate as f64;
         self.rate = sr;

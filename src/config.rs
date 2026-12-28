@@ -65,6 +65,8 @@ pub struct Settings {
     pub oversampling: Oversampling,
     /// The same when rendering, bouncing and exporting, where time matters less than while playing.
     pub render_oversampling: Oversampling,
+    /// On how many threads the tracks play and render: 0 for as many as the computer runs at once.
+    pub audio_threads: u32,
     /// What others see one as when editing a project together; empty for the name one is logged in
     /// with on this computer.
     pub name: String,
@@ -237,6 +239,7 @@ impl Default for Settings {
             clip_opacity: 1.0,
             oversampling: Oversampling::Four,
             render_oversampling: Oversampling::Four,
+            audio_threads: 0,
             name: String::new(),
             relay: String::new(),
             audio_input: None,

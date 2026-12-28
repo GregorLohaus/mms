@@ -392,7 +392,7 @@ fn picker(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
         }
     });
     let id = bank_id(device);
-    if read && let Some(path) = rfd::FileDialog::new().add_filter("DX7 voices", &["syx"]).set_title("Read DX7 voices").pick_file() {
+    if read && let Some(path) = crate::platform::file_dialog().add_filter("DX7 voices", &["syx"]).set_title("Read DX7 voices").pick_file() {
         match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| dx7::read(&bytes)) {
             Ok(voices) => {
                 load_voice(track, device, &voices[0], session);

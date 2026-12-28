@@ -96,6 +96,19 @@ impl AutoMakeup {
         }
     }
 
+    /// It heard nothing for `samples`: no step of that counts, and the makeup is as far on its way.
+    pub fn rested(&mut self, samples: u32) {
+        self.settings(false, samples as usize);
+        let ended = self.dry.skip(samples as usize);
+        self.wet.skip(samples as usize);
+        for _ in 0..ended.min(BLOCK) {
+            self.steps[self.next] = 0.0;
+            self.next = (self.next + 1) % BLOCK;
+            self.count = (self.count + 1).min(BLOCK);
+        }
+        self.gain = self.target + (self.gain - self.target) * (1.0 - self.glide).powf(samples as f64);
+    }
+
     /// Measures afresh from the next step: what it heard with other settings counts no more. The
     /// makeup glides on from where it is.
     fn restart(&mut self) {

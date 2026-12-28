@@ -163,6 +163,18 @@ impl Tape {
         [self.buffer[0][j] as f64, self.buffer[1][j] as f64]
     }
 
+    /// Goes on `samples` later, with silence until there: as much of it written as is reached back to,
+    /// `reach` samples.
+    pub(super) fn skip(&mut self, samples: u64, reach: u64) {
+        self.written += samples;
+        let len = self.buffer[0].len();
+        let (to, count) = ((self.written % len as u64) as usize, samples.min(reach).min(len as u64) as usize);
+        for side in &mut self.buffer {
+            side[to.saturating_sub(count)..to].fill(0.0);
+            side[len - count.saturating_sub(to)..].fill(0.0);
+        }
+    }
+
     /// How many samples were written: where the next one goes.
     pub(super) fn written(&self) -> u64 {
         self.written
@@ -371,6 +383,15 @@ impl Clock {
         self.beat = ctx.beat;
         self.expected = Some((ctx.beat + ctx.len as f64 * ctx.beats_per_sample, ctx.frame + ctx.len as u64));
         news
+    }
+
+    /// Goes on `samples` later, as if it had been told of each block.
+    pub(super) fn skip(&mut self, samples: u64) {
+        if let Some((beat, frame)) = &mut self.expected {
+            *beat += samples as f64 * self.pace;
+            *frame += samples;
+        }
+        self.before = (0.0, 0);
     }
 
     /// Where in the song the sound coming out at the block's sample `i` is, as heard.

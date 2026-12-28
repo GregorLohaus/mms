@@ -72,6 +72,8 @@ pub struct FrequencyShifter {
     quarter: Quarter<SECTIONS>,
     pairs: [Pair<SECTIONS>; 2],
     carriers: [Carrier; 2],
+    /// How far each goes in a sample.
+    paces: [f64; 2],
     playing: bool,
     /// How much of each of the `WAYS` is heard; none before the first block.
     ways: Option<[f64; WAYS]>,
@@ -107,6 +109,7 @@ impl FrequencyShifter {
             quarter: Quarter::new(BAND[0], BAND[1], rate),
             pairs: [Pair::default(); 2],
             carriers: [Carrier::default(); 2],
+            paces: [0.0; 2],
             playing: false,
             ways: None,
             note: f::ROOT as f64,
@@ -138,6 +141,11 @@ impl Effect for FrequencyShifter {
 
     fn comes_late(&mut self, samples: u32) {
         self.late = samples as f64;
+    }
+
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        let turn = crate::model::delay::lasts(None, param(params, f::TIME, 0.0), _ctx.tempo) + 0.05;
+        Some(super::rest::After::echoes(turn, (param(params, f::FEEDBACK, 0.0) / 100.0).abs().min(0.98)))
     }
 
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
@@ -300,7 +308,14 @@ impl Effect for FrequencyShifter {
             *from = from.saturating_sub(n);
         }
         self.ways = Some(ways);
+        self.paces = sides.map(|hz| hz / rate);
         self.last = Some(super::Probe { input, output: peak(buf, n), gain: 1.0, phase: self.lfo.phase(), turn: self.lfo.turn(), swept: sides.map(|hz| hz as f32), ..Default::default() });
+    }
+
+    fn rested(&mut self, samples: u32) {
+        for (carrier, pace) in self.carriers.iter_mut().zip(self.paces) {
+            *carrier = Carrier { turns: (carrier.turns + pace * samples as f64).rem_euclid(1.0), off: 0.0 };
+        }
     }
 
     fn probe(&self) -> Option<super::Probe> {

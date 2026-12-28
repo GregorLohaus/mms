@@ -4,9 +4,10 @@
 //! picture needs of it goes to `heard`, with the moment it comes out of the speakers. So does what the
 //! instruments that play films show of them (`Projector`).
 
-use rtrb::{Consumer, Producer, RingBuffer};
+use rtrb::{Consumer, RingBuffer};
 
 use super::dsp::{Block, Context, db_to_gain, peak};
+use super::sink::Sink;
 use super::dynamics::{HitPace, Hits, KeyCuts};
 use super::follower::Follower;
 use super::heard::{Film, Level, Shot, Sound};
@@ -61,9 +62,9 @@ pub enum Kind {
 /// Where what the ears hear goes for the picture and the modulators' cards.
 #[derive(Default)]
 pub struct Reports {
-    levels: Option<Producer<Level>>,
-    sounds: Option<Producer<Sound>>,
-    shots: Option<Producer<Shot>>,
+    levels: Sink<Level>,
+    sounds: Sink<Sound>,
+    shots: Sink<Shot>,
 }
 
 /// What reports are read from, at the other end.
@@ -79,7 +80,7 @@ impl Reports {
         let (levels_tx, levels) = RingBuffer::new(levels);
         let (sounds_tx, sounds) = RingBuffer::new(sounds);
         let (shots_tx, shots) = RingBuffer::new(shots);
-        (Self { levels: Some(levels_tx), sounds: Some(sounds_tx), shots: Some(shots_tx) }, Reported { levels, sounds, shots })
+        (Self { levels: levels_tx.into(), sounds: sounds_tx.into(), shots: shots_tx.into() }, Reported { levels, sounds, shots })
     }
 }
 
@@ -97,15 +98,13 @@ pub struct Projector {
 impl Projector {
     /// Tells that `device` shows `film` after the block it just played. That counts from the block's
     /// start, so a picture right where a film is struck, on a beat, already has it.
-    pub fn show(&mut self, device: Uid, film: Option<Film>, ctx: &Context, reports: &mut Reports) {
+    pub fn show(&mut self, device: Uid, film: Option<Film>, ctx: &Context, reports: &Reports) {
         let showed = std::mem::replace(&mut self.showed, film.is_some());
         if !ctx.playing && !showed && film.is_none() {
             return;
         }
-        if let Some(shots) = &mut reports.shots {
-            let ahead = self.ahead as u64;
-            let _ = shots.push(Shot { device, frame: ctx.frame + ahead, film: film.map(|f| Film { struck: f.struck + ahead, ..f }) });
-        }
+        let ahead = self.ahead as u64;
+        reports.shots.push(Shot { device, frame: ctx.frame + ahead, film: film.map(|f| Film { struck: f.struck + ahead, ..f }) });
     }
 }
 
@@ -152,14 +151,14 @@ impl Ear {
     }
 
     /// Hears what `tap` gave last.
-    pub fn hear_tap(&mut self, tap: &Tap, ctx: &Context, reports: &mut Reports) {
+    pub fn hear_tap(&mut self, tap: &Tap, ctx: &Context, reports: &Reports) {
         let mut block = tap.block.clone();
         self.delay.process(&mut block, ctx.len);
         self.hear(&block, ctx, reports);
     }
 
     /// Hears a block, in time with what reaches its device, and tells of it.
-    pub fn hear(&mut self, block: &Block, ctx: &Context, reports: &mut Reports) {
+    pub fn hear(&mut self, block: &Block, ctx: &Context, reports: &Reports) {
         let len = ctx.len;
         let frame = ctx.frame + len as u64 + self.ahead as u64;
         let loud = peak(block, len);
@@ -168,14 +167,14 @@ impl Ear {
         if !ctx.playing && self.telling == 0 {
             return;
         }
-        match (&self.kind, &mut reports.levels, &mut reports.sounds) {
-            (Kind::Follows(modulator, following), Some(levels), _) => {
+        match &self.kind {
+            Kind::Follows(modulator, following) => {
                 let State { level, value, .. } = &*following.state;
-                let _ = levels.push(Level { device: self.device, modulator: *modulator, frame, level: *level as f32, value: *value as f32 });
+                reports.levels.push(Level { device: self.device, modulator: *modulator, frame, level: *level as f32, value: *value as f32 });
             }
-            (Kind::Shows, _, Some(sounds)) => {
+            Kind::Shows if reports.sounds.on() => {
                 let sides = std::array::from_fn(|i| if i < len { [block.l[i], block.r[i]] } else { [0.0; 2] });
-                let _ = sounds.push(Sound { device: self.device, frame, len: len as u8, sides });
+                reports.sounds.push(Sound { device: self.device, frame, len: len as u8, sides });
             }
             _ => {}
         }

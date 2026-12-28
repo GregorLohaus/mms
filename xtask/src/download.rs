@@ -54,7 +54,7 @@ pub fn build() -> Result<()> {
         notarize(&zip, &app, &notary)?;
     }
 
-    std::os::unix::fs::symlink("/Applications", image.join("Applications")).map_err(|e| format!("Applications: {e}"))?;
+    run(Command::new("ln").args(["-s", "/Applications"]).arg(image.join("Applications")))?;
     let dmg = dir.join(format!("mms-macos-{}.dmg", read(Command::new("uname").arg("-m"))?));
     run(Command::new("hdiutil").args(["create", "-quiet", "-volname", "mms", "-fs", "HFS+", "-format", "UDZO", "-srcfolder"]).arg(&image).arg(&dmg))?;
     if let Some(identity) = &identity {

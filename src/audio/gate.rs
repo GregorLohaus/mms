@@ -178,6 +178,10 @@ impl Gate {
 }
 
 impl Effect for Gate {
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        Some(super::rest::After::fed(0.5 + (param(params, g::HOLD, 50.0) + 10.0 * param(params, g::RELEASE, 150.0)) / 1000.0))
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

@@ -791,6 +791,10 @@ impl Instrument for Sampler {
         self.notes.iter_mut().chain(&mut self.whole).for_each(|v| v.layers = Default::default());
     }
 
+    fn rests(&self, _ctx: &Context, _params: &[f32]) -> Option<super::rest::After> {
+        (!self.notes.iter().chain(&self.whole).any(|v| v.note.active)).then(|| super::rest::After::fed(0.5))
+    }
+
     fn render(&mut self, ctx: &Context, params: &[f32], _samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let knobs = self.glides.begin(params, ctx.len);
         let len = ctx.len;

@@ -267,6 +267,12 @@ impl Instrument for AcidSynth {
         self.ladder = Ladder::default();
     }
 
+    fn rests(&self, ctx: &Context, params: &[f32]) -> Option<super::rest::After> {
+        // Its steps go with the song, or with the keys held.
+        let steps = param(params, acid::SEQUENCER, acid::SONG as f64).round() as usize != acid::OFF && ctx.playing;
+        (!steps && !self.gate && self.count == 0).then(|| super::rest::After::fed(1.0))
+    }
+
     fn render(&mut self, ctx: &Context, params: &[f32], _samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let s = Settings::read(params);
         self.scale = ctx.scale;

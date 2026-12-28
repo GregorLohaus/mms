@@ -353,6 +353,11 @@ impl Arpeggio {
         }
     }
 
+    /// Whether it has keys to play, or notes to end.
+    pub fn busy(&self) -> bool {
+        self.count + self.waits + self.sounds > 0
+    }
+
     pub fn view(&self) -> Option<View> {
         self.view
     }

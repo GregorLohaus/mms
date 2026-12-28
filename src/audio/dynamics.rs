@@ -380,6 +380,11 @@ impl Effect for Ducker {
         self.last = Some(probe);
     }
 
+    fn rests(&self, _ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        // Once its curve has played, however long that takes at the tempo.
+        self.gone.is_none().then(|| super::rest::After::fed(0.5))
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }
@@ -641,6 +646,14 @@ pub fn compressor_curve(input_db: f32, threshold: f32, ratio: f32, makeup: f32, 
 }
 
 impl Effect for Compressor {
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        Some(super::rest::After::fed(1.0 + 14.0 * param(params, crate::model::compressor::RELEASE, 100.0) / 1000.0))
+    }
+
+    fn rested(&mut self, samples: u32) {
+        self.makeup.rested(samples);
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }
@@ -910,6 +923,10 @@ impl Limiter {
 }
 
 impl Effect for Limiter {
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        Some(super::rest::After::fed(1.0 + 14.0 * param(params, crate::model::limiter::RELEASE, 100.0) / 1000.0))
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }
@@ -1008,6 +1025,16 @@ impl Multiband {
 }
 
 impl Effect for Multiband {
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        use crate::model::multiband as m;
+        let slowest = (0..3).map(|b| param(params, m::BAND_BASE + b * m::BAND_PARAMS + m::RELEASE, 200.0)).fold(0.0, f64::max);
+        Some(super::rest::After::fed(1.0 + 14.0 * slowest / 1000.0))
+    }
+
+    fn rested(&mut self, samples: u32) {
+        self.makeup.rested(samples);
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

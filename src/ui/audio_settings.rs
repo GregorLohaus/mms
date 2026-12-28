@@ -19,15 +19,12 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
     let open = super::window::dialog(ctx, "Audio", |_| {}, |ui| {
     let hosts = audio::available_hosts();
     let mut settings = engine.settings.clone();
-    let current_host = settings.host.or_else(|| hosts.first().copied());
+    let current_host = settings.host.or_else(|| audio::automatic_host(&hosts));
 
     let mut cache: DeviceCache = ui.data(|d| d.get_temp(cache_id)).unwrap_or_default();
     if cache.host != current_host {
-        cache = DeviceCache {
-            host: current_host,
-            devices: current_host.map(audio::output_devices).unwrap_or_default(),
-            inputs: current_host.map(audio::input_devices).unwrap_or_default(),
-        };
+        let (devices, inputs) = current_host.map(|h| engine.devices(h)).unwrap_or_default();
+        cache = DeviceCache { host: current_host, devices, inputs };
     }
 
     widgets::table(ui, |table| {
@@ -38,8 +35,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         });
         table.row("Device", |ui| {
             if widgets::at_end(ui, |ui| widgets::segment(ui, false, "⟳").on_hover_text("Rescan devices").clicked()) {
-                cache.devices = current_host.map(audio::output_devices).unwrap_or_default();
-                cache.inputs = current_host.map(audio::input_devices).unwrap_or_default();
+                (cache.devices, cache.inputs) = current_host.map(|h| engine.devices(h)).unwrap_or_default();
                 engine.rescan_inputs();
             }
             let choices = std::iter::once((None, "Default".to_string())).chain(cache.devices.iter().map(|n| (Some(n.clone()), n.clone())));
@@ -48,21 +44,34 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
         table.row("Buffer", |ui| {
             widgets::Dropdown::new("audio_buffer").picks_on_enter().show_value(ui, &mut settings.buffer, BufferSize::OPTIONS.map(|o| (o, o.label())));
         });
+        if engine.has_panel() {
+            table.line(|ui| {
+                let hint = "Opens the ASIO driver's own window: which outputs and inputs it uses, its buffer and rate. If the sound doesn't follow a change there, press Restart.";
+                if widgets::segment(ui, false, "Driver Settings…").on_hover_text(hint).clicked() {
+                    engine.show_panel();
+                }
+            });
+        }
     });
 
     let mut input = engine.input_device().map(str::to_string);
     let inputs = engine.inputs();
     widgets::table(ui, |table| {
         table.heading("Input");
-        table.row("Device", |ui| {
-            let choices = std::iter::once((None, "Automatic".to_string())).chain(cache.inputs.iter().map(|n| (Some(n.clone()), n.clone())));
-            widgets::Dropdown::new("audio_input").picks_on_enter().show_value(ui, &mut input, choices).on_hover_text("What tracks record and monitor. Automatic takes the output device's own inputs when it has them, else the system's default input");
-        });
-        match &inputs.device {
-            Some(name) if input.is_none() => {
-                table.text("Using", name);
+        // An ASIO driver is the input as well as the output.
+        if engine.has_panel() {
+            table.text("Device", inputs.device.as_deref().unwrap_or("None")).on_hover_text("An ASIO driver is used alone, so its own inputs are recorded. Which they are is set in Driver Settings");
+        } else {
+            table.row("Device", |ui| {
+                let choices = std::iter::once((None, "Automatic".to_string())).chain(cache.inputs.iter().map(|n| (Some(n.clone()), n.clone())));
+                widgets::Dropdown::new("audio_input").picks_on_enter().show_value(ui, &mut input, choices).on_hover_text("What tracks record and monitor. Automatic takes the output device's own inputs when it has them, else the system's default input");
+            });
+            match &inputs.device {
+                Some(name) if input.is_none() => {
+                    table.text("Using", name);
+                }
+                _ => {}
             }
-            _ => {}
         }
         if inputs.device.is_some() {
             table.text("Channels", inputs.channels.to_string());
@@ -91,6 +100,10 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
 
     if settings.host != engine.settings.host {
         settings.device = None;
+        // Asked for before the new one plays: with ASIO nothing else can be then.
+        engine.stop();
+        cache.host = settings.host.or_else(|| audio::automatic_host(&hosts));
+        (cache.devices, cache.inputs) = cache.host.map(|h| engine.devices(h)).unwrap_or_default();
     }
     ui.data_mut(|d| d.insert_temp(cache_id, cache));
     if settings != engine.settings {
@@ -115,6 +128,19 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             for o in Oversampling::ALL {
                 if widgets::segment(ui, config.render_oversampling == o, o.label()).on_hover_text("The same for renders, bounces and exports, which needn't keep up with playing").clicked() {
                     crate::config::edit_settings(|c| c.render_oversampling = o);
+                }
+            }
+        });
+        table.row("Threads", |ui| {
+            let mut threads = config.audio_threads;
+            let all = audio::crew::available() as u32;
+            let choices = std::iter::once((0, format!("All ({all})"))).chain((1..=all.max(threads)).map(|n| (n, n.to_string())));
+            let hint = "On how many threads the tracks play and render. It sounds the same on any number; fewer leave more for other programs. No more are woken than there are tracks to play at once.";
+            widgets::Dropdown::new("audio_threads").picks_on_enter().show_value(ui, &mut threads, choices).on_hover_text(hint);
+            if threads != config.audio_threads {
+                crate::config::edit_settings(|c| c.audio_threads = threads);
+                if engine.is_running() {
+                    engine.restart();
                 }
             }
         });

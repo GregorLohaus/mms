@@ -90,6 +90,10 @@ pub fn edges(low: f64, high: f64) -> [f64; 2] {
 }
 
 impl Effect for DeEsser {
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        Some(super::rest::After::fed(0.5 + 14.0 * param(params, d::RELEASE, 25.0) / 1000.0))
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

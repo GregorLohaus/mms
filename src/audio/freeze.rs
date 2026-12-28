@@ -671,6 +671,12 @@ impl Effect for Freeze {
         self.clock.set_late(samples as usize);
     }
 
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        // Switched on, it waits for a moment to hold, or holds one.
+        let off = param(params, f::FREEZE, 0.0) < 0.5 && self.hold <= 0.0 && !self.holding;
+        off.then(|| super::rest::After::fed(f::REACH + 2.0 * LONGEST))
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

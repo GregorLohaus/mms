@@ -3291,3 +3291,34 @@ fn a_returns_tail_goes_on_after_what_was_sent_to_it() {
     }
     assert!(peak > 0.05, "{peak}");
 }
+
+/// On several threads the tracks play just what they do one after another: what goes into groups,
+/// returns, keys and inputs from others is there, and is added up in the same order.
+#[test]
+fn several_threads_play_what_one_does() {
+    use crate::model::Device;
+    // Keyed by one that is played after it, so it hears that a slice late, and by one before it.
+    let mut project = Project::demo();
+    let (first, last) = (project.tracks[1].id, project.tracks[project.tracks.len() - 1].id);
+    for (t, source) in [(2, last), (project.tracks.len() - 1, first)] {
+        let id = project.new_id();
+        let mut ducker = Device::create("Compressor", id).unwrap();
+        ducker.sidechain = Some(crate::model::AudioSource::Track(source));
+        project.tracks[t].insert_device(ducker);
+    }
+    let play = |lanes: usize| {
+        let mut rig = Rig::new();
+        rig.renderer.share(super::crew::Crew::of(lanes, None), true);
+        rig.sync(&project, true);
+        rig.commands.push(Command::Seek { beat: 150.0, seq: 1 }).ok();
+        rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+        capture(&mut rig, 6.0)
+    };
+    let one = play(1);
+    assert!(rms(&one) > 0.01, "there is something to hear");
+    for lanes in [2, 4, 8] {
+        let several = play(lanes);
+        let differs = one.iter().zip(&several).position(|(a, b)| a.to_bits() != b.to_bits());
+        assert_eq!(differs, None, "with {lanes} threads");
+    }
+}

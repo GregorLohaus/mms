@@ -334,6 +334,12 @@ impl Instrument for DrumMachine {
         }
     }
 
+    fn rests(&self, ctx: &Context, _params: &[f32]) -> Option<super::rest::After> {
+        let struck = self.pending.iter().any(Option::is_some) || self.running.iter().any(Option::is_some) || self.samplers.iter().any(|s| s.hits.iter().any(|h| h.active));
+        let drums = self.synths.iter().map(|d| d.rests(ctx, &[])).chain(self.kicks.iter().map(|k| k.rests(ctx, &[])));
+        drums.fold((!struck).then(|| super::rest::After::fed(6.5)), |all, one| Some(all?.and(one?)))
+    }
+
     fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         self.play(ctx, params, samples, std::slice::from_mut(out));
     }

@@ -359,6 +359,12 @@ impl Instrument for InstrumentScript {
         self.bars.copy(bars);
     }
 
+    fn rests(&self, _ctx: &Context, _params: &[f32]) -> Option<super::rest::After> {
+        let mut all = self.now.iter().chain(self.leaving.iter().flatten());
+        (!all.any(|p| p.sounds())).then_some(super::rest::After { fed: RESTS, heard: RESTS })
+    }
+
+
     fn follow_zones(&mut self, set: &Arc<Set>) {
         let Some(now) = self.now.as_mut().filter(|now| now.set.as_ref().is_none_or(|s| !Arc::ptr_eq(s, set))) else { return };
         now.voices.iter_mut().filter(|v| v.note.active).for_each(|v| v.wiring.follow(set));

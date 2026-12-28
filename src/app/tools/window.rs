@@ -377,6 +377,7 @@ const SETTINGS_: &[Param] = &[
     Param::new("clip_opacity", Kind::Number { least: 0.0, most: 100.0, unit: "percent" }, "How solid clips are in the arrangement"),
     Param::new("oversampling", Kind::Choice(oversampling), "How much faster than the output distortion and synths run while playing"),
     Param::new("render_oversampling", Kind::Choice(oversampling), "The same for exports"),
+    Param::new("audio_threads", Kind::count(0, 256), "On how many threads the tracks play and render: 0 for as many as the computer runs at once"),
     Param::new("name", Kind::Text, "What others in a session see the user as"),
     Param::new("relay", Kind::Text, "The address of a relay of the user's own for sessions; empty for public ones"),
     Param::new("audio_input", Kind::Text, "The device to record from by its name, or auto"),
@@ -465,6 +466,7 @@ fn shortcut(args: &Args) -> Result<crate::keymap::Action, String> {
 fn set(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     something(args, SETTINGS_)?;
     let mut c = crate::config::settings();
+    let threads = c.audio_threads;
     c.preview_autoplay = args.get("preview_autoplay").unwrap_or(c.preview_autoplay);
     c.preview_volume = args.get("preview_volume").unwrap_or(c.preview_volume);
     c.auto_stretch = args.get("auto_stretch").unwrap_or(c.auto_stretch);
@@ -473,6 +475,7 @@ fn set(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     c.device_params = args.get::<String>("device_params").and_then(|key| DeviceParams::from_key(&key)).unwrap_or(c.device_params);
     c.device_sort = args.get::<String>("device_sort").and_then(|key| DeviceSort::from_key(&key)).unwrap_or(c.device_sort);
     c.clip_opacity = args.get::<f64>("clip_opacity").map_or(c.clip_opacity, |percent| percent.round() / 100.0);
+    c.audio_threads = args.get("audio_threads").unwrap_or(c.audio_threads);
     c.render_oversampling = args.get::<String>("render_oversampling").and_then(|key| Oversampling::from_key(&key)).unwrap_or(c.render_oversampling);
     if let Some(oversampling) = args.get::<String>("oversampling").and_then(|key| Oversampling::from_key(&key)) {
         c.oversampling = oversampling;
@@ -484,7 +487,11 @@ fn set(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     }
     c.name = args.get("name").unwrap_or(c.name);
     c.relay = args.get("relay").unwrap_or(c.relay);
+    let threads = c.audio_threads != threads;
     crate::config::set_settings(c);
+    if threads && app.audio.is_running() {
+        app.audio.restart();
+    }
     let s = &mut app.project.settings;
     for (setting, name) in [(&mut s.metronome, "metronome"), (&mut s.comping, "comping"), (&mut s.input_quantize, "input_quantize")] {
         *setting = args.get(name).unwrap_or(*setting);

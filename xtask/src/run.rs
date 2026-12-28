@@ -51,6 +51,11 @@ pub fn version() -> Result<String> {
 }
 
 pub fn sha256(file: &Path) -> Result<String> {
+    if cfg!(windows) {
+        // A line that names the file, the checksum, and a line that says it went well.
+        let said = read(Command::new("certutil").arg("-hashfile").arg(file).arg("SHA256"))?;
+        return said.lines().map(str::trim).find(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit())).map(str::to_owned).ok_or(said);
+    }
     let line = read(Command::new("shasum").args(["-a", "256"]).arg(file))?;
     Ok(line.split_whitespace().next().unwrap_or_default().trim_start_matches('\\').to_owned())
 }

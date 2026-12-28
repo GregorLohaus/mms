@@ -145,6 +145,20 @@ impl Effect for Time {
         self.reread();
     }
 
+    fn rests(&self, ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        // As far back as its shape reaches.
+        let reach = crate::model::beats_to_seconds(time::REACH * self.length, ctx.tempo.max(1.0)).min(KEPT);
+        Some(super::rest::After::fed(0.5 + reach))
+    }
+
+    fn rested(&mut self, samples: u32) {
+        let reach = time::REACH * self.length / self.clock.pace.max(1e-9);
+        self.tape.skip(samples as u64, reach as u64 + 2 * LATENCY as u64);
+        self.clock.skip(samples as u64);
+        self.player.reset();
+        self.reread();
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

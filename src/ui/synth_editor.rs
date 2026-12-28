@@ -683,7 +683,7 @@ pub(super) fn tuning(table: &mut Table<'_>, track: &mut Track, device: Uid, sess
     table.row("Tuning", |ui| combo(ui, track, device, index));
     table.line(|ui| {
         if widgets::segment(ui, false, "Load scale…").on_hover_text("A Scala .scl file: its degrees from the root").clicked()
-            && let Some(path) = rfd::FileDialog::new().add_filter("Scala scale", &["scl"]).set_title("Load scale").pick_file()
+            && let Some(path) = crate::platform::file_dialog().add_filter("Scala scale", &["scl"]).set_title("Load scale").pick_file()
             && let Ok(text) = std::fs::read_to_string(&path)
             && let Some(tuning) = crate::model::Tuning::parse_scl(&path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned()), &text)
             && let Some(d) = track.devices.iter_mut().find(|d| d.id == device)

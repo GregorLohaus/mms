@@ -202,6 +202,11 @@ impl DynamicEq {
 }
 
 impl Effect for DynamicEq {
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        let slowest = (0..d::BANDS).map(|b| param(params, b * d::BAND_PARAMS + d::RELEASE, 200.0)).fold(0.0, f64::max);
+        Some(super::rest::After::fed(0.5 + 14.0 * slowest / 1000.0))
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

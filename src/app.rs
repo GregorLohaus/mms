@@ -106,6 +106,7 @@ pub fn new_project() -> (Project, crate::session::Selection) {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
+        crate::platform::opened(cc);
         crate::keymap::load();
         theme::load(&cc.egui_ctx);
         let waker: crate::plugin::Waker = {
@@ -278,7 +279,7 @@ impl App {
     }
 
     fn file_dialog(&self) -> rfd::FileDialog {
-        let dialog = rfd::FileDialog::new().add_filter("mms project", &[file::EXTENSION]);
+        let dialog = crate::platform::file_dialog().add_filter("mms project", &[file::EXTENSION]);
         match self.path.as_ref().and_then(|p| p.parent()) {
             Some(dir) => dialog.set_directory(dir),
             None => dialog,

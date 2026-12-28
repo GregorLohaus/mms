@@ -588,6 +588,10 @@ impl Instrument for DrumSynth {
         }
     }
 
+    fn rests(&self, _ctx: &Context, _params: &[f32]) -> Option<super::rest::After> {
+        (!self.voices.iter().any(|v| v.active)).then(|| super::rest::After::fed(0.5))
+    }
+
     fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let s = Settings::read(params);
         let rate = ctx.sample_rate as f64;

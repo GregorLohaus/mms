@@ -45,6 +45,11 @@ impl PitchShifter {
 }
 
 impl Effect for PitchShifter {
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        let turn = crate::model::delay::lasts(p::TIMING.beats(params), param(params, p::TIME, 0.0), _ctx.tempo) + 0.3;
+        Some(super::rest::After::echoes(turn, (param(params, p::FEEDBACK, 0.0) / 100.0).clamp(0.0, 0.98)))
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

@@ -17,6 +17,18 @@ pub fn input_devices(host: cpal::HostId) -> Vec<String> {
     cpal::host_from_id(host).ok().and_then(|h| h.input_devices().ok()).map(|devices| devices.map(|d| d.to_string()).collect()).unwrap_or_default()
 }
 
+/// Whether only one device of `host` can be used at a time, in and out: as with ASIO, whose other devices
+/// can't even be asked for while one plays.
+pub fn one_at_a_time(host: Option<cpal::HostId>) -> bool {
+    #[cfg(all(windows, feature = "asio"))]
+    return host == Some(cpal::HostId::Asio);
+    #[cfg(not(all(windows, feature = "asio")))]
+    {
+        let _ = host;
+        false
+    }
+}
+
 fn host(id: Option<cpal::HostId>) -> Result<cpal::Host, String> {
     match id {
         Some(id) => cpal::host_from_id(id).map_err(|e| e.to_string()),
@@ -26,7 +38,13 @@ fn host(id: Option<cpal::HostId>) -> Result<cpal::Host, String> {
 
 /// The input device to use: the one asked for by name, else the output device's own inputs when
 /// it has them (an audio interface), else the system's default input.
-fn choose(host: &cpal::Host, wanted: Option<&str>, output: Option<&str>) -> Result<cpal::Device, String> {
+///
+/// `open` is the output device where nothing but it can be used meanwhile (`one_at_a_time`): it is
+/// then the input as well, whatever is asked for.
+fn choose(host: &cpal::Host, wanted: Option<&str>, output: Option<&str>, open: Option<&cpal::Device>) -> Result<cpal::Device, String> {
+    if let Some(open) = open {
+        return if open.supports_input() { Ok(open.clone()) } else { Err(format!("\"{open}\" has no inputs")) };
+    }
     if let Some(name) = wanted {
         return host.input_devices().map_err(|e| e.to_string())?.find(|d| d.to_string() == name).ok_or_else(|| format!("Input device \"{name}\" not found"));
     }
@@ -41,9 +59,9 @@ fn choose(host: &cpal::Host, wanted: Option<&str>, output: Option<&str>) -> Resu
 }
 
 /// The input device that would be used and how many channels it has, without opening it.
-pub fn probe(host_id: Option<cpal::HostId>, wanted: Option<&str>, output: Option<&str>) -> Result<(String, u16), String> {
+pub fn probe(host_id: Option<cpal::HostId>, wanted: Option<&str>, output: Option<&str>, open: Option<&cpal::Device>) -> Result<(String, u16), String> {
     let host = host(host_id)?;
-    let device = choose(&host, wanted, output)?;
+    let device = choose(&host, wanted, output, open)?;
     let channels = device.default_input_config().map_err(|e| e.to_string())?.channels();
     Ok((device.to_string(), channels))
 }
@@ -52,7 +70,7 @@ pub fn probe(host_id: Option<cpal::HostId>, wanted: Option<&str>, output: Option
 /// channels as it has.
 pub fn open_device(host_id: Option<cpal::HostId>, wanted: Option<&str>, output: Option<&str>, rate: u32) -> Result<(cpal::Stream, Reader, Opened), String> {
     let host = host(host_id)?;
-    let device = choose(&host, wanted, output)?;
+    let device = choose(&host, wanted, output, None)?;
     let configs: Vec<cpal::SupportedStreamConfigRange> = device.supported_input_configs().map(|c| c.collect()).unwrap_or_default();
     let rank = |c: &cpal::SupportedStreamConfigRange| (c.sample_format() == SampleFormat::F32, c.channels());
     let at_rate = configs.iter().filter(|c| c.min_sample_rate() <= rate && c.max_sample_rate() >= rate).max_by_key(|c| rank(c));
@@ -69,6 +87,7 @@ pub fn open_device(host_id: Option<cpal::HostId>, wanted: Option<&str>, output: 
         SampleFormat::F64 => build::<f64>(&device, &config, feed),
         SampleFormat::I16 => build::<i16>(&device, &config, feed),
         SampleFormat::I32 => build::<i32>(&device, &config, feed),
+        SampleFormat::I24 => build::<cpal::I24>(&device, &config, feed),
         SampleFormat::U16 => build::<u16>(&device, &config, feed),
         SampleFormat::U8 => build::<u8>(&device, &config, feed),
         other => return Err(format!("Unsupported input sample format {other}")),
@@ -94,7 +113,17 @@ where
             |_| {},
             Some(std::time::Duration::from_secs(3)),
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| explain(&e))
+}
+
+/// What `error` says of a device, in words that help where Windows only gives a number.
+pub fn explain(error: &cpal::Error) -> String {
+    let said = error.to_string();
+    // AUDCLNT_E_DEVICE_IN_USE
+    if said.contains("-2004287478") {
+        return "Another program has this device to itself, or an ASIO driver such as ASIO4ALL has: nothing else can play on it or be recorded from it meanwhile".into();
+    }
+    said
 }
 
 /// Why an open input may have brought only silence, and what to do about it.
@@ -132,30 +161,39 @@ mod system {
 }
 
 /// On Windows the default output device recorded back (WASAPI loopback). It holds mms's own sound
-/// as well: leaving one program out needs a process loopback, which cpal doesn't open.
+/// as well: leaving one program out needs a process loopback, which cpal doesn't open. Whatever mms plays
+/// through, it is WASAPI's: ASIO goes past what the system plays.
+///
+/// While nothing plays, a loopback brings nothing at all, not even silence, and a recording would have a
+/// hole there, where it ends. So silence is played to the same device for as long as it is open.
 #[cfg(windows)]
 mod system {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     use super::super::input::Reader;
 
-    pub fn available(host_id: Option<cpal::HostId>) -> Result<(), String> {
-        super::host(host_id)?.default_output_device().map(|_| ()).ok_or_else(|| "No output device to record".into())
+    pub fn available(_: Option<cpal::HostId>) -> Result<(), String> {
+        super::host(Some(cpal::HostId::Wasapi))?.default_output_device().map(|_| ()).ok_or_else(|| "No output device to record".into())
     }
 
-    pub fn open(host_id: Option<cpal::HostId>, rate: u32) -> Result<(Box<dyn std::any::Any>, Reader), String> {
-        let host = super::host(host_id)?;
+    pub fn open(_: Option<cpal::HostId>, rate: u32) -> Result<(Box<dyn std::any::Any>, Reader), String> {
+        let host = super::host(Some(cpal::HostId::Wasapi))?;
         let device = host.default_output_device().ok_or("No output device to record")?;
-        let supported = device.default_output_config().map_err(|e| e.to_string())?;
+        let supported = device.default_output_config().map_err(|e| super::explain(&e))?;
         let config = supported.config();
         let (feed, reader) = super::input::ring(2, config.sample_rate, rate);
-        let stream = match supported.sample_format() {
-            cpal::SampleFormat::F32 => super::build::<f32>(&device, &config, feed),
-            cpal::SampleFormat::I16 => super::build::<i16>(&device, &config, feed),
+        let (silence, stream) = match supported.sample_format() {
+            cpal::SampleFormat::F32 => (silence::<f32>(&device, &config)?, super::build::<f32>(&device, &config, feed)?),
+            cpal::SampleFormat::I16 => (silence::<i16>(&device, &config)?, super::build::<i16>(&device, &config, feed)?),
             other => return Err(format!("Unsupported sample format {other}")),
-        }?;
+        };
+        silence.play().map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
-        Ok((Box::new(stream), reader))
+        Ok((Box::new((stream, silence)), reader))
+    }
+
+    fn silence<T: cpal::SizedSample>(device: &cpal::Device, config: &cpal::StreamConfig) -> Result<cpal::Stream, String> {
+        device.build_output_stream::<T, _, _>(*config, |data, _| data.fill(T::EQUILIBRIUM), |_| {}, Some(std::time::Duration::from_secs(3))).map_err(|e| super::explain(&e))
     }
 }
 

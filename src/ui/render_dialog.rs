@@ -82,7 +82,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, n
             }
             None => {
                 if widgets::segment(ui, false, "Render…").clicked()
-                    && let Some(path) = rfd::FileDialog::new()
+                    && let Some(path) = crate::platform::file_dialog()
                         .set_title("Render to")
                         .add_filter(format.label(), &[format.ext()])
                         .set_file_name(format!("{name}.{}", format.ext()))

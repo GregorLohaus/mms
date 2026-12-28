@@ -332,6 +332,16 @@ impl Effect for Saturator {
         self.last = Some(super::Probe { input, output: peak(buf, n), gain: 1.0, makeup: auto.then(|| self.makeup.db() as f32), ..Default::default() });
     }
 
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        // Its tape hisses while the song plays.
+        let hisses = param(params, s::NOISE, s::NO_NOISE) > s::NO_NOISE && _ctx.playing;
+        (!hisses).then(|| super::rest::After::fed(0.5))
+    }
+
+    fn rested(&mut self, samples: u32) {
+        self.makeup.rested(samples);
+    }
+
     fn probe(&self) -> Option<super::Probe> {
         self.last
     }

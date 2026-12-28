@@ -688,6 +688,10 @@ impl Instrument for StringSynth {
         }
     }
 
+    fn rests(&self, _ctx: &Context, _params: &[f32]) -> Option<super::rest::After> {
+        (!self.voices.iter().any(|v| v.active)).then(|| super::rest::After::fed(3.0))
+    }
+
     fn render(&mut self, ctx: &Context, params: &[f32], samples: &[Option<Arc<AudioBuffer>>], out: &mut Block) {
         let rate = self.rate;
         let dt = 1.0 / rate;

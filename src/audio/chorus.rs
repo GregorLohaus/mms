@@ -48,6 +48,8 @@ pub struct Chorus {
     write: usize,
     /// Where the wave is, from 0 to 1.
     phase: f64,
+    /// How far the phase goes in a sample.
+    pace: f64,
     /// The Delay and Depth as they settle, in milliseconds, how many copies there are, the Spread
     /// (0 to 1) and how much of each shape the wave has. The Delay is negative before the first block.
     delay: f64,
@@ -82,6 +84,7 @@ impl Chorus {
             lines: [vec![0.0; len], vec![0.0; len]],
             write: 0,
             phase: 0.0,
+            pace: 0.0,
             delay: -1.0,
             depth: 0.0,
             voices: 1.0,
@@ -204,7 +207,8 @@ impl Effect for Chorus {
             buf.r[i] = out[1] as f32;
             self.write = (self.write + 1) & (len - 1);
             let rate = if synced { 1.0 / crate::model::beats_to_seconds(crate::model::note_value(param(params, c::DIVISION, 5.0) as f32, param(params, c::FEEL, 0.0) as f32).max(1e-3), ctx.tempo) } else { glide.at(c::RATE, i, 0.6) };
-            self.phase = (self.phase + rate / sr).rem_euclid(1.0);
+            self.pace = rate / sr;
+            self.phase = (self.phase + self.pace).rem_euclid(1.0);
         }
         // Copies no longer sung start afresh when they are again.
         let sung = self.voices.ceil() as usize;
@@ -212,6 +216,15 @@ impl Effect for Chorus {
             side[sung..].fill(-1.0);
         }
         self.last = Some(super::Probe { input, output: peak(buf, ctx.len), gain: 1.0, phase: self.phase as f32, ..Default::default() });
+    }
+
+    fn rests(&self, _ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        Some(super::rest::After::echoes(0.055, (param(params, c::FEEDBACK, 0.0) / 100.0).abs().min(0.98)))
+    }
+
+    fn rested(&mut self, samples: u32) {
+        self.phase = (self.phase + self.pace * samples as f64).rem_euclid(1.0);
+        self.was = [[-1.0; c::MOST]; 2];
     }
 
     fn probe(&self) -> Option<super::Probe> {

@@ -192,7 +192,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             }
             table.line(|ui| {
                 if widgets::segment(ui, false, "+ Add Folder…").clicked()
-                    && let Some(dir) = rfd::FileDialog::new().set_title("Add browser folder").pick_folder()
+                    && let Some(dir) = crate::platform::file_dialog().set_title("Add browser folder").pick_folder()
                     && !settings.browser_folders.contains(&dir)
                 {
                     crate::sandbox::keep(&dir);
@@ -247,7 +247,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session) {
             }
             table.line(|ui| {
                 if widgets::segment(ui, false, "+ Add Folder…").on_hover_text("CLAP, VST3 and OFX plugins in this folder and up to three levels below are scanned").clicked()
-                    && let Some(dir) = rfd::FileDialog::new().set_title("Add plugin folder").pick_folder()
+                    && let Some(dir) = crate::platform::file_dialog().set_title("Add plugin folder").pick_folder()
                     && !session.plugin_paths.contains(&dir)
                 {
                     crate::sandbox::keep(&dir);

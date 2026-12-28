@@ -2019,7 +2019,7 @@ Panels go in the docks at the window's sides, in its middle, or in windows of th
 
 `input` gives mms pointer movements, clicks, drags, scrolling, keys and text as if the user had made them, some each frame, and answers once all have been taken in. That says nothing of what came of them: where things are, what has the keyboard, the zoom and the tool decide, so it takes a `screenshot` before and after. They stay within mms: the system's pointer doesn't move, and neither a plugin's own window nor a dialog of the system gets any.
 
-On macOS, where the top bar is the window's title bar (drag it to move the window, double-click it as any title bar), the window's close, minimise and zoom buttons are the system's and not in a screenshot: their place at the bar's left end is empty.
+On macOS, where the top bar is the window's title bar (drag it to move the window, double-click it as any title bar), the window's close, minimise and zoom buttons are the system's and not in a screenshot: their place at the bar's left end is empty. On Windows the top bar is the title bar too, with the buttons at its right end.
 
 With `ctrl` held, both Ctrl and Cmd are; `cmd` is Cmd alone, as mms's shortcuts on macOS are. Cmd with C, X and V copies, cuts and pastes with mms's own clipboard.
 

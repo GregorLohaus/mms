@@ -821,7 +821,7 @@ pub fn scrolled<R>(ui: &mut Ui, id_salt: impl std::hash::Hash, add: impl FnOnce(
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false])
         // Where a bar is the window's title bar, dragging it moves the window.
-        .scroll_source(egui::scroll_area::ScrollSource { drag: !cfg!(target_os = "macos"), ..Default::default() })
+        .scroll_source(egui::scroll_area::ScrollSource { drag: !cfg!(any(target_os = "macos", windows)), ..Default::default() })
         .show(ui, |ui| ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), add).inner)
 }
 

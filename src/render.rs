@@ -134,16 +134,19 @@ impl Drop for Job {
     }
 }
 
+/// The files the clips that are heard play, their takes' too, each with the notes of it changed.
+fn clip_files(project: &Project) -> impl Iterator<Item = (&Path, &crate::model::PitchEdits)> {
+    let clips = project.tracks.iter().flat_map(|t| &t.clips).filter(|c| !c.muted);
+    let media = clips.filter_map(|c| match &c.content {
+        ClipContent::Audio(m) | ClipContent::Video(m) => Some(m),
+        ClipContent::Midi(_) | ClipContent::Animation(_) => None,
+    });
+    media.flat_map(|m| m.files()).map(|(_, path, pitch)| (path, pitch))
+}
+
 fn media_paths(project: &Project) -> Vec<PathBuf> {
-    let mut paths: Vec<PathBuf> = project
-        .tracks
-        .iter()
-        .flat_map(|t| &t.clips)
-        .filter(|c| !c.muted)
-        .filter_map(|c| match &c.content {
-            ClipContent::Audio(m) | ClipContent::Video(m) => m.path.clone(),
-            ClipContent::Midi(_) | ClipContent::Animation(_) => None,
-        })
+    let mut paths: Vec<PathBuf> = clip_files(project)
+        .map(|(path, _)| path.to_path_buf())
         .chain(project.with_master().flat_map(|t| &t.devices).filter(|d| d.on()).filter(|d| !d.reads_samples()).flat_map(|d| d.samples.iter().flatten().filter(|m| !m.is_film()).filter_map(|m| m.path.clone())))
         .collect();
     paths.sort();
@@ -197,7 +200,8 @@ pub fn decoding(project: &Project, media: &mut MediaCache) -> usize {
     let scripts = scripts.map(|(said, samples)| said.as_ref().as_ref().ok().and_then(|s| s.instrument()).map_or(0, |plan| crate::audio::sampler::script_waiting(plan, samples, media))).sum::<usize>();
     let films: Vec<&crate::model::MediaRef> = project.with_master().flat_map(|t| &t.devices).filter(|d| d.on() && !d.reads_samples()).flat_map(|d| d.films()).collect();
     let films = films.into_iter().filter(|f| media.played(f).is_none() && media.played_error(f).is_none()).count();
-    samplers + scripts + films + media_paths(project).iter().filter(|p| media.audio(p).is_none() && media.audio_error(p).is_none()).count()
+    let notes = clip_files(project).filter(|(path, pitch)| media.retuning(path, pitch)).count();
+    samplers + scripts + films + notes + media_paths(project).iter().filter(|p| media.audio(p).is_none() && media.audio_error(p).is_none()).count()
 }
 
 /// How many exports were started, to tell apart what each writes meanwhile.

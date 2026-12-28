@@ -286,7 +286,7 @@ fn write(project: &mut Project, lane: &Lane, range: Option<(f64, f64)>, w: &Writ
                         let id = k as u32 + 1;
                         let material = offset + (at - s);
                         let shift = seconds(frame) - m.source_at(material, spb);
-                        m.takes.push(AudioTake { id, path: Some(lane.path.clone()), media: m.id.clone(), shift });
+                        m.takes.push(AudioTake { id, path: Some(lane.path.clone()), media: m.id.clone(), shift, pitch: Default::default() });
                         let (a, b) = snap(material, material + length, offset, offset + e - s);
                         m.comp_range(id, a, b);
                     }
@@ -305,7 +305,7 @@ fn write(project: &mut Project, lane: &Lane, range: Option<(f64, f64)>, w: &Writ
                 let id = lane.first_take + k as u32;
                 let material = offset + (at - start);
                 let shift = seconds(frame) - m.source_at(material, spb);
-                m.takes.push(AudioTake { id, path: Some(lane.path.clone()), media: media.clone(), shift });
+                m.takes.push(AudioTake { id, path: Some(lane.path.clone()), media: media.clone(), shift, pitch: Default::default() });
                 let (a, b) = range.map_or((material, material + length), |(s, e)| snap(material, material + length, offset + (s - start), offset + (e - start)));
                 m.comp_range(id, a, b);
             }

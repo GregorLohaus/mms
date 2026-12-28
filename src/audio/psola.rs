@@ -16,6 +16,10 @@
 //! seam. Where there is no pitch the grains are 5 ms apart and laid down where they were taken, which
 //! gives the input back exactly, as does moving nothing.
 //!
+//! A voice known from end to end ([`Voice::known`], a clip's) is laid down again by
+//! [`Voice::relaid`]: followed out to where each stretch of it begins and ends, and back in step with
+//! what is around it there, which the live one can't be, not knowing what comes.
+//!
 //! It is late by the YIN frame's reach past the middle it finds a pitch for, a grain's reach past
 //! that, and a quarter period to find the pulse in, all of the longest period it finds (that of
 //! 70 Hz): 1548 samples at 48 kHz ([`latency`]).
@@ -274,6 +278,20 @@ impl Voice {
         }
     }
 
+    /// All of `sound` (its sides, silent past their ends) from sample `from` to `to`, its pitch
+    /// `found` before, in order, its samples counted from `from` as those taken in are.
+    pub fn known(rate: f64, sound: [&[f32]; 2], from: i64, to: i64, found: impl Iterator<Item = Found>) -> Self {
+        let mut voice = Self::new(rate);
+        voice.n = to - from;
+        voice.ring = (voice.n as usize + 1).next_power_of_two().max(voice.ring);
+        let side = |c: usize| (from..to).map(|i| usize::try_from(i).ok().and_then(|i| sound[c].get(i)).map_or(0.0, |v| *v as f64)).chain(std::iter::repeat(0.0)).take(voice.ring).collect::<Vec<f64>>();
+        let (left, right) = (side(0), side(1));
+        let mix = left.iter().zip(&right).map(|(l, r)| 0.5 * (l + r)).collect();
+        voice.input = [left, right, mix];
+        voice.found = found.collect();
+        voice
+    }
+
     /// Forgets all it took in.
     pub fn clear(&mut self) {
         self.input.iter_mut().for_each(|x| x.fill(0.0));
@@ -388,6 +406,11 @@ impl Voice {
     /// How far after `t` the sound is most like it is about `t`, near a `period` on: the period
     /// there, between samples, as the waveform has it.
     fn next(&self, t: f64, period: f64) -> f64 {
+        self.beside(t, period, 1).0
+    }
+
+    /// The same after `t` (`way` 1) or before it (−1), and how alike they are: 1 for the same.
+    fn beside(&self, t: f64, period: f64, way: i64) -> (f64, f64) {
         let half = (0.5 * period).ceil() as i64;
         let t = t.round() as i64;
         let reach = (SEARCH * period).ceil().max(2.0);
@@ -397,7 +420,7 @@ impl Voice {
         let like = |lag: i64| {
             let (mut both, mut all) = (0.0, 1e-12);
             for k in (t - half..=t + half).step_by(every) {
-                let (a, b) = (self.input[2][self.slot(k)], self.input[2][self.slot(k + lag)]);
+                let (a, b) = (self.input[2][self.slot(k)], self.input[2][self.slot(k + way * lag)]);
                 both += a * b;
                 all += a * a + b * b;
             }
@@ -416,7 +439,8 @@ impl Voice {
             (before, last) = (last, r);
         }
         let bend = about.0 - 2.0 * best.1 + about.1;
-        if best.0 <= lo || best.0 >= hi || bend >= 0.0 { period } else { best.0 as f64 + (0.5 * (about.0 - about.1) / bend).clamp(-0.5, 0.5) }
+        let by = if best.0 <= lo || best.0 >= hi || bend >= 0.0 { period } else { best.0 as f64 + (0.5 * (about.0 - about.1) / bend).clamp(-0.5, 0.5) };
+        (by, best.1)
     }
 
     /// The newest sample a grain may be centred on and be read from, but for its own reach.
@@ -500,6 +524,13 @@ impl Periods {
         self.marks.push_back(Mark { at: from, pulse: 0.0, period });
         self.begun = true;
     }
+}
+
+/// How much louder grains are laid down `close` times as close together as they were, for a voice to
+/// be as loud as it was: closer than they are long they add up to more of the same, further apart to
+/// less.
+fn loudness(close: f64) -> f64 {
+    (close.ln().abs() * 0.5).exp()
 }
 
 /// A grain laid down.
@@ -758,9 +789,8 @@ impl Grains {
         self.periods.begun = false;
         let late = at - mark.at;
         let half = mark.period / pace;
-        // Closer together than they are long they add up to more of the same, further apart to less.
         let close = up / pace;
-        let gain = if self.even { 1.0 } else { (close.ln().abs() * 0.5).exp() };
+        let gain = if self.even { 1.0 } else { loudness(close) };
         self.least_to = if self.even { 0.0 } else { (1.0 - close).max(0.0) };
         // Read faster or slower about the same moment of the period each, wherever its pulse is.
         let centre = |pulse: f64| (at + pulse / pace, late + pulse * (1.0 / pace - 1.0));
@@ -777,5 +807,146 @@ impl Grains {
         self.laid = Laid { at, late, pulse: mark.pulse, period: mark.period, unvoiced: 0 };
         self.fresh = false;
         true
+    }
+}
+
+/// How far a voice laid down again may be off the pitch asked for, to come back in step where it
+/// ends: as a share of it, all along (2 cents), and where nothing it must be in step with is next to it
+/// (3). What that leaves goes into the glides next to parts that aren't moved.
+const OFF: f64 = 0.0012;
+const OFF_ENDING: f64 = 0.0017;
+/// How alike two periods are for a voice to go on (or have begun) past where a pitch was found, and
+/// how loud the further one must be against the nearer, as a share of its power.
+const ALIKE: f64 = 0.8;
+const FADED: f64 = 0.01;
+
+/// A stretch of a voice to be laid down again (see [`Voice::relaid`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Stretch {
+    /// Where it starts and ends, a pitch found all the way between.
+    pub from: f64,
+    pub to: f64,
+    /// How far the voice may be followed before its start and past its end, for a voice that begins
+    /// or ends there; 0 where it goes on, as it was.
+    pub before: f64,
+    pub after: f64,
+    /// How long the glides are to parts that go on.
+    pub glide: f64,
+}
+
+impl Voice {
+    /// The mean power over the period about `t`.
+    fn power(&self, t: f64, period: f64) -> f64 {
+        let half = (0.5 * period).ceil() as i64;
+        let t = t.round() as i64;
+        (t - half..=t + half).map(|k| self.input[2][self.slot(k)].powi(2)).sum::<f64>() / (2 * half + 1) as f64
+    }
+
+    /// Follows its periods on from `mark`, `way` 1 or −1, no further than `reach`, for as long as
+    /// each is like the last.
+    fn trail(&self, mark: Mark, way: i64, reach: f64) -> Vec<Mark> {
+        let mut trail: Vec<Mark> = Vec::new();
+        let mut last = mark;
+        let loud = self.power(mark.at, mark.period);
+        loop {
+            let (by, alike) = self.beside(last.at, last.period, way);
+            let at = last.at + way as f64 * by;
+            let inside = at - 2.0 * last.period > 0.0 && at + 2.0 * last.period < self.newest();
+            if !inside || (at - mark.at).abs() > reach || alike < ALIKE || self.power(at, last.period) < FADED * loud {
+                return trail;
+            }
+            last = Mark { at, ..last };
+            trail.push(last);
+        }
+    }
+
+    /// `stretch` of it laid down again as `shift` moves it at each moment: from which sample on, and
+    /// its sides. It is what it was at its first and last sample, and in step with it there, or as
+    /// near as it can be where the voice ends. None where it has no period to go by.
+    pub fn relaid(&self, stretch: Stretch, shift: impl Fn(f64) -> Shift) -> Option<(i64, [Vec<f32>; 2])> {
+        let period = self.period(stretch.from);
+        if period <= 0.0 {
+            return None;
+        }
+        // Its periods, from the first whole one of it to the last, and past them.
+        let mut periods = Periods::new();
+        periods.start(self, stretch.from + if stretch.before > 0.0 { 0.0 } else { 0.5 * period }, period);
+        periods.follow(self, stretch.to);
+        if stretch.after <= 0.0 {
+            while periods.marks.back().is_some_and(|m| m.at > stretch.to) {
+                periods.marks.pop_back();
+            }
+        }
+        let (first, last) = (*periods.marks.front()?, *periods.marks.back()?);
+        if stretch.before > 0.0 {
+            self.trail(first, -1, stretch.before).into_iter().for_each(|m| periods.marks.push_front(m));
+        }
+        if stretch.after > 0.0 {
+            periods.marks.extend(self.trail(last, 1, stretch.after));
+        }
+        let (first, last) = (*periods.marks.front()?, *periods.marks.back()?);
+        let up = |t: f64| 2f64.powf(shift(t).pitch / 12.0);
+        // Where grains go: a moved period apart, from the first period to the last.
+        let period_at = |t: f64| Some(self.period(t)).filter(|p| *p > 0.0).unwrap_or(if t < stretch.from { first.period } else { last.period });
+        let mut at = vec![first.at];
+        while let Some(t) = at.last().copied().filter(|t| *t < last.at) {
+            at.push(t + period_at(t) / up(t));
+        }
+        if at.len() > 2 && at[at.len() - 1] - last.at > last.at - at[at.len() - 2] {
+            at.pop();
+        }
+        if at.len() < 3 {
+            return None;
+        }
+        // The last lands on the last period: each step a little longer or shorter for it, and over
+        // the glides more, where that isn't enough.
+        let off = last.at - at[at.len() - 1];
+        let length = last.at - first.at;
+        let tied = [stretch.before <= 0.0, stretch.after <= 0.0];
+        let most = length * if tied == [false; 2] { OFF_ENDING } else { OFF };
+        let even = off.clamp(-most, most);
+        let glide = |t: f64| {
+            let near = |tied: bool, from_edge: f64| if tied && from_edge < stretch.glide { 0.5 - 0.5 * (std::f64::consts::TAU * from_edge / stretch.glide).cos() } else { 0.0 };
+            near(tied[0], t - first.at) + near(tied[1], last.at - t)
+        };
+        let steps: Vec<(f64, f64)> = at.windows(2).map(|w| (w[1] - w[0], (w[1] - w[0]) * glide(0.5 * (w[0] + w[1])))).collect();
+        let (whole, glides) = steps.iter().fold((0.0, 0.0), |(a, b), s| (a + s.0, b + s.1));
+        let left = if glides > 0.0 { (off - even) / glides } else { 0.0 };
+        for (i, (step, glide)) in steps.iter().enumerate() {
+            at[i + 1] = at[i] + step * (1.0 + even / whole) + glide * left;
+        }
+        // Laid down, each from the period nearest.
+        let (lo, hi) = (first.at.ceil() as i64, last.at.floor() as i64);
+        let mut grains = Grains::new(self.rate, 0..2, false);
+        grains.sum.iter_mut().for_each(|s| *s = vec![0.0; self.ring]);
+        let mut before = first.pulse;
+        for &t in &at {
+            let mark = periods.nearest(t)?;
+            let shift = shift(t);
+            let pace = 2f64.powf(shift.formant / 12.0);
+            let gain = loudness(up(t) / pace);
+            let (late, half) = (t - mark.at, mark.period / pace);
+            grains.grain(self, t + mark.pulse / pace, late + mark.pulse * (1.0 / pace - 1.0), [half; 2], pace, gain, lo);
+            if mark.pulse > before + 0.5 * mark.period {
+                let pulse = mark.pulse - mark.period;
+                grains.grain(self, t + pulse / pace, late + pulse * (1.0 / pace - 1.0), [half; 2], pace, gain, lo);
+            }
+            before = mark.pulse;
+        }
+        // From what it was into it over its first period, and back over its last.
+        let sides = std::array::from_fn(|c| {
+            let laid = (lo..=hi).map(|k| {
+                let (t, s) = (k as f64, self.slot(k));
+                let shift = shift(t);
+                let least = (1.0 - 2f64.powf((shift.pitch - shift.formant) / 12.0)).max(0.0);
+                let over = grains.sum[2][s].max(least);
+                let dry = self.input[c][s];
+                let wet = if over > 1e-9 { grains.sum[c][s] / over } else { dry };
+                let inside = ((t - first.at) / first.period).min((last.at - t) / last.period).clamp(0.0, 1.0);
+                (dry + (wet - dry) * (0.5 - 0.5 * (std::f64::consts::PI * inside).cos())) as f32
+            });
+            laid.collect()
+        });
+        Some((lo, sides))
     }
 }

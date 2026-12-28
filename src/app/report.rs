@@ -390,6 +390,7 @@ impl App {
         lines.push(format!("layout \"{}\" shows: {}", session.layouts.current().name, panels.join(", ")));
         let shown = match (session.clip_view, session.selection.editor_clip) {
             (ClipView::Clip, Some(clip)) => words.clip(clip),
+            (ClipView::Pitch, Some(clip)) => format!("the notes sung in {}", words.clip(clip)),
             _ => "the timeline".into(),
         };
         let with = [(session.show_automation, "automation"), (session.show_layers, "note layers"), (session.show_expression, "expression curves"), (session.expression_edit, "clicks edit those curves"), (session.fold, "rows folded")];

@@ -69,6 +69,8 @@ pub struct Renderer {
     halted: bool,
     preview: Option<PreviewLoop>,
     scratch: Block,
+    /// What a region would play from the file it read before (see `Region::was`).
+    changing: Block,
     idle_beat: f64,
     count_in: Option<(f64, f64)>,
     /// How often the loop has come round since the engine started. Never set back, so one who
@@ -198,18 +200,21 @@ fn fade(beat: f64, fades: &[(f64, f64, bool)]) -> f32 {
     g as f32
 }
 
-fn take_stretcher(old: &mut Snapshot, id: crate::model::Uid, piece: usize, mode: crate::model::StretchMode) -> Option<Box<dyn super::stretch::Stretcher>> {
-    old.tracks
-        .iter_mut()
-        .flat_map(|t| t.regions.iter_mut())
-        .find(|r| r.id == id && r.piece == piece && r.mode == mode && r.stretcher.is_some())
-        .and_then(|r| r.stretcher.take())
+/// Gives `region` the stretcher it had in `old`, and what it read there where that is another sound
+/// now, for one to go into the other.
+fn take_stretcher(region: &mut super::snapshot::Region, old: &mut Snapshot) {
+    let before = old.tracks.iter_mut().flat_map(|t| t.regions.iter_mut()).find(|r| r.id == region.id && r.piece == region.piece && r.mode == region.mode && r.stretcher.is_some());
+    let Some(before) = before else { return };
+    region.stretcher = before.stretcher.take();
+    if !Arc::ptr_eq(&before.buffer, &region.buffer) {
+        region.was = Some((before.buffer.clone(), 0));
+    }
 }
 
 fn migrate_track(new: &mut TrackSnapshot, old: &mut Snapshot) {
     for region in &mut new.regions {
         if region.stretcher.is_none() {
-            region.stretcher = take_stretcher(old, region.id, region.piece, region.mode);
+            take_stretcher(region, old);
         }
     }
     for slot in &mut new.devices {
@@ -855,6 +860,7 @@ impl Renderer {
             halted: false,
             preview: None,
             scratch: Block::default(),
+            changing: Block::default(),
             idle_beat: 0.0,
             count_in: None,
             lap: 0,
@@ -1461,7 +1467,7 @@ impl Renderer {
                     if region.end <= ctx.beat || region.start >= end {
                         continue;
                     }
-                    let super::snapshot::Region { stretcher, buffer, markers, slices, offset, shift, gain, start, end: stop, fades, swing, .. } = region;
+                    let super::snapshot::Region { stretcher, buffer, markers, slices, offset, shift, gain, start, end: stop, fades, swing, was, .. } = region;
                     let Some(stretcher) = stretcher else { continue };
                     let rate = buffer.rate as f64;
                     let offset = *offset;
@@ -1483,6 +1489,19 @@ impl Renderer {
                     let total = (*stop - *start) * samples_per_beat;
                     self.scratch.clear();
                     stretcher.render(buffer, n0, len, &map, slices, *gain, &mut self.scratch);
+                    if let Some((was, faded)) = was.as_mut().filter(|(_, faded)| *faded < super::snapshot::CHANGED)
+                        && !stretcher.blends()
+                    {
+                        // Its file came with other notes: from the one it was into it.
+                        self.changing.clear();
+                        stretcher.render(was, n0, len, &map, slices, *gain, &mut self.changing);
+                        for j in 0..len {
+                            let k = ((*faded + j) as f32 / super::snapshot::CHANGED as f32).min(1.0);
+                            self.scratch.l[j] = self.changing.l[j] + (self.scratch.l[j] - self.changing.l[j]) * k;
+                            self.scratch.r[j] = self.changing.r[j] + (self.scratch.r[j] - self.changing.r[j]) * k;
+                        }
+                        *faded += len;
+                    }
                     let faded = !fades.is_empty();
                     for j in 0..len {
                         let n = (n0 + j as i64) as f64;

@@ -33,6 +33,9 @@ impl Editor {
             let notes = clip_editor::timeline_clips(project, session).into_iter().any(|id| kind(id) == Some(ClipKind::Midi));
             return if notes { &[Scope::Timeline, Scope::NoteEditor] } else { &[Scope::Timeline] };
         }
+        if clip_editor::pitched(project, session).is_some() {
+            return &[Scope::PitchEditor];
+        }
         match session.selection.editor_clip.and_then(kind) {
             Some(ClipKind::Midi) => &[Scope::NoteEditor],
             Some(_) => &[Scope::AudioEditor],
@@ -56,13 +59,24 @@ impl Editor {
             session.selection.editor_clip.and_then(|id| project.clip(id)).map(|c| format!("{} · {}", c.kind().label(), c.name))
         };
         widgets::at_end(ui, |ui| {
-            for (mode, label, tip) in [
-                (ClipView::Timeline, "Timeline", "Edit every clip of the selected tracks at its place in the song"),
-                (ClipView::Clip, "Clip", "Edit the focused clip on its own"),
+            let sings = session.selection.editor_clip.and_then(|id| project.clip(id)).is_some_and(|c| matches!(c.kind(), ClipKind::Audio | ClipKind::Video));
+            let view = match session.clip_view {
+                _ if no_clip => ClipView::Timeline,
+                ClipView::Pitch if !sings => ClipView::Clip,
+                view => view,
+            };
+            for (mode, label, tip, without) in [
+                (ClipView::Timeline, "Timeline", "Edit every clip of the selected tracks at its place in the song", ""),
+                (ClipView::Pitch, "Pitch", "Edit the notes sung or played in the focused audio clip, for one voice at a time", "Click an audio clip to edit the notes sung in it"),
+                (ClipView::Clip, "Clip", "Edit the focused clip on its own", "Click a clip to edit it on its own"),
             ] {
-                let on = if no_clip { mode == ClipView::Timeline } else { session.clip_view == mode };
-                let enabled = !(no_clip && mode == ClipView::Clip);
-                let tip = if enabled { tip } else { "Click a clip to edit it on its own" };
+                let on = view == mode;
+                let enabled = match mode {
+                    ClipView::Timeline => true,
+                    ClipView::Pitch => sings,
+                    ClipView::Clip => !no_clip,
+                };
+                let tip = if enabled { tip } else { without };
                 let clicked = ui.add_enabled_ui(enabled, |ui| widgets::segment(ui, on, label).on_hover_text(tip).on_disabled_hover_text(tip).clicked()).inner;
                 if clicked && !on {
                     session.clip_view = mode;

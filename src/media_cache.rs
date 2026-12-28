@@ -9,8 +9,10 @@ use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 
 use std::sync::Arc;
 
+use crate::audio::retune::Retuned;
 use crate::audio::sample::{Loop, LoopAt, SampleMips};
 use crate::audio_data::AudioBuffer;
+use crate::model::{Melody, PitchEdits};
 use crate::plugin::Waker;
 
 const MAX_WIDTH: u32 = 960;
@@ -505,6 +507,52 @@ struct AudioEntry {
     curves_rx: Option<Receiver<crate::audio_data::OnsetCurves>>,
     grid: Option<Option<Arc<crate::audio_data::BeatGrid>>>,
     grid_rx: Option<Receiver<Option<crate::audio_data::BeatGrid>>>,
+    melody: Option<Arc<Melody>>,
+    melody_rx: Option<Receiver<Melody>>,
+    /// The file with other notes, as clips have it: those made last, and one being made.
+    retuned: Vec<RetunedEntry>,
+    retuned_rx: Option<Receiver<Retuned>>,
+    /// The notes of the one made last.
+    last: PitchEdits,
+}
+
+impl AudioEntry {
+    fn new(buffer: Option<Result<Arc<AudioBuffer>, String>>, rx: Option<Receiver<Result<AudioBuffer, String>>>) -> Self {
+        Self {
+            buffer,
+            rx,
+            reversed: None,
+            transients: None,
+            transients_rx: None,
+            curves: None,
+            curves_rx: None,
+            grid: None,
+            grid_rx: None,
+            melody: None,
+            melody_rx: None,
+            retuned: Vec::new(),
+            retuned_rx: None,
+            last: PitchEdits::default(),
+        }
+    }
+}
+
+struct RetunedEntry {
+    of: Arc<Retuned>,
+    reversed: Option<Arc<AudioBuffer>>,
+    asked: Instant,
+}
+
+impl RetunedEntry {
+    /// Whether a clip plays it, or is about to.
+    fn played(&self) -> bool {
+        self.asked.elapsed() < ABOUT || Arc::strong_count(&self.of.buffer) > 1 || self.reversed.as_ref().is_some_and(|r| Arc::strong_count(r) > 1)
+    }
+}
+
+fn reversed(buffer: &AudioBuffer) -> AudioBuffer {
+    let turned = |v: &[f32]| v.iter().rev().copied().collect::<Vec<f32>>();
+    AudioBuffer::bare(buffer.rate, turned(&buffer.left), turned(&buffer.right))
 }
 
 /// A file as an instrument plays it: at its own rate (see `audio_file`), what is made of it with it.
@@ -587,6 +635,8 @@ impl Workers {
 const NEWS: Duration = Duration::from_millis(150);
 /// How long a sample nothing plays any more is kept, for what is taken back or put in again.
 const SPARED: Duration = Duration::from_secs(60);
+/// How long a file with other notes is kept for the clip that asked for it to play it.
+const ABOUT: Duration = Duration::from_millis(500);
 
 pub struct MediaCache {
     sources: HashMap<PathBuf, Source>,
@@ -1044,6 +1094,27 @@ impl MediaCache {
                 entry.grid_rx = None;
                 done = true;
             }
+            if let Some(rx) = &entry.melody_rx
+                && let Ok(melody) = rx.try_recv()
+            {
+                entry.melody = Some(Arc::new(melody));
+                entry.melody_rx = None;
+                done = true;
+            }
+            if let Some(rx) = &entry.retuned_rx {
+                match rx.try_recv() {
+                    Ok(made) => {
+                        // Those no clip plays any more go; the last stays for what is taken back.
+                        entry.retuned.retain(|r| r.played() || r.of.edits == entry.last);
+                        entry.last = made.edits.clone();
+                        entry.retuned.push(RetunedEntry { of: Arc::new(made), reversed: None, asked: Instant::now() });
+                        entry.retuned_rx = None;
+                        done = true;
+                    }
+                    Err(TryRecvError::Disconnected) => entry.retuned_rx = None,
+                    Err(TryRecvError::Empty) => {}
+                }
+            }
         }
         self.poll_samples();
         if self.news && (self.told.elapsed() > NEWS || self.workers.as_ref().is_none_or(|w| w.waiting == 0)) {
@@ -1182,17 +1253,7 @@ impl MediaCache {
                 let _ = tx.send(crate::audio_data::decode(&p, rate));
                 waker();
             });
-            AudioEntry {
-                buffer: None,
-                rx: Some(rx),
-                reversed: None,
-                transients: None,
-                transients_rx: None,
-                curves: None,
-                curves_rx: None,
-                grid: None,
-                grid_rx: None,
-            }
+            AudioEntry::new(None, Some(rx))
         })
     }
 
@@ -1204,8 +1265,7 @@ impl MediaCache {
         let buffer = self.audio(path)?;
         let entry = self.audio_entry(path);
         if entry.reversed.is_none() {
-            let rev = |v: &[f32]| v.iter().rev().copied().collect::<Vec<f32>>();
-            entry.reversed = Some(Arc::new(AudioBuffer::new(buffer.rate, rev(&buffer.left), rev(&buffer.right))));
+            entry.reversed = Some(Arc::new(reversed(&buffer)));
         }
         entry.reversed.clone()
     }
@@ -1244,6 +1304,82 @@ impl MediaCache {
         entry.transients.clone()
     }
 
+    /// What is sung or played in the file at `path`, one note at a time; None until it has been
+    /// listened to, which asking for it starts.
+    pub fn melody(&mut self, path: &Path) -> Option<Arc<Melody>> {
+        let waker = self.waker.clone();
+        let buffer = self.audio(path)?;
+        let entry = self.audio_entry(path);
+        if entry.melody.is_none() && entry.melody_rx.is_none() {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::audio::melody::find(&buffer));
+                waker();
+            });
+            entry.melody_rx = Some(rx);
+        }
+        entry.melody.clone()
+    }
+
+    /// The file at `path` with the notes of `edits`, as a clip plays it: the very file where they
+    /// change nothing. Until it is made, which asking for it starts, that of those made whose notes
+    /// are nearest. One is made at a time, so the notes being dragged are made where they were last.
+    pub fn retuned(&mut self, path: &Path, edits: &PitchEdits) -> Option<Arc<AudioBuffer>> {
+        match self.retune(path, edits) {
+            Some(i) => Some(self.audio_entry(path).retuned[i].of.buffer.clone()),
+            None => self.audio(path),
+        }
+    }
+
+    pub fn retuned_reversed(&mut self, path: &Path, edits: &PitchEdits) -> Option<Arc<AudioBuffer>> {
+        match self.retune(path, edits) {
+            Some(i) => {
+                let entry = &mut self.audio_entry(path).retuned[i];
+                Some(entry.reversed.get_or_insert_with(|| Arc::new(reversed(&entry.of.buffer))).clone())
+            }
+            None => self.audio_reversed(path),
+        }
+    }
+
+    /// Whether the file at `path` with the notes of `edits` is still being made.
+    pub fn retuning(&mut self, path: &Path, edits: &PitchEdits) -> bool {
+        if edits.silent() || self.audio(path).is_none() {
+            return false;
+        }
+        self.retune(path, edits).is_none_or(|i| self.audio_entry(path).retuned[i].of.edits != *edits)
+    }
+
+    /// Which of those made is nearest to `edits`, none for the file itself; has it made if it isn't.
+    fn retune(&mut self, path: &Path, edits: &PitchEdits) -> Option<usize> {
+        if edits.silent() {
+            return None;
+        }
+        let (source, melody) = (self.audio(path)?, self.melody(path));
+        let waker = self.waker.clone();
+        let entry = self.audio_entry(path);
+        if let Some(i) = entry.retuned.iter().position(|r| r.of.edits == *edits) {
+            entry.retuned[i].asked = Instant::now();
+            return Some(i);
+        }
+        let far = |i: &usize| entry.retuned[*i].of.edits.from(edits);
+        let nearest = (0..entry.retuned.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
+        if let Some(melody) = melody
+            && entry.retuned_rx.is_none()
+        {
+            let (tx, rx) = channel();
+            let (edits, before) = (edits.clone(), nearest.map(|i| entry.retuned[i].of.clone()));
+            std::thread::spawn(move || {
+                let made = crate::audio::retune::render(&source, &melody, &edits, before.as_deref());
+                // Let go of here, where it takes no one's time.
+                drop((source, before));
+                let _ = tx.send(made);
+                waker();
+            });
+            entry.retuned_rx = Some(rx);
+        }
+        nearest.filter(|i| far(i) <= PitchEdits::default().from(edits))
+    }
+
     pub fn beat_grid(&mut self, path: &Path) -> Option<Option<Arc<crate::audio_data::BeatGrid>>> {
         let waker = self.waker.clone();
         if self.audio_error(path).is_some() {
@@ -1271,20 +1407,7 @@ impl MediaCache {
     /// Puts `buffer` in as the audio of `path`, until it is forgotten: a recording being written,
     /// drawn from its outline.
     pub fn insert_audio(&mut self, path: &Path, buffer: AudioBuffer) {
-        self.audio.insert(
-            path.to_path_buf(),
-            AudioEntry {
-                buffer: Some(Ok(Arc::new(buffer))),
-                rx: None,
-                reversed: None,
-                transients: None,
-                transients_rx: None,
-                curves: None,
-                curves_rx: None,
-                grid: None,
-                grid_rx: None,
-            },
-        );
+        self.audio.insert(path.to_path_buf(), AudioEntry::new(Some(Ok(Arc::new(buffer))), None));
         self.generation += 1;
     }
 

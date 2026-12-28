@@ -322,6 +322,57 @@ fn an_agent_gives_an_instrument_script_its_samples() {
 }
 
 #[test]
+fn an_agent_edits_the_notes_sung_in_a_clip() {
+    use crate::audio::{dsp::midi_hz, measure};
+    let mut mms = Quiet::new();
+    let track = mms.get("tracks", json!({ "action": "add", "name": "Voice" }))["track"].clone();
+    let clip = mms.get("clips", json!({ "action": "add", "track": track, "kind": "audio", "start": 0, "length": 4 }))["clip"].clone();
+    // Two notes, a little over A3 and under C#4.
+    let voice = |pitch: f64| measure::vowel(&measure::sung(48000.0, 0.8, |_| midi_hz(pitch), 1.0, 40).0, 48000.0);
+    let rest = vec![0.0; 9600];
+    let side: Vec<f32> = [voice(57.3), rest.clone(), voice(60.8), rest].concat().iter().map(|v| *v as f32).collect();
+    let path = std::env::temp_dir().join(format!("mms-tool-{}-sung.wav", std::process::id()));
+    crate::audio_data::write_wav(&path, 48000, &side, &side).unwrap();
+    let asked = |action: &str| json!({ "action": action, "clip": clip });
+    let with = |action: &str, more: Value| {
+        let mut given = asked(action);
+        given.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        given
+    };
+    assert!(mms.call("get_clips", asked("sung")).unwrap_err().contains("no file"));
+    mms.get("clips", with("set_file", json!({ "path": path })));
+    let started = std::time::Instant::now();
+    while mms.call("get_clips", asked("sung")).is_err_and(|e| e == super::ANALYSING) {
+        assert!(started.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        mms.app.video.poll_audio();
+    }
+    let told = |mms: &mut Quiet| mms.get("get_clips", asked("sung"))["notes"].as_array().unwrap().clone();
+    let of = |notes: &[Value], key: &str| notes.iter().map(|n| n[key].as_f64().unwrap()).collect::<Vec<_>>();
+    let near = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.03);
+    let found = told(&mut mms);
+    assert!(near(&of(&found, "sung"), &[57.3, 60.8]) && near(&of(&found, "pitch"), &[57.3, 60.8]), "{found:?}");
+    let starts = of(&found, "start");
+
+    mms.step("clip_pitch", with("set", json!({ "notes": [starts[1]], "pitch": 62, "vibrato": 0.5 })), "Edit Pitch");
+    let set = told(&mut mms);
+    assert!(near(&of(&set, "pitch"), &[57.3, 62.0]) && set[1]["vibrato"] == 0.5 && set[0].get("vibrato").is_none(), "{set:?}");
+    mms.step("clip_pitch", with("correct", json!({ "nearest": "semitones", "amount": 0.5 })), "Correct Pitch");
+    assert!(near(&of(&told(&mut mms), "pitch"), &[57.15, 62.0]));
+    mms.step("clip_pitch", with("split", json!({ "second": 0.4 })), "Split Sung Note");
+    let split = told(&mut mms);
+    assert_eq!(split.len(), 3);
+    mms.step("clip_pitch", with("join", json!({ "notes": of(&split[..2], "start") })), "Join Sung Notes");
+    assert_eq!(told(&mut mms).len(), 2);
+    mms.step("clip_pitch", with("reset", json!({ "notes": [starts[1]] })), "Reset Pitch");
+    mms.step("clip_pitch", asked("reset"), "Reset Pitch");
+    assert_eq!(told(&mut mms), found);
+    assert!(mms.call("clip_pitch", with("set", json!({ "notes": [0.9], "shift": 1 }))).unwrap_err().contains("no such notes"));
+    assert!(mms.call("clip_pitch", with("set", json!({ "notes": [0.4] }))).is_err());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn an_agent_writes_a_script() {
     let mut mms = Quiet::new();
     let track = mms.get("tracks", json!({ "action": "add", "name": "Keys" }))["track"].clone();

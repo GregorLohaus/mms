@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::Color32;
 
-use super::{Uid, ids};
+use super::{Melody, PitchEdits, PitchNote, Uid, ids};
 use super::automation::{AutomationPoint, AutomationShape, segment as automation_segment, value_at as automation_value};
 use super::device::Param;
 use super::slices::Slices;
@@ -484,6 +484,33 @@ pub mod comp {
     }
 }
 
+/// A stretch of a clip's content that plays one of its files.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct HeardStretch {
+    /// Where it starts in the content, and the material it plays, in beats.
+    pub start: f64,
+    pub material: (f64, f64),
+    pub reversed: bool,
+    /// What it plays of the file, in seconds.
+    pub source: (f64, f64),
+}
+
+impl HeardStretch {
+    /// Where in the content moment `p` of the material plays.
+    pub fn content_of(&self, p: f64) -> f64 {
+        if self.reversed { self.start + self.material.1 - p } else { self.start + p - self.material.0 }
+    }
+}
+
+/// A note of one of a clip's files where the clip plays it, in beats of its content.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Sung {
+    pub take: u32,
+    pub note: PitchNote,
+    pub start: f64,
+    pub end: f64,
+}
+
 /// A recording laid over an audio clip's file, playing where the clip's comp picks it: its own
 /// file, timed as the clip's file is, `shift` seconds later into it.
 #[derive(Clone, PartialEq, Debug)]
@@ -494,6 +521,8 @@ pub struct AudioTake {
     pub media: Option<String>,
     /// How far into its file it is where the clip's file is at its start, in seconds.
     pub shift: f64,
+    /// The notes of its file that are changed.
+    pub pitch: PitchEdits,
 }
 
 /// A MIDI clip's notes, as the model builds what it plays: its takes (the drawn notes, and each
@@ -874,6 +903,8 @@ pub struct MediaRef {
     /// plays where in the material, before the slices.
     pub takes: Vec<AudioTake>,
     pub comp: Vec<CompSegment>,
+    /// The notes of its file (take 0) that are changed.
+    pub pitch: PitchEdits,
 }
 
 impl Default for MediaRef {
@@ -889,6 +920,7 @@ impl Default for MediaRef {
             slices: Slices::default(),
             takes: Vec::new(),
             comp: Vec::new(),
+            pitch: PitchEdits::default(),
         }
     }
 }
@@ -1201,6 +1233,55 @@ impl MediaRef {
         }
         let t = self.takes.iter().find(|t| t.id == take)?;
         Some((t.path.as_deref()?, t.shift))
+    }
+
+    /// The files it plays, each take's (0 its own) with the notes of it that are changed.
+    pub fn files(&self) -> impl Iterator<Item = (u32, &Path, &PitchEdits)> {
+        let own = self.path.as_deref().map(|p| (0, p, &self.pitch));
+        own.into_iter().chain(self.takes.iter().filter_map(|t| Some((t.id, t.path.as_deref()?, &t.pitch))))
+    }
+
+    /// The notes of take `take`'s file that are changed.
+    pub fn pitch_of(&self, take: u32) -> Option<&PitchEdits> {
+        if take == 0 { Some(&self.pitch) } else { self.takes.iter().find(|t| t.id == take).map(|t| &t.pitch) }
+    }
+
+    pub fn pitch_of_mut(&mut self, take: u32) -> Option<&mut PitchEdits> {
+        if take == 0 { Some(&mut self.pitch) } else { self.takes.iter_mut().find(|t| t.id == take).map(|t| &mut t.pitch) }
+    }
+
+    /// The stretches of take `take`'s file played over `length` of the content from `start` on, in
+    /// order, each with where in the content it is (seconds of the file, beats of the content).
+    pub fn heard_of(&self, take: u32, start: f64, length: f64, seconds_per_beat: f64) -> Vec<HeardStretch> {
+        let Some((_, shift)) = self.take_file(take) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (g, _) in self.slices.parts(start, start + length) {
+            let (lo, hi) = g.source();
+            let picked = if self.takes.is_empty() { vec![(lo, hi)] } else { comp::over(&self.comp, lo, hi).into_iter().filter(|c| c.take == take).map(|c| (lo + c.start, lo + c.end)).collect() };
+            for (a, b) in picked {
+                let at = if g.reversed { g.end - (b - lo) } else { g.start + (a - lo) };
+                out.push(HeardStretch { start: at, material: (a, b), reversed: g.reversed, source: (self.source_at(a, seconds_per_beat) + shift, self.source_at(b, seconds_per_beat) + shift) });
+            }
+        }
+        out.sort_by(|a, b| a.start.total_cmp(&b.start));
+        out
+    }
+
+    /// The notes of take `take`'s file, whose `melody` it is, played over `length` of the content from
+    /// `start` on: one that plays more than once, or in parts, is there for each.
+    pub fn sung(&self, take: u32, melody: &Melody, start: f64, length: f64, seconds_per_beat: f64) -> Vec<Sung> {
+        let (Some(edits), Some((_, shift))) = (self.pitch_of(take), self.take_file(take)) else { return Vec::new() };
+        let notes = edits.notes(&melody.notes);
+        let mut out = Vec::new();
+        for heard in self.heard_of(take, start, length, seconds_per_beat) {
+            let from = notes.partition_point(|n| n.end <= heard.source.0);
+            for note in notes[from..].iter().take_while(|n| n.start < heard.source.1) {
+                let at = |t: f64| heard.content_of(self.beat_at(t.clamp(heard.source.0, heard.source.1) - shift, seconds_per_beat));
+                let (a, b) = (at(note.start), at(note.end));
+                out.push(Sung { take, note: *note, start: a.min(b), end: a.max(b) });
+            }
+        }
+        out
     }
 
     /// Picks take `take` (0 the clip's own file) to play from `start` to `end` of the material.

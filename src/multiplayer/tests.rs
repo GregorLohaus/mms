@@ -751,7 +751,7 @@ fn a_recording_reaches_everyone_and_its_takes_files_are_asked_for() {
     let (own, mut clip) = with_file(&mut anna.project, "Voice.wav", b"RIFF first pass");
     let (take, _) = with_file(&mut anna.project, "Voice 2.wav", b"RIFF second pass");
     let ClipContent::Audio(m) = &mut clip.content else { unreachable!() };
-    m.takes.push(crate::model::AudioTake { id: 1, path: media_store::resolve(&take), media: Some(take.clone()), shift: 2.0 });
+    m.takes.push(crate::model::AudioTake { id: 1, path: media_store::resolve(&take), media: Some(take.clone()), shift: 2.0, pitch: Default::default() });
     m.comp_range(1, 0.0, 2.0);
     let id = clip.id;
     anna.project.tracks[2].input = crate::model::TrackInput::System;

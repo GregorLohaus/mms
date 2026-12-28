@@ -97,7 +97,7 @@ const WIDTH: Param = Param::new("width", Kind::Number { least: 900.0, most: 1000
 const HEIGHT: Param = Param::new("height", Kind::Number { least: 560.0, most: 10000.0, unit: "points" }, "How high").needed();
 const DIALOG: Param = Param::new("dialog", Kind::Choice(|| vec!["settings", "audio", "render", "multiplayer"]), "Which").needed();
 const MESSAGE: Param = Param::new("message", Kind::Text, "What to write in it, for the user to send or not");
-const EDITOR_AS: Param = Param::new("as", Kind::Choice(|| vec!["clip", "timeline"]), "The clip on its own, or where it is in the song").needed();
+const EDITOR_AS: Param = Param::new("as", Kind::Choice(|| vec!["clip", "pitch", "timeline"]), "The clip on its own, the notes sung in it, or where it is in the song").needed();
 
 fn views() -> Vec<&'static str> {
     View::ALL.into_iter().map(View::key).collect()
@@ -122,7 +122,11 @@ pub static VIEW: Tool<Run> = Tool {
             done()
         }),
         changes("editor_as", "has the editor show a clip on its own or on the song's timeline", &[EDITOR_AS], |app, _, args| {
-            app.session.clip_view = if args.need::<String>("as")? == "clip" { ClipView::Clip } else { ClipView::Timeline };
+            app.session.clip_view = match args.need::<String>("as")?.as_str() {
+                "clip" => ClipView::Clip,
+                "pitch" => ClipView::Pitch,
+                _ => ClipView::Timeline,
+            };
             app.session.show_view(View::Editor);
             done()
         }),

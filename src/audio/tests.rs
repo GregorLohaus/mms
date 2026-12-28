@@ -285,6 +285,80 @@ fn warped_clips_keep_or_change_pitch_by_mode() {
     }
 }
 
+/// Has the note of an `audio_project`'s clip, its file's one tone, sung `by` semitones higher, and
+/// waits for what is played of it to be made.
+fn sing_higher(project: &mut Project, rig: &mut Rig, by: f64) {
+    use crate::model::ClipContent;
+    let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut project.tracks[0].clips[0].content else { panic!() };
+    let (path, media) = (m.path.clone().unwrap(), rig.media.as_mut().unwrap());
+    let wait = |ready: &mut dyn FnMut(&mut crate::media_cache::MediaCache) -> bool, media: &mut crate::media_cache::MediaCache| {
+        let started = std::time::Instant::now();
+        while !ready(media) {
+            assert!(started.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            media.poll_audio();
+        }
+    };
+    wait(&mut |media| media.melody(&path).is_some(), media);
+    let melody = media.melody(&path).unwrap();
+    assert!(m.pitch.change(&melody.notes, &[1.0], |n| n.edit.shift = by));
+    let edits = m.pitch.clone();
+    media.retuned(&path, &edits);
+    wait(&mut |media| !media.retuning(&path, &edits), media);
+}
+
+#[test]
+fn a_clips_changed_notes_are_heard_however_it_is_played() {
+    use crate::model::{ClipKind, StretchMode::*};
+    let higher = 440.0 * 2f32.powf(3.0 / 12.0);
+    for (mode, warp, expected, kind) in [
+        (Off, None, higher, ClipKind::Audio),
+        (Tonal, Some(1.0), higher, ClipKind::Audio),
+        (Stretch, Some(1.0), higher, ClipKind::Audio),
+        (Beats, Some(1.8), higher, ClipKind::Audio),
+        (Repitch, Some(1.0), 0.5 * higher, ClipKind::Audio),
+        (Tonal, Some(1.0), higher, ClipKind::Video),
+    ] {
+        for (reversed, sliced) in [(false, false), (true, false), (false, true)] {
+            let (mut project, mut rig) = audio_project(mode, warp, kind);
+            sing_higher(&mut project, &mut rig, 3.0);
+            let clip = &mut project.tracks[0].clips[0];
+            if reversed {
+                clip.reverse_content(0.0, 4.0);
+            }
+            if sliced {
+                assert!(clip.cut_slice(2.0));
+            }
+            rig.sync(&project, false);
+            let out = capture(&mut rig, 4.0);
+            let body = &out[(1.3 * SR) as usize..(1.9 * SR) as usize];
+            let f = crossings(body);
+            assert!((f - expected).abs() < 5.0, "{kind:?} {mode:?}, reversed {reversed}, sliced {sliced}: {f} Hz, not {expected}");
+            assert!(rms(body) > 0.2 && rms(&out[..(0.95 * SR) as usize]) < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn a_note_changed_and_changed_back_is_played_as_the_file_has_it() {
+    let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    let (_, mut plain) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
+    sing_higher(&mut project, &mut rig, 2.0);
+    rig.sync(&project, false);
+    // Played up to the middle of the clip, then changed back as it plays.
+    let (changed, _) = (capture(&mut rig, 1.8), capture(&mut plain, 1.8));
+    let crate::model::ClipContent::Audio(m) = &mut project.tracks[0].clips[0].content else { panic!() };
+    m.pitch.clear();
+    rig.sync(&project, false);
+    let (back, own) = (capture(&mut rig, 1.0), capture(&mut plain, 1.0));
+    assert!((crossings(&changed[(1.2 * SR) as usize..]) - 493.9).abs() < 5.0);
+    assert!(back[2 * BLOCK..] == own[2 * BLOCK..], "bit for bit the file, soon after");
+    // One goes into the other without a click: no step further than the tones' own.
+    let across: Vec<f32> = changed[(1.7 * SR) as usize..].iter().chain(&back[..4800]).copied().collect();
+    let steepest = 0.5 * std::f32::consts::TAU * 494.0 / SR * std::f32::consts::SQRT_2;
+    assert!(super::measure::roughest(&across) < steepest, "{}", super::measure::roughest(&across));
+}
+
 #[test]
 fn track_effects_process_clip_audio_and_the_instrument_together() {
     use crate::model::{ClipContent, ClipKind, Note};
@@ -2652,7 +2726,7 @@ fn a_comped_clip_plays_each_take_where_the_comp_picks_it_crossfading_between() {
     rig.media.as_mut().unwrap().insert_audio(&take_path, crate::audio_data::AudioBuffer::new(SR as u32, other.clone(), other));
     let clip = &mut project.tracks[0].clips[0];
     let ClipContent::Audio(m) = &mut clip.content else { panic!() };
-    m.takes.push(AudioTake { id: 1, path: Some(take_path), media: None, shift: 1.0 });
+    m.takes.push(AudioTake { id: 1, path: Some(take_path), media: None, shift: 1.0, pitch: Default::default() });
     m.comp_range(1, 1.0, 3.0);
     rig.sync(&project, false);
     let out = capture(&mut rig, 3.2);

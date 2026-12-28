@@ -77,12 +77,14 @@ Tells of the clips in the arrangement: all of them, or all there is in one.
 | `takes clip` | the takes recorded in a clip, and which plays when |
 | `markers clip` | how a clip is stretched, and its stretch markers |
 | `transients clip` | where the hits in its file are, in seconds |
+| `sung clip [take]` | the notes sung in its file, one voice at a time: each one's start and end in seconds of the file, where it is heard, the pitch it was sung at and is moved to, and what else clip_pitch made of it |
 | `beat_grid clip` | the tempo and beats found in its file, in seconds |
 | `flow clip` | how far a video clip's frames made for slow motion are |
 | `frames clip` | the drawn frames of an animation clip |
 
 - `track`: Only the clips of the track with this id
 - `clip`: A clip's id
+- `take`: The take whose file it is (get_clips takes); the clip's own file without it
 
 ### `get_device`
 
@@ -358,6 +360,32 @@ Stretches audio, video and animation clips and puts their beats where they belon
 - `strength`: How far the hits go to the grid; all the way without it
 - `at`: Where in the clip (in beats of the content)
 - `marker`: A stretch marker's id (get_clips markers)
+
+### `clip_pitch`
+
+Edits the pitch of the notes sung or played, one at a time, in an audio clip's file. The file stays as it is.
+
+| Action | What it does |
+| --- | --- |
+| `set clip notes [take] [pitch] [shift] [drift] [vibrato] [formant] [gain]` | sets the notes' pitch and how they are sung, what is given of it |
+| `correct clip [notes] [take] [amount] [even] [nearest]` | pulls the notes to the nearest ones |
+| `split clip second [take]` | cuts a note in two there |
+| `join clip notes [take]` | makes one note of those given and all between them |
+| `reset clip [notes] [take]` | has notes be as they were sung and found again |
+
+- `clip`: A clip's id
+- `notes`: For set, join: Which notes, each by a moment in it in seconds of the file, as its start (get_clips sung) (in seconds). For correct, reset: Which notes, each by a moment in it in seconds of the file, as its start (get_clips sung); all without it (in seconds)
+- `take`: The take whose file it is (get_clips takes); the clip's own file without it
+- `pitch`: The MIDI note number to sing it at, between notes too: 60.5 is a quarter tone over middle C
+- `shift`: Instead of pitch: how far from where it was sung (in semitones)
+- `drift`: How much is left of how it wanders off its pitch slowly: 1 as sung, 0 none
+- `vibrato`: How much is left of its vibrato: 1 as sung, 0 none
+- `formant`: How far its formants, which stay when it is moved, are moved (in semitones)
+- `gain`: How much louder it is (in dB)
+- `amount`: How much of the way each goes; all of it without
+- `even`: How much of its drift goes; none without
+- `nearest`: The nearest of what: the song's scale, as without it, or all semitones
+- `second`: Where in the file (in seconds)
 
 ### `edit`
 
@@ -951,7 +979,7 @@ Shows parts of mms to the user. get_library layouts tells what layouts and panel
 
 - `view`: Which view
 - `layout`: A layout's name (get_library layouts)
-- `as`: The clip on its own, or where it is in the song
+- `as`: The clip on its own, the notes sung in it, or where it is in the song
 - `dialog`: Which
 - `message`: What to write in it, for the user to send or not
 - `width`: How wide (in points)
@@ -1751,6 +1779,31 @@ Copying and pasting clips, time and slices use mms's own clipboard and leave the
 While notes are picked, Delete (or Backspace) and Cmd+D are theirs: they delete or duplicate only the picked notes, and the range stays as it was.
 
 Notes' expression curves (MPE: pitch slide, pressure, timbre) are drawn over them in the editor. They are edited only in **MPE** mode: the MPE button in the editor's header, or E in the editor (Escape leaves it). There, clicks on a note add, move and shape the shown curve's points while the notes hold still. Outside it the curves only show, and clicks select, move and resize the notes.
+
+## The notes sung in an audio clip
+
+The editor's **Pitch** view (beside Timeline and Clip in its header, for audio clips and the sound of video ones) shows what is sung or played in a clip as notes to edit: one voice at a time, a singer, a bass, a lead. Each note is a bar as thick as it is loud, on the piano roll's rows with the song's scale on them, with the pitch it goes through drawn over it and the clip's sound under it. Notes are found in the background the first time a file is looked at. Breath, consonants, chords and drums have none.
+
+- **Dragged** up or down, a note goes to the notes of the song's scale, or to semitones, as the panel's Scale / Semitones says; with Option it goes freely. Several picked (Shift-click, or a box drawn round them) go together, each to its own nearest note. A dragged note is heard as the song or the clip plays, moments later.
+- The panel beside sets what is **picked**: how far it is moved; how much is left of its **Drift** (how it wanders off its pitch) and of its **Vibrato**, from none to twice as much; its **Formants**, which stay where they are when a note moves and are moved only here; and its **Gain**.
+- **Correct** pulls the picked notes, or all if none is, the given Amount of the way to the nearest note, and takes as much Drift out of them.
+- The **slice tool** cuts a note in two where it was found as one, and **Join** makes one of several. **Reset** puts notes back as they were sung and found.
+
+| Keys | What they do |
+| --- | --- |
+| Up, Down | Moves the picked notes to the next semitone |
+| Shift+Up, Shift+Down | Moves them an octave |
+| Option+Up, Option+Down | Moves them a tenth of a semitone |
+| Q | Corrects the picked notes, or all |
+| Cmd+J | Joins the picked notes |
+| Delete | Puts the picked notes back as they were |
+| Cmd+A, Escape | Picks all, none |
+
+The file stays as it is. What was changed is the clip's, in seconds of its file, so it is where it was in the sound however the clip is stretched, sliced, reversed, looped or launched, and at any tempo; copies of the clip have it, and each take has its own. Slices pasted into another clip of the same file are sung as that clip has them. Two clips that have the same notes at different pitches can't be joined.
+
+An edited clip plays from a copy of its file's sound, just as long, in which the changed notes are made anew by moving the voice's own periods (PSOLA, as in the Pitch Correct, which has the same detector and the same grains; here all of the file is known ahead). The clip's ordinary playback reads it in place of the file, so an edited clip costs no more to play, comes no later, and is exported as it is heard. What wasn't changed is the file's to the bit, consonants and breath between the notes too. An export waits for what is still being made; playback goes on with what was made last.
+
+Sources: [detection](src/audio/melody.rs), [the edited sound](src/audio/retune.rs), [periods and grains](src/audio/psola.rs), [a clip's notes](src/model/melody.rs), [view](src/ui/pitch_view.rs).
 
 ## MIDI input, recording, and takes
 

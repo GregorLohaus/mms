@@ -105,6 +105,7 @@ pub fn describe(ops: &[Op], after: &Element) -> String {
             "lane" => format!("{verb} Automation Lane"),
             // What it was set to follow comes with a modulator's source being a sound, and goes.
             "follow" => "Modulator Source".into(),
+            "pitch" => if added.is_some() { "Edit Pitch" } else { "Reset Pitch" }.into(),
             "warp" => format!("{verb} {}", plural(n, "Stretch Marker", "Stretch Markers")),
             "zone" => format!("{verb} {}", plural(n, "Zone", "Zones")),
             // A Sampler's loop is there from when something is set of how it is sliced.
@@ -128,6 +129,7 @@ pub fn describe(ops: &[Op], after: &Element) -> String {
         ("clip", "media") => "Set Media".into(),
         ("clip", "stretch") => "Stretch Mode".into(),
         ("clip", "picture") => "Picture Mode".into(),
+        ("pitch", _) => "Edit Pitch".into(),
         ("warp", _) => "Move Stretch Marker".into(),
         ("zone", "keys" | "velocities" | "root") => format!("Move {}", plural(n, "Zone", "Zones")),
         ("zone", "media") | ("loop", "media") => "Set Sample".into(),
@@ -695,7 +697,7 @@ mod tests {
                 let clip = p.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).find(|c| c.kind() == ClipKind::Audio).unwrap();
                 let crate::model::ClipContent::Audio(m) = &mut clip.content else { unreachable!() };
                 let path = std::path::PathBuf::from("/recordings/Voice 1.wav");
-                m.takes.push(crate::model::AudioTake { id: 1, media: Some(crate::media_store::id_for(&path)), path: Some(path), shift: 2.5 });
+                m.takes.push(crate::model::AudioTake { id: 1, media: Some(crate::media_store::id_for(&path)), path: Some(path), shift: 2.5, pitch: Default::default() });
                 m.comp_range(1, 1.0, 3.0);
             })),
         ]

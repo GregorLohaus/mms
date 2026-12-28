@@ -37,6 +37,7 @@ pub static CLIPS: Tool<Run> = Tool {
         reads("takes", "the takes recorded in a clip, and which plays when", &[CLIP], takes),
         reads("markers", "how a clip is stretched, and its stretch markers", &[CLIP], markers),
         reads("transients", "where the hits in its file are, in seconds", &[CLIP], transients),
+        reads("sung", "the notes sung in its file, one voice at a time: each one's start and end in seconds of the file, where it is heard, the pitch it was sung at and is moved to, and what else clip_pitch made of it", &[CLIP, super::arrange::FILE_TAKE], sung),
         reads("beat_grid", "the tempo and beats found in its file, in seconds", &[CLIP], beat_grid),
         reads("flow", "how far a video clip's frames made for slow motion are", &[CLIP], flow),
         reads("frames", "the drawn frames of an animation clip", &[CLIP], frames),
@@ -380,6 +381,28 @@ fn transients(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let path = app.media_at(args)?;
     let found = app.video.transients(&path).ok_or(ANALYSING)?;
     Ok(json!({ "seconds": found.iter().map(|t| round(*t)).collect::<Vec<_>>() }).into())
+}
+
+fn sung(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let melody = super::arrange::melody_of(app, args)?;
+    let (id, take) = (app.clip_at(args)?.id, args.get("take").unwrap_or(0));
+    let plain = crate::model::PitchEdit::default();
+    let set = |v: f64, plain: f64| (v != plain).then(|| round(v));
+    let notes = super::arrange::sung(app, id, take, &melody).into_iter().map(|(n, at)| {
+        told(json!({
+            // Never before it, for the note to be found by it.
+            "start": round((n.start * 1e4).ceil() / 1e4),
+            "end": round(n.end),
+            "content_beat": at.map(round),
+            "sung": round(n.pitch),
+            "pitch": round(n.out()),
+            "drift": set(n.edit.drift, plain.drift),
+            "vibrato": set(n.edit.vibrato, plain.vibrato),
+            "formant": set(n.edit.formant, plain.formant),
+            "gain": set(n.edit.gain, plain.gain),
+        }))
+    });
+    Ok(json!({ "notes": notes.collect::<Vec<_>>() }).into())
 }
 
 fn beat_grid(app: &mut App, _: &egui::Context, args: &Args) -> Did {

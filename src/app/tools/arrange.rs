@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::{App, BEAT, CLIP, CLIPS as CLIP_IDS, Did, END, ANY_TRACK, LENGTH, NO_SEND, ON, PARAM, PATH, Run, START, TARGET, TARGET_DEVICE, TARGET_RETURN, TRACK, TRACKS as TRACK_IDS, changes, done, edit_point, new_point, remove_point, something};
 use crate::mcp::tool::{Args, Kind, Param, Tool};
-use crate::model::{AutomationLane, AutomationShape, Clip, ClipContent, ClipKind, MediaRef, Monitor, PictureMode, ScaleKind, Section, StretchMode, TrackInput, Uid, View};
+use crate::model::{AutomationLane, AutomationShape, Clip, ClipContent, ClipKind, Correction, MediaRef, Melody, Monitor, PictureMode, PitchEdits, PitchNote, ScaleKind, Section, StretchMode, TrackInput, Uid, View, melody};
 use crate::session::{Snap, TimeSelection};
 use crate::ui::{arranger, media};
 
@@ -533,6 +533,103 @@ pub static SLICES: Tool<Run> = Tool {
 fn sliced(app: &mut App, args: &Args, step: &str, act: impl FnOnce(&mut Clip) -> Result<bool, String>) -> Did {
     if !act(app.clip_mut(args)?)? {
         return Err("nothing to do: there is no such slice (get_clips slices lists them), or it can't".into());
+    }
+    app.did(step)
+}
+
+pub(super) const FILE_TAKE: Param = Param::new("take", TAKE.kind, "The take whose file it is (get_clips takes); the clip's own file without it");
+const SUNG: Param = Param::new("notes", Kind::List(&Kind::from_zero("seconds")), "Which notes, each by a moment in it in seconds of the file, as its start (get_clips sung)").needed();
+const SUNG_OR_ALL: Param = Param { needed: false, about: "Which notes, each by a moment in it in seconds of the file, as its start (get_clips sung); all without it", ..SUNG };
+const SECOND: Param = Param::new("second", Kind::from_zero("seconds"), "Where in the file").needed();
+const PITCH_TO: Param = Param::new("pitch", Kind::within(0.0, 127.0), "The MIDI note number to sing it at, between notes too: 60.5 is a quarter tone over middle C");
+const PITCH_BY: Param = Param::new("shift", Kind::Number { least: -melody::SHIFT, most: melody::SHIFT, unit: "semitones" }, "Instead of pitch: how far from where it was sung");
+const DRIFT: Param = Param::new("drift", Kind::within(0.0, melody::KEPT), "How much is left of how it wanders off its pitch slowly: 1 as sung, 0 none");
+const VIBRATO: Param = Param::new("vibrato", Kind::within(0.0, melody::KEPT), "How much is left of its vibrato: 1 as sung, 0 none");
+const FORMANT: Param = Param::new("formant", Kind::Number { least: -melody::FORMANT, most: melody::FORMANT, unit: "semitones" }, "How far its formants, which stay when it is moved, are moved");
+const NOTE_GAIN: Param = Param::new("gain", Kind::Number { least: -melody::GAIN, most: melody::GAIN, unit: "dB" }, "How much louder it is");
+const AMOUNT: Param = Param::new("amount", Kind::within(0.0, 1.0), "How much of the way each goes; all of it without");
+const EVEN: Param = Param::new("even", Kind::within(0.0, 1.0), "How much of its drift goes; none without");
+const NEAREST: Param = Param::new("nearest", Kind::Choice(|| vec!["scale", "semitones"]), "The nearest of what: the song's scale, as without it, or all semitones");
+
+pub static PITCH: Tool<Run> = Tool {
+    name: "clip_pitch",
+    title: "Notes sung in a clip",
+    about: "Edits the pitch of the notes sung or played, one at a time, in an audio clip's file. The file stays as it is.",
+    open: false,
+    actions: &[
+        changes("set", "sets the notes' pitch and how they are sung, what is given of it", &[CLIP, SUNG, FILE_TAKE, PITCH_TO, PITCH_BY, DRIFT, VIBRATO, FORMANT, NOTE_GAIN], |app, _, args| {
+            something(args, &[PITCH_TO, PITCH_BY, DRIFT, VIBRATO, FORMANT, NOTE_GAIN])?;
+            let (to, by): (Option<f64>, Option<f64>) = (args.get("pitch"), args.get("shift"));
+            let (drift, vibrato, formant, gain) = (args.get("drift"), args.get("vibrato"), args.get("formant"), args.get("gain"));
+            let (at, melody) = (args.need::<Vec<f64>>("notes")?, melody_of(app, args)?);
+            repitched(app, args, "Edit Pitch", |edits| {
+                edits.change(&melody.notes, &at, |n| {
+                    n.edit.shift = by.unwrap_or(n.edit.shift);
+                    to.into_iter().for_each(|to| n.move_to(to));
+                    n.edit.drift = drift.unwrap_or(n.edit.drift);
+                    n.edit.vibrato = vibrato.unwrap_or(n.edit.vibrato);
+                    n.edit.formant = formant.unwrap_or(n.edit.formant);
+                    n.edit.gain = gain.unwrap_or(n.edit.gain);
+                })
+            })
+        }),
+        changes("correct", "pulls the notes to the nearest ones", &[CLIP, SUNG_OR_ALL, FILE_TAKE, AMOUNT, EVEN, NEAREST], |app, _, args| {
+            let melody = melody_of(app, args)?;
+            let by = Correction { amount: args.get("amount").unwrap_or(1.0), drift: args.get("even").unwrap_or(0.0) };
+            let scale = args.get::<String>("nearest").is_none_or(|to| to == "scale");
+            let (id, take) = (app.clip_at(args)?.id, args.get("take").unwrap_or(0));
+            let notes = sung(app, id, take, &melody);
+            let at = args.get("notes").unwrap_or_else(|| notes.iter().map(|n| n.0.start).collect::<Vec<f64>>());
+            let scales: Vec<(f64, u16)> = notes.iter().map(|(n, at)| (n.start, at.filter(|_| scale).map_or(0xfff, |at| app.project.scale_in(id, at)))).collect();
+            repitched(app, args, "Correct Pitch", |edits| edits.correct(&melody.notes, &at, by, |n| scales.iter().find(|s| s.0 == n.start).map_or(0xfff, |s| s.1)))
+        }),
+        changes("split", "cuts a note in two there", &[CLIP, SECOND, FILE_TAKE], |app, _, args| {
+            let (at, melody) = (args.need("second")?, melody_of(app, args)?);
+            repitched(app, args, "Split Sung Note", |edits| edits.split(&melody, at).is_some())
+        }),
+        changes("join", "makes one note of those given and all between them", &[CLIP, SUNG, FILE_TAKE], |app, _, args| {
+            let (at, melody) = (args.need::<Vec<f64>>("notes")?, melody_of(app, args)?);
+            repitched(app, args, "Join Sung Notes", |edits| edits.join(&melody, &at).is_some())
+        }),
+        changes("reset", "has notes be as they were sung and found again", &[CLIP, SUNG_OR_ALL, FILE_TAKE], |app, _, args| {
+            let at: Option<Vec<f64>> = args.get("notes");
+            repitched(app, args, "Reset Pitch", |edits| match at {
+                Some(at) => edits.reset(&at),
+                None => !std::mem::take(edits).is_empty(),
+            })
+        }),
+    ],
+};
+
+/// What is sung in the file of the take given, once it is found.
+pub(super) fn melody_of(app: &mut App, args: &Args) -> Result<std::sync::Arc<Melody>, String> {
+    let path = match (&app.clip_at(args)?.content, args.get("take").unwrap_or(0)) {
+        (ClipContent::Audio(m) | ClipContent::Video(m), take) => m.take_file(take).ok_or("no such take, or it has no file")?.0.to_path_buf(),
+        _ => return Err("not an audio or video clip".into()),
+    };
+    match app.video.audio_error(&path) {
+        Some(error) => Err(error),
+        None => app.video.melody(&path).ok_or_else(|| super::ANALYSING.into()),
+    }
+}
+
+/// The notes of take `take`'s file as clip `id` has them, each with where in its content it is first
+/// heard, if it is.
+pub(super) fn sung(app: &App, id: Uid, take: u32, melody: &Melody) -> Vec<(PitchNote, Option<f64>)> {
+    let Some(clip) = app.project.clip(id) else { return Vec::new() };
+    let (ClipContent::Audio(m) | ClipContent::Video(m)) = &clip.content else { return Vec::new() };
+    let (a, b) = clip.visible_content();
+    let heard = m.sung(take, melody, a, b - a, app.project.seconds_per_beat());
+    let at = |n: &PitchNote| heard.iter().filter(|s| s.note.start == n.start).map(|s| s.start).min_by(f64::total_cmp);
+    m.pitch_of(take).map_or_else(Vec::new, |edits| edits.notes(&melody.notes).into_iter().map(|n| (n, at(&n))).collect())
+}
+
+/// Does something to the notes a clip changes of the take's file given, which says whether there was
+/// anything to do, as `step`.
+fn repitched(app: &mut App, args: &Args, step: &str, act: impl FnOnce(&mut PitchEdits) -> bool) -> Did {
+    let take = args.get("take").unwrap_or(0);
+    if !media_mut(app, args)?.pitch_of_mut(take).is_some_and(act) {
+        return Err("nothing to do: there are no such notes (get_clips sung lists them), or they can't".into());
     }
     app.did(step)
 }

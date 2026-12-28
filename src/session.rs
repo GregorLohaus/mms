@@ -201,6 +201,8 @@ pub struct ProjectView {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ClipView {
     Clip,
+    /// The notes sung in an audio clip on its own; a clip of another kind as `Clip`.
+    Pitch,
     Timeline,
 }
 
@@ -1031,7 +1033,9 @@ impl Session {
             self.selection.clips.clear();
             self.selection.time = None;
             self.selection.time_tracks.clear();
-            self.clip_view = ClipView::Clip;
+            if self.clip_view == ClipView::Timeline {
+                self.clip_view = ClipView::Clip;
+            }
             self.focus = Focus::Editor;
         }
         self.selection.editor_clip = Some(id);

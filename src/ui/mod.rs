@@ -58,6 +58,7 @@ pub mod note_layers;
 pub mod organ_editor;
 pub mod piano;
 pub mod piano_roll;
+mod pitch_view;
 pub mod phaser_editor;
 pub mod pick_area;
 pub mod presets;

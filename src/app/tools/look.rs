@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::{ANALYSING, App, BEAT, CLIP, Did, ANY_TRACK, PARAM, Reply, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, reads, round, told};
 use crate::mcp::tool::{Answer, Args, Kind, Param, Tool};
 use crate::model::pattern::note_name;
+use crate::nebula::{Cloud, Kind as Sort, Known, Nature};
 use crate::model::{AutomationPoint, AutomationShape, Clip, ClipContent, Device, DeviceKind, ExpressionKind, ModSource, Note, Outlet, PluginFormat, Track, Uid, WarpMarker};
 use crate::model::sampler::Zone;
 use crate::script::Language;
@@ -89,6 +90,12 @@ pub static SONG: Tool<Run> = Tool {
 const INPUT_OF: Param = Param { needed: false, about: "Only what the track with this id can have for its input", ..super::TRACK };
 const IN_FOLDER: Param = Param { needed: false, about: "A folder's whole path; without it, the browser's folders", ..super::PATH };
 
+const SOUND_KIND: Param = Param::new("kind", Kind::Choice(|| Sort::ALL.into_iter().map(|k| k.key()).collect()), "Only this kind: snare has claps too, hat all bright noise, note chords and voices, texture noise and effects, loop beats, lines and songs");
+/// How many files are told of unless more are asked for.
+const FEW: usize = 20;
+const MOST: Param = Param::new("count", Kind::count(1, 500), "How many at most; without it 20");
+const SIMILAR_TO: Param = Param { about: "The whole path of a file in the browser's folders", ..super::PATH };
+
 pub static LIBRARY: Tool<Run> = Tool {
     name: "get_library",
     title: "What there is to use",
@@ -99,6 +106,8 @@ pub static LIBRARY: Tool<Run> = Tool {
         reads("plugins", "the plugins found here", &[FIND], plugins),
         reads("missing_plugins", "the plugins the project has that aren't here, and what plays in their place", &[], missing_plugins),
         reads("files", "the folders and media files in a folder", &[IN_FOLDER], files),
+        reads("sounds", "the samples and videos in the browser's folders, all their subfolders too, by what they sound like, as the Nebula panel shows them: each one's kind, and for a sound its length in seconds, how often something is struck in it, its pitch in Hz if it has one, and how bright (the middle of its spectrum in Hz) and noisy (0 to 1) it is", &[SOUND_KIND, FIND, MOST], sounds),
+        reads("similar_files", "the files in the browser's folders that sound most like a sample there, or for a video look most like it, the most alike first; `off` is how far off they are, under about 0.5 much the same", &[SIMILAR_TO, MOST], similar_files),
         reads("dx7_voices", "the voices in a DX7's file (.syx), for device_content fm_voice", &[super::PATH], |_, _, args| {
             Ok(json!({ "voices": voices(args)?.iter().map(|v| v.name.trim()).collect::<Vec<_>>() }).into())
         }),
@@ -765,6 +774,65 @@ fn files(app: &mut App, _: &egui::Context, args: &Args) -> Did {
     let (folders, files): (Vec<_>, Vec<_>) = app.browser.list(dir).into_iter().partition(|(_, is_dir)| *is_dir);
     let paths = |list: Vec<(std::path::PathBuf, bool)>| list.into_iter().map(|(p, _)| p).collect::<Vec<_>>();
     Ok(json!({ "folders": paths(folders), "files": paths(files) }).into())
+}
+
+/// What the Nebula knows of the browser's files, which has it find out; and how many it doesn't yet.
+fn nebula(app: &mut App) -> (std::sync::Arc<Cloud>, Value) {
+    let folders = crate::config::settings().browser_folders;
+    if !app.nebula.nebula.looks_in(&folders) {
+        app.nebula.nebula.look(&folders);
+    }
+    let cloud = app.nebula.nebula.cloud();
+    let analysing = if cloud.looking { json!("all") } else { json!(Some(cloud.left).filter(|left| *left > 0)) };
+    (cloud, analysing)
+}
+
+fn sound(known: &Known) -> Value {
+    let mut out = json!({ "path": known.entry.path, "kind": known.kind.key() });
+    if let Nature::Sound(s) = &known.nature {
+        out["length"] = round(s.length).into();
+        out["hits"] = s.hits.into();
+        out["pitch"] = json!(Some(round(s.pitch)).filter(|_| s.tone > 0.6));
+        out["brightness"] = s.center.round().into();
+        out["noise"] = round(s.noise).into();
+    }
+    out
+}
+
+pub(super) fn sounds_in(cloud: &Cloud, kind: Option<Sort>, find: &str) -> Vec<Value> {
+    cloud.stars.iter().map(|s| &*s.of).filter(|k| kind.is_none_or(|kind| k.kind == kind) && k.entry.has(find)).map(sound).collect()
+}
+
+/// The files most like the one at `path`; None if that isn't among them.
+pub(super) fn similar_in(cloud: &Cloud, path: &Path, count: usize) -> Option<Vec<Value>> {
+    let alike = cloud.alike(cloud.find(path)?, count).into_iter().map(|(i, off)| {
+        let mut out = sound(&cloud.stars[i].of);
+        out["off"] = round(off).into();
+        out
+    });
+    Some(alike.collect())
+}
+
+fn sounds(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let (cloud, analysing) = nebula(app);
+    let kind = args.get::<String>("kind").and_then(|k| Sort::from_key(&k));
+    let mut files = sounds_in(&cloud, kind, &args.get::<String>("find").unwrap_or_default().to_lowercase());
+    let found = files.len();
+    files.truncate(args.get("count").unwrap_or(FEW));
+    Ok(told(json!({ "files": files, "found": found, "still_analysing": analysing })).into())
+}
+
+fn similar_files(app: &mut App, _: &egui::Context, args: &Args) -> Did {
+    let (cloud, analysing) = nebula(app);
+    let path: std::path::PathBuf = args.need("path")?;
+    let Some(files) = similar_in(&cloud, &path, args.get("count").unwrap_or(FEW)) else {
+        return Err(match cloud.unread.iter().find(|(p, _)| *p == path) {
+            Some((_, why)) => format!("{} can't be read: {why}", path.display()),
+            None if !analysing.is_null() => ANALYSING.into(),
+            None => format!("no sample or video {} in the browser's folders (settings add_folder adds one)", path.display()),
+        });
+    };
+    Ok(told(json!({ "files": files, "still_analysing": analysing })).into())
 }
 
 fn projects(app: &mut App, _: &egui::Context, _: &Args) -> Did {

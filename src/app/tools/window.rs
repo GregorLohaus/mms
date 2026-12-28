@@ -86,7 +86,7 @@ fn color(args: &Args) -> Result<Option<[u8; 4]>, String> {
 const VIEW_NAME: Param = Param::new("view", Kind::Choice(views), "Which view").needed();
 const LAYOUT: Param = Param::new("layout", Kind::Text, "A layout's name (get_library layouts)").needed();
 const NEW_NAME: Param = Param::new("name", Kind::Text, "What it is called");
-const PANEL: Param = Param::new("panel", Kind::Text, "A view (arranger, mixer, inspector, editor, devices, automation, paint, scope, meters, preview, browser, history, bank, launcher) or a tabbed panel's name").needed();
+const PANEL: Param = Param::new("panel", Kind::Text, "A view (arranger, mixer, inspector, editor, devices, automation, paint, scope, meters, preview, browser, nebula, history, bank, launcher) or a tabbed panel's name").needed();
 const DOCK: Param = Param::new("place", Kind::Choice(docks), "The side of the window, its middle, or a window of its own").needed();
 const X: Param = Param::new("x", Kind::from_zero("points"), "With place window: how far from the left");
 const Y: Param = Param::new("y", Kind::from_zero("points"), "With place window: how far from the top");

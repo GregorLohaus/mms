@@ -582,3 +582,27 @@ fn a_report_tells_what_is_selected_and_not_who_sends_it() {
     let settings = of("\"settings\"");
     assert!(settings.contains("\"audio_input\"") && !settings.contains("\"name\":") && !settings.contains("\"relay\""), "{settings}");
 }
+
+#[test]
+fn agents_find_files_by_how_they_sound() {
+    use crate::nebula::{Kind, tests::{folder, write}};
+    let dir = folder("agents");
+    for (name, kind) in [("a.wav", Kind::Kick), ("b.wav", Kind::Kick), ("c.wav", Kind::Hat), ("d.wav", Kind::Note)] {
+        write(&dir.join(name), kind, name.len() as u32 + name.as_bytes()[0] as u32);
+    }
+    let mut mms = Quiet::new();
+    mms.app.nebula.nebula.look(std::slice::from_ref(&dir));
+    let began = std::time::Instant::now();
+    while mms.app.nebula.nebula.cloud().stars.len() < 4 {
+        assert!(began.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // As if the settings had this folder, which other tests share.
+    let cloud = mms.app.nebula.nebula.cloud();
+    let kicks = super::look::sounds_in(&cloud, Some(Kind::Kick), "");
+    assert_eq!(kicks.iter().map(|k| k["path"].as_str().unwrap().to_string()).collect::<Vec<_>>(), [dir.join("a.wav"), dir.join("b.wav")].map(|p| p.display().to_string()));
+    let alike = super::look::similar_in(&cloud, &dir.join("a.wav"), 2).unwrap();
+    assert_eq!(alike[0]["path"], json!(dir.join("b.wav")));
+    assert!(alike.len() == 2 && alike[0]["off"].as_f64() < alike[1]["off"].as_f64());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -24,6 +24,7 @@ pub enum View {
     Automation,
     Preview,
     Browser,
+    Nebula,
     History,
     Paint,
     Scope,
@@ -33,7 +34,7 @@ pub enum View {
 }
 
 impl View {
-    pub const ALL: [View; 14] = [View::Arranger, View::Mixer, View::Inspector, View::Editor, View::Devices, View::Automation, View::Paint, View::Scope, View::Meters, View::Preview, View::Browser, View::History, View::Bank, View::Launcher];
+    pub const ALL: [View; 15] = [View::Arranger, View::Mixer, View::Inspector, View::Editor, View::Devices, View::Automation, View::Paint, View::Scope, View::Meters, View::Preview, View::Browser, View::Nebula, View::History, View::Bank, View::Launcher];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -45,6 +46,7 @@ impl View {
             View::Automation => "Automation",
             View::Preview => "Preview",
             View::Browser => "Browser",
+            View::Nebula => "Nebula",
             View::History => "History",
             View::Paint => "Paint",
             View::Scope => "Scope",
@@ -64,6 +66,7 @@ impl View {
             View::Automation => "automation",
             View::Preview => "preview",
             View::Browser => "browser",
+            View::Nebula => "nebula",
             View::History => "history",
             View::Paint => "paint",
             View::Scope => "scope",
@@ -88,14 +91,14 @@ impl View {
             View::Meters => Dock::Top,
             View::Inspector => Dock::Left,
             View::Editor | View::Devices | View::Automation | View::Paint | View::Scope => Dock::Bottom,
-            View::Preview | View::Browser | View::History | View::Bank => Dock::Right,
+            View::Preview | View::Browser | View::Nebula | View::History | View::Bank => Dock::Right,
         }
     }
 
     fn share(self) -> f32 {
         match self {
             View::Preview => 0.32,
-            View::Browser => 0.4,
+            View::Browser | View::Nebula => 0.4,
             View::History => 0.28,
             View::Bank => 0.4,
             _ => 1.0,

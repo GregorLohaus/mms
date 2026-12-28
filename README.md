@@ -1913,7 +1913,19 @@ Audio/video imports initially use four bars, then attempt to fit duration at the
 
 A clip is there before its file has been decoded: where that fails, or nothing says how long the file is, the clip keeps the length it had.
 
-Sources: [browser](src/ui/browser.rs), [import and fitting](src/ui/media.rs), [MIDI reader](src/midi_file.rs), [extensions](src/model/clip.rs).
+### The Nebula
+
+The Nebula panel shows every sample and video under the browser's folders as a point, those that sound alike close together, so one goes through them by ear instead of by name. Panels places it, as any other. It has the browser's folders, set in one place for both.
+
+- **Where**: samples go from dark on the left to bright on the right and from short below to long above (loops, by how much is struck in them); from there each is drawn to the eight most like it. Videos have a field of their own at the right: dark to bright, still to lively. A file's place comes from what it is like, not from what else there is, so a library looks the same every time and a few more files leave it as it is.
+- **Colour** is the kind of sound: Kicks, Snares (claps too), Hats (and other bright noise), Percussion, Bass, Notes, Textures, Loops. Kinds are told by how files sound, never by their names. The louder a sound is, or the lighter a video, the larger and brighter its point. The row of kinds hides and shows them; Alt-click shows one alone.
+- **Hearing**: a click plays a point as the browser does, by the same settings, and in the Preview panel. With **Sweep** on, or Shift held, what the pointer comes over plays. A click beside the points stops it. The point picked is joined to the six files most like it, by all that is known of them, which is more than their places can show.
+- **Using**: a double-click puts a file on the selected track, and it can be dragged wherever a file from the browser can. Clips dropped on a point are exported to its file's folder.
+- **Moving about**: pinch or Cmd+scroll zooms, scrolling or dragging beside the points moves, Fit or a double-click beside them shows all. Close up, points have their names.
+
+Files are listened to once, in the background, the first time the panel is shown or an agent asks (`get_library` `sounds` and `similar_files`): the first 12 seconds of a sound, the first 20 of a video. What was found is kept in `nebula.bin` in mms's cache folder by each file's path, length and date, and can be deleted at any time. The folders are looked through again when the panel comes into sight, mms comes to the front, or ⟳ is clicked in either panel. How many files can't be read is said when the title is pointed at.
+
+Sources: [browser](src/ui/browser.rs), [files](src/library.rs), [Nebula panel](src/ui/nebula.rs), [what a sound is like](src/nebula/sound.rs), [a video](src/nebula/picture.rs), [where they lie](src/nebula/layout.rs), [import and fitting](src/ui/media.rs), [MIDI reader](src/midi_file.rs), [extensions](src/model/clip.rs).
 
 ## Audio/video timing and analysis
 

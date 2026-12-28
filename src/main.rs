@@ -7,6 +7,7 @@ mod audio_recorder;
 mod bounce;
 mod changes;
 mod config;
+mod nebula;
 mod presets;
 mod compositor;
 mod demo;

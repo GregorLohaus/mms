@@ -156,6 +156,17 @@ pub fn lower_thread_priority() {
     }
 }
 
+/// Has the thread that calls it give way to what plays and draws: for work that can take its time.
+pub fn background_thread() {
+    // There lowering its priority would lower that of all of mms.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+    #[cfg(not(target_os = "macos"))]
+    lower_thread_priority();
+}
+
 /// Shows a folder or file in the system's file manager.
 pub fn open_path(path: &Path) {
     let program = if cfg!(target_os = "macos") {

@@ -42,6 +42,7 @@ pub struct App {
     scanner: Scanner,
     video: crate::media_cache::MediaCache,
     browser: crate::ui::browser::Browser,
+    nebula: crate::ui::nebula::Panel,
     exports: Vec<crate::export::Job>,
     previewer: preview::Previewer,
     render: Option<crate::render::Job>,
@@ -135,11 +136,13 @@ impl App {
                     crate::ui::spectrum::install(render);
                     crate::ui::spectrogram::install(render);
                     crate::ui::scope::install(render);
+                    crate::ui::nebula::install(render);
                 }
                 video.screen = cc.wgpu_render_state.clone().map(crate::compositor::Screen::new);
                 video
             },
             browser: Default::default(),
+            nebula: crate::ui::nebula::Panel::new(crate::nebula::Nebula::new(waker.clone())),
             exports: Vec::new(),
             previewer: Default::default(),
             render: None,
@@ -1319,6 +1322,7 @@ impl eframe::App for App {
             audio,
             video,
             browser,
+            nebula,
             midi,
             recorder,
             audio_recorder,
@@ -1377,6 +1381,7 @@ impl eframe::App for App {
             audio: &mut *audio,
             video: &mut *video,
             browser: &mut *browser,
+            nebula: &mut *nebula,
             browser_actions: &mut browser_actions,
             homes,
             heard: heard.get(),
@@ -1612,6 +1617,7 @@ struct Panels<'a> {
     audio: &'a mut crate::audio::AudioEngine,
     video: &'a mut crate::media_cache::MediaCache,
     browser: &'a mut crate::ui::browser::Browser,
+    nebula: &'a mut crate::ui::nebula::Panel,
     browser_actions: &'a mut Vec<crate::ui::browser::Action>,
     /// The project as heard while the Clip Launcher plays: what the Preview shows.
     heard: Option<&'a Project>,
@@ -1680,13 +1686,13 @@ impl Panels<'_> {
             // The device panel's cards, and the panels that start with a table's row, start on the
             // bar's line, sharing it as table rows do.
             let gap = match view {
-                View::Devices | View::Bank | View::Launcher | View::Browser | View::History | View::Scope => -1.0,
+                View::Devices | View::Bank | View::Launcher | View::Browser | View::Nebula | View::History | View::Scope => -1.0,
                 _ => 2.0,
             };
             area = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + gap), rect.max);
         }
         let margin = match view {
-            View::Arranger | View::Mixer | View::Inspector | View::Browser | View::History | View::Bank | View::Launcher | View::Preview | View::Paint | View::Scope | View::Meters => Margin::ZERO,
+            View::Arranger | View::Mixer | View::Inspector | View::Browser | View::Nebula | View::History | View::Bank | View::Launcher | View::Preview | View::Paint | View::Scope | View::Meters => Margin::ZERO,
             v if v.edits_selection() => Margin::ZERO,
             _ => Margin::same(10),
         };
@@ -1713,7 +1719,7 @@ impl Panels<'_> {
             View::Automation => &[Scope::Automation],
             View::Paint => &[Scope::Paint],
             View::Launcher => &[Scope::Slots],
-            View::Inspector | View::Preview | View::Browser | View::History | View::Bank | View::Scope | View::Meters => &[],
+            View::Inspector | View::Preview | View::Browser | View::Nebula | View::History | View::Bank | View::Scope | View::Meters => &[],
         };
         let (main, bar) = if scopes.is_empty() { (inner, None) } else { hints::split(ui, inner, scopes) };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main).layout(*ui.layout()));
@@ -1727,6 +1733,7 @@ impl Panels<'_> {
             View::Automation => crate::ui::automation::view(view_ui, self.project, self.session, self.arranger),
             View::Preview => crate::ui::preview::panel(view_ui, self.project, self.heard, self.session, self.video),
             View::Browser => self.browser_actions.extend(self.browser.show(view_ui, self.session)),
+            View::Nebula => self.browser_actions.extend(self.nebula.show(view_ui, self.session, self.browser)),
             View::History => crate::ui::history_panel::show(view_ui, self.session, self.history),
             View::Paint => crate::ui::paint::show(view_ui, self.project, self.session, self.video),
             View::Scope => crate::ui::scope::show(view_ui, self.project, self.session),

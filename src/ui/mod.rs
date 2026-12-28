@@ -2,6 +2,7 @@ pub mod acid_editor;
 pub mod arranger;
 pub mod audio_settings;
 pub mod browser;
+pub mod nebula;
 pub mod audio_editor;
 pub mod amp_editor;
 pub mod auto_filter_editor;

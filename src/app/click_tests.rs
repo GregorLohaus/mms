@@ -311,3 +311,169 @@ fn a_view_moves_to_another_panel_that_has_it_when_that_is_clicked() {
     desk.release(at);
     assert_eq!(home(&desk), other.key());
 }
+
+/// The Nebula beside the arranger, with a kick, a hat and a note in the browser's folder.
+struct Sky {
+    desk: Desk,
+    folder: std::path::PathBuf,
+    before: crate::config::Settings,
+    _alone: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Sky {
+    fn new(name: &str) -> Self {
+        use crate::nebula::tests::{folder, write};
+        // The settings are all tests' own.
+        static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let folder = folder(name);
+        for (file, kind) in [("low.wav", crate::nebula::Kind::Kick), ("high.wav", crate::nebula::Kind::Hat), ("long.wav", crate::nebula::Kind::Note)] {
+            write(&folder.join(file), kind, 0);
+        }
+        let before = crate::config::settings();
+        crate::config::edit_settings(|s| s.browser_folders = vec![folder.clone()]);
+        let mut desk = Desk::new(View::Arranger);
+        desk.app.session.layouts.current_mut().place(Panel::View(View::Nebula), Dock::Right, Pos2::ZERO);
+        let mut sky = Self { desk, folder, before, _alone: alone };
+        sky.wait(3);
+        sky
+    }
+
+    /// Until there are `count` points.
+    fn wait(&mut self, count: usize) {
+        let began = std::time::Instant::now();
+        loop {
+            self.desk.frame(vec![]);
+            let cloud = self.desk.app.nebula.nebula.cloud();
+            if cloud.stars.len() == count && cloud.left == 0 {
+                break;
+            }
+            assert!(began.elapsed().as_secs() < 60, "{} points", cloud.stars.len());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.desk.frame(vec![]);
+    }
+
+    fn at(&self, file: &str) -> Pos2 {
+        self.desk.app.nebula.seen_at(&self.folder.join(file)).unwrap()
+    }
+
+    fn picked(&self) -> Option<String> {
+        Some(self.desk.app.browser.selected.as_ref()?.file_name()?.to_string_lossy().into_owned())
+    }
+
+    /// The file listened to, and whether it plays.
+    fn heard(&self) -> Option<(String, bool)> {
+        let preview = self.desk.app.session.preview_file.as_ref()?;
+        Some((preview.path.file_name()?.to_string_lossy().into_owned(), preview.playing()))
+    }
+}
+
+impl Drop for Sky {
+    fn drop(&mut self) {
+        crate::config::set_settings(self.before.clone());
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn a_point_of_the_nebula_is_heard_put_in_and_dragged_as_a_file_of_the_browser_is() {
+    let mut sky = Sky::new("points");
+    let (low, high) = (sky.at("low.wav"), sky.at("high.wav"));
+    sky.desk.click(low);
+    assert_eq!((sky.picked(), sky.heard()), (Some("low.wav".into()), Some(("low.wav".into(), true))));
+    sky.desk.rest();
+    crate::config::edit_settings(|s| s.preview_autoplay = false);
+    sky.desk.click(high);
+    assert_eq!(sky.heard(), Some(("high.wav".into(), false)), "shown, but not played where that is off");
+    crate::config::edit_settings(|s| s.preview_autoplay = true);
+    sky.desk.rest();
+
+    let clips = |sky: &Sky| sky.desk.app.project.tracks.iter().map(|t| t.clips.iter().map(|c| c.name.clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
+    sky.desk.click(high);
+    sky.desk.click(high);
+    assert_eq!(clips(&sky)[0], ["high"], "a double-click puts it on the selected track");
+    sky.desk.rest();
+
+    let to = sky.desk.at(1, 8.0);
+    let from = sky.at("low.wav");
+    sky.desk.drag(from, to);
+    let dropped = &sky.desk.app.project.tracks[1].clips;
+    assert_eq!(dropped.iter().map(|c| (c.name.as_str(), c.start)).collect::<Vec<_>>(), [("low", 8.0)]);
+    assert_eq!(sky.at("low.wav"), from, "the cloud stays where it is");
+}
+
+#[test]
+fn sweeping_over_the_nebula_plays_what_is_under_the_pointer() {
+    let mut sky = Sky::new("sweep");
+    let (low, high) = (sky.at("low.wav"), sky.at("high.wav"));
+    sky.desk.frame(vec![Event::PointerMoved(low)]);
+    sky.desk.frame(vec![]);
+    assert_eq!(sky.heard(), None, "only pointed at");
+    let rest = || std::thread::sleep(std::time::Duration::from_millis(100));
+    sky.desk.modifiers = Modifiers::SHIFT;
+    for (at, name) in [(low, "low.wav"), (high, "high.wav"), (low, "low.wav")] {
+        rest();
+        sky.desk.frame(vec![Event::PointerMoved(at)]);
+        sky.desk.frame(vec![]);
+        assert_eq!(sky.heard(), Some((name.into(), true)));
+    }
+    sky.desk.modifiers = Modifiers::NONE;
+    let button = sky.desk.find("Sweep").center();
+    sky.desk.click(button);
+    rest();
+    sky.desk.frame(vec![Event::PointerMoved(high)]);
+    sky.desk.frame(vec![]);
+    assert_eq!(sky.heard(), Some(("high.wav".into(), true)), "without Shift once it is switched on");
+    // A click where there is nothing ends it.
+    let beside = low.lerp(high, 0.5) - vec2(0.0, 60.0);
+    sky.desk.click(beside);
+    assert_eq!(sky.heard(), Some(("high.wav".into(), false)));
+}
+
+#[test]
+fn the_nebula_is_filtered_zoomed_and_moved_and_follows_the_folders() {
+    let mut sky = Sky::new("view");
+    let (low, high) = (sky.at("low.wav"), sky.at("high.wav"));
+    let hats = sky.desk.find("Hats").center();
+    sky.desk.click(hats);
+    sky.desk.rest();
+    sky.desk.click(high);
+    assert_eq!(sky.picked(), None, "what is hidden can't be picked");
+    sky.desk.click(hats);
+    sky.desk.rest();
+    // Under the title.
+    let field = sky.desk.find("Fit").center() + vec2(-60.0, 22.0);
+    sky.desk.click(field);
+    sky.desk.frame(vec![Event::Text("LOW".into())]);
+    sky.desk.click(high);
+    assert_eq!(sky.picked(), None, "nor what the filter hasn't");
+    sky.desk.rest();
+    sky.desk.click(low);
+    assert_eq!(sky.picked().as_deref(), Some("low.wav"));
+    sky.desk.rest();
+
+    // Zoomed about the pointer, what is under it stays there.
+    sky.desk.frame(vec![Event::PointerMoved(low)]);
+    sky.desk.frame(vec![Event::Zoom(3.0)]);
+    sky.desk.frame(vec![]);
+    let (near, off) = (sky.at("low.wav"), sky.at("high.wav"));
+    assert!(near.distance(low) < 30.0 && off.distance(near) > 2.0 * high.distance(low), "{low} {near}, {high} {off}");
+    let empty = near + vec2(40.0, -90.0);
+    sky.desk.drag(empty, empty + vec2(10.0, -14.0));
+    assert!(sky.at("low.wav").distance(near + vec2(10.0, -14.0)) < 4.0, "{near} {}", sky.at("low.wav"));
+    let fit = sky.desk.find("Fit").center();
+    sky.desk.click(fit);
+    sky.desk.frame(vec![]);
+    assert_eq!(sky.at("low.wav"), low);
+
+    crate::nebula::tests::write(&sky.folder.join("other.wav"), crate::nebula::Kind::Bass, 0);
+    let refresh = sky.desk.find("⟳").center();
+    sky.desk.click(refresh);
+    sky.wait(4);
+    let frames = sky.desk.app.nebula.nebula.cloud().made;
+    for _ in 0..20 {
+        sky.desk.frame(vec![]);
+    }
+    assert_eq!(sky.desk.app.nebula.nebula.cloud().made, frames, "nothing is done again while nothing changes");
+}

@@ -9,6 +9,9 @@ use super::{Branch, Device, DeviceKind, Edge, Flow, Graph, Project, Track, Track
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum AudioSource {
+    /// What goes into a track's devices: its clips and the input it lets through, or what is played
+    /// into a group or a return.
+    Before(Uid),
     /// What a track plays (a group all that is in it, a return what is sent to it), as it comes out
     /// of its devices: before its volume, pan and mute.
     Track(Uid),
@@ -23,10 +26,11 @@ pub enum AudioSource {
 }
 
 impl AudioSource {
-    /// In the file and as agents say it: `track:<id>`, `fader:<id>`, `device:<id>`, or
+    /// In the file and as agents say it: `before:<id>`, `track:<id>`, `fader:<id>`, `device:<id>`, or
     /// `output:<id>:<output from 1>`.
     pub fn key(self) -> String {
         match self {
+            AudioSource::Before(t) => format!("before:{}", t.0),
             AudioSource::Track(t) => format!("track:{}", t.0),
             AudioSource::Fader(t) => format!("fader:{}", t.0),
             AudioSource::Device(d) => format!("device:{}", d.0),
@@ -38,6 +42,7 @@ impl AudioSource {
         let (kind, rest) = key.split_once(':')?;
         let id = |text: &str| text.parse().ok().map(Uid);
         match kind {
+            "before" => id(rest).map(AudioSource::Before),
             "track" => id(rest).map(AudioSource::Track),
             "fader" => id(rest).map(AudioSource::Fader),
             "device" => id(rest).map(AudioSource::Device),
@@ -52,7 +57,7 @@ impl AudioSource {
     /// The track or device it is of.
     pub fn of(self) -> Uid {
         match self {
-            AudioSource::Track(id) | AudioSource::Fader(id) | AudioSource::Device(id) => id,
+            AudioSource::Before(id) | AudioSource::Track(id) | AudioSource::Fader(id) | AudioSource::Device(id) => id,
             AudioSource::Output(b) => b.source,
         }
     }
@@ -60,6 +65,7 @@ impl AudioSource {
     /// The same one of another track or device: of the copy of what it is of, where that was copied.
     pub fn following(self, follow: impl Fn(Uid) -> Uid) -> Self {
         match self {
+            AudioSource::Before(id) => AudioSource::Before(follow(id)),
             AudioSource::Track(id) => AudioSource::Track(follow(id)),
             AudioSource::Fader(id) => AudioSource::Fader(follow(id)),
             AudioSource::Device(id) => AudioSource::Device(follow(id)),
@@ -75,17 +81,21 @@ pub struct Outlet {
     pub name: String,
     pub source: AudioSource,
     pub within: Vec<Outlet>,
+    /// Whether it can be picked, and not only what is further in.
+    pub offered: bool,
 }
 
-/// What a track's sound after its fader is called among what is in it.
+/// What a track's sound before its devices and after its fader are called among what is in it.
+const BEFORE_DEVICES: &str = "Before Devices";
 const AFTER_FADER: &str = "After Fader";
 
 impl Outlet {
     fn of(track: &Track, name: String) -> Self {
-        let mut within = vec![Outlet { name: AFTER_FADER.into(), source: AudioSource::Fader(track.id), within: Vec::new() }];
+        let end = |name: &str, source| Outlet { name: name.into(), source, within: Vec::new(), offered: true };
+        let mut within = vec![end(BEFORE_DEVICES, AudioSource::Before(track.id)), end(AFTER_FADER, AudioSource::Fader(track.id))];
         within.extend(Self::chain(track, None));
         tell_apart(&mut within);
-        Outlet { name, source: AudioSource::Track(track.id), within }
+        Outlet { name, source: AudioSource::Track(track.id), within, offered: true }
     }
 
     fn chain(track: &Track, branch: Option<Branch>) -> Vec<Outlet> {
@@ -103,11 +113,11 @@ impl Outlet {
             .map(|(output, ..)| {
                 let branch = Branch { source: device.id, output };
                 // Not by what plays in it, as a layer is listed: that is what comes next here.
-                Outlet { name: device.output_name(output), source: AudioSource::Output(branch), within: Self::chain(track, Some(branch)) }
+                Outlet { name: device.output_name(output), source: AudioSource::Output(branch), within: Self::chain(track, Some(branch)), offered: true }
             })
             .collect();
         tell_apart(&mut within);
-        Outlet { name: device.name.clone(), source: AudioSource::Device(device.id), within }
+        Outlet { name: device.name.clone(), source: AudioSource::Device(device.id), within, offered: true }
     }
 
     /// The names from it to `source`, its own first; empty where it isn't there.
@@ -120,6 +130,14 @@ impl Outlet {
             .map(|o| o.names_to(source))
             .find(|names| !names.is_empty())
             .map_or(Vec::new(), |names| std::iter::once(self.name.clone()).chain(names).collect())
+    }
+
+    /// It with only what `fits` further in, itself to be picked where that does; None where nothing of
+    /// it does.
+    pub fn only(&self, fits: &dyn Fn(AudioSource) -> bool) -> Option<Self> {
+        let within: Vec<Outlet> = self.within.iter().filter_map(|o| o.only(fits)).collect();
+        let offered = fits(self.source);
+        (offered || !within.is_empty()).then(|| Outlet { name: self.name.clone(), source: self.source, within, offered })
     }
 
     pub fn holds(&self, source: AudioSource) -> bool {
@@ -151,7 +169,7 @@ impl Project {
     pub fn source_track(&self, source: AudioSource) -> Option<usize> {
         let with = |id: Uid, there: &dyn Fn(&Device) -> bool| self.tracks.iter().position(|t| t.devices.iter().any(|d| d.id == id && there(d)));
         match source {
-            AudioSource::Track(id) | AudioSource::Fader(id) => self.track_index(id),
+            AudioSource::Before(id) | AudioSource::Track(id) | AudioSource::Fader(id) => self.track_index(id),
             AudioSource::Device(id) => with(id, &Device::sounds),
             AudioSource::Output(b) => with(b.source, &|d| b.output < d.output_capacity()),
         }
@@ -168,15 +186,6 @@ impl Project {
     pub fn input_sources(&self, index: usize) -> Vec<Outlet> {
         let back = self.fed_by(index);
         self.outlets().into_iter().zip(back).filter(|(_, back)| !back).map(|(o, _)| o).collect()
-    }
-
-    /// What can key the devices of the track `track`: all of the others. None where no device of it
-    /// takes a key.
-    pub fn key_sources(&self, track: Uid) -> Vec<Outlet> {
-        if !self.track(track).is_some_and(|t| t.devices.iter().any(Device::takes_key)) {
-            return Vec::new();
-        }
-        self.outlets().into_iter().zip(&self.tracks).filter(|(_, t)| t.id != track).map(|(o, _)| o).collect()
     }
 
     /// The names leading to `source`, its track's first; empty where it is gone.
@@ -208,13 +217,12 @@ impl Project {
 
     /// Has the device `device` be keyed by `key`, or a Visualizer draw it, or says why it can't.
     pub fn set_key(&mut self, device: Uid, key: Option<AudioSource>) -> Result<(), String> {
-        let from = match key {
-            Some(source) => Some(self.source_track(source).ok_or("what would key it isn't in the project")?),
-            None => None,
-        };
-        let keyed = |t: &Track| t.devices.iter().any(|d| d.id == device && !d.draws_sound());
-        if from.is_some_and(|from| keyed(&self.tracks[from])) {
-            return Err("a device is keyed by another track than its own".into());
+        if let Some(source) = key {
+            let track = &self.tracks[self.source_track(source).ok_or("what would key it isn't in the project")?];
+            let own = track.devices.iter().find(|d| d.id == device && !d.draws_sound() && d.takes_key());
+            if let Some(device) = own.filter(|d| !track.comes_before(source, d.id)) {
+                return Err(format!("{} plays before that comes out: keyed by it, it would go round in a loop", device.name));
+            }
         }
         let device = self.tracks.iter_mut().chain(std::iter::once(&mut self.master)).flat_map(|t| &mut t.devices).find(|d| d.id == device).ok_or("no such device")?;
         if key.is_some() && !device.takes_key() && !device.draws_sound() {
@@ -235,7 +243,8 @@ impl Project {
     }
 
     /// Lets go of what is taken from something gone, and of the inputs whose track's sound would come
-    /// back to it (it has been put in a group it took the sound of, say): the rest go into `graph`.
+    /// back to it (it has been put in a group it took the sound of, say): the rest go into `graph`. And
+    /// of the keys that come from the device's own track after it.
     pub(super) fn fit_sources(&mut self, graph: &mut Graph) {
         for i in 0..self.tracks.len() {
             let TrackInput::Source(source) = self.tracks[i].input else { continue };
@@ -250,6 +259,7 @@ impl Project {
             let devices = self.tracks.iter_mut().chain(std::iter::once(&mut self.master)).flat_map(|t| &mut t.devices);
             devices.flat_map(Device::listens_to_mut).filter(|from| from.is_some_and(|s| gone.contains(&s))).for_each(|from| *from = None);
         }
+        self.tracks.iter_mut().for_each(Track::fit_keys);
     }
 
     /// Has what stands in for `device` take its place everywhere, for what takes its sound too.
@@ -357,7 +367,7 @@ mod tests {
     #[test]
     fn sources_are_read_back_from_what_they_are_saved_as() {
         let branch = Branch { source: Uid(12), output: 2 };
-        for (source, key) in [(AudioSource::Track(Uid(5)), "track:5"), (AudioSource::Fader(Uid(5)), "fader:5"), (AudioSource::Device(Uid(12)), "device:12"), (AudioSource::Output(branch), "output:12:3")] {
+        for (source, key) in [(AudioSource::Before(Uid(5)), "before:5"), (AudioSource::Track(Uid(5)), "track:5"), (AudioSource::Fader(Uid(5)), "fader:5"), (AudioSource::Device(Uid(12)), "device:12"), (AudioSource::Output(branch), "output:12:3")] {
             assert_eq!((source.key().as_str(), AudioSource::from_key(key)), (key, Some(source)));
             assert_eq!(TrackInput::from_key(key), Some(TrackInput::Source(source)));
         }
@@ -372,6 +382,7 @@ mod tests {
         let kick = Branch { source: s.machine, output: 0 };
         let all = [
             (vec!["Drums"], AudioSource::Track(s.drums)),
+            (vec!["Drums", "Before Devices"], AudioSource::Before(s.drums)),
             (vec!["Drums", "After Fader"], AudioSource::Fader(s.drums)),
             (vec!["Drums", "Drum Machine"], AudioSource::Device(s.machine)),
             (vec!["Drums", "Drum Machine", "Kick"], AudioSource::Output(kick)),
@@ -388,7 +399,7 @@ mod tests {
         }
         // What makes no sound of its own is none: a note effect.
         let synth = &s.p.outlets()[1];
-        assert_eq!(synth.within.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["After Fader", "Polysynth"]);
+        assert_eq!(synth.within.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["Before Devices", "After Fader", "Polysynth"]);
     }
 
     #[test]
@@ -483,7 +494,7 @@ mod tests {
         s.take(synth, AudioSource::Device(s.delay)).unwrap();
         let comp = s.p.track(voice).unwrap().devices[0].id;
         s.p.set_key(comp, Some(AudioSource::Device(s.eq))).unwrap();
-        assert!(s.p.set_key(comp, Some(AudioSource::Fader(voice))).is_err(), "no device is keyed by its own track");
+        assert!(s.p.set_key(comp, Some(AudioSource::Fader(voice))).is_err(), "no device is keyed by what comes after it");
         assert!(s.p.set_key(s.eq, Some(AudioSource::Track(voice))).is_err(), "nor one that takes no key");
         let (id, picture) = (s.p.new_id(), s.p.add_track("Picture"));
         s.p.track_mut(picture).unwrap().devices.push(Device::create("Visualizer", id).unwrap());
@@ -588,7 +599,7 @@ mod tests {
         track.devices.push(plugin);
         track.set_stand_in(id, Some(Device::create("EQ", stand_in).unwrap()));
         s.take(s.voice, AudioSource::Device(id)).unwrap();
-        assert_eq!(s.p.outlets()[1].within.len(), 3, "it is the plugin that is chosen");
+        assert_eq!(s.p.outlets()[1].within.len(), 4, "it is the plugin that is chosen");
         s.p.keep_stand_in(id);
         s.p.fit_routing();
         assert_eq!(s.input(s.voice), TrackInput::Source(AudioSource::Device(stand_in)));

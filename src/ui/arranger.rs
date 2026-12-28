@@ -56,6 +56,7 @@ enum Drag {
         length: f64,
         offset: f64,
         looping: bool,
+        /// The loop it had.
         region: Option<(f64, f64)>,
     },
     Gain(GainDrag),
@@ -1056,11 +1057,7 @@ impl Arranger {
                         edge => {
                             let looping = self.grip(project, rows, id, edge, origin) == Grip::Loop;
                             let clip = project.clip(id).unwrap();
-                            let region = match clip.active_loop() {
-                                Some(r) => Some(r),
-                                None if looping => Some((clip.offset, clip.offset + clip.length)),
-                                None => None,
-                            };
+                            let region = clip.active_loop();
                             session.action_label = Some(if looping { "Loop Clip" } else { "Resize Clip" }.into());
                             Drag::Resize { clip: id, edge, start: clip.start, length: clip.length, offset: clip.offset, looping, region }
                         }
@@ -1111,8 +1108,11 @@ impl Arranger {
                     let beat = snap.apply(self.axis.beat(pos.x), bypass);
                     let min = snap.min_length();
                     let end = start + length;
+                    let steps = axis::loop_steps(ui, session, project);
                     if let Some(c) = project.clip_mut(*clip) {
-                        c.loop_region = if *looping { *region } else { None };
+                        // One it hadn't yet is of all it played before the drag.
+                        (c.offset, c.length) = (*offset, *length);
+                        c.loop_region = looping.then(|| region.unwrap_or_else(|| c.natural_loop(steps)));
                         match edge {
                             Edge::Right => c.length = (beat - start).max(min),
                             Edge::Left => {

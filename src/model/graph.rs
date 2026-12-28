@@ -16,7 +16,8 @@ pub enum Flow {
     Send(usize),
     /// What a track has of another for its input.
     Input,
-    /// What keys a device: which of those of the track it goes to.
+    /// What keys a device: which of those of the track it goes to. It can be something on that track
+    /// itself, which plays before the device then (see `Track::turns`).
     Key(usize),
     /// What an Audio modulator follows or a Visualizer draws: which of those on the track it goes to
     /// (see `Track::ears`). It can be something on that track itself.
@@ -164,13 +165,15 @@ fn reached(nodes: usize, edges: &[Edge], count: impl Fn(&Edge) -> bool, from: us
 /// Each node after all that `edges` lead to it from, the first of those that can come next; None
 /// where they go round in a loop.
 fn sorted(nodes: usize, edges: &[Edge]) -> Option<Vec<usize>> {
+    // What it takes of itself it waits for by itself.
+    let edges = || edges.iter().filter(|e| e.from != e.to);
     let mut waits = vec![0; nodes];
-    edges.iter().for_each(|e| waits[e.to] += 1);
+    edges().for_each(|e| waits[e.to] += 1);
     let mut ready: BinaryHeap<Reverse<usize>> = (0..nodes).filter(|n| waits[*n] == 0).map(Reverse).collect();
     let mut order = Vec::with_capacity(nodes);
     while let Some(Reverse(n)) = ready.pop() {
         order.push(n);
-        for e in edges.iter().filter(|e| e.from == n) {
+        for e in edges().filter(|e| e.from == n) {
             waits[e.to] -= 1;
             if waits[e.to] == 0 {
                 ready.push(Reverse(e.to));

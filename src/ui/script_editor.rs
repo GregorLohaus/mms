@@ -7,7 +7,7 @@ use super::devices::sidechain_row;
 use super::synth_editor::{NO_SAMPLE, combo, film_row, knobs, sample_picture};
 use super::widgets::Table;
 use super::{code_field, theme, widgets};
-use crate::model::{Outlet, Track, Uid};
+use crate::model::{KeySources, Track, Uid};
 use crate::script::Language;
 use crate::script::sound::Node;
 use crate::media_cache::MediaCache;
@@ -18,7 +18,7 @@ const WIDTH: f32 = 760.0;
 const WAVE_H: f32 = 64.0;
 
 /// `keys` are the sounds an Audio Script can listen to.
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &[Outlet], media: &mut MediaCache) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, keys: &KeySources, media: &mut MediaCache) {
     table.set_width(WIDTH);
     let Some(script) = track.devices.iter().find(|d| d.id == device).and_then(|d| d.script.clone()) else { return };
     let mut to_clip = false;

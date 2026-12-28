@@ -148,23 +148,23 @@ fn warp_beats(g: &BeatGrid, factor: i32, shift: i32, bpb: u32) -> (Vec<f64>, usi
 fn animation_controls(ui: &mut Ui, rect: Rect, project: &mut Project, session: &mut Session, clip_id: Uid, closable: bool) -> bool {
     let mut label = None;
     let mut close = false;
+    let bar = axis::loop_steps(ui, session, project);
     widgets::table_in(ui, ("animation_controls", clip_id), rect, |table| {
         let Some(clip) = project.clip_mut(clip_id) else { return };
-        let (length, offset) = (clip.length, clip.offset);
         widgets::List::new("rows").show(table, |table| {
             close = panel_heading(table, "Animation clip", closable);
             if closable {
                 table.text("Name", &clip.name);
             }
-            let ClipContent::Animation(drawing) = &mut clip.content else { return };
-            let frames = drawing.frames.len();
-            table.text("Frames", frames.to_string());
+            let ClipContent::Animation(drawing) = &clip.content else { return };
+            table.text("Frames", drawing.frames.len().to_string());
             let mut looped = clip.loop_region.is_some();
             if table.switch("Loop", &mut looped).changed() {
-                clip.loop_region = looped.then_some((offset, offset + length));
+                clip.set_looping(looped, bar);
                 label = Some("Clip Loop");
             }
             table.heading("Warp");
+            let ClipContent::Animation(drawing) = &mut clip.content else { return };
             table.row("Markers", |ui| {
                 let some = !drawing.markers.is_empty();
                 if widgets::at_end(ui, |ui| ui.add_enabled_ui(some, |ui| widgets::segment(ui, false, "Reset")).inner.on_hover_text("Remove every warp marker: the frames come where they were drawn").clicked()) {
@@ -339,7 +339,7 @@ impl AudioEditor {
         }
         let spb = project.seconds_per_beat();
         let project_tempo = project.tempo;
-        let bpb = project.beats_per_bar;
+        let (bpb, bar) = (project.beats_per_bar, axis::loop_steps(ui, session, project));
         let clip_id = a.clip;
         let video = a.video;
         let mut label = None;
@@ -348,7 +348,6 @@ impl AudioEditor {
         let picked = session.slices.as_ref().filter(|(c, _)| *c == clip_id).map(|(_, ids)| ids);
         widgets::table_in(ui, ("audio_controls", clip_id), rect, |table| {
             let Some(clip) = project.clip_mut(clip_id) else { return };
-            let (length, offset) = (clip.length, clip.offset);
             let clip_name = clip.name.clone();
             let ((first, last), fades) = (clip.visible_content(), clip.fades());
             let mut changed = [None; 2];
@@ -550,7 +549,7 @@ impl AudioEditor {
                 }
             });
             if looped != clip.loop_region.is_some() {
-                clip.loop_region = looped.then_some((offset, offset + length));
+                clip.set_looping(looped, bar);
             }
             clip.set_fades(changed[0], changed[1]);
         });

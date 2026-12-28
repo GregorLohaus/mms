@@ -187,6 +187,25 @@ fn a_clip_of_each_kind_shows_its_windows_when_it_is_clicked_and_not_when_dragged
 }
 
 #[test]
+fn a_clip_looped_by_its_edge_goes_round_in_whole_beats_but_with_option_held() {
+    for (kind, free) in [(ClipKind::Audio, false), (ClipKind::Midi, false), (ClipKind::Animation, false), (ClipKind::Video, true)] {
+        let mut desk = Desk::new(View::Arranger);
+        let id = desk.add_clip(kind, 0, 0.0);
+        desk.app.project.clip_mut(id).unwrap().length = 1.0054;
+        desk.frame(vec![]);
+        if free {
+            desk.modifiers = Modifiers::ALT;
+        }
+        let end = desk.at(0, 1.0054) - vec2(1.0, 20.0);
+        desk.drag(end, vec2(desk.at(0, 8.0).x, end.y).to_pos2());
+        let clip = desk.app.project.clip(id).unwrap();
+        assert_eq!(clip.loop_region, Some((0.0, if free { 1.0054 } else { 1.0 })), "{kind:?}");
+        assert!((clip.length - 8.0).abs() < if free { 0.2 } else { 1e-9 }, "{kind:?}: {}", clip.length);
+        assert_eq!(desk.app.history.entries().last().unwrap().label, "Loop Clip");
+    }
+}
+
+#[test]
 fn a_window_in_sight_shows_the_clip_dragged_and_stays_where_it_is() {
     let mut desk = Desk::new(View::Arranger);
     let (first, second) = (desk.add_clip(ClipKind::Midi, 0, 0.0), desk.add_clip(ClipKind::Midi, 0, 8.0));

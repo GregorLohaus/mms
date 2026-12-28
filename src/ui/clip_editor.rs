@@ -754,17 +754,16 @@ impl ClipEditor {
                 axis::draw_ruler(&painter, ruler, &view, &time.bars, region.is_none().then_some((offset + shift, offset + length + shift)), true);
                 let dragged = axis::loop_bar(ui, ruler, &view.shifted(shift), &mut region, session.grid.snap(view.px_per_beat), ui.id().with(("clip_loop", id)));
                 let hint = if region.is_some() { "Turn clip looping off" } else { "Loop the clip" };
+                let steps = axis::loop_steps(ui, session, project);
                 let toggled = widgets::corner(ui, "corner", corner, |ui| widgets::fill_segment_in(ui, region.is_some(), "Loop", theme::clip_loop())).on_hover_text(hint).clicked();
-                if toggled {
-                    region = match region {
-                        Some(_) => None,
-                        None => Some((offset, offset + length)),
-                    };
-                }
                 if (dragged || toggled)
                     && let Some(c) = project.clip_mut(id)
                 {
-                    c.loop_region = region;
+                    if toggled {
+                        c.set_looping(region.is_none(), steps);
+                    } else {
+                        c.loop_region = region;
+                    }
                     session.action_label = Some("Clip Loop".into());
                 }
             }

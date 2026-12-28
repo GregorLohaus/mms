@@ -248,7 +248,7 @@ const SET_CLIP: &[Param] = &[CLIP, CLIP_NAME, CLIP_START, CLIP_LENGTH, MUTED, CL
 const KIND: Param = Param::new("kind", Kind::Choice(|| vec!["midi", "audio", "video", "animation"]), "What it holds").needed();
 const ENTRY: Param = Param::new("entry", Kind::Id, "A clip in the clip bank, by its id there (get_song bank)").needed();
 const ENTRIES: Param = Param::new("entries", Kind::List(&Kind::Id), "Clips in the clip bank, by their ids there").needed();
-const LOOP: Param = Param::new("range", Kind::Numbers(&["start", "end"]), "What of its content plays round and round, in beats of it; without it, no loop");
+const LOOP: Param = Param::new("range", Kind::Numbers(&["start", "end"]), "What of its content plays round and round, in beats of it, as given");
 const TAKE: Param = Param::new("take", Kind::count(0, u32::MAX as i64), "Which take (get_clips takes): 0 is what is drawn, or the clip's own file").needed();
 const IN_START: Param = Param::new("start", Kind::any("beats of the content"), "From where").needed();
 const IN_END: Param = Param::new("end", Kind::any("beats of the content"), "To where").needed();
@@ -340,12 +340,17 @@ pub static CLIPS: Tool<Run> = Tool {
             app.step("Set Media");
             Ok(json!({ "length": app.clip_at(args)?.length }).into())
         }),
-        changes("loop", "sets what of its content a clip repeats", &[CLIP, LOOP], |app, _, args| {
+        changes("loop", "has a clip repeat a range, or with `on` all it plays, fitted to whole beats; else nothing", &[CLIP, LOOP, super::ON], |app, _, args| {
             let range: Option<(f64, f64)> = args.get("range");
             if range.is_some_and(|(start, end)| end <= start) {
                 return Err("a loop ends after its start".into());
             }
-            app.clip_mut(args)?.loop_region = range;
+            let bar = app.project.bar();
+            let clip = app.clip_mut(args)?;
+            match range {
+                Some(_) => clip.loop_region = range,
+                None => clip.set_looping(args.on("on"), Some(bar)),
+            }
             app.did("Clip Loop")
         }),
         changes("choose_take", "has a part of a clip play one of its takes", &[CLIP, TAKE, IN_START, IN_END], |app, _, args| {

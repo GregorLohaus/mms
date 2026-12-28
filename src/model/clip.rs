@@ -1704,6 +1704,26 @@ impl Clip {
         self.loop_region.filter(|(a, b)| b - a > 1e-6)
     }
 
+    /// What of its content it goes round in once it loops: what it plays, in whole musical steps (see
+    /// `round_length`) for a `bar` that many beats long, so that every pass comes in time; just as long
+    /// as it is without. Past what it plays a loop goes on into what comes after that: silence, for a
+    /// file at its end.
+    pub fn natural_loop(&self, bar: Option<f64>) -> (f64, f64) {
+        (self.offset, self.offset + bar.map_or(self.length, |bar| round_length(self.length, bar)))
+    }
+
+    /// Turns its loop on, going round in `natural_loop`, or off. Turned on, it ends with its loop where
+    /// that is shorter, or the start of another pass would be heard there.
+    pub fn set_looping(&mut self, on: bool, bar: Option<f64>) {
+        if !on {
+            self.loop_region = None;
+        } else if self.active_loop().is_none() {
+            let (a, b) = self.natural_loop(bar);
+            self.length = self.length.min(b - a);
+            self.loop_region = Some((a, b));
+        }
+    }
+
     pub fn retime(&mut self, seconds_per_beat: f64, change: impl FnOnce(&mut MediaRef, f64)) {
         let origin = self.start - self.offset;
         let (offset, length, region) = (self.offset, self.length, self.loop_region);
@@ -1920,8 +1940,81 @@ pub struct Shared {
     pub loop_region: Option<(f64, f64)>,
 }
 
+/// How long a loop of what is `length` beats long goes round, to come in time each pass: as long as it
+/// is where that is a note value already (straight, dotted, a triplet), or as many bars of `bar`
+/// beats as it has where what is over is less than a quarter of one, as the tail of what was played is.
+/// Else the nearest whole beat, and under one the nearest of a half, a quarter, an eighth and so on.
+/// Shorter than the grid gets, it is as it is: that is heard as a tone, which has a pitch and no time.
+pub fn round_length(length: f64, bar: f64) -> f64 {
+    // All of the grid's note values are so many of these.
+    const FINEST: f64 = 1.0 / 96.0;
+    let near = |step: f64| (length / step).round() * step;
+    const SHORTEST: f64 = 1.0 / 32.0;
+    if length < SHORTEST || (length - near(FINEST)).abs() < 1e-6 {
+        return length;
+    }
+    let bars = (length / bar.max(1.0)).floor() * bar.max(1.0);
+    if bars > 0.0 && length - bars < bar * 0.25 {
+        return bars;
+    }
+    if length >= 1.0 {
+        return near(1.0);
+    }
+    (0..=5).map(|k| 0.5f64.powi(k)).min_by(|a, b| (length - a).abs().total_cmp(&(length - b).abs())).unwrap_or(1.0)
+}
+
 pub fn fade_curve(x: f64) -> f64 {
     (x * std::f64::consts::FRAC_PI_2).sin()
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+
+    #[test]
+    fn a_loop_turned_on_goes_round_in_whole_musical_steps() {
+        for (length, bar, round) in [
+            (1.0054, 4.0, 1.0),
+            (0.24, 4.0, 0.25),
+            (0.07, 4.0, 0.0625),
+            (0.0206, 4.0, 0.0206),
+            (0.8, 4.0, 1.0),
+            (1.7, 4.0, 2.0),
+            (3.4, 4.0, 3.0),
+            (3.99, 4.0, 4.0),
+            (5.1, 4.0, 5.0),
+            (16.6, 4.0, 16.0),
+            (15.98, 4.0, 16.0),
+            (9.4, 3.0, 9.0),
+            // Note values as they are: dotted, triplets, a clip five beats long.
+            (0.75, 4.0, 0.75),
+            (1.0 / 3.0, 4.0, 1.0 / 3.0),
+            (2.0 / 3.0, 4.0, 2.0 / 3.0),
+            (1.0 / 32.0, 4.0, 1.0 / 32.0),
+            (4.5, 4.0, 4.5),
+            (5.0, 4.0, 5.0),
+        ] {
+            assert_eq!(round_length(length, bar), round, "{length}");
+        }
+        for kind in ClipKind::ALL {
+            let clip = |length: f64| Clip { offset: 0.5, ..Clip::new(Uid(1), "x".into(), kind, 3.0, length) };
+            let looped = |length: f64, bar: Option<f64>| {
+                let mut c = clip(length);
+                c.set_looping(true, bar);
+                (c.length, c.loop_region.unwrap())
+            };
+            assert_eq!(looped(1.0054, Some(4.0)), (1.0, (0.5, 1.5)), "{kind:?}: it ends with its loop");
+            assert_eq!(looped(1.7, Some(4.0)), (1.7, (0.5, 2.5)), "{kind:?}: over what is next to it on the track it doesn't go");
+            assert_eq!(looped(1.0054, None), (1.0054, (0.5, 0.5 + 1.0054)), "{kind:?}: with nothing snapping, just as it is");
+            // One that has a loop keeps it, whatever that is.
+            let mut c = clip(8.0);
+            c.loop_region = Some((0.0, 1.0054));
+            c.set_looping(true, Some(4.0));
+            assert_eq!((c.length, c.loop_region), (8.0, Some((0.0, 1.0054))));
+            c.set_looping(false, None);
+            assert_eq!(c.loop_region, None);
+        }
+    }
 }
 
 #[cfg(test)]

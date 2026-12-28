@@ -99,7 +99,7 @@ fn a_track_has_what_comes_out_of_any_effect_of_another_to_the_bit() {
     let low = Some(Branch { source: split, output: 0 });
     add_late(&mut p, tone, low, 10);
     add(&mut p, tone, "EQ", low, &[(eq::OUTPUT, -3.0)]);
-    let layers = add(&mut p, tone, "Audio Layer", None, &[(layer::level(1), -4.0), (layer::pan(1), 30.0)]);
+    let layers = add(&mut p, tone, "Audio Layer", None, &[(layer::MIX.level(1), -4.0), (layer::MIX.pan(1), 30.0)]);
     let second = Branch { source: layers, output: 1 };
     let (late_in, drive_in) = (add_late(&mut p, tone, Some(second), 10), add(&mut p, tone, "Distortion", Some(second), &[]));
     let last_in = add_late(&mut p, tone, Some(second), 1);
@@ -139,7 +139,7 @@ fn a_track_has_what_comes_out_of_any_effect_of_another_to_the_bit() {
     // A layer comes out after its level and pan, which are those of the whole with the other layer off.
     let mut p2 = p.clone();
     let like = only(&mut p2, tone, &and(&[layers, late_in, drive_in, last_in]));
-    let first_level = &mut p2.track_mut(like).unwrap().devices.iter_mut().find(|d| d.name == "Audio Layer").unwrap().params[layer::level(0)];
+    let first_level = &mut p2.track_mut(like).unwrap().devices.iter_mut().find(|d| d.name == "Audio Layer").unwrap().params[layer::MIX.level(0)];
     first_level.value = first_level.normalize(-60.0);
     same(&p2, AudioSource::Output(second), like, 0.0, "a layer");
     // The bands, one of them 10 ms later than the others, make up what the split gives.
@@ -161,7 +161,7 @@ fn an_instrument_is_heard_alone_wherever_it_is() {
     let clip = p.new_clip(ClipKind::Audio, 2.0, 4.0);
     p.track_mut(keys).unwrap().clips.push(crate::model::Clip { content: path.content, ..clip });
     let (poly, acid) = (add(&mut p, keys, "Polysynth", None, &[]), add(&mut p, keys, "Acid Synth", None, &[]));
-    let layers = add(&mut p, keys, "Instrument Layer", None, &[(layer::level(0), -3.0), (layer::pan(1), -50.0)]);
+    let layers = add(&mut p, keys, "Instrument Layer", None, &[(layer::MIX.level(0), -3.0), (layer::MIX.pan(1), -50.0)]);
     let (one, two) = (Branch { source: layers, output: 0 }, Branch { source: layers, output: 1 });
     let (kick, kick_late) = (add(&mut p, keys, "Kick Synth", Some(one), &[]), add_late(&mut p, keys, Some(one), 5));
     let (deep, deep_eq) = (add(&mut p, keys, "Polysynth", Some(two), &[]), add(&mut p, keys, "EQ", Some(two), &[(eq::OUTPUT, -6.0)]));
@@ -192,7 +192,7 @@ fn an_instrument_is_heard_alone_wherever_it_is() {
         let like = only(&mut p, keys, &[layers, kick, kick_late, deep, deep_eq]);
         let track = p.track_mut(like).unwrap();
         track.clips.retain(|c| c.kind() == ClipKind::Midi);
-        let level = &mut track.devices.iter_mut().find(|d| d.name == "Instrument Layer").unwrap().params[layer::level(level)];
+        let level = &mut track.devices.iter_mut().find(|d| d.name == "Instrument Layer").unwrap().params[layer::MIX.level(level)];
         level.value = level.normalize(-60.0);
         same(&p, AudioSource::Output(branch), like, 0.0, what);
     }
@@ -365,7 +365,7 @@ fn mute_and_solo_leave_what_is_taken_before_the_fader_alone() {
 fn a_device_that_is_off_gives_what_comes_to_it_and_an_instrument_that_is_off_nothing() {
     let (mut p, tone) = tone_project();
     let slow = add_late(&mut p, tone, None, 5);
-    let layers = add(&mut p, tone, "Audio Layer", None, &[(layer::level(0), -6.0)]);
+    let layers = add(&mut p, tone, "Audio Layer", None, &[(layer::MIX.level(0), -6.0)]);
     let branch = Branch { source: layers, output: 0 };
     let drive = add(&mut p, tone, "Distortion", Some(branch), &[]);
     let keys = p.add_track("Keys");

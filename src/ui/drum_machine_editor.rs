@@ -1,7 +1,7 @@
 //! The Drum Machine's editor: its pads in a grid, the chosen pad's sound, and its patterns, one
 //! row of steps per pad.
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Ui, vec2};
 
 use super::axis::{SongTime, Steps};
 use super::step_row::{self, Graph, Lane, Shows, Timing};
@@ -71,7 +71,7 @@ fn pads(ui: &mut Ui, track: &mut Track, device: Uid, kit: &mut Kit, selected: &m
         painter.rect_filled(rect, 0.0, if on { color.gamma_multiply(0.35) } else { theme::bg() });
         widgets::outline(&painter, rect);
         if on {
-            painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), 0.0, color);
+            widgets::edge(&painter, rect, widgets::Edge::Bottom, color);
         }
         painter.text(rect.left_top() + vec2(5.0, 4.0), Align2::LEFT_TOP, &pad.name, FontId::proportional(10.5), theme::text());
         painter.text(rect.left_bottom() + vec2(5.0, -4.0), Align2::LEFT_BOTTOM, note_name(pad.note), FontId::monospace(9.0), theme::text_dim());
@@ -235,7 +235,7 @@ fn pad_panel(table: &mut Table<'_>, track: &mut Track, device: Uid, kit: &mut Ki
         }
         kit.pads[pad].choke = choke;
     });
-    let mix = [(dm::level(pad), "Level"), (dm::pan(pad), "Pan")];
+    let mix = [(dm::MIX.level(pad), "Level"), (dm::MIX.pan(pad), "Pan")];
     table.grid(mix.len(), |ui, k| knob(ui, track, device, mix[k].0, mix[k].1, color, session));
     sound(table, track, device, kit, pad, session, media);
 }

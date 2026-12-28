@@ -129,12 +129,12 @@ impl BarItem {
 
     /// Show or hide it, saved in the settings.
     pub fn set_shown(self, shown: bool) {
-        let mut settings = crate::config::settings();
-        settings.hidden_bar_items.retain(|k| k != self.key());
-        if !shown {
-            settings.hidden_bar_items.push(self.key().into());
-        }
-        crate::config::set_settings(settings);
+        crate::config::edit_settings(|s| {
+            s.hidden_bar_items.retain(|k| k != self.key());
+            if !shown {
+                s.hidden_bar_items.push(self.key().into());
+            }
+        });
     }
 }
 

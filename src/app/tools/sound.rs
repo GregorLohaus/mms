@@ -13,6 +13,7 @@ use crate::model::pattern::{Play, Row, note_name, parse_note};
 use crate::model::sampler::{Cuts, LoopMode, MOST_SLICES, Play as ZonePlay, Sampler};
 use crate::model::{Branch, ChainKind, Device, DeviceKind, MediaRef, ModSource, Modulator, ParamTarget, Pattern, Step, Track, Uid, follow, mask, poly};
 use crate::ui;
+use crate::ui::device_list::Choice;
 
 const PINNED: Param = Param::new("pinned", Kind::Flag, "It stays when the user clicks a panel, or not");
 const COLLAPSED: Param = Param::new("collapsed", Kind::Flag, "It shows only its title bar, or all of it");
@@ -39,14 +40,9 @@ pub static DEVICES: Tool<Run> = Tool {
     actions: &[
         changes("add", "adds one of mms's own devices; gives its id", &[ANY_TRACK, NAME, OUTPUT_OF, OUTPUT], add),
         changes("add_plugin", "adds a plugin; gives its id", &[ANY_TRACK, PLUGIN, FORMAT], |app, _, args| {
-            let (at, name) = (app.any_track(args)?.id, args.need::<String>("plugin")?);
-            let format = args.get::<String>("format").and_then(|f| crate::model::PluginFormat::from_key(&f));
-            let found = app.session.plugin_list.iter().find(|p| p.name.eq_ignore_ascii_case(&name) && format.is_none_or(|f| f == p.format));
-            let info = found.cloned().ok_or_else(|| format!("no plugin {name} (get_library plugins lists them)"))?;
+            let at = app.any_track(args)?.id;
+            let info = plugin(app, at, args)?;
             takes(app.any_track(args)?, info.kind())?;
-            if info.format == crate::model::PluginFormat::Ofx && at == app.project.master.id {
-                return Err("no OFX effect works on the master's picture".into());
-            }
             let id = app.project.new_id();
             let device = app.audio.plugins.create_device(id, &info)?;
             app.project.track_mut(at).ok_or("no such track")?.insert_device(device);
@@ -72,6 +68,16 @@ pub static DEVICES: Tool<Run> = Tool {
             app.project.track_mut(at).ok_or("no such track")?.remove_device(id);
             app.session.selection.prune(&app.project);
             done()
+        }),
+        changes("replace", "puts another of mms's own devices of the same kind in the place of a device, whose sidechain and parallel chains it takes over where it can; gives its id", &[DEVICE, NAME], |app, _, args| {
+            let (name, kind) = (args.need::<String>("name")?, app.device_at(args)?.1.kind);
+            let own = Device::catalog(kind).iter().find(|n| **n == name).ok_or_else(|| format!("{name} is no {} device: only another of its kind takes a device's place", kind.label()))?;
+            replace(app, args, Choice::Own(own))
+        }),
+        changes("replace_with_plugin", "puts a plugin of the same kind there; gives its id", &[DEVICE, PLUGIN, FORMAT], |app, _, args| {
+            let at = app.device_place(args)?.0;
+            let info = plugin(app, at, args)?;
+            replace(app, args, Choice::Plugin(info))
         }),
         changes("move", "moves a device to another place in its track's chain, or into the parallel chain on an output", &[DEVICE, OUTPUT_OF, OUTPUT, POSITION], move_device),
         changes("key_input", "has a device that listens to another sound (a sidechain) listen to that one; without it, to none", &[DEVICE, KEY_SOURCE], |app, _, args| {
@@ -188,6 +194,24 @@ pub static DEVICES: Tool<Run> = Tool {
 /// Whether its editor is one of mms's own.
 fn has_editor(device: &Device) -> bool {
     device.plugin.is_none() && ui::synth_editor::has_editor(device)
+}
+
+/// The plugin asked for, to go on the track `on`.
+fn plugin(app: &App, on: Uid, args: &Args) -> Result<crate::plugin::PluginInfo, String> {
+    let name = args.need::<String>("plugin")?;
+    let format = args.get::<String>("format").and_then(|f| crate::model::PluginFormat::from_key(&f));
+    let found = app.session.plugin_list.iter().find(|p| p.name.eq_ignore_ascii_case(&name) && format.is_none_or(|f| f == p.format));
+    let info = found.cloned().ok_or_else(|| format!("no plugin {name} (get_library plugins lists them)"))?;
+    if info.format == crate::model::PluginFormat::Ofx && on == app.project.master.id {
+        return Err("no OFX effect works on the master's picture".into());
+    }
+    Ok(info)
+}
+
+fn replace(app: &mut App, args: &Args, choice: Choice) -> Did {
+    let old = app.device_place(args)?.1;
+    let id = ui::devices::replace(&mut app.project, &mut app.session, &mut app.audio.plugins, old, &choice)?;
+    Ok(json!({ "device": id.0 }).into())
 }
 
 /// Says why a device of `kind` can't go in the chain of the track at `at`, if it can't.

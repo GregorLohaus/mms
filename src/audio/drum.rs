@@ -475,6 +475,7 @@ impl DrumSynth {
     /// noise twice.
     pub fn on_pad(pad: usize) -> Self {
         super::modal::prepare();
+        super::synth::prepare();
         Self { voices: [Voice::default(); VOICES], bodies: Box::new(std::array::from_fn(|_| Body::default())), counter: 0, glides: Glides::new(), pad: pad as u32 }
     }
 

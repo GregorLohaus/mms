@@ -74,7 +74,7 @@ impl EnvShape {
     /// down, as a decay was) at no curve, steeper above zero and nearer a straight line below.
     pub fn new(attack: f64, hold: f64, decay: f64, sustain: f64, release: f64, curve: f64, looping: bool) -> Self {
         let stage = |time, to, way| Stage { time, to, way };
-        Self { stages: [stage(attack, 1.0, Way::Rise), stage(hold, 1.0, Way::Straight), stage(decay, sustain, Way::Fall)], release: stage(release, 0.0, Way::Fall), rise: 2f64.powf(2.0 * curve), fall: 6.9 * 2f64.powf(1.5 * curve), looping }
+        Self { stages: [stage(attack, 1.0, Way::Rise), stage(hold, 1.0, Way::Straight), stage(decay, sustain, Way::Fall)], release: stage(release, 0.0, Way::Fall), rise: super::dsp::times(2.0 * curve), fall: 6.9 * super::dsp::times(1.5 * curve), looping }
     }
 
     /// Through three levels in as many times, and let go to a fourth: in points of loudness (0 to 1,
@@ -231,7 +231,7 @@ impl Lfo {
 /// How fast an LFO turns, in Hz: a note value at `tempo` when `sync` picks one (from 1, as
 /// `poly::lfo_sync_names` has them), or `hz`, following the key by as much as `track` (0 to 1).
 pub fn lfo_rate(sync: usize, hz: f64, track: f64, pitch: f64, tempo: f64) -> f64 {
-    if sync > 0 { 1.0 / crate::model::beats_to_seconds(crate::model::note_value((sync - 1) as f32, 0.0).max(1e-3), tempo) } else { hz * 2f64.powf(track * (pitch - 60.0) / 12.0) }
+    if sync > 0 { 1.0 / crate::model::beats_to_seconds(crate::model::note_value((sync - 1) as f32, 0.0).max(1e-3), tempo) } else { hz * super::dsp::times(track * (pitch - 60.0) / 12.0) }
 }
 
 /// How a pitch drifts: off true by an amount of its own, and slowly round it.

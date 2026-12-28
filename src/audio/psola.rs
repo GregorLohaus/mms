@@ -115,7 +115,12 @@ pub struct Yin {
 
 impl Yin {
     pub fn new(rate: f64) -> Self {
-        let longest = longest(rate);
+        Self::between(rate, LOWEST, HIGHEST)
+    }
+
+    /// One that finds pitches from `lowest` to `highest`, in Hz.
+    pub fn between(rate: f64, lowest: f64, highest: f64) -> Self {
+        let longest = (rate / lowest).ceil() as usize;
         let window = longest * WINDOW_NUM / WINDOW_DEN;
         let size = (window + longest).next_power_of_two();
         let mut planner = FftPlanner::new();
@@ -124,7 +129,7 @@ impl Yin {
         let scratch = vec![Complex::new(0.0, 0.0); forward.get_inplace_scratch_len().max(inverse.get_inplace_scratch_len())];
         let weights: Vec<f64> = (0..window).map(|j| 0.5 - 0.5 * (std::f64::consts::TAU * (j as f64 + 0.5) / window as f64).cos()).collect();
         Self {
-            shortest: ((rate / HIGHEST).floor() as usize).max(2),
+            shortest: ((rate / highest).floor() as usize).max(2),
             longest,
             window,
             forward,

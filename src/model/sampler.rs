@@ -500,7 +500,7 @@ impl Sampler {
     /// Zones for `files`, each with what it says of itself (`Said`), as they go beside the zones there
     /// are: over the keys by the notes in their names, those of one note split by how hard or taking
     /// turns; without notes a key each from `key` or the first free one up; and a single file, asked
-    /// for on no key, over all of them.
+    /// for on no key, over all of them, at the note it was heard to be.
     pub fn lay_out(&self, files: Vec<Said>, key: Option<u8>) -> Vec<Zone> {
         let (noted, plain): (Vec<Said>, Vec<Said>) = files.into_iter().partition(|f| f.note.is_some());
         let alone = noted.is_empty() && plain.len() == 1 && self.zones.is_empty() && key.is_none();
@@ -508,7 +508,7 @@ impl Sampler {
         let mut zones: Vec<Zone> = plain
             .into_iter()
             .enumerate()
-            .map(|(k, said)| if alone { said.zone(60, [0, 127]) } else { said.zone((first + k).min(127) as u8, [(first + k).min(127) as u8; 2]) })
+            .map(|(k, said)| if alone { said.alone() } else { said.zone((first + k).min(127) as u8, [(first + k).min(127) as u8; 2]) })
             .collect();
         let mut notes: BTreeMap<u8, Vec<Said>> = BTreeMap::new();
         for said in noted {
@@ -549,6 +549,8 @@ pub struct Said {
     pub tune: f32,
     /// Its loop, in seconds.
     pub looped: Option<(LoopMode, f64, f64)>,
+    /// The note its sound was heard to be, with its cents behind the point, where its file says none.
+    pub heard: Option<f64>,
 }
 
 impl Said {
@@ -582,6 +584,13 @@ impl Said {
         let rate = says.rate.max(1) as f64;
         said.looped = says.looped.map(|(start, end, back)| (if back { LoopMode::PingPong } else { LoopMode::Forward }, start as f64 / rate, end as f64 / rate));
         said
+    }
+
+    /// Its zone where it is the only one: over all the keys, at the note it was heard to be.
+    fn alone(self) -> Zone {
+        let root = self.heard.map_or(60.0, |heard| heard.round().clamp(0.0, 127.0));
+        let tune = self.heard.map_or(self.tune, |heard| ((root - heard) * 100.0).round() as f32);
+        Self { tune, ..self }.zone(root as u8, [0, 127])
     }
 
     fn zone(self, root: u8, keys: [u8; 2]) -> Zone {

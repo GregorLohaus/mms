@@ -7,7 +7,7 @@
 //!
 //! ```ignore
 //! let next = Grains::<24>::every(length, density, rate);
-//! let (l, r) = grains.next(length, || Start { at, step, left, right, next }, |at, step| read(at, step));
+//! let (l, r) = grains.next(length, || Start { at, step, left, right, next }, |at, step, octaves| read(at, step));
 //! ```
 
 use std::f64::consts::TAU;
@@ -38,12 +38,26 @@ struct Grain {
     length: u32,
     left: f64,
     right: f64,
+    /// How many octaves up it reads (see `sample::octaves`), which is as it starts for as long as it lasts.
+    octaves: f64,
+    /// Where on its way round its window is, as a cosine and a sine, and how far that turns each sample:
+    /// turned on rather than worked out anew, as a cosine takes about as long as reading the sound does.
+    turned: [f64; 2],
+    turn: [f64; 2],
 }
 
 impl Grain {
     /// A raised-cosine window, so grains fade in and out without clicks.
     fn window(&self) -> f64 {
-        0.5 - 0.5 * (TAU * self.age as f64 / self.length as f64).cos()
+        0.5 - 0.5 * self.turned[0]
+    }
+
+    /// On to the next sample.
+    fn pass(&mut self) {
+        let ([cos, sin], [by_cos, by_sin]) = (self.turned, self.turn);
+        self.turned = [cos * by_cos - sin * by_sin, sin * by_cos + cos * by_sin];
+        self.at += self.step;
+        self.age += 1;
     }
 }
 
@@ -72,14 +86,17 @@ impl<const MOST: usize> Grains<MOST> {
     /// Starts one `length` output samples long, `age` of them already gone by; 0 for one that starts now.
     pub(super) fn start(&mut self, start: Start, length: f64, age: f64) {
         let Start { at, step, left, right, .. } = start;
-        self.grains[self.next] = Grain { at: at + step * age, step, age: age as u32, length: length as u32, left, right };
+        let (gone, long) = (age as u32, length as u32);
+        let turn = TAU / long as f64;
+        let angle = |x: f64| [x.cos(), x.sin()];
+        self.grains[self.next] = Grain { at: at + step * age, step, age: gone, length: long, left, right, octaves: sample::octaves(step), turned: angle(turn * gone as f64), turn: angle(turn) };
         self.next = (self.next + 1) % MOST;
     }
 
     /// One output sample of the grains. When the next is due it is what `start` says, `length` output
-    /// samples long. `read` gives both sides of the sound at a place in it, moving so fast; none past
-    /// its end, where a grain is over.
-    pub(super) fn next(&mut self, length: f64, start: impl FnOnce() -> Start, read: impl Fn(f64, f64) -> Option<(f64, f64)>) -> (f64, f64) {
+    /// samples long. `read` gives both sides of the sound at a place in it, moving so fast, which is so
+    /// many octaves up (see `sample::octaves`); none past its end, where a grain is over.
+    pub(super) fn next(&mut self, length: f64, start: impl FnOnce() -> Start, read: impl Fn(f64, f64, f64) -> Option<(f64, f64)>) -> (f64, f64) {
         self.wait -= 1.0;
         if self.wait <= 0.0 {
             let start = start();
@@ -88,15 +105,14 @@ impl<const MOST: usize> Grains<MOST> {
         }
         let (mut l, mut r) = (0f64, 0f64);
         for g in self.grains.iter_mut().filter(|g| g.age < g.length) {
-            let Some((sl, sr)) = read(g.at, g.step) else {
+            let Some((sl, sr)) = read(g.at, g.step, g.octaves) else {
                 g.age = g.length;
                 continue;
             };
             let window = g.window();
             l += sl * window * g.left;
             r += sr * window * g.right;
-            g.at += g.step;
-            g.age += 1;
+            g.pass();
         }
         (l, r)
     }
@@ -168,7 +184,10 @@ impl Granulator {
             self.scan = position;
         }
         let seconds = whole / buffer.rate as f64;
-        self.scan = (self.scan + settings.scan / seconds / sr).rem_euclid(1.0);
+        self.scan += settings.scan / seconds / sr;
+        if !(0.0..1.0).contains(&self.scan) {
+            self.scan = self.scan.rem_euclid(1.0);
+        }
         let length = (settings.size / 1000.0 * sr).max(16.0);
         let every = Grains::<GRAINS>::every(length, settings.density, sr);
         let start = || {
@@ -184,9 +203,9 @@ impl Granulator {
             let at = (within[0] + start * (whole - 1.0)).min(within[1] - 2.0 - reads.max(0.0)).max(within[0] - reads.min(0.0));
             Start { at, step, left, right, next: every }
         };
-        let read = |at: f64, step: f64| {
+        let read = |at: f64, _: f64, octaves: f64| {
             (at >= 0.0 && at as usize + 1 < frames).then(|| match mips {
-                Some(m) => m.read(sample::quick(), at, step),
+                Some(m) => m.read_up(sample::quick(), at, octaves),
                 None => read_frames(sample::quick(), [&buffer.left, &buffer.right], at),
             })
         };
@@ -235,5 +254,23 @@ impl GrainView {
             view.count += 1;
         }
         view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_turned_on_is_the_cosine_it_stands_for_to_its_end() {
+        // The longest there is: half a second at four times 192 kHz.
+        let mut grains = Grains::<1>::default();
+        grains.start(Start { at: 0.0, step: 1.0, left: 1.0, right: 1.0, next: 1e9 }, 384_000.0, 1000.0);
+        let mut grain = grains.grains[0];
+        while grain.age < grain.length {
+            let window = 0.5 - 0.5 * (TAU * grain.age as f64 / grain.length as f64).cos();
+            assert!((grain.window() - window).abs() < 1e-9, "at {}: {} for {window}", grain.age, grain.window());
+            grain.pass();
+        }
     }
 }

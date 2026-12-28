@@ -213,7 +213,7 @@ impl Voice {
             return self.held.next(&set.how);
         }
         let (seed, moment) = (&mut self.random, self.moment);
-        let read = |at: f64, step: f64| {
+        let read = |at: f64, step: f64, _: f64| {
             let [l, r] = stretch::near(at, step.abs(), |k| kept.at(k, heard));
             Some((l, r))
         };

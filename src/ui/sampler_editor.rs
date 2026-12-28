@@ -152,7 +152,9 @@ fn zones(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View, 
         let block = row.block_of(MAP_W, |table| over = map(table, of, view, heads, pressed));
         let paths: Vec<PathBuf> = widgets::files_drop(&block, color).into_iter().filter(|path| crate::sampling::takes(path)).collect();
         if !paths.is_empty() {
-            session.sampler_asked.push(Asked { device, paths, key: over });
+            // The first one goes over all the keys, wherever on them it is dropped.
+            let first = of.zones.is_empty() && matches!(&paths[..], [one] if !one.is_dir());
+            session.sampler_asked.push(Asked { device, paths, key: over.filter(|_| !first) });
         }
         row.block(|table| {
             let count = if view.picked.len() > 1 { format!("{} of {} picked", view.picked.len(), of.zones.len()) } else { of.zones.len().to_string() };
@@ -186,7 +188,7 @@ fn zones(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View, 
         });
     });
     let Some(shown) = view.picked.last().and_then(|id| of.zone(*id)).cloned() else {
-        table.note(if of.zones.is_empty() { "Drop samples or a folder of them on the map: each goes where the note in its name says, those without one a key each from where they are dropped" } else { "Pick a zone on the map or in the list to see what it plays; drag it or its edges to give it other keys and velocities" });
+        table.note(if of.zones.is_empty() { "Drop samples or a folder of them on the map: each goes where the note in its name says, those without one a key each from where they are dropped, and a first one on its own over all of them, at the pitch it is heard to have" } else { "Pick a zone on the map or in the list to see what it plays; drag it or its edges to give it other keys and velocities" });
         return;
     };
     let mut zone = shown.clone();

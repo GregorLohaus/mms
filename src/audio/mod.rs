@@ -73,6 +73,7 @@ pub mod retune;
 pub mod reverb;
 mod render;
 pub mod rest;
+pub mod root;
 pub mod rotary;
 pub mod sample;
 pub mod sampler;

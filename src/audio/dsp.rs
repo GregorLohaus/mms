@@ -665,8 +665,14 @@ pub(super) fn blep(t: f64, dt: f64) -> f64 {
     }
 }
 
+/// How many times as high `octaves` up is: 2 to that power. By way of `exp`, as `powf` of a 2 ends up in the
+/// C library's `exp2`, which is slower on Windows.
+pub fn times(octaves: f64) -> f64 {
+    (octaves * std::f64::consts::LN_2).exp()
+}
+
 pub fn midi_hz(pitch: f64) -> f64 {
-    440.0 * 2f64.powf((pitch - 69.0) / 12.0)
+    440.0 * times((pitch - 69.0) / 12.0)
 }
 
 /// Parameter `index` as the device computes with it (64 bit), or `fallback` when there is none.

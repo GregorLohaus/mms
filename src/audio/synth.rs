@@ -308,6 +308,12 @@ pub fn tables() -> &'static Tables {
     })
 }
 
+/// Has all there is to make beforehand for `band_limited_square` and its like, which takes far longer than
+/// a buffer lasts: not for the audio thread to find out as the first note comes.
+pub(super) fn prepare() {
+    band_limited_square(0.0, Level::default());
+}
+
 /// The table of the square, or of another wave with every harmonic (a saw, a pulse), to read for `freq`
 /// at `sample_rate` without oversampling: the one holding only the harmonics under its Nyquist
 /// frequency.
@@ -399,6 +405,8 @@ struct Voice {
     folded: [[f64; UNISON]; poly::OSC_COUNT],
     /// What each side last went into the drive with.
     driven: [Drive; 2],
+    /// The sides have parted: until they do the left's filters play both, which are the same.
+    parted: bool,
     grains: [Granulator; poly::OSC_COUNT],
     lfos: [Lfo; poly::LFO_COUNT],
     /// Its own random number, -1 to 1, for the modulation.
@@ -930,12 +938,13 @@ impl Polysynth {
         let color_coef = 1.0 - (-TAU * 2000.0 / fast).exp();
         let sub_wave = (param(params, poly::SUB_WAVE, 0.0).round() as usize).min(2);
         let sub_octave = 1.0 + param(params, poly::SUB_OCTAVE, 0.0).round();
+        let combs = filters.contains(&COMB);
         let scales = &self.scales;
         let mix = &mut self.fast;
         let mut sounding = false;
         for v in self.voices.iter_mut().filter(|v| v.note.active) {
             sounding = true;
-            if filters.contains(&COMB) {
+            if combs {
                 // Room for the comb, taken on the audio thread once a voice at each rate.
                 v.states.iter_mut().flatten().for_each(|side| side.room(fast));
             }
@@ -1052,8 +1061,8 @@ impl Polysynth {
                 let (env1, track1) = (value(poly::FILTER_ENV, 0.0) / 100.0 * by_velocity, value(poly::KEY_TRACK, 50.0) / 100.0);
                 let (env2, track2) = (value(poly::FILTER_ENV2, 0.0) / 100.0 * by_velocity, value(poly::KEY_TRACK2, 0.0) / 100.0);
                 let hz = [
-                    value(poly::CUTOFF, 2400.0) * 2f64.powf(env1 * env_level * 6.0 + track1 * (v.note.pitch - 60.0) / 12.0 + lfo_cut),
-                    value(poly::CUTOFF2, 20.0) * 2f64.powf(env2 * env_level * 6.0 + track2 * (v.note.pitch - 60.0) / 12.0),
+                    value(poly::CUTOFF, 2400.0) * super::dsp::times(env1 * env_level * 6.0 + track1 * (v.note.pitch - 60.0) / 12.0 + lfo_cut),
+                    value(poly::CUTOFF2, 20.0) * super::dsp::times(env2 * env_level * 6.0 + track2 * (v.note.pitch - 60.0) / 12.0),
                 ];
                 for (f, filter) in v.filters.iter_mut().enumerate() {
                     filter.aim(filters[f], hz[f], resonances[f], fast, glide);
@@ -1123,6 +1132,8 @@ impl Polysynth {
                         }
                     }
                 }
+                let pans: [(f64, f64); poly::OSC_COUNT] = std::array::from_fn(|o| pan_gains(oscs[o].pan));
+                let roots: [f64; poly::OSC_COUNT] = std::array::from_fn(|o| midi_hz(oscs[o].root));
                 for j in 0..m {
                     let a = v.amp.advance(&shapes.0, 1.0 / os as f64);
                     // What goes into each filter and straight out, each side.
@@ -1206,8 +1217,8 @@ impl Polysynth {
                             }
                             poly::GRANULAR => {
                                 let Some(Some(buffer)) = samples.get(o) else { continue };
-                                let ratio = centers[o] / midi_hz(osc.root);
-                                let (gl, gr) = pan_gains(osc.pan);
+                                let ratio = centers[o] / roots[o];
+                                let (gl, gr) = pans[o];
                                 let (sl, sr2) = v.grains[o].next(buffer, halvings[o].as_deref(), [0.0, buffer.len() as f64], osc.grain, ratio, position, osc.unison, osc.detune, fast, &mut v.noise);
                                 first = (sl + sr2) * 0.5;
                                 let level = if osc.on { osc.level } else { 0.0 };
@@ -1354,10 +1365,25 @@ impl Polysynth {
                         v.note.fade = (v.note.fade - fade_step).max(0.0);
                     }
                     let level = if v.note.stolen { a * v.note.fade } else { a };
-                    for side in 0..2 {
+                    // A voice in the middle is the same on both sides, and is filtered once.
+                    if !v.parted && (combs || in1[0] != in1[1] || in2[0] != in2[1]) {
+                        v.parted = true;
+                        v.driven[1] = v.driven[0];
+                        for [left, right] in &mut v.states {
+                            right.join(left);
+                        }
+                    }
+                    let mut filtered = [0.0; 2];
+                    for side in 0..if v.parted { 2 } else { 1 } {
                         let f1 = v.states[0][side].run(v.driven[side].run(in1[side], drive), &tuned[0]);
                         let f2 = v.states[1][side].run(in2[side] + if series { f1 } else { 0.0 }, &tuned[1]);
-                        let out = f2 + direct[side] + if series { 0.0 } else { f1 };
+                        filtered[side] = f2 + if series { 0.0 } else { f1 };
+                    }
+                    if !v.parted {
+                        filtered[1] = filtered[0];
+                    }
+                    for side in 0..2 {
+                        let out = filtered[side] + direct[side];
                         mix[side][(i - from) * os + j] += out * level * v.gains[side].next();
                     }
                 }
@@ -2276,6 +2302,21 @@ mod tests {
         let bent = expressed(&params, &routes, &[(57, 2, ExpressionKind::Pitch, 12.0)]);
         let level = expressed(&params, &routes, &[(57, 2, ExpressionKind::Pitch, 0.0)]);
         assert!(rms(&bent) < 1e-4 * rms(&level), "bent {} against {}", rms(&bent), rms(&level));
+    }
+
+    /// One in the middle has its filters run once for both sides, one a hair off it twice.
+    #[test]
+    fn a_voice_in_the_middle_sounds_as_one_filtered_side_by_side() {
+        for filter in 0..KINDS.len() {
+            for routing in [0.0, 1.0] {
+                let of = |pan: f32| values(&[(poly::FILTER, filter as f32), (poly::FILTER2, 0.0), (poly::CUTOFF2, 3000.0), (poly::ROUTING, routing), (poly::RESONANCE, 60.0), (poly::DRIVE, 40.0), (poly::osc(0, poly::PAN), pan), (poly::osc(0, poly::TO), 2.0)]);
+                let ((l, r), (near, _)) = (play(&of(0.0), &[], 50, 0.4), play(&of(1e-5), &[], 50, 0.4));
+                assert_eq!(l, r, "filter {filter}");
+                assert!(rms(&l) > 1e-3);
+                let off = l.iter().zip(&near).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(off < 1e-4, "filter {filter}, routing {routing}: {off}");
+            }
+        }
     }
 
     #[test]

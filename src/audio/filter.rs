@@ -265,6 +265,12 @@ impl FilterState {
         }
     }
 
+    /// To where `other` is, all but its line: for a side that was left out while both were the same, which no
+    /// comb is played like.
+    pub(super) fn join(&mut self, other: &Self) {
+        (self.svf, self.ladder, self.formants) = (other.svf, other.ladder, other.formants);
+    }
+
     /// Back to silence, its line kept.
     pub(super) fn clear(&mut self) {
         self.svf = [Svf::default(); 2];

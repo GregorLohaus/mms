@@ -14,10 +14,14 @@ use crate::audio_data::AudioBuffer;
 pub struct SampleMips {
     whole: Arc<AudioBuffer>,
     halved: Vec<[Vec<f32>; 2]>,
+    /// Both sides are the same, so one is read for both.
+    mono: bool,
 }
 
 /// The most times a sample is halved: read 64 times as fast.
 const HALVINGS: usize = 6;
+/// What a place in a sample is multiplied by for the same in each halving.
+const HALVED: [f64; HALVINGS + 1] = [1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625];
 
 impl SampleMips {
     pub fn build(buffer: &Arc<AudioBuffer>) -> Self {
@@ -31,7 +35,7 @@ impl SampleMips {
 
     /// The sample alone, for one never played much higher than it was recorded.
     pub fn whole(buffer: &Arc<AudioBuffer>) -> Self {
-        Self { whole: buffer.clone(), halved: Vec::new() }
+        Self { whole: buffer.clone(), halved: Vec::new(), mono: buffer.left[..] == buffer.right[..] }
     }
 
     /// Both sides halved `level` times.
@@ -50,10 +54,22 @@ impl SampleMips {
     /// the halving that holds no more than a frame a step, crossfaded with the next fuller one so the
     /// choice never jumps.
     pub fn read<const TAPS: usize>(&self, kernel: &Kernel<TAPS>, pos: f64, step: f64) -> (f64, f64) {
-        let x = step.max(1.0).log2().min(self.halved.len() as f64);
+        self.read_up(kernel, pos, octaves(step))
+    }
+
+    /// The same, `up` being how many octaves up that is, for one that goes on moving as fast.
+    pub fn read_up<const TAPS: usize>(&self, kernel: &Kernel<TAPS>, pos: f64, up: f64) -> (f64, f64) {
+        let x = up.min(self.halved.len() as f64);
         let level = x.ceil() as usize;
         let fuller = (level as f64 - x).clamp(0.0, 1.0);
-        let at = |l: usize| read_frames(kernel, self.level(l), pos / (1u64 << l) as f64);
+        let at = |l: usize| {
+            let (sides, pos) = (self.level(l), pos * HALVED[l]);
+            if self.mono {
+                let one = read_side(kernel, sides[0], pos);
+                return (one, one);
+            }
+            read_frames(kernel, sides, pos)
+        };
         let (l, r) = at(level);
         if level == 0 || fuller < 1e-3 {
             return (l, r);
@@ -61,6 +77,12 @@ impl SampleMips {
         let (fl, fr) = at(level - 1);
         (l + (fl - l) * fuller, r + (fr - r) * fuller)
     }
+}
+
+/// How many octaves higher than it was recorded a sample moving `step` frames a sample is heard, 0 for one
+/// that is no higher.
+pub fn octaves(step: f64) -> f64 {
+    step.max(1.0).log2()
 }
 
 /// How many places between two frames a `Kernel` holds weights for.
@@ -105,26 +127,57 @@ pub fn fine() -> &'static Kernel<24> {
 
 /// Both sides of a sample at `pos`, between its frames (see `Kernel`); silence past either end.
 pub fn read_frames<const TAPS: usize>(kernel: &Kernel<TAPS>, [left, right]: [&[f32]; 2], pos: f64) -> (f64, f64) {
-    let whole = pos.floor();
-    let place = (pos - whole) * PLACES as f64;
-    let (weights, next, t) = (&kernel.0[place as usize], &kernel.0[(place as usize + 1).min(PLACES)], place.fract());
-    let weights: [f64; TAPS] = std::array::from_fn(|k| weights[k] + (next[k] - weights[k]) * t);
-    let from = whole as isize - (TAPS / 2 - 1) as isize;
-    let weighed = |side: &[f32]| {
-        let near: [f32; TAPS] = match usize::try_from(from).ok().and_then(|from| side.get(from..from + TAPS)) {
-            Some(near) => std::array::from_fn(|k| near[k]),
-            None => std::array::from_fn(|k| usize::try_from(from + k as isize).ok().and_then(|i| side.get(i)).copied().unwrap_or(0.0)),
-        };
-        // Four sums side by side, as the processor adds them.
-        let mut sums = [0.0; 4];
-        for (near, weights) in near.as_chunks::<4>().0.iter().zip(weights.as_chunks::<4>().0) {
+    let between = Between::new(kernel, pos);
+    (between.of(left), between.of(right))
+}
+
+/// One side of it alone.
+fn read_side<const TAPS: usize>(kernel: &Kernel<TAPS>, side: &[f32], pos: f64) -> f64 {
+    Between::new(kernel, pos).of(side)
+}
+
+/// A place between frames: the first of those around it, and the weights either side of it with how far
+/// it is from the one to the other.
+struct Between<'a, const TAPS: usize> {
+    from: isize,
+    weights: [&'a [[f64; 4]]; 2],
+    t: f64,
+}
+
+impl<'a, const TAPS: usize> Between<'a, TAPS> {
+    #[inline]
+    fn new(kernel: &'a Kernel<TAPS>, pos: f64) -> Self {
+        let whole = pos.floor();
+        let place = (pos - whole) * PLACES as f64;
+        let at = place as usize;
+        let weights = [&kernel.0[at.min(PLACES)], &kernel.0[(at + 1).min(PLACES)]].map(|w| w.as_chunks().0);
+        Self { from: whole as isize - (TAPS / 2 - 1) as isize, weights, t: place.fract() }
+    }
+
+    /// What `side` is there.
+    #[inline]
+    fn of(&self, side: &[f32]) -> f64 {
+        match usize::try_from(self.from).ok().and_then(|from| side.get(from..from + TAPS)) {
+            Some(near) => self.add(near),
+            None => {
+                let near: [f32; TAPS] = std::array::from_fn(|k| usize::try_from(self.from + k as isize).ok().and_then(|i| side.get(i)).copied().unwrap_or(0.0));
+                self.add(&near)
+            }
+        }
+    }
+
+    /// The frames around it by their weights, added up: in one go and in four sums side by side, as the
+    /// processor does it. Laid out first, the frames took twice as long as the sum.
+    #[inline]
+    fn add(&self, near: &[f32]) -> f64 {
+        let ([a, b], mut sums) = (self.weights, [0.0; 4]);
+        for ((near, a), b) in near.as_chunks::<4>().0.iter().zip(a).zip(b) {
             for k in 0..4 {
-                sums[k] += near[k] as f64 * weights[k];
+                sums[k] += near[k] as f64 * (a[k] + (b[k] - a[k]) * self.t);
             }
         }
         sums.iter().sum::<f64>()
-    };
-    (weighed(left), weighed(right))
+    }
 }
 
 /// The halvings made, each holding the sample they are of.
@@ -276,6 +329,20 @@ mod tests {
                 let power = go * go + come * come + 2.0 * alike * go * come;
                 assert!((power - 1.0).abs() < 1e-9, "{alike} alike, {k}: {power}");
             }
+        }
+    }
+
+    #[test]
+    fn a_sample_with_both_sides_the_same_reads_as_one_whose_sides_differ() {
+        let side: Vec<f32> = (0..4000).map(|i| (0.21 * i as f32).sin() * 0.7).collect();
+        // The other differs only past where it is read.
+        let mut other = side.clone();
+        other[3999] += 0.5;
+        let of = |right: Vec<f32>| SampleMips::build(&Arc::new(AudioBuffer::bare(48000, side.clone(), right)));
+        let (one, two) = (of(side.clone()), of(other));
+        assert!(one.mono && !two.mono);
+        for (pos, step) in [(0.0, 1.0), (2.3, 0.4), (700.77, 1.0), (801.5, 1.7), (1200.1, 5.0)] {
+            assert_eq!(one.read(quick(), pos, step), two.read(quick(), pos, step), "{pos} at {step}");
         }
     }
 

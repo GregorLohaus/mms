@@ -47,6 +47,14 @@ impl Patience {
         }
         waited < Self::ENDS
     }
+
+    /// Waits for as long as it takes. On Linux a thread that plays has to rest within a limit, or it is
+    /// ended, so it sleeps a moment between its looks once it has waited for long.
+    fn wait_on(&mut self) {
+        if !self.wait() && cfg!(target_os = "linux") {
+            std::thread::sleep(Duration::from_micros(20));
+        }
+    }
 }
 
 /// The order things are played in, and which of them wait for which.
@@ -390,7 +398,7 @@ impl Crew {
         plan.work(play, 0);
         let mut patience = Patience::default();
         while plan.done.load(Ordering::Acquire) < plan.order.len() {
-            patience.wait();
+            patience.wait_on();
         }
         drop(closing);
         assert!(!self.board.broken.load(Ordering::Acquire), "a thread that plays tracks panicked");
@@ -404,7 +412,7 @@ impl Drop for Closing<'_> {
         self.0.open.store(0, Ordering::SeqCst);
         let mut patience = Patience::default();
         while self.0.active.load(Ordering::SeqCst) > 0 {
-            patience.wait();
+            patience.wait_on();
         }
     }
 }

@@ -122,6 +122,17 @@ pub fn guest_has_keyboard() -> bool {
     window().is_some_and(|w| unsafe { IsChild(w as _, GetFocus()) } != 0)
 }
 
+/// Real-time threads on Linux are given a limit of how long they may run without a rest, by rtkit, and
+/// whoever has a thread made one (cpal, `audio_thread_priority`) lowers the warning short of it to a single
+/// buffer, for the whole process. Its signal would end mms at a buffer that took long, as while a plugin
+/// loads its sounds; only the limit itself does, for a thread that hangs.
+pub fn outlast_soft_rt_limit() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::signal(libc::SIGXCPU, libc::SIG_IGN);
+    }
+}
+
 /// Ends mms at once, for when what is left to do would never end.
 pub fn end() -> ! {
     // Without telling the libraries in it, which `exit` does: one of them is what hangs.

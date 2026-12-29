@@ -52,6 +52,11 @@ impl ParamSource {
         Some(Self { param, lane, mods, expressions, followers })
     }
 
+    /// Whether anything moves it.
+    fn moves(&self) -> bool {
+        self.lane.is_some() || !self.mods.is_empty() || !self.expressions.is_empty() || !self.followers.is_empty()
+    }
+
     /// Whether a sound moves it.
     pub fn follows(&self) -> bool {
         !self.followers.is_empty()
@@ -152,6 +157,9 @@ pub struct DeviceSlot {
     /// How long it has had nothing to do.
     pub rest: super::rest::Rest,
     pub params: Vec<ParamSource>,
+    /// Which of them something moves. The others are where they are for as long as the snapshot is played: a
+    /// plugin may have a thousand, too many to go through in every slice.
+    pub moving: Vec<usize>,
     pub values: Vec<f32>,
     /// The parameters each note's expressions move, for an instrument that plays them note by note.
     pub routes: Vec<dsp::Route>,
@@ -772,7 +780,8 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                     }
                     samples
                 },
-                values: vec![0.0; params.len()],
+                moving: params.iter().enumerate().filter(|(_, p)| p.moves()).map(|(i, _)| i).collect(),
+                values: params.iter().map(|p| p.param.denormalize(p.param.value)).collect(),
                 routes: d
                     .modulators
                     .iter()

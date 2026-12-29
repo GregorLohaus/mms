@@ -17,8 +17,8 @@ const EFFECT: f64 = 10.0;
 const ASLEEP: f64 = 1.0;
 /// How much longer than the tail it tells of, in seconds.
 const PAST_TAIL: f64 = 1.0;
-/// One that rests is run every so many slices all the same.
-const LOOKS_IN: u32 = 16;
+/// One that rests is run every so many slices all the same, 12 times a second at 48 kHz.
+const LOOKS_IN: u32 = 64;
 /// How long it is run as the song starts, in seconds, for one that then plays by itself.
 const STARTS: f64 = 1.0;
 /// From here on what comes of one that was given nothing is a sound of its own.
@@ -281,12 +281,12 @@ mod tests {
             let heard = bell.heard.clone();
             let (mut processor, word, ran) = resting(bell, true);
             assert_eq!(runs(&mut processor, &ran, (0.0, 4.9), playing), 1.0, "not before a good while");
-            assert!(runs(&mut processor, &ran, (6.0, 20.0), playing) < 0.08);
+            assert!(runs(&mut processor, &ran, (6.0, 20.0), playing) < 0.04);
             processor.midi([0xB0, 1, 64]);
             assert_eq!(runs(&mut processor, &ran, (20.0, 21.0), playing), 1.0);
             assert_eq!(*heard.lock().unwrap(), [[0xB0, 1, 64]]);
             runs(&mut processor, &ran, (21.0, 26.0), playing);
-            assert!(runs(&mut processor, &ran, (26.0, 30.0), playing) < 0.08);
+            assert!(runs(&mut processor, &ran, (26.0, 30.0), playing) < 0.04);
             word.stir();
             assert_eq!(runs(&mut processor, &ran, (30.0, 31.0), playing), 1.0, "put into another state");
         }
@@ -306,13 +306,13 @@ mod tests {
         assert_eq!(runs(&mut processor, &ran, (0.0, 20.0), false), 1.0);
         word.watch(false);
         runs(&mut processor, &ran, (20.0, 26.0), false);
-        assert!(runs(&mut processor, &ran, (26.0, 30.0), false) < 0.08);
+        assert!(runs(&mut processor, &ran, (26.0, 30.0), false) < 0.04);
         // Its tail isn't over.
         for (tail, rests) in [(0.0, true), (30.0, false), (f64::INFINITY, false)] {
             let (mut processor, word, ran) = resting(Bell::default(), false);
             word.set_tail(tail);
             runs(&mut processor, &ran, (0.0, 11.0), false);
-            assert_eq!(runs(&mut processor, &ran, (11.0, 25.0), false) < 0.08, rests, "a tail of {tail} s");
+            assert_eq!(runs(&mut processor, &ran, (11.0, 25.0), false) < 0.04, rests, "a tail of {tail} s");
         }
         assert_eq!((tail_of(0, u32::MAX, RATE), tail_of(96000, u32::MAX, RATE), tail_of(u32::MAX, u32::MAX, RATE)), (0.0, 2.0, f64::INFINITY));
     }
@@ -323,7 +323,7 @@ mod tests {
         let asks = bell.asks.clone();
         let (mut processor, _, ran) = resting(bell, true);
         runs(&mut processor, &ran, (0.0, 1.1), false);
-        assert!(runs(&mut processor, &ran, (1.1, 4.0), false) < 0.08);
+        assert!(runs(&mut processor, &ran, (1.1, 4.0), false) < 0.04);
         asks.store(true, Ordering::Relaxed);
         assert_eq!(runs(&mut processor, &ran, (4.0, 4.5), false), 1.0);
     }
@@ -338,7 +338,7 @@ mod tests {
         let (mut processor, _, ran) = resting(Bell { plays: Some((40.0, 41.0)), ..Default::default() }, true);
         let heard = play(&mut processor, (0.0, 21.0), true, &[], &[], |_| 0.5);
         let lost = heard[(20.0 * RATE as f64) as usize..].iter().position(|x| *x > 0.0).expect("it is heard");
-        assert!(lost as f32 / RATE < 0.03, "{lost} samples");
+        assert!(lost as f32 / RATE < 0.09, "{lost} samples");
         assert_eq!(runs(&mut processor, &ran, (21.0, 60.0), true), 1.0);
     }
 }

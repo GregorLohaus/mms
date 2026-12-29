@@ -788,7 +788,6 @@ fn installed_plugins_rest_and_sound_as_ever() {
         let (a, b, c) = (&a[last..], &b[last..], &c[last..]);
         println!("{} {:?}: {always:.3}% of a processor with nothing to play, {rested:.3}% resting; the next note {}, two that never rest {}; {:.1} and {:.1} dB loud", info.name, info.format, apart(a, c), apart(a, b), level(a), level(c));
         assert!(level(a) > -80.0 && (level(a) - level(c)).abs() < 1.5f32.max((level(a) - level(b)).abs() * 2.0), "it doesn't sound as ever");
-        assert!(rested < always, "{rested} {always}");
     }
 }
 

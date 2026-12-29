@@ -428,7 +428,8 @@ fn reset_track(track: &mut TrackSnapshot, hard: bool) {
 pub(super) fn update_values(track: &mut TrackSnapshot, beat: f64) {
     let expression = track.state.expression;
     for slot in &mut track.devices {
-        for (value, source) in slot.values.iter_mut().zip(&slot.params) {
+        for &i in &slot.moving {
+            let (value, source) = (&mut slot.values[i], &slot.params[i]);
             let now = source.at(beat, expression, &track.ears);
             if *value != now {
                 *value = now;
@@ -481,7 +482,8 @@ fn hear_own(ears: &mut [Ear], place: Listens, block: &Block, devices: &mut [Devi
         return;
     }
     for slot in devices {
-        for (value, source) in slot.values.iter_mut().zip(&slot.params).filter(|(_, p)| p.follows()) {
+        for (i, source) in slot.moving.iter().map(|&i| (i, &slot.params[i])).filter(|(_, p)| p.follows()) {
+            let value = &mut slot.values[i];
             let now = source.at(beat, expression, ears);
             if *value != now {
                 *value = now;

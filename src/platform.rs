@@ -103,8 +103,9 @@ pub fn attach_console() {
     }
 }
 
-/// The app's window (on macOS the view in it that mms draws on), for what else of the system's wants to know
-/// it: plugins' editors that are in it, and on Windows its cursor and whose the system's dialogs are.
+/// The app's window (on macOS the view in it that mms draws on, on Linux its X11 window and none under
+/// Wayland), for what else of the system's wants to know it: plugins' editors that are in it, its cursor,
+/// and on Windows whose the system's dialogs are.
 #[cfg(editors_inside)]
 static WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
@@ -161,8 +162,22 @@ pub fn opened(cc: &eframe::CreationContext<'_>) {
             WINDOW.store(handle.ns_view.as_ptr() as isize, std::sync::atomic::Ordering::Relaxed);
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+        let window = match cc.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Xlib(handle)) => handle.window as isize,
+            Ok(RawWindowHandle::Xcb(handle)) => handle.window.get() as isize,
+            _ => 0,
+        };
+        WINDOW.store(window, std::sync::atomic::Ordering::Relaxed);
+    }
     #[cfg(not(editors_inside))]
     let _ = cc;
+}
+
+pub fn embeds_editors() -> bool {
+    cfg!(editors_inside) && (!cfg!(target_os = "linux") || window().is_some())
 }
 
 /// A dialog of the system's to pick files with. On Windows it belongs to the app's window: without one it

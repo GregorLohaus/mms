@@ -907,11 +907,21 @@ impl PluginHost {
     }
 
     /// Has mms get what is typed, and not the plugin that was clicked last.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn keep_keys(&self, keep: bool) {
         if let Some(desktop) = &self.desktop {
             desktop.keep_keys(keep);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn guest_has_keyboard(&self) -> bool {
+        self.desktop.as_ref().is_some_and(|desktop| desktop.guest_has_keyboard())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn typed(&self) -> Option<(eframe::egui::Modifiers, Vec<eframe::egui::Event>)> {
+        self.desktop.as_ref().map(|desktop| desktop.typed())
     }
 
     /// Whether an editor is what one sees at this place in mms's window, in pixels.
@@ -932,7 +942,10 @@ impl PluginHost {
 
     pub fn open_editor(&mut self, id: Uid, title: &str) -> Result<(), String> {
         if self.desktop.is_none() {
-            self.desktop = Some(Desktop::connect()?);
+            let desktop = Desktop::connect()?;
+            #[cfg(target_os = "linux")]
+            desktop.wake(self.waker.clone());
+            self.desktop = Some(desktop);
         }
         let desktop = self.desktop.as_ref().unwrap();
         let slot = self.slots.get_mut(&id).ok_or("Plugin is not loaded")?;

@@ -59,9 +59,9 @@ impl Plugins {
     }
 
     /// Whether the editor of a plugin device is in a window of mms's own (`ui::plugin_window`), which stands as
-    /// its others do. On Linux, and of a plugin in a process of its own, it is in one of the system's.
+    /// its others do. Under Wayland, and of a plugin in a process of its own, it is in one of the system's.
     pub fn editor_inside(&self, id: Uid) -> bool {
-        cfg!(editors_inside) && self.process(id) == Process::Shared
+        crate::platform::embeds_editors() && self.process(id) == Process::Shared
     }
 
     /// Has a device made of a plugin, as `id`: `next_made` gives it once the plugin is loaded.
@@ -274,13 +274,23 @@ impl Plugins {
     #[cfg(editors_inside)]
     pub fn keep_keys(&self, keep: bool) {
         match &self.at {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             At::Here(host) => host.keep_keys(keep),
             #[cfg(windows)]
             At::Here(_) => {}
             #[cfg(windows)]
             At::Aside(aside) => aside.keep_keys(keep),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn guest_has_keyboard(&self) -> bool {
+        both!(ref self, host => host.guest_has_keyboard())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn typed(&self) -> Option<(eframe::egui::Modifiers, Vec<eframe::egui::Event>)> {
+        both!(ref self, host => host.typed())
     }
 
     /// Whether an editor is what one sees at this place in mms's window, in pixels. On Windows the system

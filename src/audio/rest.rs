@@ -1,7 +1,8 @@
-//! Built-in devices rest while there is nothing to hear of them, whether the song plays or not: one that
+//! Devices rest while there is nothing to hear of them, whether the song plays or not: one that
 //! no sound goes into and none comes out of is not run until some does, or a note comes. Before it
 //! rests what is inside it has to be over too, which each device says how long takes
-//! (`Effect::rests`, `Instrument::rests`): echoes still on their way, a compressor letting go.
+//! (`Effect::rests`, `Instrument::rests`): echoes still on their way, a compressor letting go. Plugins
+//! have rules of their own for that (`plugin::resting`).
 
 use super::dsp::{Context, SLICE};
 
@@ -67,6 +68,22 @@ impl Default for Rest {
 }
 
 impl Rest {
+    /// One that runs until it was silent for long enough, for what may have something in it from the start.
+    pub fn running() -> Self {
+        Self { fed: 0, heard: 0, sets_up: 0, ..Self::default() }
+    }
+
+    /// It is to run for at least so many samples.
+    pub fn stays(&mut self, samples: u32) {
+        self.sets_up = self.sets_up.max(samples);
+    }
+
+    /// Whether it has been given nothing and been silent for as long as `after` says.
+    pub fn due(&self, after: After, sample_rate: f32) -> bool {
+        let since = |samples: u32| samples as f64 / sample_rate as f64;
+        since(self.fed) >= after.fed && since(self.heard) >= after.heard
+    }
+
     /// Its settings moved.
     pub fn moved(&mut self) {
         self.catches_up = CATCHES_UP;
@@ -78,8 +95,7 @@ impl Rest {
             self.fed = 0;
             return false;
         };
-        let since = |samples: u32| samples as f64 / ctx.sample_rate as f64;
-        if self.sets_up > 0 || since(self.fed) < after.fed || since(self.heard) < after.heard {
+        if self.sets_up > 0 || !self.due(after, ctx.sample_rate) {
             return false;
         }
         if self.catches_up > 0 && (ctx.frame / SLICE as u64).is_multiple_of(EVERY) {

@@ -740,6 +740,10 @@ impl Instance for AuInstance {
         (seconds * self.sample_rate).round().max(0.0) as u32
     }
 
+    fn tail(&mut self) -> f64 {
+        unsafe { get(self.inner.unit, kAudioUnitProperty_TailTime, kAudioUnitScope_Global, 0) }.unwrap_or(0.0)
+    }
+
     /// The property list a unit gives for its state, as one file has it: binary.
     fn save_state(&mut self) -> Option<Vec<u8>> {
         unsafe {

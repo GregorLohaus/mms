@@ -60,6 +60,8 @@ struct Exchange {
     release_all: bool,
     release_timed: bool,
     stop: bool,
+    /// The plugin said that it needn't be run until something comes.
+    sleeps: bool,
     notes_len: u32,
     midi_len: u32,
     expressions_len: u32,
@@ -112,11 +114,12 @@ enum Reply {
     Done(bool),
     Offers(Vec<Offered>),
     Took(Result<(), String>),
-    Activated(Result<u32, String>),
+    /// How late it is, and its tail.
+    Activated(Result<(u32, f64), String>),
     Latency(u32),
     /// Parameter changes; whether it asked for its parameters to be read again, and to be
-    /// restarted; and whether the user closed its editor window.
-    Events { values: Vec<(u32, f64)>, rescan: bool, restart: bool, preset: Option<Origin>, closed: bool },
+    /// restarted; whether the user closed its editor window; and its tail.
+    Events { values: Vec<(u32, f64)>, rescan: bool, restart: bool, preset: Option<Origin>, closed: bool, tail: f64 },
     /// The editor opened, and whether it can be resized.
     Editor(Result<bool, String>),
 }
@@ -277,7 +280,7 @@ impl Hosting {
                 Some(h) => match h.instance.processor(sample_rate, params, send_initial) {
                     Some(p) => {
                         *h.processor.lock().unwrap() = Some(p);
-                        Ok(h.instance.latency())
+                        Ok((h.instance.latency(), h.instance.tail()))
                     }
                     None => Err("Plugin failed to activate".into()),
                 },
@@ -285,9 +288,10 @@ impl Hosting {
             }),
             Request::Idle(slot) => {
                 let mut events = Vec::new();
-                let mut closed = false;
+                let (mut closed, mut tail) = (false, 0.0);
                 if let Some(h) = slots.get_mut(&slot) {
                     h.instance.idle(&mut events);
+                    tail = h.instance.tail();
                     closed = std::mem::take(&mut h.editor_closed);
                 }
                 let values = events.iter().filter_map(|e| if let PluginEvent::Value { id, plain } = e { Some((*id, *plain)) } else { None }).collect();
@@ -297,6 +301,7 @@ impl Hosting {
                     restart: events.iter().any(|e| matches!(e, PluginEvent::Restart)),
                     preset: events.into_iter().rev().find_map(|e| if let PluginEvent::Preset(preset) = e { preset } else { None }),
                     closed,
+                    tail,
                 }
             }
             Request::Latency(slot) => Reply::Latency(slots.get_mut(&slot).map_or(0, |h| h.instance.latency())),
@@ -477,6 +482,7 @@ fn serve_slices(segment: &Segment, processor: &Mutex<Option<Box<dyn PluginProces
             let params = &x.params[..(x.params_len as usize).min(MAX_PARAMS)];
             let key = x.keyed.then(|| x.key.clone());
             p.process(&ctx, notes, params, &mut x.buf, key.as_ref());
+            x.sleeps = p.sleeps();
         }
         x.done.store(seq, Ordering::Release);
         poke(done);
@@ -580,7 +586,7 @@ impl Host {
         let loaded = self.call(&request, LOAD_TIMEOUT);
         channel.unlink();
         match loaded? {
-            Reply::Loaded(Ok(())) => Ok(Box::new(RemoteInstance { host: self.clone(), slot, channel: Arc::new(channel), state: None, latency: 0, has_editor: None, editor_closed: false })),
+            Reply::Loaded(Ok(())) => Ok(Box::new(RemoteInstance { host: self.clone(), slot, channel: Arc::new(channel), state: None, latency: 0, tail: 0.0, has_editor: None, editor_closed: false })),
             Reply::Loaded(Err(e)) => Err(e),
             _ => Err("Unexpected reply from the plugin process".into()),
         }
@@ -650,6 +656,7 @@ struct RemoteInstance {
     /// The state it was last saved in, which is all there is to reload it from if it crashes.
     state: Option<Vec<u8>>,
     latency: u32,
+    tail: f64,
     has_editor: Option<bool>,
     /// The user closed its editor window, in the host process.
     editor_closed: bool,
@@ -666,8 +673,8 @@ impl Instance for RemoteInstance {
     fn processor(&mut self, sample_rate: f32, param_ids: Vec<u32>, send_initial: bool) -> Option<Box<dyn PluginProcessor>> {
         let request = Request::Activate { slot: self.slot, sample_rate, params: param_ids, send_initial };
         match self.host.call(&request, LOAD_TIMEOUT) {
-            Ok(Reply::Activated(Ok(latency))) => {
-                self.latency = latency;
+            Ok(Reply::Activated(Ok((latency, tail)))) => {
+                (self.latency, self.tail) = (latency, tail);
                 Some(Box::new(RemoteProcessor::new(self.channel.clone())))
             }
             _ => None,
@@ -720,8 +727,9 @@ impl Instance for RemoteInstance {
     }
 
     fn idle(&mut self, events: &mut Vec<PluginEvent>) -> Option<Duration> {
-        if let Ok(Reply::Events { values, rescan, restart, preset, closed }) = self.host.call(&Request::Idle(self.slot), CALL_TIMEOUT) {
+        if let Ok(Reply::Events { values, rescan, restart, preset, closed, tail }) = self.host.call(&Request::Idle(self.slot), CALL_TIMEOUT) {
             self.editor_closed |= closed;
+            self.tail = tail;
             events.extend(values.into_iter().map(|(id, plain)| PluginEvent::Value { id, plain }));
             if rescan {
                 events.push(PluginEvent::Rescan);
@@ -759,6 +767,10 @@ impl Instance for RemoteInstance {
         self.latency
     }
 
+    fn tail(&mut self) -> f64 {
+        self.tail
+    }
+
     fn crashed(&mut self) -> bool {
         self.host.dead()
     }
@@ -779,11 +791,12 @@ struct RemoteProcessor {
     release_all: bool,
     release_timed: bool,
     stop: bool,
+    sleeps: bool,
 }
 
 impl RemoteProcessor {
     fn new(channel: Arc<Channel>) -> Self {
-        Self { channel, midi: Vec::with_capacity(MAX_MIDI), expressions: Vec::with_capacity(MAX_EXPRESSIONS), release_all: false, release_timed: false, stop: false }
+        Self { channel, midi: Vec::with_capacity(MAX_MIDI), expressions: Vec::with_capacity(MAX_EXPRESSIONS), release_all: false, release_timed: false, stop: false, sleeps: false }
     }
 }
 
@@ -852,6 +865,11 @@ impl PluginProcessor for RemoteProcessor {
         drain(self.channel.done);
         buf.l[..ctx.len].copy_from_slice(&x.buf.l[..ctx.len]);
         buf.r[..ctx.len].copy_from_slice(&x.buf.r[..ctx.len]);
+        self.sleeps = x.sleeps;
+    }
+
+    fn sleeps(&self) -> bool {
+        self.sleeps
     }
 
     fn release_all(&mut self) {

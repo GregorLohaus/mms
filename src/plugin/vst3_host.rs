@@ -926,6 +926,7 @@ impl Loader {
                     waker,
                 }),
                 view: None,
+                sample_rate: 0.0,
                 inputs,
                 outputs,
                 event_inputs,
@@ -942,6 +943,7 @@ struct Vst3Instance {
     events: Arc<Mutex<Vec<PluginEvent>>>,
     frame: ComWrapper<Frame>,
     view: Option<ComPtr<IPlugView>>,
+    sample_rate: f32,
     inputs: Vec<u32>,
     outputs: Vec<u32>,
     event_inputs: int32,
@@ -1090,6 +1092,7 @@ impl Instance for Vst3Instance {
             }
         }
         inner.active.store(true, Ordering::Release);
+        self.sample_rate = sample_rate;
         Some(Box::new(Vst3Processor::new(
             inner.clone(),
             &self.inputs,
@@ -1102,6 +1105,10 @@ impl Instance for Vst3Instance {
 
     fn latency(&mut self) -> u32 {
         unsafe { self.inner.processor.getLatencySamples() }
+    }
+
+    fn tail(&mut self) -> f64 {
+        super::resting::tail_of(unsafe { self.inner.processor.getTailSamples() }, kInfiniteTail, self.sample_rate)
     }
 
     fn save_state(&mut self) -> Option<Vec<u8>> {
@@ -1449,6 +1456,10 @@ impl PluginProcessor for Vst3Processor {
         self.out_changes.clear();
 
         super::fill_inputs(&mut self.inputs, buf, key, ctx.len);
+        for (bus, port) in self.in_buses.iter_mut().zip(&self.inputs) {
+            bus.silenceFlags = super::resting::silent_channels(&port.channels, ctx.len);
+        }
+        self.out_buses.iter_mut().for_each(|bus| bus.silenceFlags = 0);
         let mut context: ProcessContext = unsafe { std::mem::zeroed() };
         context.state = (kTempoValid | kProjectTimeMusicValid | kTimeSigValid) as uint32
             | if ctx.playing { kPlaying as uint32 } else { 0 };
@@ -1489,6 +1500,11 @@ impl PluginProcessor for Vst3Processor {
 
     fn release_timed(&mut self) {
         self.notes.release_timed();
+    }
+
+    /// For a program that was picked.
+    fn asks(&mut self) -> bool {
+        self.inner.program.try_lock().is_ok_and(|program| program.is_some())
     }
 
     fn expression(&mut self, e: Expression) {
@@ -1797,6 +1813,7 @@ pub mod tests {
             events,
             frame: ComWrapper::new(Frame { resize: Mutex::new(None), fds: Mutex::new(Vec::new()), timers: Mutex::new(Vec::new()), waker }),
             view: None,
+            sample_rate: 0.0,
             inputs: Vec::new(),
             outputs: Vec::new(),
             event_inputs: 0,

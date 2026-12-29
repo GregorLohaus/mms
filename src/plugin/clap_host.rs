@@ -20,6 +20,7 @@ use clap_sys::ext::params::*;
 use clap_sys::ext::posix_fd_support::*;
 use clap_sys::ext::preset_load::*;
 use clap_sys::ext::state::*;
+use clap_sys::ext::tail::*;
 use clap_sys::ext::thread_check::*;
 use clap_sys::ext::timer_support::*;
 use clap_sys::factory::plugin_factory::*;
@@ -358,6 +359,8 @@ struct HostData {
     restart: AtomicBool,
     rescan: AtomicBool,
     flush: AtomicBool,
+    /// The plugin asked to be run, which one that rests isn't.
+    process: AtomicBool,
     resize: Mutex<Option<(u32, u32)>>,
     closed: AtomicBool,
     fds: Mutex<Vec<(i32, clap_posix_fd_flags)>>,
@@ -434,7 +437,9 @@ unsafe extern "C" fn preset_loaded(host: *const clap_host, kind: clap_preset_dis
 
 static HOST_PRESET_LOAD: clap_host_preset_load = clap_host_preset_load { on_error: Some(preset_refused), loaded: Some(preset_loaded) };
 
-unsafe extern "C" fn request_process(_host: *const clap_host) {}
+unsafe extern "C" fn request_process(host: *const clap_host) {
+    unsafe { host_data(host) }.process.store(true, Ordering::Release);
+}
 
 unsafe extern "C" fn request_callback(host: *const clap_host) {
     let data = unsafe { host_data(host) };
@@ -465,6 +470,8 @@ unsafe extern "C" fn params_clear(_host: *const clap_host, _id: clap_id, _flags:
 unsafe extern "C" fn params_request_flush(host: *const clap_host) {
     let data = unsafe { host_data(host) };
     data.flush.store(true, Ordering::Release);
+    // While it is active that is done by running it.
+    data.process.store(true, Ordering::Release);
     (data.waker)();
 }
 
@@ -672,6 +679,7 @@ impl Loader {
                 restart: AtomicBool::new(false),
                 rescan: AtomicBool::new(false),
                 flush: AtomicBool::new(false),
+                process: AtomicBool::new(false),
                 resize: Mutex::new(None),
                 closed: AtomicBool::new(false),
                 fds: Mutex::new(Vec::new()),
@@ -709,6 +717,7 @@ impl Loader {
                 _module: module,
             }),
             events: None,
+            sample_rate: 0.0,
             gui: false,
             can_resize: false,
         }))
@@ -718,6 +727,7 @@ impl Loader {
 struct ClapInstance {
     inner: Arc<Inner>,
     events: Option<rtrb::Consumer<PluginEvent>>,
+    sample_rate: f32,
     gui: bool,
     can_resize: bool,
 }
@@ -868,6 +878,7 @@ impl Instance for ClapInstance {
             return None;
         }
         self.inner.active.store(true, Ordering::Release);
+        self.sample_rate = sample_rate;
         let inputs = self.port_channels(true);
         let outputs = self.port_channels(false);
         let (tx, rx) = rtrb::RingBuffer::new(4096);
@@ -889,6 +900,13 @@ impl Instance for ClapInstance {
         match self.inner.ext::<clap_plugin_latency>(CLAP_EXT_LATENCY).and_then(|l| l.get) {
             Some(get) => unsafe { get(self.inner.plugin) },
             None => 0,
+        }
+    }
+
+    fn tail(&mut self) -> f64 {
+        match self.inner.ext::<clap_plugin_tail>(CLAP_EXT_TAIL).and_then(|t| t.get) {
+            Some(get) => super::resting::tail_of(unsafe { get(self.inner.plugin) }, i32::MAX as u32, self.sample_rate),
+            None => 0.0,
         }
     }
 
@@ -1215,6 +1233,8 @@ impl Port {
 struct ClapProcessor {
     inner: Arc<Inner>,
     started: bool,
+    /// It said that it needn't be run until something comes.
+    sleeps: bool,
     notes: NoteTracker,
     params: ParamTracker,
     queue: InQueue,
@@ -1256,6 +1276,7 @@ impl ClapProcessor {
         Self {
             inner,
             started: false,
+            sleeps: false,
             notes: NoteTracker::default(),
             params: ParamTracker::new(param_ids, send_initial),
             queue: InQueue::default(),
@@ -1457,6 +1478,7 @@ impl PluginProcessor for ClapProcessor {
             out_events: &out_events,
         };
         let status = unsafe { (*plugin).process.map_or(0, |p| p(plugin, &process)) };
+        self.sleeps = status == clap_sys::process::CLAP_PROCESS_SLEEP;
 
         if status != clap_sys::process::CLAP_PROCESS_ERROR {
             super::take_outputs(&self.outputs, self.inputs.is_empty(), buf, ctx.len);
@@ -1480,6 +1502,14 @@ impl PluginProcessor for ClapProcessor {
 
     fn release_timed(&mut self) {
         self.notes.release_timed();
+    }
+
+    fn sleeps(&self) -> bool {
+        self.sleeps
+    }
+
+    fn asks(&mut self) -> bool {
+        self.inner.host.data.process.swap(false, Ordering::AcqRel)
     }
 
     fn midi(&mut self, message: [u8; 3]) {

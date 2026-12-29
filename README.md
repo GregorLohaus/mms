@@ -1247,9 +1247,11 @@ Every track, group and return has a send for each return: how much of it goes th
 - A track's copy sends as it does. Removing a return takes what is sent to it away as well, with its automation and modulation, in one step of the history.
 - What a return still plays after its tracks have ended is in a rendered file as every device's tail is.
 
-Sources: [returns](src/model/returns.rs), [what goes where, in which order and how late](src/model/graph.rs), [mixing](src/audio/render.rs), [on several threads](src/audio/crew.rs), [resting devices](src/audio/rest.rs).
+Sources: [returns](src/model/returns.rs), [what goes where, in which order and how late](src/model/graph.rs), [mixing](src/audio/render.rs), [on several threads](src/audio/crew.rs), [resting devices](src/audio/rest.rs) and [plugins](src/plugin/resting.rs).
 
 Tracks play on as many threads as the computer runs at once, or as many as Settings → Audio → Threads says, and sound the same on any number. That is the most: playing uses no more of them than make it faster, trying now and then with fewer or more; one that finds nothing to play for longer than a moment sleeps, so that what else the computer does, as a plugin still loading its sounds, finds a core and doesn't hold up the song; and what is worked out on the side (what a Visualizer shows where the song stands) takes a quarter of them that give way to all else. A built-in device that nothing goes into and nothing comes out of rests, whether the song plays or not, once what is left in it (echoes, a tail, a release) can no longer be heard. What follows the song by itself goes on while it plays: a Beat Repeat, an Acid Synth's sequencer, a Freeze that is on, a Saturator's hiss.
+
+A plugin rests as well, an instrument after 5 seconds with nothing given to it and nothing heard of it, an effect after 10, one that says it needs no running (CLAP) after 1, and none before the tail it tells of is over. While it rests it is still run for a moment 47 times a second at 48 kHz, so that automation, the song's place and what is done in its window reach it, and it is awake for the first note or sample that comes. It doesn't rest while a note is held, while its window is open, if its tail has no end, nor ever again once it was heard after it was let rest: it plays by itself.
 
 ### Taking sound from another track
 

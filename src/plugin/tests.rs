@@ -742,6 +742,56 @@ mod audio_units {
     }
 }
 
+/// What the plugins installed here play when they rest, beside what the same play that never do, and how much of the
+/// processor either takes with nothing to play. Those that move by themselves are never the same twice.
+#[test]
+fn installed_plugins_rest_and_sound_as_ever() {
+    let mut tried: Vec<PluginInfo> = [(PluginFormat::Clap, "Odin"), (PluginFormat::Vst3, "Odin"), (PluginFormat::Vst3, "Serum")].into_iter().filter_map(|(format, name)| find(format, name)).collect();
+    #[cfg(target_os = "macos")]
+    tried.extend(scan::audio_units().into_iter().filter(|p| ["aumu Xf2X XFER", "aumu dls  appl"].contains(&p.id.as_str())));
+    for info in tried {
+        let mut host = PluginHost::new(Arc::new(|| {}));
+        let mut played = Vec::new();
+        for (uid, rests) in [(70, false), (71, false), (72, true)] {
+            let device = host.create_device(Uid(uid), &info).expect("instantiate");
+            let values: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+            let ids = device.params.iter().map(|p| p.id).collect();
+            let mut processor = if rests { host.processor(&device, SR) } else { host.slots.get_mut(&device.id).unwrap().instance.processor(SR, ids, false) }.expect("activate");
+            let (mut frame, mut out) = (0, Vec::new());
+            let mut play = |seconds: f32, note: Option<u8>| {
+                let started = std::time::Instant::now();
+                let slices = (seconds * SR / SLICE as f32) as usize;
+                for i in 0..slices {
+                    let beat = frame as f64 * 2.0 / SR as f64;
+                    let ctx = Context { sample_rate: SR, beat, position: beat, beats_per_sample: 2.0 / SR as f64, len: SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default(), oversample: 1, behind: 0.0 };
+                    let notes: Vec<NoteOn> = note.filter(|_| i == 0).map(|pitch| NoteOn { pitch, velocity: 0.9, beat, end: beat + 1.0, channel: 0 }).into_iter().collect();
+                    let mut block = Block::default();
+                    processor.process(&ctx, &notes, &values, &mut block, None);
+                    out.extend_from_slice(&block.l);
+                    frame += SLICE as u64;
+                }
+                started.elapsed().as_secs_f64() / seconds as f64 * 100.0
+            };
+            play(3.0, Some(60));
+            play(20.0, None);
+            let share = play(20.0, None);
+            play(3.0, Some(48));
+            played.push((share, out));
+        }
+        let level = |x: &[f32]| 10.0 * (x.iter().map(|x| x * x).sum::<f32>() / x.len() as f32).max(1e-12).log10();
+        let last = played[0].1.len() - (3.0 * SR) as usize;
+        let apart = |a: &[f32], b: &[f32]| match a == b {
+            true => "the same".to_string(),
+            false => format!("{:.0} dB apart", level(&a.iter().zip(b).map(|(a, b)| a - b).collect::<Vec<_>>()) - level(a)),
+        };
+        let [(always, a), (_, b), (rested, c)] = &played[..] else { unreachable!() };
+        let (a, b, c) = (&a[last..], &b[last..], &c[last..]);
+        println!("{} {:?}: {always:.3}% of a processor with nothing to play, {rested:.3}% resting; the next note {}, two that never rest {}; {:.1} and {:.1} dB loud", info.name, info.format, apart(a, c), apart(a, b), level(a), level(c));
+        assert!(level(a) > -80.0 && (level(a) - level(c)).abs() < 1.5f32.max((level(a) - level(b)).abs() * 2.0), "it doesn't sound as ever");
+        assert!(rested < always, "{rested} {always}");
+    }
+}
+
 /// AppKit goes on asking the windows a plugin has closed, whose classes are in its library.
 #[cfg(target_os = "macos")]
 #[test]

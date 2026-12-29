@@ -9,6 +9,7 @@ pub mod offered;
 mod plugins;
 #[cfg(unix)]
 pub mod remote;
+mod resting;
 pub mod scan;
 mod vst3_host;
 mod window;
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 use crate::audio::dsp::{Block, NoteOn, PluginProcessor, SLICE};
 use crate::model::{Device, DeviceKind, Param, PluginFormat, PluginRef, Project, Track, Uid};
 use offered::{Offered, Origin};
+use resting::{Resting, Word};
 pub use plugins::{Apart, Plugins};
 use window::{Desktop, WindowEvent};
 #[cfg(windows)]
@@ -147,6 +149,10 @@ pub trait Instance {
     fn latency(&mut self) -> u32 {
         0
     }
+    /// How long it goes on sounding after the last that went into it, in seconds, as it reports.
+    fn tail(&mut self) -> f64 {
+        0.0
+    }
     /// Whether the process it runs in has crashed or hung (never, for one running in mms).
     fn crashed(&mut self) -> bool {
         false
@@ -250,6 +256,11 @@ impl NoteTracker {
                 off(pitch as u8, self.channel[pitch]);
             }
         }
+    }
+
+    /// Whether a note is held.
+    pub fn holds(&self) -> bool {
+        self.on.contains(&true)
     }
 
     /// The pitches sounding on a member channel: a note's own, or all of the chord made of it.
@@ -436,9 +447,9 @@ struct Slot {
     told_until: Instant,
     /// The parameters it moved lately by itself, since when.
     moved: (Instant, HashSet<u32>),
-    /// Held by each processor made from it as well, so it is counted more than once while the
-    /// engine still has one.
-    alive: Arc<()>,
+    /// What its processor is told. Held by each made from it as well, so it is counted more than once
+    /// while the engine still has one.
+    word: Arc<Word>,
 }
 
 /// How long a plugin may take to say how its parameters are after it was put into a state.
@@ -501,39 +512,6 @@ const RESTART_POLL: Duration = Duration::from_millis(10);
 
 /// How long a plugin goes at least between two restarts.
 const RESTART_GAP: Duration = Duration::from_secs(2);
-
-/// A plugin's processor as the engine has it, telling its slot by `alive` when the engine has let
-/// go of it.
-struct Held {
-    processor: Box<dyn PluginProcessor>,
-    _alive: Arc<()>,
-}
-
-impl PluginProcessor for Held {
-    fn process(&mut self, ctx: &crate::audio::dsp::Context, notes: &[NoteOn], params: &[f32], buf: &mut Block, key: Option<&Block>) {
-        self.processor.process(ctx, notes, params, buf, key);
-    }
-
-    fn release_all(&mut self) {
-        self.processor.release_all();
-    }
-
-    fn stop(&mut self) {
-        self.processor.stop();
-    }
-
-    fn midi(&mut self, message: [u8; 3]) {
-        self.processor.midi(message);
-    }
-
-    fn expression(&mut self, e: crate::audio::dsp::Expression) {
-        self.processor.expression(e);
-    }
-
-    fn release_timed(&mut self) {
-        self.processor.release_timed();
-    }
-}
 
 /// Opens a plugin's library. On macOS it stays in memory for good once opened, though the plugin is
 /// still shut down: AppKit goes on asking windows a plugin has closed, and the classes of those are in
@@ -716,7 +694,7 @@ impl PluginHost {
                 settling: None,
                 told_until: Instant::now() + STARTS,
                 moved: (Instant::now(), HashSet::new()),
-                alive: Arc::new(()),
+                word: Arc::default(),
             },
         );
     }
@@ -790,6 +768,9 @@ impl PluginHost {
         let ids = device.params.iter().map(|p| p.id).collect();
         let processor = instance.processor(sample_rate, ids, send_initial);
         let latency = if processor.is_some() { instance.latency() } else { 0 };
+        let word = Arc::<Word>::default();
+        word.set_tail(instance.tail());
+        let processor = processor.map(|p| Box::new(Resting::new(p, word, device.kind == DeviceKind::Instrument, device.params.len())) as _);
         Some(Alone { instance, processor, latency })
     }
 
@@ -825,7 +806,7 @@ impl PluginHost {
         let slot = self.slots.get_mut(&device.id)?;
         // A plugin restarting comes back only once the engine has let go of the processor it had,
         // which calls it until then: activating it under that would race the audio thread.
-        if self.restarting.contains(&device.id) && Arc::strong_count(&slot.alive) > 1 {
+        if self.restarting.contains(&device.id) && Arc::strong_count(&slot.word) > 1 {
             return None;
         }
         self.restarting.remove(&device.id);
@@ -843,7 +824,8 @@ impl PluginHost {
             Some(processor) => {
                 let latency = slot.instance.latency();
                 self.latencies.insert(device.id, latency);
-                Some(Box::new(Held { processor, _alive: slot.alive.clone() }))
+                slot.word.set_tail(slot.instance.tail());
+                Some(Box::new(Resting::new(processor, slot.word.clone(), device.kind == DeviceKind::Instrument, device.params.len())))
             }
             None => {
                 self.errors.insert(device.id, "Plugin failed to activate".into());
@@ -1006,6 +988,7 @@ impl PluginHost {
         let mut events = Vec::new();
         let mut restarts = Vec::new();
         for (id, slot) in &mut self.slots {
+            slot.word.watch(slot.editor.is_some());
             if slot.instance.crashed() {
                 if !self.errors.get(id).is_some_and(|e| e.starts_with(CRASHED)) {
                     let place = if matches!(slot.process, Process::Track(_)) { "its track's plugin process" } else { "its process" };
@@ -1021,6 +1004,10 @@ impl PluginHost {
             if now >= slot.next_idle || slot.editor.is_some() {
                 events.clear();
                 let wait = slot.instance.idle(&mut events);
+                slot.word.set_tail(slot.instance.tail());
+                if !events.is_empty() {
+                    slot.word.stir();
+                }
                 if slot.settling.take_if(|until| now > *until).is_none() && slot.settling.is_some() {
                     events.retain(|e| matches!(e, PluginEvent::Restart));
                 }
@@ -1151,6 +1138,7 @@ impl PluginHost {
             return;
         };
         if slot.instance.load_state(state) {
+            slot.word.stir();
             slot.pushed = slot.instance.params().into_iter().map(|p| (p.id, p.value)).collect();
             slot.settling = Some(Instant::now() + SETTLES);
             slot.told(SETTLES);
@@ -1170,6 +1158,7 @@ impl PluginHost {
         if done.is_err() {
             slot.instance.load_state(&before);
         }
+        slot.word.stir();
         slot.pushed = slot.instance.params().into_iter().map(|p| (p.id, p.value)).collect();
         slot.settling = None;
         slot.told(SETTLES);

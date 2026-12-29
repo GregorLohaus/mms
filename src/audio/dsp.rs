@@ -540,6 +540,14 @@ pub trait PluginProcessor: Send {
     fn release_timed(&mut self) {
         self.release_all();
     }
+    /// Whether it said, when it last ran, that it needn't until something new comes to it.
+    fn sleeps(&self) -> bool {
+        false
+    }
+    /// Whether it asked to be run since it was last asked this.
+    fn asks(&mut self) -> bool {
+        false
+    }
 }
 
 pub enum Processor {
@@ -938,7 +946,7 @@ impl Biquad {
 /// How many samples a filter keeps its coefficients while what sets them glides: a quarter of a block.
 pub(super) const STRETCH: usize = 16;
 /// Peak level of a block, for probes.
-pub(super) fn peak(buf: &Block, len: usize) -> f32 {
+pub(crate) fn peak(buf: &Block, len: usize) -> f32 {
     buf.l[..len].iter().chain(&buf.r[..len]).fold(0f32, |m, v| m.max(v.abs()))
 }
 

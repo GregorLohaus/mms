@@ -25,7 +25,7 @@ use crate::model::{Device, DeviceKind, Param, PluginFormat, PluginRef, Project, 
 use offered::{Offered, Origin};
 pub use plugins::{Apart, Plugins};
 use window::{Desktop, WindowEvent};
-#[cfg(windows)]
+#[cfg(editors_inside)]
 pub use window::Place;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -599,7 +599,7 @@ pub struct PluginHost {
     #[cfg(unix)]
     hosts: HashMap<Process, std::sync::Weak<remote::Host>>,
     /// The editor in mms's window clicked last (see `take_clicked`).
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     clicked: Option<Uid>,
 }
 
@@ -630,7 +630,7 @@ impl PluginHost {
             loaders: Loaders::default(),
             slots: HashMap::new(),
             desktop: None,
-            #[cfg(windows)]
+            #[cfg(editors_inside)]
             clicked: None,
             waker,
             errors: HashMap::new(),
@@ -890,13 +890,9 @@ impl PluginHost {
         self.slots.get(&id).is_some_and(|s| s.editor.is_some())
     }
 
-    pub fn open_editors(&self) -> Vec<Uid> {
-        self.slots.iter().filter(|(_, s)| s.editor.is_some()).map(|(id, _)| *id).collect()
-    }
-
     /// The open editors that are in mms's window: how large each is in pixels, and whether that can be
     /// changed.
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     pub fn editors_inside(&self) -> Vec<(Uid, (u32, u32), bool)> {
         let Some(desktop) = &self.desktop else { return Vec::new() };
         let mut open: Vec<_> = self.slots.iter().filter_map(|(id, s)| s.editor.as_ref().and_then(|e| Some((*id, desktop.inside(e.window)?, e.resizable)))).collect();
@@ -905,7 +901,7 @@ impl PluginHost {
     }
 
     /// Puts an editor that is in mms's window somewhere in it, or hides it.
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     pub fn place_editor(&self, id: Uid, place: Option<Place>) {
         if let (Some(desktop), Some(editor)) = (&self.desktop, self.slots.get(&id).and_then(|s| s.editor.as_ref())) {
             desktop.place(editor.window, place);
@@ -913,23 +909,37 @@ impl PluginHost {
     }
 
     /// Asks an editor in mms's window to be of this size, in pixels. The plugin may make it another.
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     pub fn resize_editor(&self, id: Uid, width: u32, height: u32) {
         if let (Some(desktop), Some(editor)) = (&self.desktop, self.slots.get(&id).and_then(|s| s.editor.as_ref())) {
-            desktop.resize(editor.window, width, height, editor.resizable);
+            desktop.ask(editor.window, width, height, editor.resizable);
         }
     }
 
     /// Gives mms the keyboard, should an editor in its window have it.
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     pub fn take_keyboard(&self) {
         if let Some(desktop) = &self.desktop {
             desktop.take_keyboard();
         }
     }
 
+    /// Has mms get what is typed, and not the plugin that was clicked last.
+    #[cfg(target_os = "macos")]
+    pub fn keep_keys(&self, keep: bool) {
+        if let Some(desktop) = &self.desktop {
+            desktop.keep_keys(keep);
+        }
+    }
+
+    /// Whether an editor is what one sees at this place in mms's window, in pixels.
+    #[cfg(target_os = "macos")]
+    pub fn editor_at(&self, x: f32, y: f32) -> bool {
+        self.desktop.as_ref().is_some_and(|desktop| desktop.is_over(x.into(), y.into()))
+    }
+
     /// The editor in mms's window that was clicked last, since last asked.
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     pub fn take_clicked(&mut self) -> Option<Uid> {
         self.clicked.take()
     }
@@ -965,7 +975,7 @@ impl PluginHost {
         let mut out = Vec::new();
         if let Some(desktop) = &self.desktop {
             for event in desktop.poll() {
-                #[cfg(windows)]
+                #[cfg(editors_inside)]
                 if let WindowEvent::Clicked(window) = event {
                     let of = |s: &Slot| s.editor.as_ref().is_some_and(|e| e.window == window);
                     self.clicked = self.slots.iter().find(|(_, s)| of(s)).map(|(id, _)| *id).or(self.clicked);
@@ -974,7 +984,7 @@ impl PluginHost {
                 let (window, size) = match event {
                     WindowEvent::Close(w) => (w, None),
                     WindowEvent::Resized(w, width, height) => (w, Some((width, height))),
-                    #[cfg(windows)]
+                    #[cfg(editors_inside)]
                     WindowEvent::Clicked(_) => continue,
                 };
                 let Some((&id, slot)) = self

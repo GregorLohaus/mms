@@ -41,6 +41,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, p
     if let Some(device) = plugins.take_clicked() {
         ctx.move_to_top(LayerId::new(Order::Middle, id_of(device)));
         session.editor_focus = Some(device);
+        widgets::leave(ctx);
     }
     let scale = ctx.pixels_per_point();
     let mut drawn = Vec::new();
@@ -86,6 +87,11 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, p
                 }
                 asked = resizing.then(|| ui.available_rect_before_wrap().size());
                 let inner = ui.max_rect().shrink(LINE);
+                // The bars of one larger than its window are beside it, as over it they would be under what the
+                // plugin draws. It is only scrolled by those: the wheel is the plugin's.
+                if (ui.available_rect_before_wrap().size() - size).min_elem() < -0.5 {
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                }
                 window::fitted_body(table, id, |table| {
                     let (rect, _) = table.ui().allocate_exact_size(size, Sense::hover());
                     at = Some((rect.shrink(LINE), rect.shrink(LINE).intersect(table.ui().clip_rect()).intersect(inner)));
@@ -154,6 +160,33 @@ mod tests {
         let id = egui::Id::new(name);
         egui::Area::new(id).order(order).fixed_pos(at.min).show(ctx, |ui| ui.allocate_exact_size(at.size(), Sense::hover()));
         LayerId::new(order, id)
+    }
+
+    #[test]
+    fn a_click_on_a_plugin_closes_what_is_open_over_the_window() {
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<egui::Event>, leave: bool| {
+            let mut open = false;
+            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let opener = ui.button("Settings");
+                    open = widgets::panel(&opener, egui::Id::new("settings"), widgets::Opener::Below, |ui| ui.label("In it")).is_some();
+                });
+                if leave {
+                    widgets::leave(ctx);
+                }
+            });
+            open
+        };
+        let at = pos2(20.0, 15.0);
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(at)], false);
+        frame(vec![button(true)], false);
+        frame(vec![button(false)], false);
+        assert!(frame(Vec::new(), false), "it stays open by itself");
+        frame(Vec::new(), true);
+        frame(Vec::new(), false);
+        assert!(!frame(Vec::new(), false));
     }
 
     #[test]

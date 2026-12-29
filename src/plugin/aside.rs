@@ -746,10 +746,6 @@ impl Aside {
         self.status.loaded.get(&id).is_some_and(|l| l.editor) && !self.closing.contains(&id)
     }
 
-    pub fn open_editors(&self) -> Vec<Uid> {
-        self.status.loaded.keys().copied().filter(|id| self.editor_open(*id)).collect()
-    }
-
     pub fn editors_inside(&self) -> Vec<(Uid, (u32, u32), bool)> {
         let mut open: Vec<_> = self.status.loaded.iter().filter(|(id, _)| !self.closing.contains(id)).filter_map(|(id, l)| l.inside.map(|(size, resizable)| (*id, size, resizable))).collect();
         open.sort_by_key(|(id, ..)| *id);

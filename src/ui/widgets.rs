@@ -1871,7 +1871,7 @@ pub fn panel<R>(opener: &Response, id: egui::Id, opens: Opener, add: impl FnOnce
         // what it opened over itself; not by the click that opened it, nor an Escape that left
         // something in it.
         open |= state.busy && ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        state.open = open && inner.as_ref().is_some_and(|i| opened || !clicked_away(&ctx, i.response.layer_id));
+        state.open = open && inner.as_ref().is_some_and(|i| opened || !(clicked_away(&ctx, i.response.layer_id) || left(&ctx)));
         state.busy = typed_in(&ctx).is_some() || egui::Popup::is_any_open(&ctx);
         let pass = ctx.cumulative_pass_nr();
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("panel_shown"), pass));
@@ -1879,6 +1879,27 @@ pub fn panel<R>(opener: &Response, id: egui::Id, opens: Opener, add: impl FnOnce
     }
     ctx.data_mut(|d| d.insert_temp(key, state));
     shown
+}
+
+fn left_id() -> egui::Id {
+    egui::Id::new("left_for_a_plugin")
+}
+
+/// Closes what is open over the window and leaves the field typed in, as a click beside them does: for one
+/// on a plugin, which egui doesn't hear of.
+#[cfg(editors_inside)]
+pub fn leave(ctx: &egui::Context) {
+    egui::Popup::close_all(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(left_id(), pass));
+    ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
+    ctx.request_repaint();
+}
+
+/// Whether `leave` was called in this pass or, for what was drawn before that, in the last.
+fn left(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(left_id())).is_some_and(|pass| pass + 1 >= now)
 }
 
 /// Whether a popup is open: one of egui's (a menu, a drop-down's list) or a `panel`.

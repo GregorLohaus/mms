@@ -348,18 +348,22 @@ impl Hosting {
     fn windows(&mut self) {
         let Some(desktop) = &self.desktop else { return };
         for event in desktop.poll() {
-            let window = match event {
-                WindowEvent::Close(w) | WindowEvent::Resized(w, ..) => w,
+            let (window, size) = match event {
+                WindowEvent::Close(w) => (w, None),
+                WindowEvent::Resized(w, width, height) => (w, Some((width, height))),
+                // Only of those in mms's window.
+                #[cfg(editors_inside)]
+                WindowEvent::Clicked(_) => continue,
             };
             let Some(hosted) = self.slots.values_mut().find(|h| h.editor.as_ref().is_some_and(|e| e.window == window)) else { continue };
-            match event {
-                WindowEvent::Close(_) => {
+            match size {
+                None => {
                     hosted.instance.close_editor();
                     hosted.editor = None;
                     hosted.editor_closed = true;
                     desktop.destroy(window);
                 }
-                WindowEvent::Resized(_, w, h) => {
+                Some((w, h)) => {
                     if let Some((aw, ah)) = hosted.instance.editor_resized(w, h)
                         && (aw, ah) != (w, h)
                     {

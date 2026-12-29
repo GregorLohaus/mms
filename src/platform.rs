@@ -103,11 +103,12 @@ pub fn attach_console() {
     }
 }
 
-/// The app's window, for what of Windows wants to know it: its cursor, and whose the system's dialogs are.
-#[cfg(windows)]
+/// The app's window (on macOS the view in it that mms draws on), for what else of the system's wants to know
+/// it: plugins' editors that are in it, and on Windows its cursor and whose the system's dialogs are.
+#[cfg(editors_inside)]
 static WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
-#[cfg(windows)]
+#[cfg(editors_inside)]
 pub fn window() -> Option<isize> {
     Some(WINDOW.load(std::sync::atomic::Ordering::Relaxed)).filter(|w| *w != 0)
 }
@@ -153,7 +154,14 @@ pub fn opened(cc: &eframe::CreationContext<'_>) {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+        if let Ok(RawWindowHandle::AppKit(handle)) = cc.window_handle().map(|h| h.as_raw()) {
+            WINDOW.store(handle.ns_view.as_ptr() as isize, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    #[cfg(not(editors_inside))]
     let _ = cc;
 }
 

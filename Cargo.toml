@@ -60,7 +60,10 @@ objc2-core-foundation = "0.3.1"
 objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioUnitProperties", "AudioUnitUtilities", "MusicDevice", "bitflags", "block2", "objc2-core-audio", "objc2-core-audio-types", "objc2-core-foundation"] }
 block2 = "0.6"
 dispatch2 = "0.3"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSBitmapImageRep", "NSCursor", "NSGraphics", "NSImage", "NSImageRep", "NSLayoutConstraint", "NSResponder", "NSView", "NSViewController", "NSWindow", "NSEvent", "NSRunningApplication", "NSWorkspace", "libc"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSBitmapImageRep", "NSCursor", "NSGraphics", "NSImage", "NSImageRep", "NSLayoutConstraint", "NSResponder", "NSView", "NSViewController", "NSWindow", "NSEvent", "NSMenu", "NSRunningApplication", "NSWorkspace", "block2", "libc", "objc2-core-foundation", "objc2-quartz-core"] }
+# What is over a plugin's editor is masked out of it (src/plugin/window/cocoa_inside.rs).
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGPath"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAShapeLayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"

@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(windows)]
+#[cfg(editors_inside)]
 use super::Place;
 #[cfg(windows)]
 use super::aside::{self, Aside};
@@ -58,9 +58,11 @@ impl Plugins {
         Self { at: At::Aside(Box::new(Aside::new(waker))), made: VecDeque::new() }
     }
 
-    /// Whether plugins' editors are in windows of mms's own (`ui::plugin_window`), which stand as its
-    /// others do. Elsewhere than on Windows they are the system's.
-    pub const EDITORS_INSIDE: bool = cfg!(windows);
+    /// Whether the editor of a plugin device is in a window of mms's own (`ui::plugin_window`), which stands as
+    /// its others do. On Linux, and of a plugin in a process of its own, it is in one of the system's.
+    pub fn editor_inside(&self, id: Uid) -> bool {
+        cfg!(editors_inside) && self.process(id) == Process::Shared
+    }
 
     /// Has a device made of a plugin, as `id`: `next_made` gives it once the plugin is loaded.
     pub fn begin(&mut self, id: Uid, info: &PluginInfo) {
@@ -95,6 +97,7 @@ impl Plugins {
 
     /// Whether the plugin of a device in the project is being loaded, and isn't heard yet.
     pub fn loading(&self, id: Uid) -> bool {
+        let _ = id;
         match &self.at {
             At::Here(_) => false,
             #[cfg(windows)]
@@ -236,47 +239,59 @@ impl Plugins {
 
     /// Closes the editors that `stays` doesn't say to keep, where they are in windows of mms's.
     pub fn close_editors(&mut self, stays: impl Fn(Uid) -> bool) {
-        if Self::EDITORS_INSIDE {
-            let open = both!(ref self, host => host.open_editors());
-            open.into_iter().filter(|id| !stays(*id)).for_each(|id| self.close_editor(id));
-        }
+        #[cfg(editors_inside)]
+        self.editors_inside().into_iter().filter(|(id, ..)| !stays(*id)).for_each(|(id, ..)| self.close_editor(id));
+        #[cfg(not(editors_inside))]
+        let _ = stays;
     }
 
     /// The open editors that are in mms's window: how large each is in pixels, and whether that can be
     /// changed.
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     pub fn editors_inside(&self) -> Vec<(Uid, (u32, u32), bool)> {
         both!(ref self, host => host.editors_inside())
     }
 
     /// Puts an editor that is in mms's window somewhere in it, or hides it.
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     pub fn place_editor(&mut self, id: Uid, place: Option<Place>) {
         both!(self, host => host.place_editor(id, place));
     }
 
     /// Asks an editor in mms's window to be of this size, in pixels. The plugin may make it another.
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     pub fn resize_editor(&self, id: Uid, width: u32, height: u32) {
         both!(ref self, host => host.resize_editor(id, width, height));
     }
 
     /// Gives mms the keyboard, should an editor in its window have it.
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     pub fn take_keyboard(&self) {
         both!(ref self, host => host.take_keyboard());
     }
 
     /// Has mms get what is typed, and not the plugin that was clicked last.
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     pub fn keep_keys(&self, keep: bool) {
-        if let At::Aside(aside) = &self.at {
-            aside.keep_keys(keep);
+        match &self.at {
+            #[cfg(target_os = "macos")]
+            At::Here(host) => host.keep_keys(keep),
+            #[cfg(windows)]
+            At::Here(_) => {}
+            #[cfg(windows)]
+            At::Aside(aside) => aside.keep_keys(keep),
         }
     }
 
+    /// Whether an editor is what one sees at this place in mms's window, in pixels. On Windows the system
+    /// knows that.
+    #[cfg(target_os = "macos")]
+    pub fn editor_at(&self, x: f32, y: f32) -> bool {
+        both!(ref self, host => host.editor_at(x, y))
+    }
+
     /// The editor in mms's window that was clicked last, since last asked.
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     pub fn take_clicked(&mut self) -> Option<Uid> {
         both!(self, host => host.take_clicked())
     }

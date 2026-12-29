@@ -180,7 +180,7 @@ Tells what there is on this computer to make music with, and how mms is set up.
 Gives a picture of mms's window as it is now.
 
 - `region`: Only this part of the window, in points from its top left corner
-- `all_pixels`: Every pixel the screen has, for small things. Without it a point of the window is a pixel of the picture, so that what is at x, y there is at x, y for the input tool
+- `all_pixels`: Every pixel the screen has, for small things. Without it what is at x, y in the picture is at x, y for the input tool
 - `path`: Writes the PNG there too, for others to see: a file's whole path
 
 ### `transport`
@@ -252,8 +252,8 @@ Makes, groups and sets up tracks, and what they send to returns, tracks whose ef
 - `solo`: Only it and other soloed ones are heard
 - `inverted`: The phase of what comes out of it is turned
 - `armed`: Its input is recorded when the song is
-- `input`: What it records and lets through: none, a channel of the input device from 1, two as 1+2, system for what the computer plays (get_library audio_inputs), or another track or a device on it, by its key (get_library audio_sources)
-- `monitor`: When its input is heard: auto is while it is armed, unless the song plays without recording
+- `input`: What it records and lets through: none, an input channel from 1, two as 1+2, system for what the computer plays (get_library audio_inputs), or a track or device by its key (get_library audio_sources)
+- `monitor`: When its input is heard: auto is while armed, unless the song plays without recording
 - `collapsed`: A group's tracks are hidden in the arrangement
 - `own_process`: Its plugins run in a process of their own, so that one that crashes takes nothing with it
 - `return`: A return's id
@@ -375,11 +375,11 @@ Stretches audio, video and animation clips and puts their beats where they belon
 | `remove_marker clip marker` | takes a stretch marker away |
 
 - `clip`: A clip's id
-- `mode`: How its sound is stretched: beats keeps hits, tonal keeps chords, repitch is as tape does it
+- `mode`: How its sound is stretched: beats keeps hits, tonal chords, repitch is as tape does it
 - `bpm`: The tempo its file is in (in beats per minute)
 - `found`: Instead of bpm: the tempo found in the file
 - `length`: How long it is to be (in beats)
-- `picture`: What a slowed video shows between two frames: the last, a blend, or what moved
+- `picture`: What a slowed video shows between frames: the last, a blend, or what moved
 - `strength`: How far the hits go to the grid; all the way without it
 - `at`: Where in the clip (in beats of the content)
 - `marker`: A stretch marker's id (get_clips markers)
@@ -429,8 +429,8 @@ Selects time in the arrangement and works on it, as the Edit menu does, and goes
 | `join` | makes the clips in the selected time one on each track; gives their ids. Slices become one; if that takes a file, get_state bouncing tells when it is written |
 | `split` | splits clips at the ends of the selected time, else the selected clips at the playhead |
 | `slice clip beat` | splits one clip there |
-| `bounce` | renders the selected time or clips to a file, in their place; get_state tells when it is done |
-| `sample clip` | gives a file of what an audio or video clip plays, to load in a device: get_state mms_said has its path when it is there |
+| `bounce [after_effects]` | renders the selected time or clips to a file, in their place; get_state tells when done |
+| `sample clip` | gives a file of what an audio or video clip plays, to load in a device: its path comes in get_state mms_said |
 | `tool tool` | picks the mouse's tool |
 | `grid grid` | sets the grid that edits snap to |
 
@@ -441,6 +441,7 @@ Selects time in the arrangement and works on it, as the Edit menu does, and goes
 - `lanes`: The automation lanes it takes the curves of: `track lane` each
 - `beat`: For paste: Where; without it at the time selection, else the playhead (in beats). For slice: Where in the song (in beats)
 - `clip`: A clip's id
+- `after_effects`: With the effects and their tail, on a new track below; what it is of is muted
 - `tool`: What the mouse does in the arrangement and the editors
 - `grid`: Off, Auto, a note value from 1/1 to 1/32, with D for dotted or T for triplets (1/8T), finer or coarser
 
@@ -575,7 +576,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 
 - `track`: A track's id, or the master track's
 - `name`: Which of mms's own devices
-- `output_of`: Puts it in the parallel chain on an output of this device, by its id, rather than in the track's chain
+- `output_of`: Puts it in the parallel chain on an output of this device, by its id, not in the track's
 - `output`: For add, move: With output_of: which output, from 1. For show_output: Which output, from 1
 - `plugin`: What the plugin is called (get_library plugins)
 - `format`: Which of several of that name
@@ -764,7 +765,7 @@ Lays samples out over the keys and velocities of a Sampler, or cuts one loop int
 
 - `device`: A device's id
 - `paths`: The whole paths of sound or video files, or of folders of them
-- `key`: For add: The key for the first of those with no note in their names (C1 or 36), the others going up from there. For first_key: The key of the first slice: C1 or 36
+- `key`: For add: The key of the first with no note in its name (C1 or 36), the others going up from there. For first_key: The key of the first slice: C1 or 36
 - `path`: A file's whole path
 - `plays`: Its zones, or the slices of its loop
 - `zone`: A zone's number
@@ -1235,6 +1236,26 @@ Sources: [operations](src/ops.rs), [project edits](src/model/mod.rs), [selection
 A strip for each track, group and return, and the master's at the end: its input and monitoring, sends, pan, fader, meter and switches (phase, mute, solo, record arm). A click on a strip selects its track. In a panel wider than tall the strips stand side by side; in one taller than wide, as down a side of the window, they lie one under another, fader and meter across them, with the master and its goniometer at the bottom.
 
 Sources: [mixer](src/ui/mixer.rs), [input and monitoring](src/ui/track_input.rs), [sends](src/ui/sends.rs).
+
+### Bouncing
+
+What is selected, clips or a time range on tracks, is rendered to a file, which plays from then on, in one step of the history.
+
+| | Bounce in Place (Pre-FX) | Bounce Post-FX |
+|---|---|---|
+| Shortcut | Cmd+B | Cmd+Shift+B |
+| Takes | MIDI clips | MIDI and audio clips that aren't muted |
+| Renders | what the note effects and the instrument make of it | what comes out of all of the track's devices, effects and their automation included, before its fader |
+| Goes | where the clip was, through the effects | on a new track right below, called as the track with (Bounce) after it, with the same volume, pan, sends, group, colour and their automation, and no devices |
+| What it was made of | is gone from there | stays, muted |
+| Ends | with the clip | when its echoes and reverb are no longer heard; one that goes on for 30 seconds fades there |
+
+- What the track's effects are keyed by, on other tracks, plays as in the song, 4 seconds ahead of the bounce, so a ducked bass is bounced ducked. What the track takes in from an input or another track isn't in it, and goes on where it was.
+- Clips that follow each other become one, as do those whose tail goes on into the next; the others stay apart.
+- What listened to all the track plays (a sidechain, a modulator, another track's input) listens to the new one, if nothing is left to be heard on the old. The status line says which tracks still listen to the old, and what else isn't as it was.
+- Nothing is lost of what is louder than full scale, and a clip that plays its file from its beginning has all of its attack.
+
+Sources: [bouncing](src/bounce.rs), [waiting for plugins that still load](src/audio/ready.rs).
 
 ### Return tracks and sends
 

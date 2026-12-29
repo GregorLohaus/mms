@@ -122,7 +122,7 @@ impl Pending {
 
     /// Joins them, the clips that waited for a file playing theirs of `files`. Gives the clips made,
     /// or why not, changing nothing then: what they play was changed meanwhile.
-    pub fn finish(self, project: &mut Project, files: &[std::path::PathBuf]) -> Result<Vec<Uid>, String> {
+    pub fn finish(self, project: &mut Project, files: &[crate::bounce::Written]) -> Result<Vec<Uid>, String> {
         let changed = "what was joined has changed meanwhile";
         let mut joined = project.clone();
         let (made, unwritten) = self.join.make(&mut joined)?;
@@ -135,7 +135,7 @@ impl Pending {
             let on_grid = clip.on_grid();
             if let ClipContent::Audio(m) = &mut clip.content {
                 let mut whole = MediaRef { gain: m.gain, stretch: m.stretch, tempo: on_grid.then_some(self.tempo), ..Default::default() };
-                whole.set_path(file.clone());
+                whole.set_path(file.path.clone());
                 *m = whole;
             }
             clip.offset = 0.0;

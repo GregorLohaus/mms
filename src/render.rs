@@ -95,7 +95,7 @@ pub struct Job {
     cancel: Arc<AtomicBool>,
     rx: Receiver<Result<PathBuf, String>>,
     handle: Option<JoinHandle<()>>,
-    _apart: Apart,
+    apart: Apart,
 }
 
 impl Job {
@@ -112,6 +112,7 @@ impl Job {
     }
 
     pub fn poll(&mut self) -> Option<Result<PathBuf, String>> {
+        self.apart.idle();
         match self.rx.try_recv() {
             Ok(result) => {
                 if let Some(handle) = self.handle.take() {
@@ -277,7 +278,7 @@ pub fn start(spec: Spec, project: &Project, mut apart: Apart, plugins: &mut Plug
             waker();
         })
         .map_err(|e| e.to_string())?;
-    Ok(Job { path: spec.path, progress, stage, cancel, rx, handle: Some(handle), _apart: apart })
+    Ok(Job { path: spec.path, progress, stage, cancel, rx, handle: Some(handle), apart })
 }
 
 /// Where the audio pass writes what the picture follows and draws of the sound, beside the sound itself.

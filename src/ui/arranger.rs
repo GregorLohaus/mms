@@ -12,6 +12,7 @@ use super::slip_drag::SlipDrag;
 use super::axis::{self, TimeAxis};
 use super::cursor::Grip;
 use super::{theme, widgets};
+use crate::bounce::Bounce;
 use crate::model::{Clip, ClipContent, ClipKind, ParamTarget, Project, Uid};
 use crate::multiplayer::{On, Spot};
 use crate::session::{BankDrag, ClipDrag, FileDrag, Focus, Session, TimeSelection, Tool, TrackDrag};
@@ -1628,14 +1629,16 @@ impl Arranger {
                     session.selection.clips = new.into_iter().collect();
                     ui.close();
                 }
-                let midi = ids.iter().chain([&id]).any(|c| project.clip(*c).is_some_and(|c| c.kind() == ClipKind::Midi));
-                if midi && crate::ui::widgets::menu_item_shortcut(ui, "Bounce in Place (Pre-FX)", &keymap::text(Action::Bounce)).clicked() {
-                    if !session.selection.clips.contains(&id) {
-                        session.selection.select_clip(id, false);
+                for (bounce, name, action) in [(Bounce::PreFx, "Bounce in Place (Pre-FX)", Action::Bounce), (Bounce::PostFx, "Bounce to New Track (Post-FX)", Action::BouncePostFx)] {
+                    let takes = ids.iter().chain([&id]).any(|c| project.clip(*c).is_some_and(|c| bounce.takes(c)));
+                    if takes && crate::ui::widgets::menu_item_shortcut(ui, name, &keymap::text(action)).clicked() {
+                        if !session.selection.clips.contains(&id) {
+                            session.selection.select_clip(id, false);
+                        }
+                        session.selection.time = None;
+                        session.bounce_request = Some(bounce);
+                        ui.close();
                     }
-                    session.selection.time = None;
-                    session.bounce_request = true;
-                    ui.close();
                 }
                 let linked = ids.iter().chain([&id]).any(|c| project.clip(*c).is_some_and(|c| c.link.is_some()));
                 if ids.len() > 1 && crate::ui::widgets::menu_item_shortcut(ui, "Link Identical Clips", &keymap::text(Action::LinkClips)).clicked() {
@@ -2236,8 +2239,10 @@ impl Arranger {
         let ids: Vec<Uid> = session.selection.clips.iter().copied().collect();
         let pressed = |action| ui.input_mut(|i| keymap::pressed(i, action));
         let (ungroup, group) = (pressed(Action::Ungroup), pressed(Action::Group));
-        if pressed(Action::Bounce) {
-            session.bounce_request = true;
+        for (action, bounce) in [(Action::BouncePostFx, Bounce::PostFx), (Action::Bounce, Bounce::PreFx)] {
+            if pressed(action) {
+                session.bounce_request = Some(bounce);
+            }
         }
         if pressed(Action::Reverse) {
             let targets: Vec<Uid> = match session.selection.time {

@@ -12,6 +12,7 @@ mod report;
 mod tools;
 
 use crate::audio::AudioEngine;
+use crate::bounce::Bounce;
 use crate::file;
 use crate::history::History;
 use crate::keymap::{Action, Scope, Taken};
@@ -520,12 +521,13 @@ impl App {
                 Err(e) => self.session.status = Some((format!("Can't join: {e}"), now())),
             }
         }
-        if std::mem::take(&mut self.session.bounce_request) && self.bounce.is_none() {
-            let targets = crate::bounce::targets(&self.project, &self.session.selection);
-            match crate::bounce::pieces(&self.project, &targets) {
+        if let Some(bounce) = self.session.bounce_request.take() {
+            let targets = crate::bounce::targets(&self.project, &self.session.selection, bounce);
+            match crate::bounce::pieces(&self.project, &targets, bounce) {
+                _ if self.bounce.is_some() => self.session.status = Some(("Wait for the bounce to finish first".into(), now())),
                 Ok(pieces) => {
-                    self.session.status = Some((format!("Bouncing {} clip{}…", pieces.len(), if pieces.len() == 1 { "" } else { "s" }), now()));
-                    self.bounce = Some((crate::bounce::Job::new(pieces), Bounced::InPlace(targets)));
+                    self.session.status = Some((format!("Bouncing {}…", crate::bounce::counted(targets.len())), now()));
+                    self.bounce = Some((crate::bounce::Job::new(pieces), Bounced::Clips(bounce, targets)));
                 }
                 Err(e) => self.session.status = Some((e, now())),
             }
@@ -556,16 +558,23 @@ impl App {
                     Err(e) => self.session.status = Some((format!("Can't join: {e}"), now())),
                 }
             }
-            (Ok(files), Bounced::InPlace(targets)) => {
-                let done: Vec<_> = targets.into_iter().zip(files).collect();
-                let made = crate::bounce::apply(&mut self.project, &done);
+            (Ok(files), Bounced::Clips(bounce, targets)) => {
+                let count = targets.len();
+                let (made, said) = match bounce {
+                    Bounce::PreFx => {
+                        let done: Vec<_> = targets.into_iter().zip(files.into_iter().map(|f| f.path)).collect();
+                        (crate::bounce::apply(&mut self.project, &done), Vec::new())
+                    }
+                    Bounce::PostFx => crate::bounce::apply_after(&mut self.project, &targets, &files),
+                };
                 self.session.selection.time = None;
                 self.session.selection.clips = made.iter().copied().collect();
                 self.session.selection.prune(&self.project);
-                self.session.action_label = Some("Bounce in Place".into());
-                self.session.status = Some((format!("Bounced {} clip{}", made.len(), if made.len() == 1 { "" } else { "s" }), now()));
+                self.session.action_label = Some(bounce.label().into());
+                let said = std::iter::once(format!("Bounced {}", crate::bounce::counted(count))).chain(said).collect::<Vec<_>>();
+                self.session.status = Some((said.join("; "), now()));
             }
-            (Err(e), Bounced::InPlace(_)) => self.session.status = Some((format!("Bounce failed: {e}"), now())),
+            (Err(e), Bounced::Clips(..)) => self.session.status = Some((format!("Bounce failed: {e}"), now())),
             (Err(e), Bounced::Join(_)) => self.session.status = Some((format!("Can't join: {e}"), now())),
         }
     }
@@ -1759,7 +1768,7 @@ enum ToSample {
 
 /// What the files being written are for.
 enum Bounced {
-    InPlace(Vec<crate::bounce::Target>),
+    Clips(Bounce, Vec<crate::bounce::Target>),
     Join(crate::joining::Pending),
 }
 

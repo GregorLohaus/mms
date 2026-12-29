@@ -55,6 +55,7 @@ struct Click {
 
 pub struct Renderer {
     sample_rate: f32,
+    unclipped: bool,
     channels: usize,
     playing: bool,
     beat: f64,
@@ -498,8 +499,10 @@ fn level(db: f32) -> f32 {
     if db <= Param::OFF + 0.1 { 0.0 } else { dsp::db_to_gain(db as f64) as f32 }
 }
 
-/// The gain at each sample of a slice, going evenly from one to another so a change makes no noise.
+/// The gain at each sample of a slice, going evenly from one to another so a change makes no noise. From
+/// none, which isn't a number, it is there at once.
 pub(super) fn ramp(from: f32, to: f32, len: usize) -> impl Fn(usize) -> f32 {
+    let from = if from.is_nan() { to } else { from };
     let step = (to - from) / len.max(1) as f32;
     move |i| from + step * (i + 1) as f32
 }
@@ -1155,9 +1158,13 @@ fn play_track(ti: usize, track: &mut TrackSnapshot, tracks: &Others, slice: &Sli
                 *faded += len;
             }
             let faded = !fades.is_empty();
+            // Where it is cut it fades for a moment, so it doesn't click. Played from where
+            // its file begins it isn't cut there, and keeps its attack.
+            let whole = n0 < 64 && map(0.0).abs() < 0.5;
             for j in 0..len {
                 let n = (n0 + j as i64) as f64;
-                let mut env = (n / 64.0).min((total - n) / 64.0).clamp(0.0, 1.0) as f32;
+                let rise = if whole && n >= 0.0 { 1.0 } else { n / 64.0 };
+                let mut env = rise.min((total - n) / 64.0).clamp(0.0, 1.0) as f32;
                 if faded {
                     let beat = *start + n / samples_per_beat;
                     env *= fade(beat, fades);
@@ -1333,6 +1340,7 @@ impl Renderer {
             meters,
             shared,
             work: vec![Work::new()],
+            unclipped: false,
             crew: None,
             together: false,
             eager: false,
@@ -1560,6 +1568,11 @@ impl Renderer {
             oldest = Some(h);
         }
         oldest.map_or((self.beat, self.lap), |h| (h.beat, h.lap))
+    }
+
+    /// Lets out what is louder than full scale as it is.
+    pub fn unclipped(&mut self) {
+        self.unclipped = true;
     }
 
     /// Has `crew` help with the tracks: always, or when there is much to do. It sounds the same.
@@ -1860,6 +1873,13 @@ impl Renderer {
                     }
                     migrate_track(&mut new.master, &mut self.snapshot);
                     new.click.go_on(&mut self.snapshot.click);
+                    if self.eager {
+                        // Rendered to a file it is all there from the first sample, as when it goes on playing.
+                        for track in new.tracks.iter_mut().chain([&mut new.master]) {
+                            track.state.gains = [f32::NAN; 2];
+                            track.sends.iter_mut().for_each(|send| send.gains = [f32::NAN; 2]);
+                        }
+                    }
                     stop_plugins(&mut self.snapshot);
                     let old = std::mem::replace(&mut self.snapshot, new);
                     if let Err(rtrb::PushError::Full(old)) = self.garbage.push(old) {
@@ -2121,8 +2141,9 @@ impl Renderer {
                         p.at = 0;
                     }
                 }
-                let l = dsp::soft_clip(l);
-                let r = dsp::soft_clip(r);
+                if !self.unclipped {
+                    (l, r) = (dsp::soft_clip(l), dsp::soft_clip(r));
+                }
                 let frame = &mut data[(done + i) * channels..(done + i + 1) * channels];
                 if channels == 1 {
                     frame[0] = T::from_sample((l + r) * 0.5);

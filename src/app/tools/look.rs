@@ -129,7 +129,7 @@ pub static LIBRARY: Tool<Run> = Tool {
 };
 
 const REGION: Param = Param::new("region", Kind::Numbers(&["x", "y", "width", "height"]), "Only this part of the window, in points from its top left corner");
-const ALL_PIXELS: Param = Param::new("all_pixels", Kind::Flag, "Every pixel the screen has, for small things. Without it a point of the window is a pixel of the picture, so that what is at x, y there is at x, y for the input tool");
+const ALL_PIXELS: Param = Param::new("all_pixels", Kind::Flag, "Every pixel the screen has, for small things. Without it what is at x, y in the picture is at x, y for the input tool");
 const SAVE_TO: Param = Param::new("path", Kind::Text, "Writes the PNG there too, for others to see: a file's whole path");
 
 pub static SCREENSHOT: Tool<Run> = Tool {

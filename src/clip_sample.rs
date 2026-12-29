@@ -48,7 +48,7 @@ impl Sample {
     pub fn poll(&mut self, plugins: &mut Plugins, media: &mut MediaCache, waker: &Waker) -> Option<Result<PathBuf, String>> {
         match &mut self.0 {
             State::File(path) => Some(Ok(path.clone())),
-            State::Sound(job) => job.poll(plugins, media, waker).map(|files| files?.pop().ok_or("nothing was written".into())),
+            State::Sound(job) => job.poll(plugins, media, waker).map(|files| files?.pop().map(|file| file.path).ok_or("nothing was written".into())),
             State::Film(render) => render.poll(plugins, media, waker),
         }
     }

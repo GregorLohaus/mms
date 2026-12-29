@@ -52,6 +52,12 @@ impl Offline {
         Self { renderer, _commands: commands, garbage, meters, skip, frames: 0, heard: None }
     }
 
+    /// Lets out what is louder than full scale as it is, for what is played again before it is heard.
+    pub fn unclipped(mut self) -> Self {
+        self.renderer.unclipped();
+        self
+    }
+
     /// Has what each of the `telling` in the snapshot tells of kept from here on, for `take_heard`.
     pub fn keep_heard(&mut self, telling: usize) {
         // As many slices as a chunk has at most: a loop's end may cut one more.

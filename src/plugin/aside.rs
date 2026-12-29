@@ -42,6 +42,9 @@ const SLOW: Duration = Duration::from_millis(8);
 /// How long they get.
 const BREATH: Duration = Duration::from_millis(20);
 
+/// How often those that play apart from the song have their turn, at least.
+const APART: Duration = Duration::from_millis(50);
+
 const UNANSWERED: &str = "The plugins don't answer: one of them is still loading, or hangs. How they are set is kept as they last told it.";
 
 /// Something for the plugins' thread to do.
@@ -426,7 +429,9 @@ impl Here {
             self.news.events.push((id, event));
         }
         self.news.clicked = self.host.take_clicked().or(self.news.clicked);
-        wait
+        // One still loading may wait for its turn here.
+        self.apart.values_mut().flatten().for_each(|instance| _ = instance.idle(&mut Vec::new()));
+        if self.apart.is_empty() { wait } else { Some(wait.map_or(APART, |wait| wait.min(APART))) }
     }
 
     fn look(&mut self) -> Status {

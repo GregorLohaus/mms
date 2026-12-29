@@ -19,7 +19,7 @@ use crate::ui::device_list::Choice;
 const PINNED: Param = Param::new("pinned", Kind::Flag, "It stays when the user clicks a panel, or not");
 const COLLAPSED: Param = Param::new("collapsed", Kind::Flag, "It shows only its title bar, or all of it");
 const NAME: Param = Param::new("name", Kind::Choice(|| DeviceKind::ALL.into_iter().flat_map(|k| Device::catalog(k)).copied().collect()), "Which of mms's own devices").needed();
-const OUTPUT_OF: Param = Param::new("output_of", Kind::Id, "Puts it in the parallel chain on an output of this device, by its id, rather than in the track's chain");
+const OUTPUT_OF: Param = Param::new("output_of", Kind::Id, "Puts it in the parallel chain on an output of this device, by its id, not in the track's");
 const OUTPUT: Param = Param::new("output", Kind::count(1, 64), "With output_of: which output, from 1");
 const PLUGIN: Param = Param::new("plugin", Kind::Text, "What the plugin is called (get_library plugins)").needed();
 const FORMAT: Param = Param::new("format", Kind::Choice(|| vec!["clap", "vst3", "au", "ofx"]), "Which of several of that name");
@@ -839,7 +839,7 @@ fn media(path: PathBuf) -> MediaRef {
 }
 
 const FILES: Param = Param::new("paths", Kind::List(&Kind::Text), "The whole paths of sound or video files, or of folders of them").needed();
-const FROM_KEY: Param = Param::new("key", Kind::Text, "The key for the first of those with no note in their names (C1 or 36), the others going up from there");
+const FROM_KEY: Param = Param::new("key", Kind::Text, "The key of the first with no note in its name (C1 or 36), the others going up from there");
 const PLAYS: Param = Param::new("plays", Kind::Choice(|| vec!["zones", "slices"]), "Its zones, or the slices of its loop").needed();
 const ZONE: Param = Param::new("zone", Kind::count(0, u32::MAX as i64), "A zone's number").needed();
 const ZONES: Param = Param::new("zones", Kind::List(&Kind::INDEX), "The numbers of zones").needed();

@@ -96,3 +96,8 @@ impl Instance for Fake {
         self.sound.lock().unwrap().cutoff = plain;
     }
 }
+
+/// Has the plugin of the device `uid`, loaded or not, be `samples` late.
+pub fn late(host: &mut PluginHost, uid: Uid, samples: u32) {
+    host.latencies.insert(uid, samples);
+}

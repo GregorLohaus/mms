@@ -703,7 +703,7 @@ pub struct Session {
     pub agents: crate::mcp::server::Shown,
     pub show_render: bool,
     pub render_request: Option<PathBuf>,
-    pub bounce_request: bool,
+    pub bounce_request: Option<crate::bounce::Bounce>,
     /// Clips to make samples of and say the files of (see `clip_sample`).
     pub sample_requests: Vec<Uid>,
     /// Slices to join that take a file for it (see `joining`).
@@ -952,7 +952,7 @@ impl Default for Session {
             agents: Default::default(),
             show_render: false,
             render_request: None,
-            bounce_request: false,
+            bounce_request: None,
             sample_requests: Vec::new(),
             join_request: None,
             clipboard: None,

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use serde_json::json;
 
 use super::{App, BEAT, CLIP, CLIPS as CLIP_IDS, Did, END, ANY_TRACK, LENGTH, NO_SEND, ON, PARAM, PATH, Run, START, TARGET, TARGET_DEVICE, TARGET_RETURN, TRACK, TRACKS as TRACK_IDS, changes, done, edit_point, new_point, remove_point, something};
+use crate::bounce::Bounce;
 use crate::mcp::tool::{Args, Kind, Param, Tool};
 use crate::model::{AutomationLane, AutomationShape, Clip, ClipContent, ClipKind, Correction, MediaRef, Melody, Monitor, PictureMode, PitchEdits, PitchNote, ScaleKind, Section, StretchMode, TrackInput, Uid, View, melody};
 use crate::session::{Snap, TimeSelection};
@@ -91,8 +92,8 @@ const TRACK_NAME: Param = Param::new("name", Kind::Text, "What the track is call
 const GROUP: Param = Param::new("group", Kind::Id, "The group it goes into, by its id; without it, out of its group");
 const VOLUME: Param = Param::new("volume", Kind::Number { least: -60.0, most: 6.0, unit: "dB" }, "How loud it is: -60 is silence");
 const PAN: Param = Param::new("pan", Kind::within(-100.0, 100.0), "From left (-100) to right (100)");
-const INPUT: Param = Param::new("input", Kind::Text, "What it records and lets through: none, a channel of the input device from 1, two as 1+2, system for what the computer plays (get_library audio_inputs), or another track or a device on it, by its key (get_library audio_sources)");
-const MONITOR: Param = Param::new("monitor", Kind::Choice(|| Monitor::ALL.into_iter().map(|m| m.key()).collect()), "When its input is heard: auto is while it is armed, unless the song plays without recording");
+const INPUT: Param = Param::new("input", Kind::Text, "What it records and lets through: none, an input channel from 1, two as 1+2, system for what the computer plays (get_library audio_inputs), or a track or device by its key (get_library audio_sources)");
+const MONITOR: Param = Param::new("monitor", Kind::Choice(|| Monitor::ALL.into_iter().map(|m| m.key()).collect()), "When its input is heard: auto is while armed, unless the song plays without recording");
 /// What a track has set, the master only the first two.
 const SET_TRACK: &[Param] = &[
     ANY_TRACK,
@@ -422,6 +423,7 @@ fn media_mut<'a>(app: &'a mut App, args: &Args) -> Result<&'a mut MediaRef, Stri
 }
 
 const CLIP_GAIN: Param = Param::new("gain", Kind::Number { least: crate::model::gain::OFF as f64, most: crate::model::gain::MOST as f64, unit: "dB" }, "How loud it is of its own; -60 is off");
+const AFTER_EFFECTS: Param = Param::new("after_effects", Kind::Flag, "With the effects and their tail, on a new track below; what it is of is muted");
 const SLICED: Param = Param::new("sliced", Kind::Flag, "By cutting it into slices, not changing its notes or frames");
 const AT_CONTENT: Param = Param::new("at", Kind::any("beats of the content"), "Where in the clip").needed();
 
@@ -680,10 +682,10 @@ fn repitched(app: &mut App, args: &Args, step: &str, act: impl FnOnce(&mut Pitch
     app.did(step)
 }
 
-const STRETCH: Param = Param::new("mode", Kind::Choice(|| StretchMode::ALL.into_iter().map(|m| m.key()).collect()), "How its sound is stretched: beats keeps hits, tonal keeps chords, repitch is as tape does it").needed();
+const STRETCH: Param = Param::new("mode", Kind::Choice(|| StretchMode::ALL.into_iter().map(|m| m.key()).collect()), "How its sound is stretched: beats keeps hits, tonal chords, repitch is as tape does it").needed();
 const FILE_TEMPO: Param = Param::new("bpm", Kind::Number { least: 1.0, most: 1000.0, unit: "beats per minute" }, "The tempo its file is in");
 const FOUND: Param = Param::new("found", Kind::Flag, "Instead of bpm: the tempo found in the file");
-const PICTURE: Param = Param::new("picture", Kind::Choice(|| PictureMode::ALL.into_iter().map(|m| m.key()).collect()), "What a slowed video shows between two frames: the last, a blend, or what moved").needed();
+const PICTURE: Param = Param::new("picture", Kind::Choice(|| PictureMode::ALL.into_iter().map(|m| m.key()).collect()), "What a slowed video shows between frames: the last, a blend, or what moved").needed();
 const STRENGTH: Param = Param::new("strength", Kind::within(0.0, 1.0), "How far the hits go to the grid; all the way without it");
 const MARKER: Param = Param::new("marker", Kind::Id, "A stretch marker's id (get_clips markers)").needed();
 
@@ -870,11 +872,11 @@ pub static EDIT: Tool<Run> = Tool {
             let step = crate::ops::slice(&mut app.project, &mut app.session.selection, Some(clip), args.need("beat")?, false);
             on_time(app, step)
         }),
-        changes("bounce", "renders the selected time or clips to a file, in their place; get_state tells when it is done", &[], |app, _, _| {
-            app.session.bounce_request = true;
+        changes("bounce", "renders the selected time or clips to a file, in their place; get_state tells when done", &[AFTER_EFFECTS], |app, _, args| {
+            app.session.bounce_request = Some(if args.on("after_effects") { Bounce::PostFx } else { Bounce::PreFx });
             done()
         }),
-        changes("sample", "gives a file of what an audio or video clip plays, to load in a device: get_state mms_said has its path when it is there", &[CLIP], |app, _, args| {
+        changes("sample", "gives a file of what an audio or video clip plays, to load in a device: its path comes in get_state mms_said", &[CLIP], |app, _, args| {
             let clip = app.clip_at(args)?;
             if !crate::clip_sample::sounds(clip) {
                 return Err("only audio and video clips play a file to take as a sample".into());

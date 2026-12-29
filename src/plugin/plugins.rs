@@ -395,6 +395,15 @@ impl Apart {
         }
     }
 
+    /// Gives those on mms's thread their turn there, which one still loading may wait for. For as long as they play.
+    pub fn idle(&mut self) {
+        match self {
+            Self::Here(instances) => instances.iter_mut().for_each(|i| _ = i.idle(&mut Vec::new())),
+            #[cfg(windows)]
+            Self::Aside(_) => {}
+        }
+    }
+
     /// Waits for them.
     pub fn wait(&self) {
         match self {

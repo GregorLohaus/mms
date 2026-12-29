@@ -374,6 +374,7 @@ fn status(ui: &mut Ui, session: &mut Session, audio: &AudioEngine, room: bool, s
             if audio.error.is_some() || audio.xruns() > 0 { theme::mute() } else { theme::live() },
             format!("{} · {} kHz · {:.0}%", status.host, status.sample_rate as f32 / 1000.0, audio.load() * 100.0),
         ),
+        None if audio.is_opening() => (theme::text_dim(), "Opening audio…".to_string()),
         None => (theme::arm(), "No audio".to_string()),
     };
     let shown = if room { format!("⏺ {text}") } else { "⏺".into() };

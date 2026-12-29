@@ -4,28 +4,18 @@ use super::widgets;
 use crate::audio::{self, AudioEngine, BufferSize};
 use crate::session::Session;
 
-#[derive(Clone, Default)]
-struct DeviceCache {
-    host: Option<cpal::HostId>,
-    devices: Vec<String>,
-    inputs: Vec<String>,
-}
-
 pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine, midi: &mut crate::midi_input::MidiInputs) {
     if !session.show_audio_settings {
         return;
     }
-    let cache_id = egui::Id::new("audio_device_cache");
     let open = super::window::dialog(ctx, "Audio", |_| {}, |ui| {
     let hosts = audio::available_hosts();
     let mut settings = engine.settings.clone();
     let current_host = settings.host.or_else(|| audio::automatic_host(&hosts));
 
-    let mut cache: DeviceCache = ui.data(|d| d.get_temp(cache_id)).unwrap_or_default();
-    if cache.host != current_host {
-        let (devices, inputs) = current_host.map(|h| engine.devices(h)).unwrap_or_default();
-        cache = DeviceCache { host: current_host, devices, inputs };
-    }
+    let devices = current_host.map(|h| engine.devices(h).cloned());
+    let looking = devices == Some(None);
+    let devices = devices.flatten().unwrap_or_default();
 
     widgets::table(ui, |table| {
         table.heading("Output");
@@ -34,11 +24,12 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             widgets::Dropdown::new("audio_host").picks_on_enter().show_value(ui, &mut settings.host, choices);
         });
         table.row("Device", |ui| {
-            if widgets::at_end(ui, |ui| widgets::segment(ui, false, "⟳").on_hover_text("Rescan devices").clicked()) {
-                (cache.devices, cache.inputs) = current_host.map(|h| engine.devices(h)).unwrap_or_default();
-                engine.rescan_inputs();
+            if widgets::at_end(ui, |ui| widgets::segment(ui, false, "⟳").on_hover_text(if looking { "Looking for devices…" } else { "Rescan devices" }).clicked()) {
+                engine.rescan_devices();
             }
-            let choices = std::iter::once((None, "Default".to_string())).chain(cache.devices.iter().map(|n| (Some(n.clone()), n.clone())));
+            // The one chosen is there to be seen though it isn't connected, or not found yet.
+            let gone = settings.device.iter().filter(|d| !devices.outputs.contains(d));
+            let choices: Vec<_> = std::iter::once((None, "Default".to_string())).chain(gone.chain(&devices.outputs).map(|n| (Some(n.clone()), n.clone()))).collect();
             widgets::Dropdown::new("audio_device").picks_on_enter().show_value(ui, &mut settings.device, choices);
         });
         table.row("Buffer", |ui| {
@@ -63,7 +54,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             table.text("Device", inputs.device.as_deref().unwrap_or("None")).on_hover_text("An ASIO driver is used alone, so its own inputs are recorded. Which they are is set in Driver Settings");
         } else {
             table.row("Device", |ui| {
-                let choices = std::iter::once((None, "Automatic".to_string())).chain(cache.inputs.iter().map(|n| (Some(n.clone()), n.clone())));
+                let choices = std::iter::once((None, "Automatic".to_string())).chain(devices.inputs.iter().map(|n| (Some(n.clone()), n.clone())));
                 widgets::Dropdown::new("audio_input").picks_on_enter().show_value(ui, &mut input, choices).on_hover_text("What tracks record and monitor. Automatic takes the output device's own inputs when it has them, else the system's default input");
             });
             match &inputs.device {
@@ -100,13 +91,9 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
 
     if settings.host != engine.settings.host {
         settings.device = None;
-        // Asked for before the new one plays: with ASIO nothing else can be then.
-        engine.stop();
-        cache.host = settings.host.or_else(|| audio::automatic_host(&hosts));
-        (cache.devices, cache.inputs) = cache.host.map(|h| engine.devices(h)).unwrap_or_default();
     }
-    ui.data_mut(|d| d.insert_temp(cache_id, cache));
     if settings != engine.settings {
+        crate::config::edit_settings(|c| settings.keep_in(c));
         engine.settings = settings;
         engine.restart();
     }
@@ -139,7 +126,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             widgets::Dropdown::new("audio_threads").picks_on_enter().show_value(ui, &mut threads, choices).on_hover_text(hint);
             if threads != config.audio_threads {
                 crate::config::edit_settings(|c| c.audio_threads = threads);
-                if engine.is_running() {
+                if engine.is_running() || engine.is_opening() {
                     engine.restart();
                 }
             }
@@ -163,6 +150,9 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
                 table.text("DSP load", format!("{:.0}%", engine.load() * 100.0));
                 table.text("Dropouts", engine.xruns().to_string());
             }
+            None if engine.is_opening() => {
+                table.note(if engine.has_panel() { "Opening… A driver may wait for its own window to be closed first." } else { "Opening…" });
+            }
             None => {
                 table.note("Audio engine stopped");
             }
@@ -174,7 +164,7 @@ pub fn show(ctx: &egui::Context, session: &mut Session, engine: &mut AudioEngine
             if widgets::segment(ui, false, "Restart").clicked() {
                 engine.restart();
             }
-            if engine.is_running() && widgets::segment(ui, false, "Stop").clicked() {
+            if (engine.is_running() || engine.is_opening()) && widgets::segment(ui, false, "Stop").clicked() {
                 engine.stop();
             }
         });

@@ -51,6 +51,7 @@ pub mod gate;
 pub mod input;
 mod outputs;
 mod capture;
+mod device;
 #[cfg(target_os = "macos")]
 mod system_mac;
 pub mod recording;
@@ -399,6 +400,30 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// As they were last set, in what mms keeps. A host that isn't there, as ASIO in an mms without it, is as none.
+    pub fn kept(config: &crate::config::Settings) -> Self {
+        let named = |name: &String| available_hosts().into_iter().find(|h| host_name(*h).eq_ignore_ascii_case(name));
+        let host = config.audio_host.as_ref().map(named);
+        Self {
+            // A device of a host that isn't there isn't there either.
+            device: config.audio_output.clone().filter(|_| host != Some(None)),
+            host: host.flatten(),
+            buffer: config.audio_buffer.map_or(BufferSize::Default, BufferSize::Fixed),
+        }
+    }
+
+    /// Notes them in what mms keeps.
+    pub fn keep_in(&self, config: &mut crate::config::Settings) {
+        config.audio_host = self.host.map(|h| host_name(h).into());
+        config.audio_output = self.device.clone();
+        config.audio_buffer = match self.buffer {
+            BufferSize::Fixed(n) => Some(n),
+            BufferSize::Default => None,
+        };
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Status {
     pub host: String,
@@ -413,12 +438,14 @@ pub struct Status {
 enum Playing {
     Cpal { _stream: cpal::Stream },
     #[cfg(all(windows, feature = "asio"))]
-    Asio(asio::Stream),
+    Asio { _stream: asio::Stream },
 }
 
+/// The engine's ends of a stream, which itself is with the drivers (`device`).
 struct Running {
-    stream: Playing,
-    device: cpal::Device,
+    /// The ASIO driver's own inputs, which are the only ones there are while it plays.
+    #[cfg(all(windows, feature = "asio"))]
+    inputs: Option<asio::Inputs>,
     commands: rtrb::Producer<Command>,
     garbage: rtrb::Consumer<Box<Snapshot>>,
     meters: rtrb::Consumer<Meter>,
@@ -438,6 +465,23 @@ struct Running {
     writer: recording::Writer,
     /// Input readers the audio thread let go of.
     readers: rtrb::Consumer<Box<input::Reader>>,
+}
+
+/// What the engine has of a stream once it plays.
+pub struct Opened {
+    running: Running,
+    status: Status,
+    live: rtrb::Producer<LiveEvent>,
+}
+
+/// What opening one takes from the engine.
+struct Parts {
+    shared: Arc<Shared>,
+    stream_error: Arc<Mutex<Option<String>>>,
+    #[cfg_attr(not(all(windows, feature = "asio")), allow(dead_code))]
+    reset: Arc<std::sync::atomic::AtomicBool>,
+    waker: Waker,
+    target: Option<Uid>,
 }
 
 /// What tracks record and monitor, as open.
@@ -494,9 +538,14 @@ pub struct AudioEngine {
     reset: Arc<std::sync::atomic::AtomicBool>,
     /// When it last was for that, so that a driver that never has enough isn't followed forever.
     reset_at: Option<std::time::Instant>,
-    /// The ASIO driver whose window is open while nothing plays on it.
-    #[cfg(all(windows, feature = "asio"))]
-    panel: Option<asio::Held>,
+    /// Where devices are opened, and what plays is.
+    drivers: device::Drivers,
+    /// Which opening is awaited, while one is.
+    opening: Option<u64>,
+    /// Whether one has come since last asked (`take_arrived`).
+    arrived: bool,
+    /// The devices of the hosts asked about, none for one that is being asked.
+    listed: HashMap<HostId, Option<device::Devices>>,
     /// Has the app draw again, and so see to what the driver says.
     waker: Waker,
     known: snapshot::Known,
@@ -553,11 +602,13 @@ impl AudioEngine {
     pub fn new(waker: Waker) -> Self {
         let mut engine = Self {
             plugins: Plugins::new(waker.clone()),
+            drivers: device::Drivers::new(waker.clone()),
+            opening: None,
+            arrived: false,
+            listed: HashMap::new(),
             waker,
             reset: Default::default(),
             reset_at: None,
-            #[cfg(all(windows, feature = "asio"))]
-            panel: None,
             running: None,
             shared: Arc::new(Shared::default()),
             stream_error: Arc::new(Mutex::new(None)),
@@ -571,7 +622,7 @@ impl AudioEngine {
             live: LiveSender::default(),
             target: None,
             silent: None,
-            settings: Settings::default(),
+            settings: Settings::kept(&crate::config::settings()),
             status: None,
             error: None,
             meters: HashMap::new(),
@@ -584,21 +635,21 @@ impl AudioEngine {
         engine
     }
 
-    /// The devices of `host` there are to play on, and to record from. Where the one that plays is in the
-    /// way of asking for the others, it stops for that long.
-    pub fn devices(&mut self, host: HostId) -> (Vec<String>, Vec<String>) {
-        let stopped = self.is_running() && capture::one_at_a_time(self.settings.host) && capture::one_at_a_time(Some(host));
-        if stopped {
-            self.stop();
+    /// The devices of `host` there are to play on, and to record from. None while they are being looked for.
+    pub fn devices(&mut self, host: HostId) -> Option<&device::Devices> {
+        if !self.listed.contains_key(&host) {
+            self.listed.insert(host, None);
+            self.drivers.list(host);
+            self.take_news();
         }
-        if capture::one_at_a_time(Some(host)) {
-            self.close_panel();
-        }
-        let devices = (output_devices(host), capture::input_devices(host));
-        if stopped {
-            self.restart();
-        }
-        devices
+        self.listed.get(&host)?.as_ref()
+    }
+
+    /// Looks for them again.
+    pub fn rescan_devices(&mut self) {
+        // Not one that is being looked for.
+        self.listed.retain(|_, devices| devices.is_none());
+        self.rescan_inputs();
     }
 
     /// Whether the driver chosen has a window of its own, in which its devices and buffer are set.
@@ -609,29 +660,56 @@ impl AudioEngine {
     /// Opens that window. What is changed there the driver tells of itself, or Restart takes up.
     pub fn show_panel(&mut self) {
         #[cfg(all(windows, feature = "asio"))]
-        {
-            if self.running.is_none() && self.panel.is_none() {
-                match asio::load(self.settings.device.as_deref()) {
-                    Ok(held) => self.panel = Some(held),
-                    Err(e) => return self.error = Some(e),
+        self.drivers.show_panel(self.settings.device.clone());
+    }
+
+    /// Takes in what the drivers' thread has to say.
+    fn take_news(&mut self) {
+        for news in self.drivers.take_news() {
+            match news {
+                device::News::Opened(ticket, opened) if self.opening == Some(ticket) => {
+                    self.opening = None;
+                    match opened {
+                        Ok(opened) => self.begin(*opened),
+                        Err(e) => self.error = Some(e),
+                    }
                 }
-            }
-            if let Err(e) = asio::show_panel() {
-                self.error = Some(e);
+                // Another has been asked for since.
+                device::News::Opened(..) => {}
+                device::News::Listed(host, devices) => {
+                    self.listed.insert(host, Some(devices));
+                }
+                #[cfg(all(windows, feature = "asio"))]
+                device::News::NoPanel(e) => self.error = Some(e),
             }
         }
     }
 
-    /// Lets go of a driver held for its window alone, for another to be loaded.
-    fn close_panel(&mut self) {
-        #[cfg(all(windows, feature = "asio"))]
-        {
-            self.panel = None;
+    /// Plays on what was opened.
+    fn begin(&mut self, Opened { running, status, live }: Opened) {
+        self.running = Some(running);
+        self.status = Some(status);
+        self.error = None;
+        self.restarted = true;
+        self.arrived = true;
+        if let Ok(mut slot) = self.live.0.lock() {
+            *slot = Some(live);
         }
+    }
+
+    /// Whether a device was opened since last asked: it is to be told where the song is, and to go on with it.
+    pub fn take_arrived(&mut self) -> bool {
+        self.take_news();
+        std::mem::take(&mut self.arrived)
     }
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// Whether what is to play is still being opened.
+    pub fn is_opening(&self) -> bool {
+        self.opening.is_some()
     }
 
     pub fn load(&self) -> f32 {
@@ -642,23 +720,39 @@ impl AudioEngine {
         self.shared.xruns.load(Ordering::Relaxed)
     }
 
+    /// Ends what plays. The plugins' processors are back here and gone after it, whenever the driver has let go
+    /// of the rest.
     fn halt(&mut self) {
-        let Some(running) = &mut self.running else { return };
+        let Some(mut running) = self.running.take() else { return };
         self.shared.halted.store(false, Ordering::Release);
-        if running.commands.push(Command::Halt).is_err() {
-            return;
-        }
+        let mut halted = running.commands.push(Command::Halt).is_ok();
         let deadline = std::time::Instant::now() + Duration::from_millis(500);
-        while !self.shared.halted.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+        while halted && !self.shared.halted.load(Ordering::Acquire) {
+            halted = std::time::Instant::now() < deadline;
             std::thread::sleep(Duration::from_millis(2));
+        }
+        while let Ok(old) = running.garbage.pop() {
+            drop(old);
+        }
+        if !halted {
+            // It has them still, and is to be gone before they are touched.
+            self.drivers.close();
+            self.drivers.settle();
         }
     }
 
     pub fn stop(&mut self) {
         self.halt();
-        self.running = None;
+        self.drivers.close();
+        self.opening = None;
         self.status = None;
         self.capture = Capture::default();
+    }
+
+    /// Ends what plays as mms quits; says whether the driver has let go of it, and doesn't hang.
+    pub fn end(&mut self) -> bool {
+        self.stop();
+        self.drivers.settle()
     }
 
     pub fn resync(&mut self) {
@@ -669,9 +763,8 @@ impl AudioEngine {
     /// Puts the front project's plugins away and starts the engine afresh for the one coming in
     /// front, whose plugins come back in `states`. Says the states of the ones put away.
     pub fn swap_project(&mut self, states: HashMap<Uid, Arc<[u8]>>) -> HashMap<Uid, Arc<[u8]>> {
-        let running = self.running.is_some();
+        let running = self.running.is_some() || self.opening.is_some();
         self.halt();
-        self.running = None;
         let away = self.plugins.unload_all();
         self.plugins.restore(states);
         if running {
@@ -685,9 +778,9 @@ impl AudioEngine {
         away
     }
 
+    /// Opens what the settings say, which plays once it is there (`take_arrived`).
     pub fn restart(&mut self) {
         self.halt();
-        self.running = None;
         self.shared.xruns.store(0, Ordering::Relaxed);
         self.status = None;
         self.plugins.retry();
@@ -696,204 +789,10 @@ impl AudioEngine {
         self.synced = None;
         self.meters.clear();
         self.capture = Capture::default();
-        self.close_panel();
-        match self.open() {
-            Ok(()) => self.error = None,
-            Err(e) => self.error = Some(e),
-        }
-    }
-
-    fn open(&mut self) -> Result<(), String> {
-        if cfg!(test) {
-            return Err("Tests make no sound".into());
-        }
-        let host = match self.settings.host {
-            Some(id) => cpal::host_from_id(id).map_err(|e| e.to_string())?,
-            None => cpal::default_host(),
-        };
-        let device = match &self.settings.device {
-            Some(name) => host
-                .output_devices()
-                .map_err(|e| e.to_string())?
-                .find(|d| d.to_string() == *name)
-                .ok_or_else(|| format!("Output device \"{name}\" not found"))?,
-            None => host
-                .default_output_device()
-                .ok_or("No default output device")?,
-        };
-        let supported = device.default_output_config().map_err(|e| e.to_string())?;
-        let mut config = supported.config();
-        if let BufferSize::Fixed(n) = self.settings.buffer {
-            config.buffer_size = cpal::BufferSize::Fixed(n);
-        }
-        let format = supported.sample_format();
-
-        let (commands_tx, commands_rx) = rtrb::RingBuffer::new(1024);
-        let (garbage_tx, garbage_rx) = rtrb::RingBuffer::new(256);
-        let (meters_tx, meters_rx) = rtrb::RingBuffer::new(4096);
-        let (live_tx, live_rx) = rtrb::RingBuffer::new(1024);
-        let (played_tx, played_rx) = rtrb::RingBuffer::new(4096);
-        let mut renderer = Renderer::new(
-            config.sample_rate as f32,
-            config.channels as usize,
-            commands_rx,
-            garbage_tx,
-            meters_tx,
-            self.shared.clone(),
-        );
-        renderer.connect_live(live_rx, played_tx, self.target);
-        let (scope_tx, scope_rx) = rtrb::RingBuffer::new(16384);
-        renderer.connect_scope(scope_tx);
-        let (scopes_tx, scopes_rx) = rtrb::RingBuffer::new(1 << 18);
-        renderer.connect_scopes(scopes_tx);
-        let (metered_tx, metered_rx) = rtrb::RingBuffer::new(1 << 16);
-        renderer.connect_metered(metered_tx);
-        let (probes_tx, probes_rx) = rtrb::RingBuffer::new(16384);
-        renderer.connect_probes(probes_tx);
-        let (taps_tx, taps_rx) = rtrb::RingBuffer::new(1 << 16);
-        renderer.connect_taps(taps_tx);
-        let (grains_tx, grains_rx) = rtrb::RingBuffer::new(256);
-        renderer.connect_grains(grains_tx);
-        // Two seconds of a dozen modulators, and of four Visualizers.
-        let (reports, heard) = ears::Reports::new(1 << 15, 1 << 13, 1 << 13);
-        renderer.connect_heard(reports);
-        // With threads of its own ahead of all else, as the device's is.
-        renderer.share(crew::Crew::new(Some(config.sample_rate)), false);
-        self.restarted = true;
-        let (bands_tx, bands_rx) = rtrb::RingBuffer::new(128);
-        renderer.connect_bands(bands_tx);
-        let (flows_tx, flows_rx) = rtrb::RingBuffer::new(1024);
-        renderer.connect_flows(flows_tx);
-        // Three seconds of sixteen channels in, for the writer to keep up with.
-        let (samples_tx, samples_rx) = rtrb::RingBuffer::new(16 * config.sample_rate as usize * 3);
-        let (pieces_tx, pieces_rx) = rtrb::RingBuffer::new(1 << 15);
-        let (readers_tx, readers_rx) = rtrb::RingBuffer::new(16);
-        renderer.connect_inputs(samples_tx, pieces_tx, readers_tx);
-        let (stream, buffer, format) = self.start_on(&device, &config, format, renderer)?;
-
-        self.status = Some(Status {
-            host: host.id().name().to_string(),
-            device: device.to_string(),
-            sample_rate: config.sample_rate,
-            channels: config.channels,
-            format,
-            buffer,
-        });
-        self.running = Some(Running {
-            stream,
-            device,
-            commands: commands_tx,
-            garbage: garbage_rx,
-            meters: meters_rx,
-            played: played_rx,
-            scope: scope_rx,
-            scopes: scopes_rx,
-            metered: metered_rx,
-            probes: probes_rx,
-            taps: taps_rx,
-            grains: grains_rx,
-            heard,
-            bands: bands_rx,
-            flows: flows_rx,
-            sample_rate: config.sample_rate as f32,
-            writer: recording::Writer::start(samples_rx, pieces_rx),
-            readers: readers_rx,
-        });
-        if let Ok(mut slot) = self.live.0.lock() {
-            *slot = Some(live_tx);
-        }
-        Ok(())
-    }
-
-    /// Has `renderer` play on `device`: the stream, its buffer where it is known, and its format.
-    fn start_on(&self, device: &cpal::Device, config: &cpal::StreamConfig, format: SampleFormat, renderer: Renderer) -> Result<(Playing, Option<u32>, String), String> {
-        #[cfg(all(windows, feature = "asio"))]
-        if capture::one_at_a_time(self.settings.host) {
-            let mut renderer = renderer;
-            let shared = self.shared.clone();
-            let signals = asio::Signals {
-                reset: self.reset.clone(),
-                dropout: Box::new(move || {
-                    shared.xruns.fetch_add(1, Ordering::Relaxed);
-                }),
-                waker: self.waker.clone(),
-            };
-            let frames = match self.settings.buffer {
-                BufferSize::Fixed(n) => Some(n),
-                BufferSize::Default => None,
-            };
-            let stream = asio::Stream::open(&device.to_string(), config.channels as usize, config.sample_rate, frames, signals, move |data, delay| {
-                renderer.set_output_delay(delay);
-                renderer.process(data);
-            })?;
-            let (frames, format) = (stream.frames, stream.format.to_string());
-            return Ok((Playing::Asio(stream), Some(frames), format));
-        }
-        let stream = match format {
-            SampleFormat::F32 => self.build::<f32>(device, config, renderer),
-            SampleFormat::F64 => self.build::<f64>(device, config, renderer),
-            SampleFormat::I16 => self.build::<i16>(device, config, renderer),
-            SampleFormat::I32 => self.build::<i32>(device, config, renderer),
-            SampleFormat::I24 => self.build::<cpal::I24>(device, config, renderer),
-            SampleFormat::U16 => self.build::<u16>(device, config, renderer),
-            other => return Err(format!("Unsupported sample format {other}")),
-        }?;
-        stream.play().map_err(|e| e.to_string())?;
-        let buffer = match config.buffer_size {
-            cpal::BufferSize::Fixed(n) => Some(n),
-            cpal::BufferSize::Default => None,
-        };
-        Ok((Playing::Cpal { _stream: stream }, buffer, format.to_string()))
-    }
-
-    /// Opens the input device: an ASIO driver that plays is heard as well, there being no other then.
-    fn open_input(&self, rate: u32) -> Result<(Box<dyn std::any::Any>, input::Reader, capture::Opened), String> {
-        match self.running.as_ref().map(|r| (&r.stream, &r.device)) {
-            #[cfg(all(windows, feature = "asio"))]
-            Some((Playing::Asio(stream), device)) => {
-                let (listening, reader, channels) = stream.listen()?;
-                Ok((Box::new(listening), reader, capture::Opened { name: device.to_string(), channels }))
-            }
-            _ => {
-                let (stream, reader, opened) = capture::open_device(self.settings.host, self.input_device.as_deref(), self.settings.device.as_deref(), rate)?;
-                Ok((Box::new(stream), reader, opened))
-            }
-        }
-    }
-
-    fn build<T: SizedSample + FromSample<f32>>(
-        &self,
-        device: &cpal::Device,
-        config: &cpal::StreamConfig,
-        mut renderer: Renderer,
-    ) -> Result<cpal::Stream, String> {
-        let errors = self.stream_error.clone();
-        let shared = self.shared.clone();
-        let waker = self.waker.clone();
-        let rate = config.sample_rate as f64;
-        device
-            .build_output_stream::<T, _, _>(
-                *config,
-                move |data, info| {
-                    // When the driver says the buffer will be heard, the playhead waits for it.
-                    let at = info.timestamp();
-                    let delay = (at.playback.duration_since(at.callback).as_secs_f64() * rate).round() as u64;
-                    renderer.set_output_delay(delay);
-                    renderer.process(data)
-                },
-                move |err| {
-                    if err.kind() == cpal::ErrorKind::Xrun {
-                        shared.xruns.fetch_add(1, Ordering::Relaxed);
-                        return;
-                    }
-                    if let Ok(mut slot) = errors.try_lock() {
-                        *slot = Some(capture::explain(&err));
-                    }
-                    waker();
-                },
-                Some(Duration::from_secs(3)),
-            )
-            .map_err(|e| capture::explain(&e))
+        self.error = None;
+        let parts = Parts { shared: self.shared.clone(), stream_error: self.stream_error.clone(), reset: self.reset.clone(), waker: self.waker.clone(), target: self.target };
+        self.opening = Some(self.drivers.open(self.settings.clone(), Box::new(move |settings| open(settings, parts))));
+        self.take_news();
     }
 
     fn send(&mut self, command: Command) -> bool {
@@ -1176,8 +1075,9 @@ impl AudioEngine {
         let host = self.settings.host;
         let output = self.settings.device.clone();
         let wanted = self.input_device.clone();
-        let only = self.running.as_ref().map(|r| &r.device).filter(|_| capture::one_at_a_time(host));
-        let probed = self.capture.probed.get_or_insert_with(|| capture::probe(host, wanted.as_deref(), output.as_deref(), only)).clone();
+        // An ASIO driver is asked by its own thread alone, which has said it all.
+        let only = capture::one_at_a_time(host).then(|| self.driver_inputs());
+        let probed = only.unwrap_or_else(|| self.capture.probed.get_or_insert_with(|| capture::probe(host, wanted.as_deref(), output.as_deref())).clone());
         let system = self.capture.system_probed.get_or_insert_with(|| capture::system_available(host)).clone();
         let open = self.capture.device.as_ref().map(|(_, o, _)| (o.name.clone(), o.channels));
         let silent = self.capture.device.as_ref().is_some_and(|(_, _, s)| s.only());
@@ -1189,6 +1089,26 @@ impl AudioEngine {
             }
         };
         Inputs { device, channels, open: open.is_some(), error: self.capture.device_error.clone(), system: self.capture.system_error.clone().map_or(system, Err), system_open, silent, system_silent }
+    }
+
+    /// The inputs of the ASIO driver that plays: its name and how many channels it has.
+    fn driver_inputs(&self) -> Result<(String, u16), String> {
+        #[cfg(all(windows, feature = "asio"))]
+        if let (Some(inputs), Some(status)) = (self.running.as_ref().and_then(|r| r.inputs.as_ref()), &self.status) {
+            return if inputs.channels > 0 { Ok((status.device.clone(), inputs.channels)) } else { Err(format!("\"{}\" has no inputs", status.device)) };
+        }
+        Err(if self.opening.is_some() { "The ASIO driver is being opened" } else { "The ASIO driver isn't open" }.into())
+    }
+
+    /// Opens the input device: an ASIO driver that plays is heard as well, there being no other then.
+    fn open_input(&self, rate: u32) -> Result<(Box<dyn std::any::Any>, input::Reader, capture::Opened), String> {
+        #[cfg(all(windows, feature = "asio"))]
+        if let (Some(inputs), Some(status)) = (self.running.as_ref().and_then(|r| r.inputs.as_ref()), &self.status) {
+            let (listening, reader) = inputs.listen()?;
+            return Ok((Box::new(listening), reader, capture::Opened { name: status.device.clone(), channels: inputs.channels }));
+        }
+        let (stream, reader, opened) = capture::open_device(self.settings.host, self.input_device.as_deref(), self.settings.device.as_deref(), rate)?;
+        Ok((Box::new(stream), reader, opened))
     }
 
     /// Opens what the project's tracks take from, and closes what none takes from.
@@ -1256,6 +1176,7 @@ impl AudioEngine {
             }
             self.reset_at = Some(std::time::Instant::now());
         }
+        self.take_news();
         self.sync_capture(project);
         let Some(running) = &mut self.running else { return };
         while let Ok(old) = running.readers.pop() {
@@ -1331,7 +1252,160 @@ impl AudioEngine {
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
-        self.halt();
-        self.running = None;
+        self.stop();
     }
+}
+
+/// Opens what `settings` say, and an engine that plays on it. This is on the drivers' thread.
+fn open(settings: &Settings, parts: Parts) -> Result<(Playing, Opened), String> {
+    if cfg!(test) {
+        return Err("Tests make no sound".into());
+    }
+    #[cfg(all(windows, feature = "asio"))]
+    if capture::one_at_a_time(settings.host) {
+        let loaded = asio::Loaded::new(settings.device.as_deref())?;
+        let device = loaded.name.clone();
+        let (mut renderer, mut opened) = engine(loaded.rate, loaded.outs, &parts);
+        let signals = asio::Signals {
+            reset: parts.reset.clone(),
+            dropout: Box::new(move || {
+                parts.shared.xruns.fetch_add(1, Ordering::Relaxed);
+            }),
+            waker: parts.waker.clone(),
+        };
+        let frames = match settings.buffer {
+            BufferSize::Fixed(n) => Some(n),
+            BufferSize::Default => None,
+        };
+        let stream = asio::Stream::open(loaded, frames, signals, move |data, delay| {
+            renderer.set_output_delay(delay);
+            renderer.process(data);
+        })?;
+        opened.running.inputs = Some(stream.inputs.clone());
+        opened.status = Status { host: HostId::Asio.name().into(), device, format: stream.format.into(), buffer: Some(stream.frames), ..opened.status };
+        return Ok((Playing::Asio { _stream: stream }, opened));
+    }
+    let host = match settings.host {
+        Some(id) => cpal::host_from_id(id).map_err(|e| e.to_string())?,
+        None => cpal::default_host(),
+    };
+    let device = match &settings.device {
+        Some(name) => host
+            .output_devices()
+            .map_err(|e| e.to_string())?
+            .find(|d| d.to_string() == *name)
+            .ok_or_else(|| format!("Output device \"{name}\" not found"))?,
+        None => host
+            .default_output_device()
+            .ok_or("No default output device")?,
+    };
+    let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    let mut config = supported.config();
+    if let BufferSize::Fixed(n) = settings.buffer {
+        config.buffer_size = cpal::BufferSize::Fixed(n);
+    }
+    let format = supported.sample_format();
+    let (renderer, mut opened) = engine(config.sample_rate, config.channels, &parts);
+    let stream = match format {
+        SampleFormat::F32 => build::<f32>(&device, &config, renderer, parts),
+        SampleFormat::F64 => build::<f64>(&device, &config, renderer, parts),
+        SampleFormat::I16 => build::<i16>(&device, &config, renderer, parts),
+        SampleFormat::I32 => build::<i32>(&device, &config, renderer, parts),
+        SampleFormat::I24 => build::<cpal::I24>(&device, &config, renderer, parts),
+        SampleFormat::U16 => build::<u16>(&device, &config, renderer, parts),
+        other => return Err(format!("Unsupported sample format {other}")),
+    }?;
+    stream.play().map_err(|e| e.to_string())?;
+    let buffer = match config.buffer_size {
+        cpal::BufferSize::Fixed(n) => Some(n),
+        cpal::BufferSize::Default => None,
+    };
+    opened.status = Status { host: host.id().name().into(), device: device.to_string(), format: format.to_string(), buffer, ..opened.status };
+    Ok((Playing::Cpal { _stream: stream }, opened))
+}
+
+/// What renders at `rate` on so many `channels`, and the engine's ends of it.
+fn engine(rate: u32, channels: u16, parts: &Parts) -> (Renderer, Opened) {
+    let (commands_tx, commands_rx) = rtrb::RingBuffer::new(1024);
+    let (garbage_tx, garbage_rx) = rtrb::RingBuffer::new(256);
+    let (meters_tx, meters_rx) = rtrb::RingBuffer::new(4096);
+    let (live_tx, live_rx) = rtrb::RingBuffer::new(1024);
+    let (played_tx, played_rx) = rtrb::RingBuffer::new(4096);
+    let mut renderer = Renderer::new(rate as f32, channels as usize, commands_rx, garbage_tx, meters_tx, parts.shared.clone());
+    renderer.connect_live(live_rx, played_tx, parts.target);
+    let (scope_tx, scope_rx) = rtrb::RingBuffer::new(16384);
+    renderer.connect_scope(scope_tx);
+    let (scopes_tx, scopes_rx) = rtrb::RingBuffer::new(1 << 18);
+    renderer.connect_scopes(scopes_tx);
+    let (metered_tx, metered_rx) = rtrb::RingBuffer::new(1 << 16);
+    renderer.connect_metered(metered_tx);
+    let (probes_tx, probes_rx) = rtrb::RingBuffer::new(16384);
+    renderer.connect_probes(probes_tx);
+    let (taps_tx, taps_rx) = rtrb::RingBuffer::new(1 << 16);
+    renderer.connect_taps(taps_tx);
+    let (grains_tx, grains_rx) = rtrb::RingBuffer::new(256);
+    renderer.connect_grains(grains_tx);
+    // Two seconds of a dozen modulators, and of four Visualizers.
+    let (reports, heard) = ears::Reports::new(1 << 15, 1 << 13, 1 << 13);
+    renderer.connect_heard(reports);
+    // With threads of its own ahead of all else, as the device's is.
+    renderer.share(crew::Crew::new(Some(rate)), false);
+    let (bands_tx, bands_rx) = rtrb::RingBuffer::new(128);
+    renderer.connect_bands(bands_tx);
+    let (flows_tx, flows_rx) = rtrb::RingBuffer::new(1024);
+    renderer.connect_flows(flows_tx);
+    // Three seconds of sixteen channels in, for the writer to keep up with.
+    let (samples_tx, samples_rx) = rtrb::RingBuffer::new(16 * rate as usize * 3);
+    let (pieces_tx, pieces_rx) = rtrb::RingBuffer::new(1 << 15);
+    let (readers_tx, readers_rx) = rtrb::RingBuffer::new(16);
+    renderer.connect_inputs(samples_tx, pieces_tx, readers_tx);
+    let running = Running {
+        #[cfg(all(windows, feature = "asio"))]
+        inputs: None,
+        commands: commands_tx,
+        garbage: garbage_rx,
+        meters: meters_rx,
+        played: played_rx,
+        scope: scope_rx,
+        scopes: scopes_rx,
+        metered: metered_rx,
+        probes: probes_rx,
+        taps: taps_rx,
+        grains: grains_rx,
+        heard,
+        bands: bands_rx,
+        flows: flows_rx,
+        sample_rate: rate as f32,
+        writer: recording::Writer::start(samples_rx, pieces_rx),
+        readers: readers_rx,
+    };
+    (renderer, Opened { running, status: Status { sample_rate: rate, channels, ..Default::default() }, live: live_tx })
+}
+
+fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal::StreamConfig, mut renderer: Renderer, parts: Parts) -> Result<cpal::Stream, String> {
+    let Parts { shared, stream_error, waker, .. } = parts;
+    let rate = config.sample_rate as f64;
+    device
+        .build_output_stream::<T, _, _>(
+            *config,
+            move |data, info| {
+                // When the driver says the buffer will be heard, the playhead waits for it.
+                let at = info.timestamp();
+                let delay = (at.playback.duration_since(at.callback).as_secs_f64() * rate).round() as u64;
+                renderer.set_output_delay(delay);
+                renderer.process(data)
+            },
+            move |err| {
+                if err.kind() == cpal::ErrorKind::Xrun {
+                    shared.xruns.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                if let Ok(mut slot) = stream_error.try_lock() {
+                    *slot = Some(capture::explain(&err));
+                }
+                waker();
+            },
+            Some(Duration::from_secs(3)),
+        )
+        .map_err(|e| capture::explain(&e))
 }

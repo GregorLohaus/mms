@@ -136,30 +136,83 @@ pub struct Signals {
     pub waker: super::Waker,
 }
 
+/// The drivers installed, whether what they are for is connected or not: only loading one tells.
+pub fn names() -> Vec<String> {
+    Asio::new().driver_names()
+}
+
+/// A driver that is loaded, which nothing else may be meanwhile. Its window may close with it.
+pub struct Loaded {
+    driver: Driver,
+    pub name: String,
+    pub outs: u16,
+    ins: usize,
+    pub rate: u32,
+}
+
+impl Loaded {
+    /// Loads the driver called `name`, or the first that loads.
+    pub fn new(name: Option<&str>) -> Result<Self, String> {
+        let load = |name: &str| {
+            let failed = |e: asio_sys::AsioError| format!("{name}: {e}");
+            let driver = Asio::new().load_driver(name).map_err(|e| format!("{name}: {e}"))?;
+            let channels = driver.channels().map_err(failed)?;
+            if channels.outs <= 0 {
+                return Err(format!("{name} has no outputs"));
+            }
+            // Some don't know theirs before they play.
+            let rate = driver.sample_rate().ok().filter(|r| *r >= 1.0).unwrap_or(48_000.0) as u32;
+            Ok(Self { driver, name: name.into(), outs: channels.outs as u16, ins: (channels.ins.max(0) as usize).min(input::MOST_CHANNELS), rate })
+        };
+        match name {
+            Some(name) if !names().iter().any(|n| n == name) => Err(format!("The ASIO driver \"{name}\" isn't installed")),
+            Some(name) => load(name),
+            None => names().iter().find_map(|n| load(n).ok()).ok_or_else(|| "No ASIO driver loads".into()),
+        }
+    }
+}
+
+/// What comes in through a driver that plays.
+#[derive(Clone)]
+pub struct Inputs {
+    /// Where it goes, while a track takes from it.
+    feed: Arc<Mutex<Option<Feed>>>,
+    pub channels: u16,
+    rate: u32,
+}
+
+impl Inputs {
+    /// What comes in from now on, until what is given with it is dropped.
+    pub fn listen(&self) -> Result<(Listening, Reader), String> {
+        if self.channels == 0 {
+            return Err("The ASIO driver has no inputs".into());
+        }
+        let (feed, reader) = input::ring(self.channels.into(), self.rate, self.rate);
+        *self.feed.lock().map_err(|e| e.to_string())? = Some(feed);
+        Ok((Listening(self.feed.clone()), reader))
+    }
+}
+
 /// A driver that plays, and what it plays with.
 pub struct Stream {
     driver: Driver,
     callback: BufferCallbackId,
     events: DriverEventCallbackId,
-    /// Where what comes in goes, while a track takes from it.
-    feed: Arc<Mutex<Option<Feed>>>,
-    ins: usize,
-    rate: u32,
+    pub inputs: Inputs,
     pub frames: u32,
     pub format: &'static str,
 }
 
 impl Stream {
-    /// Plays `fill` on the first `outs` outputs of the driver called `name` at `rate`: it is given each
-    /// block, its channels interleaved, and how many frames later it is heard. `frames` is the buffer
-    /// asked for, as near as the driver has it.
-    pub fn open(name: &str, outs: usize, rate: u32, frames: Option<u32>, signals: Signals, mut fill: impl FnMut(&mut [f32], u64) + Send + 'static) -> Result<Self, String> {
+    /// Plays `fill` on all outputs of `loaded` at its rate: it is given each block, its channels interleaved,
+    /// and how many frames later it is heard. `frames` is the buffer asked for, as near as the driver has it.
+    pub fn open(loaded: Loaded, frames: Option<u32>, signals: Signals, mut fill: impl FnMut(&mut [f32], u64) + Send + 'static) -> Result<Self, String> {
+        let Loaded { driver, name, outs, ins, rate } = loaded;
+        let outs = usize::from(outs);
         let failed = |e: asio_sys::AsioError| format!("{name}: {e}");
-        let driver = Asio::new().load_driver(name).map_err(|e| format!("{name}: {e}"))?;
         if driver.sample_rate().is_ok_and(|r| (r - rate as f64).abs() >= 1.0) {
             driver.set_sample_rate(rate as f64).map_err(failed)?;
         }
-        let ins = (driver.channels().map_err(failed)?.ins.max(0) as usize).min(input::MOST_CHANNELS);
         let range = driver.buffersize_range().map_err(failed)?;
         let frames = frames.map(|n| (n as i32).clamp(range.min, range.max.max(range.min)));
         let format = Format::of(driver.output_data_type().map_err(failed)?)?;
@@ -228,20 +281,10 @@ impl Stream {
                 }
             })
         };
-        let stream = Self { driver, callback, events, feed, ins, rate, frames: frames as u32, format: format.label() };
+        let stream = Self { driver, callback, events, inputs: Inputs { feed, channels: ins as u16, rate }, frames: frames as u32, format: format.label() };
         stream.driver.start().map_err(failed)?;
         started.store(true, Ordering::Release);
         Ok(stream)
-    }
-
-    /// What comes in from now on, and how many channels of it, until what is given with it is dropped.
-    pub fn listen(&self) -> Result<(Listening, Reader, u16), String> {
-        if self.ins == 0 {
-            return Err("The ASIO driver has no inputs".into());
-        }
-        let (feed, reader) = input::ring(self.ins, self.rate, self.rate);
-        *self.feed.lock().map_err(|e| e.to_string())? = Some(feed);
-        Ok((Listening(self.feed.clone()), reader, self.ins as u16))
     }
 }
 
@@ -260,19 +303,6 @@ impl Drop for Listening {
             *feed = None;
         }
     }
-}
-
-/// A driver loaded for its window alone, which may close with it.
-pub struct Held {
-    _driver: Driver,
-}
-
-/// Loads the driver called `name`, or the first that loads. Nothing else may have one loaded.
-pub fn load(name: Option<&str>) -> Result<Held, String> {
-    let asio = Asio::new();
-    let names = name.map_or_else(|| asio.driver_names(), |n| vec![n.to_string()]);
-    let driver = names.iter().find_map(|n| asio.load_driver(n).ok());
-    driver.map(|d| Held { _driver: d }).ok_or_else(|| "The ASIO driver doesn't load".into())
 }
 
 /// Opens the window of the driver that is loaded.

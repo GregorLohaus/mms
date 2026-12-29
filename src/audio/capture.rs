@@ -38,13 +38,7 @@ fn host(id: Option<cpal::HostId>) -> Result<cpal::Host, String> {
 
 /// The input device to use: the one asked for by name, else the output device's own inputs when
 /// it has them (an audio interface), else the system's default input.
-///
-/// `open` is the output device where nothing but it can be used meanwhile (`one_at_a_time`): it is
-/// then the input as well, whatever is asked for.
-fn choose(host: &cpal::Host, wanted: Option<&str>, output: Option<&str>, open: Option<&cpal::Device>) -> Result<cpal::Device, String> {
-    if let Some(open) = open {
-        return if open.supports_input() { Ok(open.clone()) } else { Err(format!("\"{open}\" has no inputs")) };
-    }
+fn choose(host: &cpal::Host, wanted: Option<&str>, output: Option<&str>) -> Result<cpal::Device, String> {
     if let Some(name) = wanted {
         return host.input_devices().map_err(|e| e.to_string())?.find(|d| d.to_string() == name).ok_or_else(|| format!("Input device \"{name}\" not found"));
     }
@@ -59,9 +53,9 @@ fn choose(host: &cpal::Host, wanted: Option<&str>, output: Option<&str>, open: O
 }
 
 /// The input device that would be used and how many channels it has, without opening it.
-pub fn probe(host_id: Option<cpal::HostId>, wanted: Option<&str>, output: Option<&str>, open: Option<&cpal::Device>) -> Result<(String, u16), String> {
+pub fn probe(host_id: Option<cpal::HostId>, wanted: Option<&str>, output: Option<&str>) -> Result<(String, u16), String> {
     let host = host(host_id)?;
-    let device = choose(&host, wanted, output, open)?;
+    let device = choose(&host, wanted, output)?;
     let channels = device.default_input_config().map_err(|e| e.to_string())?.channels();
     Ok((device.to_string(), channels))
 }
@@ -70,7 +64,7 @@ pub fn probe(host_id: Option<cpal::HostId>, wanted: Option<&str>, output: Option
 /// channels as it has.
 pub fn open_device(host_id: Option<cpal::HostId>, wanted: Option<&str>, output: Option<&str>, rate: u32) -> Result<(cpal::Stream, Reader, Opened), String> {
     let host = host(host_id)?;
-    let device = choose(&host, wanted, output, None)?;
+    let device = choose(&host, wanted, output)?;
     let configs: Vec<cpal::SupportedStreamConfigRange> = device.supported_input_configs().map(|c| c.collect()).unwrap_or_default();
     let rank = |c: &cpal::SupportedStreamConfigRange| (c.sample_format() == SampleFormat::F32, c.channels());
     let at_rate = configs.iter().filter(|c| c.min_sample_rate() <= rate && c.max_sample_rate() >= rate).max_by_key(|c| rank(c));

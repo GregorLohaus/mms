@@ -76,6 +76,11 @@ pub struct Settings {
     /// The input device tracks record and monitor, by name; none for the output device's own
     /// inputs when it has them, else the system's default input.
     pub audio_input: Option<String>,
+    /// What is played on: the driver (a host's name, as "ASIO") and its output device, none for the system's
+    /// own, and how many samples are asked for at a time, none for as many as the driver likes.
+    pub audio_host: Option<String>,
+    pub audio_output: Option<String>,
+    pub audio_buffer: Option<u32>,
     pub agents: Agents,
 }
 
@@ -243,6 +248,9 @@ impl Default for Settings {
             name: String::new(),
             relay: String::new(),
             audio_input: None,
+            audio_host: None,
+            audio_output: None,
+            audio_buffer: None,
             agents: Agents::default(),
         }
     }

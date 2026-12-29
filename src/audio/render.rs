@@ -1856,6 +1856,9 @@ impl Renderer {
                 }
                 Command::Halt => {
                     stop_plugins(&mut self.snapshot);
+                    // It goes back, with the plugins' processors in it: the driver may keep this for a while yet.
+                    let old = std::mem::replace(&mut self.snapshot, Snapshot::empty());
+                    let _ = self.garbage.push(old);
                     self.halted = true;
                     self.shared.halted.store(true, Ordering::Release);
                 }

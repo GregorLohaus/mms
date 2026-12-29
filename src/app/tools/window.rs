@@ -503,7 +503,7 @@ fn set(app: &mut App, _: &egui::Context, args: &Args) -> Did {
         app.audio.set_input_device(now.audio_input);
     }
     let threads = now.audio_threads != before.audio_threads;
-    if threads && app.audio.is_running() {
+    if threads && (app.audio.is_running() || app.audio.is_opening()) {
         app.audio.restart();
     }
     let s = &mut app.project.settings;

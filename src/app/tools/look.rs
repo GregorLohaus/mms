@@ -204,6 +204,7 @@ fn state(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     let ids = |ids: &std::collections::BTreeSet<crate::model::Uid>| ids.iter().map(|i| i.0).collect::<Vec<_>>();
     let audio = match &app.audio.status {
         Some(status) => json!({ "host": status.host, "sample_rate": status.sample_rate, "load_percent": (app.audio.load() * 100.0).round(), "dropouts": app.audio.xruns() }),
+        None if app.audio.is_opening() => json!({ "opening": true }),
         None => json!({ "stopped": true, "error": app.audio.error }),
     };
     let render = match (&app.render, &s.render_status) {

@@ -1156,7 +1156,13 @@ impl App {
     }
 
     fn sync_audio(&mut self, ctx: &egui::Context) {
-        let commands = std::mem::take(&mut self.session.transport.commands);
+        let mut commands = std::mem::take(&mut self.session.transport.commands);
+        // What plays the song has only just been opened: it starts where the song is by now.
+        if self.audio.take_arrived() {
+            let transport = &self.session.transport;
+            commands = vec![TransportCommand::Seek(transport.playhead)];
+            commands.extend(transport.playing.then_some(TransportCommand::Play(0.0)));
+        }
         if commands.contains(&TransportCommand::Pause) {
             // Before the song stops, or the pattern's first step would sound once more.
             self.sync_live();
@@ -1731,7 +1737,8 @@ impl eframe::App for App {
         self.leave_all();
         // Before mms's window goes, and with it those the plugins have in it.
         self.audio.plugins.close_editors(|_| false);
-        if !self.audio.plugins.settle() {
+        let ended = self.audio.end();
+        if !self.audio.plugins.settle() || !ended {
             // One hangs, and would have mms hang with it as its window goes. All else is done.
             crate::platform::end();
         }

@@ -3722,3 +3722,31 @@ fn several_threads_play_what_one_does() {
         assert_eq!(differs, None, "with {lanes} threads");
     }
 }
+
+#[test]
+fn the_device_chosen_is_the_one_opened_next_time() {
+    use super::{BufferSize, Settings, available_hosts};
+    let mut config = crate::config::Settings::default();
+    assert_eq!(Settings::kept(&config), Settings::default(), "none was chosen yet");
+    let chosen = Settings { host: available_hosts().first().copied(), device: Some("Studio".into()), buffer: BufferSize::Fixed(256) };
+    chosen.keep_in(&mut config);
+    assert_eq!(Settings::kept(&config), chosen);
+    // One that this mms doesn't have, as ASIO where it is built without.
+    config.audio_host = Some("Nowhere".into());
+    assert_eq!(Settings::kept(&config), Settings { host: None, device: None, buffer: BufferSize::Fixed(256) });
+    Settings::default().keep_in(&mut config);
+    assert_eq!(Settings::kept(&config), Settings::default());
+}
+
+/// What the engine has goes back as it is halted: a driver may take a while to let go of the rest.
+#[test]
+fn a_halted_engine_has_given_back_what_it_played() {
+    let mut rig = Rig::new();
+    rig.sync(&Project::demo(), false);
+    capture(&mut rig, 0.1);
+    while rig.garbage.pop().is_ok() {}
+    rig.commands.push(Command::Halt).ok();
+    capture(&mut rig, 0.1);
+    let back = rig.garbage.pop().expect("the snapshot it played");
+    assert_eq!(back.tracks.len(), Project::demo().tracks.len());
+}

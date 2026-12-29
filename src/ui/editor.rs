@@ -113,6 +113,12 @@ impl Editor {
         self.timeline.axis()
     }
 
+    /// The time across the clip that is open on its own.
+    #[cfg(test)]
+    pub fn clip_axis(&self) -> &super::axis::TimeAxis {
+        self.clip.axis()
+    }
+
     /// `arranger`: the arranger's time, which the timeline mode follows.
     pub fn show(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session, media: &mut MediaCache, arranger: &mut super::arranger::Arranger) {
         if Self::timeline(project, session) {

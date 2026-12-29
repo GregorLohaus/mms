@@ -1869,6 +1869,27 @@ fn a_looped_clip_fades_at_its_ends_over_the_fades_of_its_passes_as_drawn() {
 }
 
 #[test]
+fn a_crossfade_with_nothing_to_play_before_the_cut_is_after_it() {
+    let set = |clip: &mut crate::model::Clip| {
+        let slices = clip.content.slices_mut();
+        // The second one starts with the last of the file, backwards.
+        let second = slices.cut(2.0, (0.0, 4.0)).unwrap();
+        slices.flip(second);
+        let first = slices.at(0.5).unwrap().id;
+        assert_eq!((slices.crossfade(first, second, 1.0), slices.crossing(second)), (Some(1.0), (0.0, 1.0)));
+    };
+    let levels = heard_and_drawn(set, 4.0);
+    for (k, (heard, drawn)) in levels.iter().enumerate() {
+        assert!((heard - drawn).abs() < 0.03, "at {}: {heard} heard, {drawn} drawn", (k + 2) as f64 / 100.0);
+    }
+    let near = |at: usize, level: f32| assert!((levels[at - 2].0 - level).abs() < 0.03, "at {at}: {} for {level}", levels[at - 2].0);
+    let both = 2.0 * crate::model::fade_curve(0.5) as f32;
+    near(190, 1.0);
+    near(250, both);
+    near(310, 1.0);
+}
+
+#[test]
 fn a_slices_gain_is_heard_and_drawn_on_top_of_its_clips_through_crossfades_and_loops() {
     let set = |clip: &mut crate::model::Clip| {
         let slices = clip.content.slices_mut();

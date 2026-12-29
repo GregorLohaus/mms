@@ -25,7 +25,7 @@ pub struct Slice {
     /// Fades into and out of silence at its edges.
     pub fade_in: f64,
     pub fade_out: f64,
-    /// How long it crossfades with the slice that ends where it starts, centred on the cut.
+    /// How long it crossfades with the slice that ends where it starts (see `Slices::crossing`).
     pub crossfade: f64,
     /// What its sound is multiplied by, on top of the clip's gain (see `gain`).
     pub gain: f32,
@@ -295,14 +295,27 @@ impl Slices {
         self.list.iter().find(|o| (o.start - s.end()).abs() < 1e-9)
     }
 
-    /// How long slice `id` crossfades with the one before it, as far as the original has more to
-    /// play on both sides of the cut: none without one, or where the one before ends where the
-    /// original does or this one starts where it starts.
+    /// How far before and after the cut `l` and `s`, which meet there, can crossfade at most: `s` from as
+    /// long before it as the original has more to play there, and `l` on as long after it.
+    fn most(&self, l: &Slice, s: &Slice) -> (f64, f64) {
+        (self.room(s).0.min(l.length).max(0.0), self.room(l).1.min(s.length).max(0.0))
+    }
+
+    /// How long before and after its start slice `id` crossfades with the one before it: as long on
+    /// both sides, but where one of them has no more to play there, which the other side makes up for.
+    pub fn crossing(&self, id: u32) -> (f64, f64) {
+        let Some(s) = self.get(id) else { return (0.0, 0.0) };
+        let Some(l) = self.before(s) else { return (0.0, 0.0) };
+        let most = self.most(l, s);
+        let after = (s.crossfade - (s.crossfade / 2.0).min(most.0)).min(most.1);
+        ((s.crossfade - after).min(most.0), after)
+    }
+
+    /// How long slice `id` crossfades with the one before it: not at all without one, or where neither
+    /// has more to play past the cut.
     pub fn crossfade_in(&self, id: u32) -> f64 {
-        let Some(s) = self.get(id) else { return 0.0 };
-        let Some(l) = self.before(s) else { return 0.0 };
-        let half = (s.crossfade / 2.0).min(self.room(l).1).min(self.room(s).0).min(l.length).min(s.length);
-        (half * 2.0).max(0.0)
+        let (before, after) = self.crossing(id);
+        before + after
     }
 
     /// How long slice `id` crossfades with the one after it.
@@ -318,17 +331,18 @@ impl Slices {
         }
         let Some(s) = self.at(c) else { return Vec::new() };
         let voice = |x: &Slice, weight: f64| Voice { source: x.play(c), reversed: x.reversed, weight: weight.clamp(0.0, 1.0) as f32 };
-        let x_in = self.crossfade_in(s.id);
-        if x_in > 0.0 && c < s.start + x_in / 2.0 {
+        let (before, after) = self.crossing(s.id);
+        if after > 0.0 && c < s.start + after {
             let l = self.before(s).expect("a crossfade has a slice before");
-            let t = (c - (s.start - x_in / 2.0)) / x_in;
+            let t = (c - (s.start - before)) / (before + after);
             return vec![voice(l, 1.0 - t), voice(s, t)];
         }
-        let x_out = self.crossfade_out(s.id);
-        if x_out > 0.0 && c >= s.end() - x_out / 2.0 {
-            let r = self.after(s).expect("a crossfade has a slice after");
-            let t = (c - (s.end() - x_out / 2.0)) / x_out;
-            return vec![voice(s, 1.0 - t), voice(r, t)];
+        if let Some(r) = self.after(s) {
+            let (before, after) = self.crossing(r.id);
+            if before > 0.0 && c >= s.end() - before {
+                let t = (c - (s.end() - before)) / (before + after);
+                return vec![voice(s, 1.0 - t), voice(r, t)];
+            }
         }
         vec![voice(s, 1.0)]
     }
@@ -352,8 +366,9 @@ impl Slices {
         let is = |edge: Option<&Slice>, s: &Slice| edge.is_some_and(|e| e.id == s.id);
         let mut out = Vec::new();
         for s in &self.list {
-            let (x_in, x_out) = (self.crossfade_in(s.id), self.crossfade_out(s.id));
-            let (from, to) = (s.start - x_in / 2.0, s.end() + x_out / 2.0);
+            let (into, out_of) = (self.crossing(s.id), self.after(s).map_or((0.0, 0.0), |r| self.crossing(r.id)));
+            let (x_in, x_out) = (into.0 + into.1, out_of.0 + out_of.1);
+            let (from, to) = (s.start - into.0, s.end() + out_of.1);
             let (start, end) = (from.max(a), to.min(b));
             if end - start <= 1e-9 {
                 continue;
@@ -694,10 +709,9 @@ impl Slices {
         self.paste(&[s], at).first().copied()
     }
 
-    /// Makes the slices `left` and `right`, which meet, crossfade over `length` centred on the
-    /// cut: each plays on past it into the other's time, as far as the original has more to play
-    /// on that side. Gives the crossfade made, none when either has nothing more (the left one ends
-    /// where the original does, or the right one starts where it starts) or they don't meet.
+    /// Makes the slices `left` and `right`, which meet, crossfade over `length` around the cut (see
+    /// `crossing`): each plays on past it into the other's time, as far as the original has more to play
+    /// on that side. Gives the crossfade made, none when neither has more or they don't meet.
     pub fn crossfade(&mut self, left: u32, right: u32, length: f64) -> Option<f64> {
         let (l, r) = (*self.get(left)?, *self.get(right)?);
         if (l.end() - r.start).abs() > 1e-9 {
@@ -707,6 +721,13 @@ impl Slices {
         let made = self.crossfade_in(right);
         self.get_mut(right)?.crossfade = made;
         (made > 1e-9).then_some(made)
+    }
+
+    /// How long `left` and `right`, which meet, crossfade when that is to end `reach` from the cut.
+    pub fn crossfade_reaching(&self, left: u32, right: u32, reach: f64) -> f64 {
+        let (Some(l), Some(r)) = (self.get(left), self.get(right)) else { return 0.0 };
+        let most = self.most(l, r);
+        most.0.min(reach) + most.1.min(reach)
     }
 
     /// Stretches the slices with the content by `k`.
@@ -1001,11 +1022,27 @@ mod tests {
         assert_eq!(mix(2.0), vec![(2.0, 1.0)]);
         let stretches: Vec<(f64, f64, f64, f64)> = s.stretches(0.0, 8.0, (0.0, 8.0)).iter().map(|(x, _)| (x.segment.start, x.segment.end, x.fade_in, x.fade_out)).collect();
         assert_eq!(stretches, vec![(0.0, 4.5, 0.0, 1.0), (3.5, 8.0, 1.0, 0.0)]);
-        // Re-pointed to where the original starts: nothing before it to play.
+        // Re-pointed to where the original starts: nothing before it to play, so the left one plays on longer.
         let mut t = sliced((0.0, 8.0), &[4.0]);
         let (l, r) = (t.at(1.0).unwrap().id, t.at(5.0).unwrap().id);
         t.slip(r, 0.0);
-        assert_eq!(t.crossfade(l, r, 1.0), None);
+        assert_eq!((t.crossfade_reaching(l, r, 1.0), t.crossfade(l, r, 1.0), t.crossing(r)), (1.0, Some(1.0), (0.0, 1.0)));
+        let mix = |t: &Slices, c: f64| t.voices(c).iter().map(|v| (v.source, v.weight)).collect::<Vec<_>>();
+        assert_eq!((mix(&t, 3.9), mix(&t, 4.25)), (vec![(3.9, 1.0)], vec![(4.25, 0.75), (0.25, 0.25)]));
+        let stretches = |t: &Slices| t.stretches(0.0, 8.0, (0.0, 8.0)).iter().map(|(x, _)| (x.segment.start, x.segment.end, x.fade_in, x.fade_out)).collect::<Vec<_>>();
+        assert_eq!(stretches(&t), vec![(0.0, 5.0, 0.0, 1.0), (4.0, 8.0, 1.0, 0.0)]);
+        // Turned around, it is before the cut.
+        t.reverse(0.0, 8.0, (0.0, 8.0));
+        assert_eq!((t.crossing(l), stretches(&t)), ((1.0, 0.0), vec![(0.0, 4.0, 0.0, 1.0), (3.0, 8.0, 1.0, 0.0)]));
+        // Hardly anything before it: as far as that goes, and the rest after.
+        let mut some = sliced((0.0, 8.0), &[4.0]);
+        some.slip(r, 0.25);
+        let length = some.crossfade_reaching(l, r, 1.0);
+        assert_eq!((length, some.crossfade(l, r, length), some.crossing(r)), (1.25, Some(1.25), (0.25, 1.0)));
+        // Neither has more to play.
+        some.slip(r, 0.0);
+        some.slip(l, 4.0);
+        assert_eq!((some.crossfade_reaching(l, r, 1.0), some.crossfade(l, r, 1.0)), (0.0, None));
         let mut apart = sliced((0.0, 8.0), &[4.0]);
         let (l, r) = (apart.at(1.0).unwrap().id, apart.at(5.0).unwrap().id);
         apart.trim_start(r, 5.0);

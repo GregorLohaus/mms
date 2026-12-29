@@ -1098,3 +1098,38 @@ fn the_nebula_is_filtered_zoomed_and_moved_and_follows_the_folders() {
     }
     assert_eq!(sky.desk.app.nebula.nebula.cloud().made, frames, "nothing is done again while nothing changes");
 }
+
+#[test]
+fn a_crossfade_is_dragged_where_only_one_of_the_slices_has_more_to_play() {
+    let file = tone("crossfade");
+    let mut desk = Desk::new(View::Editor);
+    let id = desk.add_file(&file, 0.0);
+    let slices = desk.app.project.clip_mut(id).unwrap().content.slices_mut();
+    let second = slices.cut(1.0, (0.0, 2.0)).unwrap();
+    // It starts with the last of the file.
+    slices.flip(second);
+    let first = slices.at(0.5).unwrap().id;
+    desk.app.session.selection.select_clip(id, false);
+    desk.app.session.selection.editor_clip = Some(id);
+    desk.app.session.grid = crate::session::Grid::Fixed(0.25);
+    desk.rest();
+    let strip = |desk: &mut Desk| {
+        desk.find("Slices");
+        desk.named.iter().filter(|(n, _)| n == "Slices").map(|n| n.1).max_by(|a, b| a.width().total_cmp(&b.width())).unwrap()
+    };
+    let drag = |desk: &mut Desk, by: f64| {
+        let (y, axis) = (strip(desk).bottom() - 4.5, desk.app.editor.clip_axis().clone());
+        desk.drag(pos2(axis.x(1.0), y), pos2(axis.x(1.0 + by), y));
+        desk.rest();
+    };
+    let crossing = |desk: &Desk| desk.app.project.clip(id).unwrap().content.slices().crossing(second);
+    drag(&mut desk, 0.5);
+    assert_eq!(crossing(&desk), (0.0, 0.5), "to where it was dragged");
+    assert_eq!(desk.app.history.entries().last().unwrap().label, "Crossfade");
+    drag(&mut desk, 0.0);
+    // The first one plays the last of it as well.
+    desk.app.project.clip_mut(id).unwrap().content.slices_mut().slip(first, 1.0);
+    drag(&mut desk, 0.5);
+    assert_eq!(crossing(&desk), (0.0, 0.0));
+    assert!(desk.app.session.status.as_ref().is_some_and(|s| s.0.contains("can't crossfade")), "it says why");
+}

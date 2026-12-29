@@ -214,10 +214,10 @@ impl Strip {
                         // Along the strip's bottom, under the two slices' fade dots at its top.
                         let p = pos2(x(meet), rect.bottom() - 4.5);
                         handles.push((p, (lane.id, l, span.shift, Grab::Crossfade(r))));
-                        let length = slices.crossfade_in(r);
-                        if length > 1e-9 {
-                            // A crossfade: an X across where both play, centred on the cut.
-                            let (a, b) = (x(meet - length / 2.0), x(meet + length / 2.0));
+                        let (before, after) = slices.crossing(r);
+                        if before + after > 1e-9 {
+                            // A crossfade: an X across where both play.
+                            let (a, b) = (x(meet - before), x(meet + after));
                             let stroke = Stroke::new(1.0_f32, theme::text().gamma_multiply(0.7));
                             painter.line_segment([pos2(a, rect.top() + 2.0), pos2(b, rect.bottom() - 2.0)], stroke);
                             painter.line_segment([pos2(a, rect.bottom() - 2.0), pos2(b, rect.top() + 2.0)], stroke);
@@ -358,7 +358,11 @@ impl Strip {
                     "Fade"
                 }
                 Grab::Crossfade(right) => {
-                    slices.crossfade(d.slice, right, 2.0 * (content - d.meet).abs());
+                    let reach = (content - d.meet).abs();
+                    let made = slices.crossfade(d.slice, right, slices.crossfade_reaching(d.slice, right, reach));
+                    if made.is_none() && reach > 1e-9 {
+                        session.status = Some(("These can't crossfade: neither slice has more to play past the cut. Trim one first".into(), std::time::Instant::now()));
+                    }
                     "Crossfade"
                 }
             };

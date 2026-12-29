@@ -57,44 +57,16 @@ jobs:
       - name: Build mms.app
         run: cargo xtask bundle
 
+      # The LGPL wants the source of the ffmpeg in the app to be had where the app is: the archives it was
+      # built from, and how. dav1d, which is in it as well, asks for its licence's text only.
+      - name: Put the source of its ffmpeg together
+        run: zip -j target/bundle/source-of-the-bundled-ffmpeg.zip target/ffmpeg-macos/downloads/{ffmpeg,lame}-*.tar.* xtask/src/ffmpeg.rs
+
       - uses: actions/upload-artifact@v7
         with:
           name: mms-macos
-          path: target/bundle/mms-macos-arm64.zip
+          path: target/bundle/*.zip
           if-no-files-found: error
-
-      # ffmpeg's licence wants its source to be had where the app is: the archives it was built from.
-      # Run again for the same tag, this keeps the release that is there.
-      - name: Release
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" target/bundle/mms-macos-arm64.zip target/ffmpeg-macos/downloads/*.tar.* \
-              --verify-tag --title "mms ${GITHUB_REF_NAME#v}" --generate-notes
-
-      # The checksum is of the zip as Homebrew gets it: the released one, downloaded without signing in.
-      - name: Update the Homebrew cask
-        if: github.ref_type == 'tag'
-        env:
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          zip="mms-macos-arm64.zip"
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 5 --retry-all-errors -O "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$zip"
-          git clone -q --depth 1 "https://x-access-token:$TAP_TOKEN@github.com/$TAP.git" tap
-          (cd "$GITHUB_WORKSPACE" && cargo xtask cask "$version" "$RUNNER_TEMP/$zip") > tap/Casks/mms.rb
-          cd tap
-          git add Casks/mms.rb
-          if git diff --cached --quiet; then
-            echo "The cask is already at $version"
-            exit 0
-          fi
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "mms $version"
-          git push -q origin HEAD
 
   windows-test:
     runs-on: windows-2025
@@ -199,31 +171,48 @@ jobs:
           path: target/appimage/mms-linux-x86_64.AppImage
           if-no-files-found: error
 
-  linux-release:
+  # Once all of the above went well. On its own, so that it can be run again without building anything.
+  release:
     if: github.ref_type == 'tag'
-    needs: [macos, linux-appimage]
+    needs: [macos, windows-test, windows-exe, linux-appimage]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
-          name: mms-linux
+          path: ${{ runner.temp }}/files
+          merge-multiple: true
 
-      - name: Add it to the release
+      # Run again for the same tag, this puts the files on the release that is there.
+      - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" mms-linux-x86_64.AppImage --clobber --repo "$GITHUB_REPOSITORY"
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP"/files/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/files/* \
+              --verify-tag --title "mms ${GITHUB_REF_NAME#v}" --generate-notes
+          fi
 
-  # Onto the release that the macOS job makes.
-  windows-release:
-    if: github.ref_type == 'tag'
-    needs: [macos, windows-test, windows-exe]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: mms-windows
-
-      - name: Add it to the release
+      # The checksum is of the zip as Homebrew gets it: the released one, downloaded without signing in.
+      - name: Update the Homebrew cask
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" mms-windows-x64.zip --clobber --repo "$GITHUB_REPOSITORY"
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          zip="mms-macos-arm64.zip"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 --retry-all-errors -O "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$zip"
+          git clone -q --depth 1 "https://x-access-token:$TAP_TOKEN@github.com/$TAP.git" tap
+          (cd "$GITHUB_WORKSPACE" && cargo xtask cask "$version" "$RUNNER_TEMP/$zip") > tap/Casks/mms.rb
+          cd tap
+          git add Casks/mms.rb
+          if git diff --cached --quiet; then
+            echo "The cask is already at $version"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "mms $version"
+          git push -q origin HEAD

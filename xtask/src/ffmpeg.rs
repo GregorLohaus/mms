@@ -9,8 +9,8 @@
 //! whoever hands them out, for FFmpeg and for LAME inside it:
 //!
 //!   - The licence's text and a notice that they are used go along: the licences folder, in the app.
-//!   - Their source is to be had from the same place: the release workflow puts the very archives below
-//!     with each release. This file is the rest of it ("the scripts used to control compilation").
+//!   - Their source is to be had from the same place: the release workflow puts the very archives of
+//!     them below with each release, and this file, the rest of it ("the scripts used to control compilation").
 //!   - One may change them and use the changed ones: mms starts them as programs of their own, so anyone
 //!     can build others with this, put them in mms.app/Contents/MacOS and sign the app again.
 //!
@@ -250,10 +250,11 @@ Contents/MacOS. They are not part of mms, and come under licences of their own:
   LAME     {}       LGPL 2 or later     https://lame.sourceforge.io
   dav1d    {}    BSD, 2 clauses      https://code.videolan.org/videolan/dav1d
 
-LAME and dav1d are linked into them. None is changed. The source of all three is with every release of
-mms, at https://github.com/GregorLohaus/mms/releases, and xtask/src/ffmpeg.rs in mms's own source is how
-they were built (cargo xtask ffmpeg). You may change them and use yours instead: put them in
-Contents/MacOS and sign the app again (codesign --force --sign - for each of them, then for mms.app).
+LAME and dav1d are linked into them. None is changed. The source of FFmpeg and LAME is with every release
+of mms, at https://github.com/GregorLohaus/mms/releases, in source-of-the-bundled-ffmpeg.zip. In there is
+ffmpeg.rs too, which is how they were built (cargo xtask ffmpeg, in mms's own source). You may change them
+and use yours instead: put them in Contents/MacOS and sign the app again (codesign --force --sign - for
+each of them, then for mms.app).
 ",
         FFMPEG.name, LAME.name, DAV1D.name
     );

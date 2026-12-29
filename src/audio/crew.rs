@@ -6,13 +6,48 @@
 //! order they come to be ready (see `Plan::new`).
 //!
 //! Nothing here waits on a lock: a slice is over in less time than it takes to put a thread to sleep and
-//! wake it, so between the slices of a buffer the helpers spin, and they sleep between buffers.
+//! wake it, so between the slices of a buffer the helpers spin, and they sleep between buffers. One that
+//! has waited for longer sleeps too (`Patience`): Windows takes the priority from threads that play when
+//! they use nearly all of the processor, and then whatever else runs holds up the sound.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread::{JoinHandle, Thread};
+use std::time::{Duration, Instant};
 
 const NONE: u32 = u32::MAX;
+
+/// Waiting for what another thread is about to do, which mostly is over at once.
+#[derive(Default)]
+struct Patience {
+    turns: u32,
+    since: Option<Instant>,
+}
+
+impl Patience {
+    /// How long it spins before others get the core between its looks, and when it has been long.
+    const SPINS: Duration = Duration::from_micros(100);
+    const ENDS: Duration = Duration::from_micros(300);
+    /// How long a helper sleeps then.
+    const SLEEPS: Duration = Duration::from_micros(200);
+
+    /// Waits a little; false once that has been going on for long.
+    fn wait(&mut self) -> bool {
+        self.turns = self.turns.wrapping_add(1);
+        // Reading the clock takes longer than a turn.
+        if self.since.is_some() && !self.turns.is_multiple_of(32) {
+            std::hint::spin_loop();
+            return true;
+        }
+        let waited = self.since.get_or_insert_with(Instant::now).elapsed();
+        if waited < Self::SPINS {
+            std::hint::spin_loop();
+        } else {
+            std::thread::yield_now();
+        }
+        waited < Self::ENDS
+    }
+}
 
 /// The order things are played in, and which of them wait for which.
 #[derive(Default)]
@@ -81,19 +116,29 @@ impl Plan {
         self.ready[at].store(i as u32, Ordering::Release);
     }
 
-    /// Plays what is ready until all is taken.
-    fn work(&self, play: &(dyn Fn(usize, usize) + Sync), lane: usize) {
+    /// Plays what is ready until all is taken, which it says; a helper leaves before that when nothing has
+    /// been ready for long.
+    fn work(&self, play: &(dyn Fn(usize, usize) + Sync), lane: usize) -> bool {
+        let mut patience = Patience::default();
         loop {
-            let at = self.taken.fetch_add(1, Ordering::Relaxed);
-            let Some(ready) = self.ready.get(at) else { return };
-            // One will be: whatever isn't done yet is waited for by what is being played.
-            let mut i = ready.load(Ordering::Acquire);
-            while i == NONE {
-                std::hint::spin_loop();
-                i = ready.load(Ordering::Acquire);
+            let at = self.taken.load(Ordering::Relaxed);
+            let Some(ready) = self.ready.get(at) else { return true };
+            // One will be: whatever isn't done yet is waited for by what is being played. It is taken only
+            // then, by one that is there to play it: one that waits may not be running.
+            let i = ready.load(Ordering::Acquire);
+            if i == NONE {
+                if !patience.wait() && lane > 0 {
+                    return false;
+                }
+                continue;
             }
-            let _done = Done { plan: self, i: i as usize };
+            if self.taken.compare_exchange(at, at + 1, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+                continue;
+            }
+            let done = Done { plan: self, i: i as usize };
             play(i as usize, lane);
+            drop(done);
+            patience = Patience::default();
         }
     }
 }
@@ -137,24 +182,36 @@ struct Board {
 impl Board {
     fn help(&self, lane: usize) {
         let mut last = 0;
+        let mut patience = Patience::default();
         while !self.over.load(Ordering::Acquire) {
             if !self.awake.load(Ordering::Acquire) {
                 std::thread::park();
+                patience = Patience::default();
                 continue;
             }
             let open = self.open.load(Ordering::SeqCst);
             if open == 0 || open == last {
-                std::hint::spin_loop();
+                if !patience.wait() {
+                    std::thread::sleep(Patience::SLEEPS);
+                }
                 continue;
             }
-            last = open;
             self.active.fetch_add(1, Ordering::SeqCst);
-            let _here = Here(self);
+            let here = Here(self);
+            let mut all = true;
             // Still open once this is counted, it stays there until this isn't.
             if self.open.load(Ordering::SeqCst) == open {
                 // SAFETY: `Crew::play` put it there and doesn't return before `active` is 0 again.
                 let job = unsafe { &*self.job.load(Ordering::Acquire).cast::<Job<'_>>() };
-                job.plan.work(job.play, lane);
+                all = job.plan.work(job.play, lane);
+            }
+            // Not counted while it sleeps, or `Crew::play` would wait for it to wake.
+            drop(here);
+            if all {
+                last = open;
+                patience = Patience::default();
+            } else {
+                std::thread::sleep(Patience::SLEEPS);
             }
         }
     }
@@ -331,8 +388,9 @@ impl Crew {
         // Closes it and waits for the helpers also when this thread panics: they use what is on its stack.
         let closing = Closing(&self.board);
         plan.work(play, 0);
+        let mut patience = Patience::default();
         while plan.done.load(Ordering::Acquire) < plan.order.len() {
-            std::hint::spin_loop();
+            patience.wait();
         }
         drop(closing);
         assert!(!self.board.broken.load(Ordering::Acquire), "a thread that plays tracks panicked");
@@ -344,8 +402,9 @@ struct Closing<'a>(&'a Board);
 impl Drop for Closing<'_> {
     fn drop(&mut self) {
         self.0.open.store(0, Ordering::SeqCst);
+        let mut patience = Patience::default();
         while self.0.active.load(Ordering::SeqCst) > 0 {
-            std::hint::spin_loop();
+            patience.wait();
         }
     }
 }
@@ -408,6 +467,30 @@ mod tests {
         assert_eq!(settles(&mut used, 0.5, 0.1), 1, "one keeps up");
         assert!(settles(&mut used, 5.5, 0.1) >= 7, "with much to do");
         assert!(settles(&mut used, 9.0, 0.1) >= 12, "and all where it takes them");
+    }
+
+    /// Helpers that have nothing to play for long leave, and are back for what comes to be ready then.
+    #[test]
+    fn helpers_that_wait_for_long_come_back() {
+        // One that takes long, and eight that wait for it and take a while too.
+        let plan = Plan::new((0..9).collect(), (1..9).map(|i| (0, i)));
+        let mut crew = Crew::of(4, None).expect("threads");
+        crew.wake(&plan);
+        let lanes = Mutex::new(std::collections::HashSet::new());
+        for _ in 0..20 {
+            let played = AtomicUsize::new(0);
+            crew.play(&plan, &|i, lane| {
+                std::thread::sleep(Duration::from_millis(if i == 0 { 5 } else { 2 }));
+                let before = played.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(i == 0, before == 0, "the one they wait for is first");
+                if i > 0 {
+                    lanes.lock().unwrap().insert(lane);
+                }
+            });
+            assert_eq!(played.into_inner(), 9);
+        }
+        crew.rest();
+        assert_eq!(lanes.into_inner().unwrap().len(), 4, "all of them play");
     }
 
     #[test]

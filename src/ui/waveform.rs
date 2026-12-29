@@ -1,14 +1,15 @@
 //! The look of a sound's wave, shared by clips, the Scope, the file preview and devices. The CPU
 //! reduces the sound to how low and how high it gets in each column of the screen's pixels, and a
 //! shader draws the trace through them (`trace`), so a wave is a single draw call and looks the same
-//! from the whole song to single samples. Levels and meters fill each column on its own (`bars`). It
+//! from the whole song to single samples. What is filled under or between lines anywhere in mms, as under
+//! an envelope or between the two ends of an EQ's band, is drawn by the same means (`area`, `under`). It
 //! draws inside egui's own render pass through a paint callback, so it works with whichever backend
 //! wgpu picked (Metal, Vulkan, DX12 or GL).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use eframe::egui::{Color32, Painter, Rect, Rgba, pos2};
+use eframe::egui::{Color32, Painter, Pos2, Rect, Rgba, pos2};
 use eframe::egui_wgpu::{self, wgpu};
 
 /// Columns travel as an Rgba32Float texture this many columns wide, wrapping into rows.
@@ -24,6 +25,8 @@ const HALO: f32 = 0.05;
 const HALO_FROM: [f32; 2] = [56.0, 96.0];
 /// How opaque the fill of a wave is, from one that is a single line to one so dense that it is a band.
 const FILL: [f32; 2] = [0.3, 0.9];
+/// How opaque the fill under a line is, of the line's own colour.
+const UNDER: f32 = 0.15;
 /// How many columns on either side say how dense a wave is.
 const AROUND: usize = 16;
 
@@ -208,7 +211,25 @@ pub fn trace_that(painter: &Painter, rect: Rect, tint: Tint, stands: Stands, col
         Stands::Over => ([0.0; 2], 0.8),
     };
     let solid = if fill[0] == fill[1] { vec![0.0; columns.len()] } else { solid(&columns) };
-    add(painter, rect, tint, Drawn { bars: false, columns, solid, beside: BESIDE, line: [width * ppp * 0.5, halo(rect.height()), ppp, 0.0], fill: [fill[0], fill[1], opacity * tint.opacity(), 0.0] });
+    let (color, mixed) = match tint {
+        Tint::Flat(c) => (c, 0.0),
+        Tint::Spectrum(_) => (Color32::TRANSPARENT, 1.0),
+        Tint::Loudness(_) => (Color32::TRANSPARENT, 2.0),
+    };
+    let [a, b, c] = tint.colors();
+    let count = columns.len();
+    add(painter, rect, Wave {
+        id: 0,
+        area: false,
+        texels: texels(&columns, &solid),
+        colors: [color, a, b, c],
+        values: [
+            [rect.width() * ppp, rect.height() * ppp, (count - 2 * BESIDE) as f32, BESIDE as f32],
+            [count as f32, mixed, 0.0, 0.0],
+            [width * ppp * 0.5, halo(rect.height()), ppp, 0.0],
+            [fill[0], fill[1], opacity * tint.opacity(), 0.0],
+        ],
+    });
 }
 
 /// Draws the wave that `values` are from one side of `rect` to the other, as a cycle of an oscillator.
@@ -235,12 +256,115 @@ pub fn curve(painter: &Painter, rect: Rect, values: &[f32], color: Color32) {
     });
 }
 
-/// Fills each column between its low and high value in one colour, for levels and meters: `columns`
-/// are those across `rect`.
-pub fn bars(painter: &Painter, rect: Rect, columns: Vec<[f32; 2]>, color: Color32) {
-    let Some(rect) = seen(painter, rect) else { return };
-    let columns: Vec<Column> = columns.into_iter().map(Column::of).collect();
-    add(painter, rect, Tint::Flat(color), Drawn { bars: true, solid: vec![1.0; columns.len()], columns, beside: 0, line: [0.0; 4], fill: [1.0; 4] });
+/// Where an area goes to from the line it begins at.
+#[derive(Clone, Copy)]
+pub enum Until<'a> {
+    /// A height, the same all along.
+    Level(f32),
+    /// Another line, which may cross the first.
+    Line(&'a [Pos2]),
+}
+
+/// Fills what is under `line`, or over it, as far as `level`, for a line that is drawn over it in
+/// `color` itself.
+pub fn under(painter: &Painter, line: &[Pos2], level: f32, color: Color32) {
+    area(painter, line, Until::Level(level), color.gamma_multiply(UNDER));
+}
+
+/// Fills what is between `line`, which goes from left to right, and `until`, all of it in `color` and
+/// each pixel as far as it is covered: the edge is as smooth however steep, and nothing shows where one
+/// column meets the next. A step straight up or down is at the nearest edge of a pixel.
+pub fn area(painter: &Painter, line: &[Pos2], until: Until, color: Color32) {
+    let ppp = painter.ctx().pixels_per_point();
+    let line = in_pixels(line, ppp);
+    let (Some(first), Some(last)) = (line.first(), line.last()) else { return };
+    let other = match until {
+        Until::Level(y) => vec![pos2(first.x, y * ppp), pos2(last.x, y * ppp)],
+        Until::Line(other) => in_pixels(other, ppp),
+    };
+    if line.len() < 2 || other.len() < 2 {
+        return;
+    }
+    let (start, end) = (first.x.max(other[0].x), last.x.min(other[other.len() - 1].x));
+    let [high, low] = line.iter().chain(&other).fold([f32::MAX, f32::MIN], |[high, low], p| [high.min(p.y), low.max(p.y)]);
+    let seen = painter.clip_rect().intersect(painter.ctx().viewport_rect()) * ppp;
+    let rect = Rect::from_min_max(pos2(start.max(seen.left()).floor(), high.max(seen.top()).floor()), pos2(end.min(seen.right()).ceil(), low.min(seen.bottom()).ceil()));
+    if !(rect.width() >= 1.0 && rect.height() >= 1.0) {
+        return;
+    }
+    let texels = pieces(&line, &other, [start, end], rect);
+    let size = [rect.width(), rect.height(), rect.width(), 0.0];
+    add(painter, rect / ppp, Wave { id: 0, area: true, texels, colors: [color; 4], values: [size, [0.0; 4], [0.0; 4], [0.0; 4]] });
+}
+
+/// `line` in pixels: what isn't a number left out, never going back, its steps from pixel to pixel.
+fn in_pixels(line: &[Pos2], ppp: f32) -> Vec<Pos2> {
+    let mut points: Vec<Pos2> = Vec::with_capacity(line.len());
+    for p in line.iter().filter(|p| p.is_finite()) {
+        let (mut x, y) = (p.x * ppp, p.y * ppp);
+        if let Some(before) = points.last_mut() {
+            if x - before.x < 0.01 && (y - before.y).abs() > 1.0 {
+                before.x = before.x.round();
+                x = before.x;
+            }
+            x = x.max(before.x);
+        }
+        points.push(pos2(x, y));
+    }
+    // One before a step may be past where the step was moved to.
+    for k in (1..points.len()).rev() {
+        points[k - 1].x = points[k - 1].x.min(points[k].x);
+    }
+    points
+}
+
+/// Goes along a line from left to right.
+#[derive(Clone, Copy)]
+struct Along<'a> {
+    line: &'a [Pos2],
+    /// Which of its points it is past.
+    at: usize,
+}
+
+impl Along<'_> {
+    /// How high the line is at `x`; where it steps there, `after` the step or before it.
+    fn y(&mut self, x: f32, after: bool) -> f32 {
+        while self.at + 2 < self.line.len() && (self.line[self.at + 1].x < x || after && self.line[self.at + 1].x <= x) {
+            self.at += 1;
+        }
+        let (a, b) = (self.line[self.at], self.line[self.at + 1]);
+        if b.x <= a.x {
+            return if after { b.y } else { a.y };
+        }
+        a.y + (b.y - a.y) * ((x - a.x) / (b.x - a.x)).clamp(0.0, 1.0)
+    }
+
+    /// Its point before `to` that is the furthest off the straight way there from where it is, at
+    /// `from`: how far off, and where.
+    fn bend(&self, from: Pos2, to: Pos2) -> Option<(f32, f32)> {
+        let off = |p: &Pos2| (p.y - from.y - (to.y - from.y) * (p.x - from.x) / (to.x - from.x)).abs();
+        self.line[self.at + 1..].iter().take_while(|p| p.x < to.x).filter(|p| p.x > from.x).map(|p| (off(p), p.x)).max_by(|a, b| a.0.total_cmp(&b.0))
+    }
+}
+
+/// What of the area between two lines is in each column of `rect`, all in pixels, as the shader reads it:
+/// how far down both lines are where it begins there, at one place on the way, and where it ends, and how
+/// much of the column's width is before that place and after it. So a line may have one corner in a column.
+fn pieces(line: &[Pos2], other: &[Pos2], [start, end]: [f32; 2], rect: Rect) -> Vec<[f32; 4]> {
+    let mut lines = [Along { line, at: 0 }, Along { line: other, at: 0 }];
+    let mut texels = Vec::with_capacity(2 * rect.width() as usize);
+    for k in 0..rect.width() as usize {
+        let left = rect.left() + k as f32;
+        let (from, to) = (left.max(start), (left + 1.0).min(end));
+        let begins = lines.each_mut().map(|l| l.y(from, true));
+        let here = lines;
+        let ends = lines.each_mut().map(|l| l.y(to, false));
+        let bend = (0..2).filter_map(|i| here[i].bend(pos2(from, begins[i]), pos2(to, ends[i]))).max_by(|a, b| a.0.total_cmp(&b.0)).map_or(0.5 * (from + to), |b| b.1);
+        let middles = here.map(|mut l| l.y(bend, false));
+        let [a, b] = [0, 1].map(|i| [begins[i], middles[i], ends[i]].map(|y| y - rect.top()));
+        texels.extend([[a[0], a[1], a[2], bend - from], [b[0], b[1], b[2], to - bend]]);
+    }
+    texels
 }
 
 /// `rect` from pixel to pixel across, if any of it is in sight.
@@ -251,41 +375,9 @@ fn seen(painter: &Painter, rect: Rect) -> Option<Rect> {
     (rect.width() > 0.0 && rect.height() > 0.0 && painter.clip_rect().intersects(rect)).then_some(rect)
 }
 
-/// How a wave is drawn, as `waveform.wgsl` takes it.
-struct Drawn {
-    bars: bool,
-    columns: Vec<Column>,
-    solid: Vec<f32>,
-    beside: usize,
-    line: [f32; 4],
-    fill: [f32; 4],
-}
-
-fn add(painter: &Painter, rect: Rect, tint: Tint, drawn: Drawn) {
+fn add(painter: &Painter, rect: Rect, wave: Wave) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let ppp = painter.ctx().pixels_per_point();
-    let color = match tint {
-        Tint::Flat(c) => c,
-        _ => Color32::TRANSPARENT,
-    };
-    let count = drawn.columns.len();
-    let wave = Wave {
-        id: NEXT.fetch_add(1, Ordering::Relaxed),
-        bars: drawn.bars,
-        texels: texels(&drawn.columns, &drawn.solid),
-        colors: [color, tint.colors()[0], tint.colors()[1], tint.colors()[2]],
-        values: [
-            [rect.width() * ppp, rect.height() * ppp, (count - 2 * drawn.beside) as f32, drawn.beside as f32],
-            [count as f32, match tint {
-                Tint::Flat(_) => 0.0,
-                Tint::Spectrum(_) => 1.0,
-                Tint::Loudness(_) => 2.0,
-            }, 0.0, 0.0],
-            drawn.line,
-            drawn.fill,
-        ],
-    };
-    painter.add(egui_wgpu::Callback::new_paint_callback(rect, wave));
+    painter.add(egui_wgpu::Callback::new_paint_callback(rect, Wave { id: NEXT.fetch_add(1, Ordering::Relaxed), ..wave }));
 }
 
 /// The columns as the shader reads them.
@@ -297,9 +389,10 @@ fn texels(columns: &[Column], solid: &[f32]) -> Vec<[f32; 4]> {
     columns.iter().zip(solid).map(texel).collect()
 }
 
+/// A trace or an area, as `waveform.wgsl` takes it.
 struct Wave {
     id: u64,
-    bars: bool,
+    area: bool,
     texels: Vec<[f32; 4]>,
     colors: [Color32; 4],
     values: [[f32; 4]; 4],
@@ -308,7 +401,7 @@ struct Wave {
 /// What the waves of a frame are drawn with. All of them share one texture and one buffer, sent
 /// together: hundreds of clips cost hardly more to get ready than one.
 struct Pipeline {
-    /// The trace's and the bars'.
+    /// The trace's and the area's.
     pipelines: [wgpu::RenderPipeline; 2],
     layout: wgpu::BindGroupLayout,
     srgb: bool,
@@ -385,7 +478,7 @@ impl Pipeline {
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("waveform"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
         // egui blends premultiplied colour, so the waveform does too.
         let premultiplied = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
-        let pipelines = [("vs_trace", "fs_trace"), ("vs_bars", "fs_bars")].map(|(vertex, fragment)| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipelines = [("vs_trace", "fs_trace"), ("vs_area", "fs_area")].map(|(vertex, fragment)| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("waveform"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: Some(vertex), compilation_options: Default::default(), buffers: &[] },
@@ -456,7 +549,7 @@ impl egui_wgpu::CallbackTrait for Wave {
     fn paint(&self, _info: eframe::egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
         let Some(p) = resources.get::<Pipeline>() else { return };
         let (Some(place), Some(shared)) = (p.places.get(&self.id), &p.shared) else { return };
-        pass.set_pipeline(&p.pipelines[self.bars as usize]);
+        pass.set_pipeline(&p.pipelines[self.area as usize]);
         pass.set_bind_group(0, &shared.group, &[place * STRIDE as u32]);
         pass.draw(0..4, 0..self.values[0][2] as u32);
     }
@@ -548,8 +641,91 @@ mod tests {
         let most = |x: usize| column(&drawn, x).into_iter().fold(0.0f32, f32::max);
         assert!(most(0) > 0.95 && most(98) > 0.95 && most(151) > 0.95, "{} {} {}", most(0), most(98), most(151));
         assert!((103..147).all(|x| most(x) == 0.0), "nothing in the gap");
-        let bars = picture([300, 80], 1.0, |painter, rect| bars(painter, rect, (0..300).map(|k| if k % 2 == 0 { [-1.0, 0.0] } else { [1.0, -1.0] }).collect(), Color32::WHITE));
-        assert!((0..300).all(|x| (column(&bars, x)[60] > 0.99) == (x % 2 == 0) && column(&bars, x)[20] == 0.0), "each bar on its own");
+    }
+
+    /// How much of each pixel is between two lines, found by looking at many places in it.
+    fn covered(size: [u32; 2], ppp: f32, line: &[Pos2], until: Until) -> Vec<Vec<f32>> {
+        const PLACES: usize = 32;
+        let at = |line: &[Pos2], x: f32| {
+            let k = line.windows(2).position(|w| (w[0].x..w[1].x).contains(&x))?;
+            let (a, b) = (line[k], line[k + 1]);
+            Some(a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x))
+        };
+        let mut all = vec![vec![0.0; size[0] as usize]; size[1] as usize];
+        for x in 0..size[0] as usize * PLACES {
+            let place = (x as f32 + 0.5) / PLACES as f32 / ppp;
+            let other = match until {
+                Until::Level(y) => Some(y),
+                Until::Line(other) => at(other, place),
+            };
+            let (Some(a), Some(b)) = (at(line, place), other) else { continue };
+            for (y, row) in all.iter_mut().enumerate() {
+                let within = |v: f32| (v * ppp).clamp(y as f32, y as f32 + 1.0);
+                row[x / PLACES] += (within(a) - within(b)).abs() / PLACES as f32;
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn an_area_covers_each_pixel_as_far_as_it_is_in_it() {
+        let wave = |from: f32, to: f32, step: f32, y: &dyn Fn(f32) -> f32| {
+            let count = ((to - from) / step).round() as usize;
+            (0..=count).map(|k| from + (to - from) * k as f32 / count as f32).map(|x| pos2(x, y(x))).collect::<Vec<Pos2>>()
+        };
+        let bell = |x: f32| 45.0 - 40.0 * (-((x - 50.3) / 4.0).powi(2)).exp();
+        let across = |x: f32| 30.0 + 25.0 * (x * 0.21).sin();
+        let slow = |x: f32| 31.3 + 0.02 * x;
+        for ppp in [1.0, 1.5, 2.0, 3.0] {
+            let size = [(100.0 * ppp) as u32, (60.0 * ppp) as u32];
+            let (curve, base) = (wave(3.3, 95.6, 1.0, &bell), wave(3.3, 95.6, 2.3, &slow));
+            let swings = wave(3.3, 95.6, 1.5, &across);
+            // A slope, one nearly upright, a tip between two pixels, and past every side.
+            let tips = [pos2(-20.0, 70.0), pos2(20.2, 10.1), pos2(21.1, 50.0), pos2(40.4, 49.5), pos2(41.3, 5.2), pos2(42.4, 49.5), pos2(130.0, -30.0)];
+            for (name, line, until) in [
+                ("a bell", &curve[..], Until::Level(45.0)),
+                ("a bell from the top", &curve[..], Until::Level(0.0)),
+                ("two that cross", &swings[..], Until::Line(&base)),
+                ("one that crosses a level", &swings[..], Until::Level(30.0)),
+                ("tips", &tips[..], Until::Level(48.2)),
+            ] {
+                let drawn = picture(size, ppp, |painter, _| area(painter, line, until, Color32::WHITE));
+                let wanted = covered(size, ppp, line, until);
+                let off = |x: usize, y: usize| (drawn[y][x][3] - wanted[y][x]).abs();
+                let worst = (0..size[0] as usize).flat_map(|x| (0..size[1] as usize).map(move |y| (x, y))).max_by(|a, b| off(a.0, a.1).total_cmp(&off(b.0, b.1))).unwrap();
+                assert!(off(worst.0, worst.1) < 0.04, "{name} at {ppp}: {} instead of {} at {worst:?}", drawn[worst.1][worst.0][3], wanted[worst.1][worst.0]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_translucent_area_is_even_and_its_steps_are_sharp() {
+        let steps = [pos2(0.0, 10.0), pos2(20.3, 10.0), pos2(20.3, 40.0), pos2(33.4, 40.0), pos2(33.4, 5.0), pos2(60.0, 5.0)];
+        for ppp in [1.0, 2.0] {
+            let drawn = picture([(60.0 * ppp) as u32, (50.0 * ppp) as u32], ppp, |painter, _| under(painter, &steps, 50.0, Color32::WHITE));
+            let row = |y: f32| drawn[(y * ppp) as usize].iter().map(|p| p[3]).collect::<Vec<f32>>();
+            assert!(row(45.0).iter().all(|a| (a - UNDER).abs() < 0.004), "nothing shows between columns: {:?}", row(45.0));
+            assert!(row(25.0).iter().all(|a| *a == 0.0 || (a - UNDER).abs() < 0.004), "nor half a column at a step: {:?}", row(25.0));
+            assert_eq!(row(25.0).iter().filter(|a| **a == 0.0).count(), ((33.4 * ppp).round() - (20.3 * ppp).round()) as usize);
+        }
+    }
+
+    #[test]
+    fn an_area_stays_in_what_is_seen_and_takes_any_line() {
+        let line = [pos2(-1e6, 20.0), pos2(f32::NAN, 3.0), pos2(1e6, 20.0)];
+        let drawn = picture([100, 50], 1.0, |painter, _| area(&painter.with_clip_rect(Rect::from_min_max(pos2(10.0, 0.0), pos2(30.0, 30.0))), &line, Until::Level(1e6), Color32::WHITE));
+        for (y, row) in drawn.iter().enumerate() {
+            for (x, pixel) in row.iter().enumerate() {
+                assert_eq!(pixel[3] > 0.99, (10..30).contains(&x) && (20..30).contains(&y), "at {x}, {y}");
+            }
+        }
+        let nothing = picture([20, 20], 1.0, |painter, _| {
+            for line in [&[][..], &[pos2(3.0, 3.0)], &[pos2(3.0, 3.0), pos2(3.0, 9.0)], &[pos2(50.0, 3.0), pos2(90.0, 9.0)]] {
+                area(painter, line, Until::Level(15.0), Color32::WHITE);
+            }
+            area(painter, &[pos2(0.0, 3.0), pos2(9.0, 3.0)], Until::Line(&[]), Color32::WHITE);
+        });
+        assert!(nothing.iter().flatten().all(|p| p[3] == 0.0));
     }
 
     #[test]

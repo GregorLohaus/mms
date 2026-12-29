@@ -237,6 +237,11 @@ impl Desktop {
         (!hwnd.is_null() && is_inside(hwnd) && unsafe { GetClientRect(hwnd, &mut rect) } != 0).then_some((rect.right as u32, rect.bottom as u32))
     }
 
+    /// Has an editor in mms's window be of a size, for the plugin to follow or to make another.
+    pub fn ask(&self, window: Handle, width: u32, height: u32, resizable: bool) {
+        self.resize(window, width, height, resizable);
+    }
+
     /// Puts an editor that is in mms's window where `place` says, or hides it.
     pub fn place(&self, window: Handle, place: Option<Place>) {
         let hwnd = window as HWND;

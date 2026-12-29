@@ -8,6 +8,7 @@ use super::piano::{Mark, Piano, Shown};
 use super::synth_editor::{choice, knobs, value};
 use super::theme;
 use super::transfer::Transfer;
+use super::waveform::{Until, area};
 use super::widgets::{self, Handle, Table, handles};
 use crate::audio::dsp::NoteOn;
 use crate::audio::note_fx::Flow;
@@ -186,10 +187,8 @@ fn keys(table: &mut Table<'_>, params: &[f32], settings: &Settings, notes: &[Pla
     let middle = settings.along(0.5);
     let line = |pitch: f32| settings.out(middle, pitch as f64, 0.0) as f32;
     if settings.random > 0.0 {
-        for pitch in 0..128 {
-            let [low, high] = settings.spread(middle, pitch as f64).map(|to| to as f32);
-            painter.rect_filled(Rect::from_two_pos(at(pitch as f32 - 0.5, low), at(pitch as f32 + 0.5, high)), 0.0, color.gamma_multiply(CHANCE));
-        }
+        let [low, high] = [0, 1].map(|end| (0..128).map(|p| at(p as f32, settings.spread(middle, p as f64)[end] as f32)).collect::<Vec<_>>());
+        area(&painter, &low, Until::Line(&high), color.gamma_multiply(CHANCE));
     }
     painter.add(Shape::line((0..128).map(|p| at(p as f32, line(p as f32))).collect(), Stroke::new(1.5_f32, color)));
     for n in notes {

@@ -9,6 +9,7 @@ use super::duck_editor::{Lane, scope, scope_over};
 use super::fx_editor::{PLOT_H, SCOPE_H, SIDE_W, latest, set};
 use super::response::Response;
 use super::spectrum::{self, log_x, x_hz};
+use super::waveform::{Until, area, under};
 use super::synth_editor::{GrainPlace, choice, grain_picture, grains_of, knobs, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles};
@@ -110,9 +111,7 @@ pub(super) fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, sessio
             let catch = params[f::CATCH];
             let hears = |ms: f32| if spectral { heard_of(ms - catch, params[f::SPAN], session.tap_rate) } else { ((ms <= catch) as usize as f32) * 0.5 };
             let hill: Vec<Pos2> = (0..=rect.width() as usize).map(|i| rect.left() + i as f32).map(|x| pos2(x, foot - tall * 0.8 * hears(SHOWN[0] + (x - rect.left()) / rect.width() * (SHOWN[1] - SHOWN[0])))).collect();
-            for pair in hill.windows(2).filter(|p| p[0].y < foot || p[1].y < foot) {
-                painter.add(Shape::convex_polygon(vec![pair[0], pair[1], pos2(pair[1].x, foot), pos2(pair[0].x, foot)], theme::text_dim().gamma_multiply(0.25), Stroke::NONE));
-            }
+            under(&painter, &hill, foot, theme::text_dim());
             painter.add(Shape::line(hill, Stroke::new(1.0_f32, theme::text_dim())));
             // What is held, coming in.
             let (there, fade) = (ready(&params, session.tap_rate), params[if when == f::ONCE { f::FADE_IN } else { f::CROSSFADE }].max(5.0));
@@ -197,10 +196,8 @@ fn heard_of(ms: f32, span: f32, rate: f32) -> f32 {
 
 /// A sound as how loud each stretch of it is, about the middle of `rect`.
 fn stretches(painter: &Painter, rect: Rect, wave: &[f32], color: eframe::egui::Color32) {
-    let wide = rect.width() / wave.len() as f32;
     let most = wave.iter().copied().fold(0.25, f32::max);
-    for (k, level) in wave.iter().enumerate() {
-        let (x, half) = (rect.left() + k as f32 * wide, (level / most * rect.height() * 0.42).max(0.5));
-        painter.rect_filled(Rect::from_min_max(pos2(x, rect.center().y - half), pos2(x + (wide - 1.0).max(1.0), rect.center().y + half)), 0.0, color);
-    }
+    let across = |k: usize| rect.left() + k as f32 / (wave.len() - 1).max(1) as f32 * rect.width();
+    let edge = |side: f32| -> Vec<Pos2> { wave.iter().enumerate().map(|(k, level)| pos2(across(k), rect.center().y + side * (level / most * rect.height() * 0.42).max(0.5))).collect() };
+    area(painter, &edge(-1.0), Until::Line(&edge(1.0)), color);
 }

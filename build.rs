@@ -3,8 +3,17 @@ fn main() {
     cc::Build::new().file("src/ofx/varargs.c").warnings(true).compile("ofx_varargs");
     built_in_themes();
     built_in_presets();
+    editors_inside();
     #[cfg(windows)]
     icon();
+}
+
+/// `cfg(editors_inside)`: plugins' editors are in windows of mms's own there (src/ui/plugin_window.rs).
+fn editors_inside() {
+    println!("cargo:rustc-check-cfg=cfg(editors_inside)");
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("windows" | "macos")) {
+        println!("cargo:rustc-cfg=editors_inside");
+    }
 }
 
 /// Gives mms.exe its icon, and what its properties say of it.

@@ -190,9 +190,7 @@ fn ring_graph(table: &mut Table<'_>, track: &mut Track, device: Uid, color: Colo
     painter.hline(plot.x_range(), y(1.0), Stroke::new(1.0_f32, theme::grid_beat()));
     painter.vline(plot.center().x, plot.y_range(), Stroke::new(1.0_f32, theme::grid_sub()));
     let points = [0.0, 0.5, 1.0].map(on);
-    for pair in points.windows(2) {
-        painter.add(egui::Shape::convex_polygon(vec![pos2(pair[0].x, plot.top()), pos2(pair[1].x, plot.top()), pair[1], pair[0]], color.gamma_multiply(0.15), Stroke::NONE));
-    }
+    super::waveform::under(&painter, &points, plot.top(), color);
     painter.add(egui::Shape::line(points.to_vec(), Stroke::new(1.8_f32, color)));
     if let Some(p) = live {
         // As far to either side as the wave goes now.

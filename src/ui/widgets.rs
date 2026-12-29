@@ -1871,7 +1871,7 @@ pub fn panel<R>(opener: &Response, id: egui::Id, opens: Opener, add: impl FnOnce
         // what it opened over itself; not by the click that opened it, nor an Escape that left
         // something in it.
         open |= state.busy && ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        state.open = open && inner.as_ref().is_some_and(|i| opened || !clicked_away(&ctx, i.response.layer_id));
+        state.open = open && inner.as_ref().is_some_and(|i| opened || !(clicked_away(&ctx, i.response.layer_id) || left(&ctx)));
         state.busy = typed_in(&ctx).is_some() || egui::Popup::is_any_open(&ctx);
         let pass = ctx.cumulative_pass_nr();
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("panel_shown"), pass));
@@ -1879,6 +1879,27 @@ pub fn panel<R>(opener: &Response, id: egui::Id, opens: Opener, add: impl FnOnce
     }
     ctx.data_mut(|d| d.insert_temp(key, state));
     shown
+}
+
+fn left_id() -> egui::Id {
+    egui::Id::new("left_for_a_plugin")
+}
+
+/// Closes what is open over the window and leaves the field typed in, as a click beside them does: for one
+/// on a plugin, which egui doesn't hear of.
+#[cfg(editors_inside)]
+pub fn leave(ctx: &egui::Context) {
+    egui::Popup::close_all(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(left_id(), pass));
+    ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
+    ctx.request_repaint();
+}
+
+/// Whether `leave` was called in this pass or, for what was drawn before that, in the last.
+fn left(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(left_id())).is_some_and(|pass| pass + 1 >= now)
 }
 
 /// Whether a popup is open: one of egui's (a menu, a drop-down's list) or a `panel`.
@@ -3051,13 +3072,13 @@ pub fn loudness(ui: &mut Ui, rect: Rect, id: egui::Id, reading: &crate::audio::m
         }
         let steps = (rest.width() as usize).min(history.len());
         let x = |k: usize| rest.right() - k as f32;
-        let mut mesh = egui::Mesh::default();
-        let fill = theme::accent().gamma_multiply(0.35);
+        let newest: Vec<_> = history.iter().rev().take(steps).enumerate().collect();
+        for part in newest.split(|(_, [_, short])| !short.is_some_and(|s| s > LOUDNESS_FLOOR)) {
+            let loud: Vec<Pos2> = part.iter().rev().filter_map(|(k, [_, short])| short.map(|s| pos2(x(*k), y_of(rest, s)))).collect();
+            waveform::area(&painter, &loud, waveform::Until::Level(rest.bottom()), theme::accent().gamma_multiply(0.35));
+        }
         let mut line = Vec::new();
-        for (k, [momentary, short]) in history.iter().rev().take(steps).enumerate() {
-            if let Some(s) = short.filter(|s| *s > LOUDNESS_FLOOR) {
-                mesh.add_colored_rect(Rect::from_min_max(pos2(x(k + 1), y_of(rest, s)), pos2(x(k), rest.bottom())), fill);
-            }
+        for (k, [momentary, _]) in newest {
             match momentary.filter(|m| *m > LOUDNESS_FLOOR) {
                 Some(m) => line.push(pos2(x(k), y_of(rest, m))),
                 None if line.len() > 1 => {
@@ -3066,7 +3087,6 @@ pub fn loudness(ui: &mut Ui, rect: Rect, id: egui::Id, reading: &crate::audio::m
                 None => line.clear(),
             }
         }
-        painter.add(Shape::mesh(mesh));
         if line.len() > 1 {
             painter.add(Shape::line(line, Stroke::new(1.0_f32, theme::text())));
         }

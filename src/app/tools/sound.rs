@@ -139,9 +139,9 @@ pub static DEVICES: Tool<Run> = Tool {
             }
             done()
         }),
-        changes("editor_window", "pins the window of a device's editor, so that it stays when the user clicks a panel, or collapses it to its title bar, which stays too; a plugin's only on Windows, where it is in one of mms's", &[DEVICE, PINNED, COLLAPSED], |app, _, args| {
+        changes("editor_window", "pins the window of a device's editor, so that it stays when the user clicks a panel, or collapses it to its title bar, which stays too; a plugin's not on Linux or in a process of its own", &[DEVICE, PINNED, COLLAPSED], |app, _, args| {
             let (_, device) = app.device_at(args)?;
-            if !has_editor(device) && !(device.plugin.is_some() && crate::plugin::Plugins::EDITORS_INSIDE) {
+            if !has_editor(device) && !(device.plugin.is_some() && app.audio.plugins.editor_inside(device.id)) {
                 return Err("its editor is no window of mms's".into());
             }
             let standing = app.session.standing.entry((device.id, None)).or_default();

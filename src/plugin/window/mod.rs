@@ -15,6 +15,8 @@ pub use win32::{Desktop, keep_key};
 #[cfg(target_os = "macos")]
 mod cocoa;
 #[cfg(target_os = "macos")]
+mod cocoa_inside;
+#[cfg(target_os = "macos")]
 pub use cocoa::{Desktop, front_process, run_loop, with_pool};
 
 /// Runs `f`; only macOS needs an autorelease pool around it.
@@ -39,13 +41,13 @@ pub enum WindowEvent {
     Close(Handle),
     Resized(Handle, u32, u32),
     /// Pressed with the mouse, in what the plugin draws.
-    #[cfg(windows)]
+    #[cfg(editors_inside)]
     Clicked(Handle),
 }
 
 /// Where an editor is that is in a window of mms's (see `Desktop::place`), in pixels from the top left of
 /// what mms draws on.
-#[cfg(windows)]
+#[cfg(editors_inside)]
 #[derive(Clone, PartialEq, Debug)]
 pub struct Place {
     /// Its top left corner.

@@ -43,8 +43,8 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             for (i, pair) in curve.windows(2).enumerate() {
                 let grey = Color32::from_gray((i as f32 / 79.0 * 255.0) as u8);
                 painter.rect_filled(Rect::from_min_max(pos2(pair[0].x, plot.bottom() + 4.0), pos2(pair[1].x + 0.5, plot.bottom() + 4.0 + SCALE_H)), 0.0, grey);
-                painter.add(Shape::convex_polygon(vec![pair[0], pair[1], pos2(pair[1].x, plot.bottom()), pos2(pair[0].x, plot.bottom())], accent.gamma_multiply(0.18), Stroke::NONE));
             }
+            super::waveform::under(&painter, &curve, plot.bottom(), accent);
             painter.add(Shape::line(curve, Stroke::new(2.0_f32, accent)));
             let start = glow.threshold * (1.0 - glow.knee);
             let held = handles(&painter, &response, &[Handle::new(g::THRESHOLD, "Threshold", at(glow.threshold, glow.over(glow.threshold).clamp(0.0, 1.0)), accent), Handle::new(g::KNEE, "Knee", at(start, 0.0), accent).bends()]);

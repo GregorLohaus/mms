@@ -5,11 +5,12 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::axis::{self, TimeAxis};
 use super::clip_editor::{Span, shade_outside, spans};
 use super::piano_roll::{PianoRoll, note_name};
+use super::waveform::{Until, area};
 use super::{theme, widgets};
 use crate::audio_data::AudioBuffer;
 use crate::keymap::{self, Action};
@@ -478,7 +479,7 @@ impl PitchView {
                 let loud = clip.sounding(c, spb).into_iter().find(|t| t.0 == s.take).and_then(|(_, at, _)| v.buffer.range(at * rate - 0.004 * rate, at * rate + 0.004 * rate)).map_or(0.0, |[lo, hi]| (-lo).max(hi));
                 0.5 * roll.note_h * (THIN + THICK * (loud * gain / loudest).min(1.2))
             };
-            rows.add(blob(x0.max(grid.left() - 4.0), x1.min(grid.right() + 4.0), y, &half, fill.gamma_multiply(if picked { 0.75 } else { 0.6 })));
+            blob(&rows, x0.max(grid.left() - 4.0), x1.min(grid.right() + 4.0), y, &half, fill.gamma_multiply(if picked { 0.75 } else { 0.6 }));
             for x in [x0, x1] {
                 let h = half(x);
                 rows.line_segment([pos2(x, y - h), pos2(x, y + h)], Stroke::new(1.0_f32, fill));
@@ -550,19 +551,9 @@ impl PitchView {
 }
 
 /// A bar from `x0` to `x1` about `y`, as thick at each place as `half` says, twice.
-fn blob(x0: f32, x1: f32, y: f32, half: &dyn Fn(f32) -> f32, color: Color32) -> Shape {
-    let mut mesh = Mesh::default();
+fn blob(painter: &Painter, x0: f32, x1: f32, y: f32, half: &dyn Fn(f32) -> f32, color: Color32) {
     let steps = ((x1 - x0) / 2.0).ceil().max(1.0) as u32;
-    for k in 0..=steps {
-        let x = x0 + (x1 - x0) * k as f32 / steps as f32;
-        let h = half(x);
-        mesh.colored_vertex(pos2(x, y - h), color);
-        mesh.colored_vertex(pos2(x, y + h), color);
-        if k > 0 {
-            let i = 2 * k;
-            mesh.add_triangle(i - 2, i - 1, i);
-            mesh.add_triangle(i - 1, i, i + 1);
-        }
-    }
-    Shape::mesh(mesh)
+    let halves = (0..=steps).map(|k| x0 + (x1 - x0) * k as f32 / steps as f32).map(|x| (x, half(x)));
+    let (above, below): (Vec<Pos2>, Vec<Pos2>) = halves.map(|(x, h)| (pos2(x, y - h), pos2(x, y + h))).unzip();
+    area(painter, &above, Until::Line(&below), color);
 }

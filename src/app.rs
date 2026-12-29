@@ -832,16 +832,40 @@ impl App {
 
     /// Has mms's window go on as the one in front while a plugin's editor in it has the keyboard, which to the
     /// system isn't its own: the keys that play notes play on, those held down too.
-    #[cfg(windows)]
-    fn keep_focus(&mut self, input: &mut egui::RawInput) {
+    #[cfg(editors_inside)]
+    fn keep_focus(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.audio.plugins.keep_keys(self.session.keys.on);
+        #[cfg(windows)]
+        Self::keep_focused(input, self.session.keys.on);
+        // The pointer is mms's only where a plugin isn't what one sees, or while it drags something of mms's.
+        #[cfg(target_os = "macos")]
+        if !ctx.input(|i| i.pointer.any_down()) {
+            let scale = ctx.pixels_per_point();
+            let plugin_at = |at: egui::Pos2| self.audio.plugins.editor_at(at.x * scale, at.y * scale);
+            // One has come to where it was.
+            if ctx.input(|i| i.pointer.latest_pos()).is_some_and(plugin_at) {
+                input.events.insert(0, egui::Event::PointerGone);
+            }
+            for event in &mut input.events {
+                match event {
+                    egui::Event::PointerMoved(at) if plugin_at(*at) => *event = egui::Event::PointerGone,
+                    egui::Event::PointerButton { pressed: true, .. } => break,
+                    _ => {}
+                }
+            }
+        }
+        #[cfg(windows)]
+        let _ = ctx;
+    }
+
+    #[cfg(windows)]
+    fn keep_focused(input: &mut egui::RawInput, keys: bool) {
         if !crate::platform::guest_has_keyboard() {
             return;
         }
         input.focused = true;
         // As it goes the keys count as let go of, which they aren't: the plugins' thread hands them on.
         if input.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))) {
-            let keys = self.session.keys.on;
             input.events.retain(|e| !matches!(e, egui::Event::WindowFocused(_)) && !(keys && matches!(e, egui::Event::Key { pressed: false, .. })));
         }
     }
@@ -1378,8 +1402,8 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        #[cfg(windows)]
-        self.keep_focus(raw_input);
+        #[cfg(editors_inside)]
+        self.keep_focus(ctx, raw_input);
         self.title_bar.release(raw_input);
         if let Some((modifiers, events)) = self.input_queue.pop_front() {
             raw_input.modifiers = modifiers;
@@ -1481,7 +1505,7 @@ impl eframe::App for App {
 
         crate::ui::settings::show(ctx, session);
         crate::ui::synth_editor::show(ctx, project, session, video);
-        #[cfg(windows)]
+        #[cfg(editors_inside)]
         let plugin_windows = crate::ui::plugin_window::show(ctx, project, session, &mut audio.plugins);
         crate::ui::render_dialog::show(ctx, project, session, &name);
         crate::ui::multiplayer::show(ctx, session);
@@ -1736,7 +1760,7 @@ impl eframe::App for App {
         self.video.collect();
         self.sync_audio(ctx);
         self.report(ctx);
-        #[cfg(windows)]
+        #[cfg(editors_inside)]
         crate::ui::plugin_window::put(ctx, plugin_windows, &mut self.audio.plugins);
         self.session.people.paint(ctx);
         cursor::paint(ctx);

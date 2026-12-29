@@ -8,6 +8,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Sense, Strok
 
 use super::automation::Span;
 use super::axis::SongTime;
+use super::waveform::{Until, area};
 use super::widgets::{self, Table};
 use super::theme;
 use crate::audio::heard::Heard;
@@ -325,12 +326,9 @@ fn follow_graph(table: &mut Table<'_>, follow: &mut Follow, (device, id): (Uid, 
     }
     let x = |i: usize| rect.left() + i as f32 / (trace.len() - 1).max(1) as f32 * rect.width();
     // How loud it was, from the foot up, and where that put it over it, as a line from none to all.
-    for (i, t) in trace.iter().enumerate() {
-        if let Some((level, _)) = t {
-            painter.vline(x(i), egui::Rangef::new(y(*level), rect.bottom()), Stroke::new(2.0_f32, theme::text_dim().gamma_multiply(0.35)));
-        }
-    }
     for part in trace.iter().enumerate().collect::<Vec<_>>().split(|(_, t)| t.is_none()) {
+        let loud: Vec<_> = part.iter().filter_map(|(i, t)| t.map(|(level, _)| pos2(x(*i), y(level)))).collect();
+        area(&painter, &loud, Until::Level(rect.bottom()), theme::text_dim().gamma_multiply(0.35));
         let line = part.iter().filter_map(|(i, t)| t.map(|(_, value)| pos2(x(*i), rect.bottom() - 2.0 - value * (rect.height() - 4.0)))).collect();
         painter.add(egui::Shape::line(line, Stroke::new(1.5_f32, tint)));
     }

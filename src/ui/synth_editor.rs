@@ -8,7 +8,7 @@ use super::filter_plot::{Drawn, RANGE, dropped};
 use super::fx_editor::set;
 use super::response::Response;
 use super::theme;
-use super::waveform;
+use super::waveform::{self, Until};
 use super::widgets::{self, Blocks, Handle, Table, handles};
 use crate::audio::voices::EnvShape;
 use crate::media_cache::MediaCache;
@@ -137,7 +137,7 @@ pub(super) fn grain_picture(painter: &egui::Painter, rect: Rect, place: &GrainPl
                 pos2(x(a + (b - a) * t).clamp(rect.left(), rect.right()), rect.bottom() - w * height)
             })
             .collect();
-        painter.add(Shape::convex_polygon(points.clone(), fill, Stroke::NONE));
+        waveform::area(painter, &points, Until::Level(rect.bottom()), fill);
         painter.add(Shape::line(points, stroke));
     };
     let tall = rect.height() * 0.8;
@@ -189,9 +189,7 @@ fn envelope(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let mut points = bent(rect.left(), peak, &|x| shape.rise(x));
     points.extend(bent(held, down, &|x| ts as f64 + (1.0 - ts as f64) * shape.fall(x)));
     points.extend(bent(off, over, &|x| ts as f64 * shape.fall(x)));
-    for pair in points.windows(2) {
-        painter.add(Shape::convex_polygon(vec![pair[0], pair[1], pos2(pair[1].x, rect.bottom()), pos2(pair[0].x, rect.bottom())], color.gamma_multiply(0.12), Stroke::NONE));
-    }
+    waveform::under(&painter, &points, rect.bottom(), color);
     points.push(rect.right_bottom());
     painter.add(Shape::line(points, Stroke::new(1.6_f32, color)));
     let grips = [

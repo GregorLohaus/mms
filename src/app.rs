@@ -836,7 +836,20 @@ impl App {
     fn keep_focus(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.audio.plugins.keep_keys(self.session.keys.on);
         #[cfg(windows)]
-        Self::keep_focused(input, self.session.keys.on);
+        Self::keep_focused(input, self.session.keys.on, crate::platform::guest_has_keyboard());
+        #[cfg(target_os = "linux")]
+        {
+            Self::keep_focused(input, self.session.keys.on, self.audio.plugins.guest_has_keyboard());
+            if let Some((modifiers, typed)) = self.audio.plugins.typed()
+                && !typed.is_empty()
+            {
+                input.modifiers = modifiers;
+                input.events.extend(typed);
+            }
+            if ctx.input(|i| i.pointer.any_down()) {
+                input.events.retain(|e| !matches!(e, egui::Event::PointerGone));
+            }
+        }
         // The pointer is mms's only where a plugin isn't what one sees, or while it drags something of mms's.
         #[cfg(target_os = "macos")]
         if !ctx.input(|i| i.pointer.any_down()) {
@@ -858,9 +871,9 @@ impl App {
         let _ = ctx;
     }
 
-    #[cfg(windows)]
-    fn keep_focused(input: &mut egui::RawInput, keys: bool) {
-        if !crate::platform::guest_has_keyboard() {
+    #[cfg(any(windows, target_os = "linux"))]
+    fn keep_focused(input: &mut egui::RawInput, keys: bool, guest: bool) {
+        if !guest {
             return;
         }
         input.focused = true;

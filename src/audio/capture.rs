@@ -12,9 +12,34 @@ pub struct Opened {
     pub channels: u16,
 }
 
-/// The input devices of `host`, by name.
+/// The input devices of `host`, by name. PipeWire lists each output among them too, which records what it
+/// plays, and what other programs record; neither is an input to choose.
 pub fn input_devices(host: cpal::HostId) -> Vec<String> {
-    cpal::host_from_id(host).ok().and_then(|h| h.input_devices().ok()).map(|devices| devices.map(|d| d.to_string()).collect()).unwrap_or_default()
+    let Ok(host) = cpal::host_from_id(host) else { return Vec::new() };
+    let pipewire = is(&host, "pipewire");
+    let source = |d: &cpal::Device| !pipewire || (!d.supports_output() && node(d).is_some_and(|n| n != "input_default") && d.to_string() != "unknown");
+    host.input_devices().map(|devices| devices.filter(source).map(|d| d.to_string()).collect()).unwrap_or_default()
+}
+
+fn is(host: &cpal::Host, name: &str) -> bool {
+    host.id().to_string() == name
+}
+
+/// What the host calls a device within itself: on PipeWire and PulseAudio the name of its node.
+fn node(device: &cpal::Device) -> Option<String> {
+    device.id().ok().map(|id| id.id().to_owned())
+}
+
+/// The inputs of the same audio interface as `output`, where it has them. PipeWire and PulseAudio have
+/// those apart, of the same card: `alsa_input.<card>.<profile>` beside `alsa_output.<card>.<profile>`.
+/// PipeWire's outputs say they have inputs too, but they record what the output plays.
+fn own_inputs(host: &cpal::Host, output: cpal::Device) -> Option<cpal::Device> {
+    if !is(host, "pipewire") && !is(host, "pulseaudio") {
+        return output.supports_input().then_some(output);
+    }
+    let card = |d: &cpal::Device, prefix: &str| node(d)?.strip_prefix(prefix)?.rsplit_once('.').map(|(card, _)| card.to_owned());
+    let card_of_output = card(&output, "alsa_output.")?;
+    host.input_devices().ok()?.find(|d| card(d, "alsa_input.").is_some_and(|c| c == card_of_output))
 }
 
 /// Whether only one device of `host` can be used at a time, in and out: as with ASIO, whose other devices
@@ -46,7 +71,7 @@ fn choose(host: &cpal::Host, wanted: Option<&str>, output: Option<&str>) -> Resu
         Some(name) => host.output_devices().ok().and_then(|mut all| all.find(|d| d.to_string() == name)),
         None => host.default_output_device(),
     };
-    if let Some(device) = output.filter(|d| d.supports_input()) {
+    if let Some(device) = output.and_then(|o| own_inputs(host, o)) {
         return Ok(device);
     }
     host.default_input_device().ok_or_else(|| "No input device".into())
@@ -191,16 +216,22 @@ mod system {
     }
 }
 
-/// On Linux the monitor of an output (PulseAudio's and PipeWire's "Monitor of …" sources), where
-/// the host lists one among its inputs.
+/// On Linux what the default output plays: PipeWire's default sink recorded, PulseAudio's monitor of the
+/// default output. It holds mms's own sound as well, as on Windows.
 #[cfg(not(any(target_os = "macos", windows)))]
 mod system {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     use super::super::input::Reader;
+    use super::{is, node};
 
     fn monitor(host: &cpal::Host) -> Option<cpal::Device> {
-        host.input_devices().ok()?.find(|d| d.to_string().starts_with("Monitor of"))
+        if is(host, "pipewire") {
+            return host.devices().ok()?.find(|d| node(d).as_deref() == Some("sink_default"));
+        }
+        let output = host.default_output_device().and_then(|d| node(&d)).map(|n| format!("{n}.monitor"));
+        let monitors = || host.input_devices().ok().into_iter().flatten().filter(|d| node(d).is_some_and(|n| n.ends_with(".monitor")) || d.to_string().starts_with("Monitor of"));
+        monitors().find(|d| output.is_some() && node(d) == output).or_else(|| monitors().next())
     }
 
     pub fn available(host_id: Option<cpal::HostId>) -> Result<(), String> {

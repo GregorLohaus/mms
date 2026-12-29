@@ -33,7 +33,7 @@ pub fn rows(ui: &mut Ui, rect: Rect, project: &mut Project, index: usize, inputs
 /// The cell picking the input of the track at `index`.
 fn input(ui: &mut Ui, project: &mut Project, index: usize, inputs: Option<&Inputs>) {
     let (channels, system) = inputs.map_or((0, false), |i| (if i.device.is_some() { i.channels } else { 0 }, i.system.is_ok()));
-    let mut choices = TrackInput::choices(channels, system);
+    let mut choices = TrackInput::choices(channels, system, inputs.map_or(&[][..], |i| &i.programs));
     let (id, current) = (project.tracks[index].id, project.tracks[index].input);
     let source = if let TrackInput::Source(source) = current { Some(source) } else { None };
     let names = source.map(|s| project.source_names(s));
@@ -59,9 +59,10 @@ fn input(ui: &mut Ui, project: &mut Project, index: usize, inputs: Option<&Input
         // What is offered can be had.
         let _ = project.set_input(index, picked);
     }
-    let why = inputs.and_then(|i| match (&i.error, &i.system) {
-        (Some(e), _) => Some(e.clone()),
-        (None, Err(e)) if !system => Some(format!("System Audio: {e}")),
+    let why = inputs.and_then(|i| match (&i.error, &i.system, &i.program_error) {
+        (Some(e), ..) => Some(e.clone()),
+        (None, _, Some(e)) if matches!(current, TrackInput::Program(_)) => Some(e.clone()),
+        (None, Err(e), _) if !system => Some(format!("System Audio: {e}")),
         _ => None,
     });
     let from = names.map(|names| format!("From {}", names.join(" › ")));

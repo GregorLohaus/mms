@@ -44,6 +44,7 @@ mod media_cache;
 mod media_store;
 
 fn main() -> eframe::Result {
+    platform::outlast_soft_rt_limit();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|a| a == plugin::scan::SUBCOMMAND || a == ofx::probe::SUBCOMMAND) {
         platform::attach_console();

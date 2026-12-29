@@ -18,6 +18,8 @@ pub enum Input {
     Device,
     /// The system's sound.
     System,
+    /// What one program plays.
+    Program(crate::model::Program),
     /// What this track takes of another.
     Inside(Uid),
 }

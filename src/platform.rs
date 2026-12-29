@@ -103,8 +103,9 @@ pub fn attach_console() {
     }
 }
 
-/// The app's window (on macOS the view in it that mms draws on), for what else of the system's wants to know
-/// it: plugins' editors that are in it, and on Windows its cursor and whose the system's dialogs are.
+/// The app's window (on macOS the view in it that mms draws on, on Linux its X11 window and none under
+/// Wayland), for what else of the system's wants to know it: plugins' editors that are in it, its cursor,
+/// and on Windows whose the system's dialogs are.
 #[cfg(editors_inside)]
 static WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
@@ -119,6 +120,17 @@ pub fn guest_has_keyboard() -> bool {
     use windows_sys::Win32::UI::{Input::KeyboardAndMouse::GetFocus, WindowsAndMessaging::IsChild};
     // SAFETY: neither changes anything, and a window that has gone is no child.
     window().is_some_and(|w| unsafe { IsChild(w as _, GetFocus()) } != 0)
+}
+
+/// Real-time threads on Linux are given a limit of how long they may run without a rest, by rtkit, and
+/// whoever has a thread made one (cpal, `audio_thread_priority`) lowers the warning short of it to a single
+/// buffer, for the whole process. Its signal would end mms at a buffer that took long, as while a plugin
+/// loads its sounds; only the limit itself does, for a thread that hangs.
+pub fn outlast_soft_rt_limit() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::signal(libc::SIGXCPU, libc::SIG_IGN);
+    }
 }
 
 /// Ends mms at once, for when what is left to do would never end.
@@ -161,8 +173,25 @@ pub fn opened(cc: &eframe::CreationContext<'_>) {
             WINDOW.store(handle.ns_view.as_ptr() as isize, std::sync::atomic::Ordering::Relaxed);
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+        let window = match cc.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Xlib(handle)) => handle.window as isize,
+            Ok(RawWindowHandle::Xcb(handle)) => handle.window.get() as isize,
+            _ => 0,
+        };
+        WINDOW.store(window, std::sync::atomic::Ordering::Relaxed);
+    }
     #[cfg(not(editors_inside))]
     let _ = cc;
+}
+
+pub fn embeds_editors() -> bool {
+    #[cfg(target_os = "linux")]
+    return window().is_some();
+    #[cfg(not(target_os = "linux"))]
+    cfg!(editors_inside)
 }
 
 /// A dialog of the system's to pick files with. On Windows it belongs to the app's window: without one it

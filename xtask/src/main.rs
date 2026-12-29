@@ -1,5 +1,6 @@
 //! What is done with mms beside compiling it, run as `cargo xtask`.
 
+mod appimage;
 mod bundle;
 mod cask;
 mod download;
@@ -22,6 +23,7 @@ cargo xtask test-sandboxed [ARGS]...   runs mms's tests in the App Sandbox; the 
 cargo xtask cask VERSION ZIP           prints the Homebrew cask for a release
 cargo xtask asio COMMAND [ARGS]...     runs cargo (run, test, check...) on mms with ASIO, on Windows
 cargo xtask exe                        builds mms.exe with ASIO, in target/exe
+cargo xtask appimage                   builds an AppImage of mms for Linux, in target/appimage
 cargo xtask irgen                      makes the impulse responses of the Reverb's IR presets, in target/irgen";
 
 fn main() -> ExitCode {
@@ -49,6 +51,7 @@ fn go(args: &[&str]) -> run::Result<ExitCode> {
         ["bundle"] => bundle::build()?,
         ["asio", args @ ..] => windows::asio(args)?,
         ["exe"] => windows::exe()?,
+        ["appimage"] => appimage::build()?,
         ["download"] => download::build()?,
         ["irgen"] => irgen::make()?,
         ["pkg"] => pkg::build()?,

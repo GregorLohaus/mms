@@ -21,30 +21,7 @@ use objc2_core_graphics::CGMutablePath;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{CAShapeLayer, CATransaction};
 
-use super::{Handle, Place};
-
-/// What is left of `rect` without `hole`: up to four rectangles, none over another.
-fn without(rect: [i32; 4], hole: [i32; 4]) -> impl Iterator<Item = [i32; 4]> {
-    let [left, top, right, bottom] = rect;
-    let (from, to) = (hole[1].clamp(top, bottom), hole[3].clamp(top, bottom));
-    let apart = hole[0] >= right || hole[2] <= left || from >= to;
-    let parts = if apart {
-        [rect, [0; 4], [0; 4], [0; 4]]
-    } else {
-        [[left, top, right, from], [left, to, right, bottom], [left, from, hole[0], to], [hole[2], from, right, to]]
-    };
-    parts.into_iter().filter(|[left, top, right, bottom]| left < right && top < bottom)
-}
-
-/// What of an editor is in sight, as rectangles none of which is over another, in pixels of mms's window.
-fn in_sight(place: &Place) -> Vec<[i32; 4]> {
-    let all = without(place.shown, [0; 4]).collect();
-    place.over.iter().fold(all, |left: Vec<_>, hole| left.into_iter().flat_map(|rect| without(rect, *hole)).collect())
-}
-
-fn is_in(rects: &[[i32; 4]], x: f64, y: f64) -> bool {
-    rects.iter().any(|[left, top, right, bottom]| x >= f64::from(*left) && x < f64::from(*right) && y >= f64::from(*top) && y < f64::from(*bottom))
-}
+use super::{Handle, Place, in_sight, is_in};
 
 /// A rectangle in pixels of mms's window as an editor counts: in points from its own bottom left corner. The
 /// editor's top left corner is `at`, and it is `height` points tall.
@@ -427,30 +404,6 @@ fn is_first(window: &NSWindow, responder: &NSResponder) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn area(rects: &[[i32; 4]]) -> i32 {
-        rects.iter().map(|[left, top, right, bottom]| (right - left) * (bottom - top)).sum()
-    }
-
-    #[test]
-    fn what_is_over_an_editor_is_neither_seen_nor_clicked_through_it() {
-        let place = |over: &[[i32; 4]]| Place { at: (100, 50), shown: [100, 50, 300, 250], over: over.to_vec() };
-        assert_eq!(in_sight(&place(&[])), [[100, 50, 300, 250]]);
-        // One in the middle, one over a corner, one beside it, and one over another.
-        let over = [[150, 100, 200, 150], [280, 200, 400, 400], [300, 50, 350, 90], [180, 120, 220, 170]];
-        let seen = in_sight(&place(&over));
-        for x in 90..310 {
-            for y in 40..260 {
-                let at = |r: &[i32; 4]| x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
-                let expected = at(&[100, 50, 300, 250]) && !over.iter().any(at);
-                assert_eq!(is_in(&seen, f64::from(x), f64::from(y)), expected, "{x} {y}");
-                assert!(seen.iter().filter(|r| at(r)).count() < 2, "no two are over one another");
-            }
-        }
-        assert_eq!(area(&seen), 200 * 200 - 50 * 50 - 20 * 50 - 40 * 50 + 20 * 30);
-        assert!(in_sight(&place(&[[0, 0, 1000, 1000]])).is_empty(), "covered altogether");
-        assert!(in_sight(&Place { at: (0, 0), shown: [10, 10, 10, 40], over: Vec::new() }).is_empty(), "none of it is in sight");
-    }
 
     #[test]
     fn a_place_in_pixels_from_the_top_is_one_in_points_from_the_bottom() {

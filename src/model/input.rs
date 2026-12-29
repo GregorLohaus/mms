@@ -15,6 +15,8 @@ pub enum TrackInput {
     Stereo(u16),
     /// What the computer plays, from every program but mms.
     System,
+    /// What one program plays, where the system lets one be had alone.
+    Program(Program),
     /// What another track plays, or what comes out of one of its devices.
     Source(AudioSource),
 }
@@ -27,6 +29,7 @@ impl TrackInput {
             TrackInput::Mono(c) => format!("{}", c + 1),
             TrackInput::Stereo(c) => format!("{}+{}", c + 1, c + 2),
             TrackInput::System => "system".into(),
+            TrackInput::Program(program) => format!("program:{}", program.name()),
             TrackInput::Source(source) => source.key(),
         }
     }
@@ -36,6 +39,7 @@ impl TrackInput {
         match key {
             "none" => Some(TrackInput::None),
             "system" => Some(TrackInput::System),
+            _ if key.starts_with("program:") => Program::new(&key["program:".len()..]).map(TrackInput::Program),
             _ => match key.split_once('+') {
                 Some((a, b)) => {
                     let (a, b) = (channel(a)?, channel(b)?);
@@ -51,6 +55,7 @@ impl TrackInput {
         match self {
             TrackInput::None => "No Input".into(),
             TrackInput::System => "System Audio".into(),
+            TrackInput::Program(program) => program.name().into(),
             other => format!("In {}", other.key()),
         }
     }
@@ -59,7 +64,7 @@ impl TrackInput {
     /// device's `device` channels come first, then the system's two.
     pub fn channels(self, device: usize) -> Option<(usize, usize)> {
         match self {
-            TrackInput::None | TrackInput::Source(_) => None,
+            TrackInput::None | TrackInput::Source(_) | TrackInput::Program(_) => None,
             TrackInput::Mono(c) => (usize::from(c) < device).then_some((c.into(), c.into())),
             TrackInput::Stereo(c) => (usize::from(c) + 1 < device).then_some((c.into(), usize::from(c) + 1)),
             TrackInput::System => Some((device, device + 1)),
@@ -67,15 +72,50 @@ impl TrackInput {
     }
 
     /// The choices for an input device with `channels` channels: none, each channel, each pair,
-    /// and the system's sound where it can be had.
-    pub fn choices(channels: u16, system: bool) -> Vec<TrackInput> {
+    /// the system's sound where it can be had, and each of the `programs` that play.
+    pub fn choices(channels: u16, system: bool, programs: &[String]) -> Vec<TrackInput> {
         let mut out = vec![TrackInput::None];
         out.extend((0..channels).map(TrackInput::Mono));
         out.extend((0..channels.saturating_sub(1)).step_by(2).map(TrackInput::Stereo));
         if system {
             out.push(TrackInput::System);
         }
+        out.extend(programs.iter().filter_map(|p| Program::new(p)).map(TrackInput::Program));
         out
+    }
+}
+
+/// A program by its name, as the system has it: as long as a name it keeps, so that an input stays a plain
+/// value.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Program {
+    len: u8,
+    bytes: [u8; Program::MOST],
+}
+
+impl Program {
+    const MOST: usize = 63;
+
+    /// None for no name.
+    pub fn new(name: &str) -> Option<Self> {
+        let name = name.trim();
+        let mut len = name.len().min(Self::MOST);
+        while !name.is_char_boundary(len) {
+            len -= 1;
+        }
+        let mut bytes = [0; Self::MOST];
+        bytes[..len].copy_from_slice(&name.as_bytes()[..len]);
+        (len > 0).then_some(Self { len: len as u8, bytes })
+    }
+
+    pub fn name(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len as usize]).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for Program {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Program({:?})", self.name())
     }
 }
 
@@ -130,16 +170,20 @@ mod tests {
 
     #[test]
     fn inputs_are_named_from_one_and_read_back() {
-        let all = TrackInput::choices(4, true);
+        let all = TrackInput::choices(4, true, &["Firefox".into(), "".into()]);
         let keys: Vec<String> = all.iter().map(|i| i.key()).collect();
-        assert_eq!(keys, ["none", "1", "2", "3", "4", "1+2", "3+4", "system"]);
+        assert_eq!(keys, ["none", "1", "2", "3", "4", "1+2", "3+4", "system", "program:Firefox"]);
         for i in all {
             assert_eq!(TrackInput::from_key(&i.key()), Some(i));
         }
         assert_eq!(TrackInput::from_key("2+3"), Some(TrackInput::Stereo(1)));
         assert_eq!(TrackInput::from_key("1+3"), None);
         assert_eq!(TrackInput::from_key("0"), None);
-        assert_eq!(TrackInput::choices(1, false), [TrackInput::None, TrackInput::Mono(0)]);
+        assert_eq!(TrackInput::choices(1, false, &[]), [TrackInput::None, TrackInput::Mono(0)]);
+        assert_eq!(TrackInput::from_key("program:WEBRTC VoiceEngine").map(TrackInput::label).as_deref(), Some("WEBRTC VoiceEngine"));
+        assert_eq!(TrackInput::from_key("program:"), None);
+        let long = "ö".repeat(40);
+        assert_eq!(Program::new(&long).map(|p| p.name().len()), Some(62), "cut where a letter ends");
         assert_eq!(TrackInput::Stereo(2).label(), "In 3+4");
         assert_eq!(TrackInput::System.channels(2), Some((2, 3)));
         assert_eq!(TrackInput::Stereo(1).channels(2), None, "a pair the device hasn't");

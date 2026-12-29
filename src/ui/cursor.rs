@@ -1,6 +1,6 @@
 //! The app's own mouse cursors: a few plain shapes in one colour around the hot spot, without outlines.
-//! On macOS and Windows they are drawn once into images that the system moves with the mouse, so they
-//! never trail behind it; elsewhere they are painted on top of every frame, over the hidden system cursor.
+//! On macOS, Windows and X11 they are drawn once into images that the system moves with the mouse, so they
+//! never trail behind it; under Wayland they are painted on top of every frame, over the hidden system cursor.
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
@@ -259,6 +259,11 @@ pub fn paint(ctx: &egui::Context) {
         ctx.set_cursor_icon(CursorIcon::Default);
         win::show(&parts, ctx.pixels_per_point());
     }
+    #[cfg(target_os = "linux")]
+    if x11::show(&parts, ctx.pixels_per_point()) {
+        ctx.set_cursor_icon(CursorIcon::Default);
+        return;
+    }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         use eframe::egui::{Pos2, Shape, Stroke};
@@ -350,7 +355,7 @@ fn rasterize(parts: &Parts, scale: f32) -> (Vec<u8>, usize, usize, Vec2) {
 }
 
 /// What tells a cursor from the others drawn, `scale` pixels to the point and `zoom` times its size.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn key(parts: &Parts, scale: f32, zoom: f32) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut bits: Vec<u32> = vec![scale.to_bits(), zoom.to_bits()];
@@ -485,6 +490,75 @@ mod win {
             DeleteObject(mask);
             (!cursor.is_null()).then_some(cursor)
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod x11 {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use x11rb::connection::Connection;
+    use x11rb::protocol::render::{ConnectionExt as _, PictType, Pictformat};
+    use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt as _, CreateGCAux, Cursor, ImageFormat, ImageOrder, Window};
+    use x11rb::rust_connection::RustConnection;
+
+    use super::Parts;
+
+    struct Display {
+        conn: RustConnection,
+        root: Window,
+        format: Pictformat,
+    }
+
+    thread_local! {
+        static DISPLAY: Option<Display> = connect();
+        static CURSORS: RefCell<HashMap<u64, Cursor>> = RefCell::new(HashMap::new());
+    }
+
+    fn connect() -> Option<Display> {
+        let (conn, screen) = x11rb::connect(None).ok()?;
+        let version = conn.render_query_version(0, 11).ok()?.reply().ok()?;
+        if (version.major_version, version.minor_version) < (0, 5) {
+            return None;
+        }
+        let formats = conn.render_query_pict_formats().ok()?.reply().ok()?;
+        let argb = |f: &&x11rb::protocol::render::Pictforminfo| {
+            let d = &f.direct;
+            f.type_ == PictType::DIRECT && f.depth == 32 && (d.alpha_shift, d.red_shift, d.green_shift, d.blue_shift) == (24, 16, 8, 0) && (d.alpha_mask, d.red_mask, d.green_mask, d.blue_mask) == (0xff, 0xff, 0xff, 0xff)
+        };
+        let format = formats.formats.iter().find(argb)?.id;
+        let root = conn.setup().roots[screen].root;
+        Some(Display { conn, root, format })
+    }
+
+    pub fn show(parts: &Parts, scale: f32) -> bool {
+        let Some(window) = crate::platform::window() else { return false };
+        DISPLAY.with(|display| {
+            let Some(display) = display else { return false };
+            let key = super::key(parts, scale, 1.0);
+            let Some(cursor) = CURSORS.with_borrow(|c| c.get(&key).copied()).or_else(|| make(display, parts, scale)) else { return false };
+            CURSORS.with_borrow_mut(|c| c.insert(key, cursor));
+            let _ = display.conn.change_window_attributes(window as Window, &ChangeWindowAttributesAux::new().cursor(cursor));
+            display.conn.flush().is_ok()
+        })
+    }
+
+    fn make(display: &Display, parts: &Parts, scale: f32) -> Option<Cursor> {
+        let (pixels, w, h, hot) = super::rasterize(parts, scale);
+        let conn = &display.conn;
+        let msb = conn.setup().image_byte_order == ImageOrder::MSB_FIRST;
+        let data: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| if msb { [p[3], p[0], p[1], p[2]] } else { [p[2], p[1], p[0], p[3]] }).collect();
+        let (pixmap, gc, picture, cursor) = (conn.generate_id().ok()?, conn.generate_id().ok()?, conn.generate_id().ok()?, conn.generate_id().ok()?);
+        conn.create_pixmap(32, pixmap, display.root, w as u16, h as u16).ok()?;
+        conn.create_gc(gc, pixmap, &CreateGCAux::new()).ok()?;
+        conn.put_image(ImageFormat::Z_PIXMAP, pixmap, gc, w as u16, h as u16, 0, 0, 0, 32, &data).ok()?;
+        conn.render_create_picture(picture, pixmap, display.format, &Default::default()).ok()?;
+        conn.render_create_cursor(cursor, picture, (hot.x * scale) as u16, (hot.y * scale) as u16).ok()?;
+        let _ = conn.render_free_picture(picture);
+        let _ = conn.free_gc(gc);
+        let _ = conn.free_pixmap(pixmap);
+        Some(cursor)
     }
 }
 

@@ -255,7 +255,7 @@ pub fn edit_points(
         let handle = hit_handle(area, axis, points, origin);
         let drag = match (hit(area, axis, points, origin), segment_at(points, axis.written(origin.x))) {
             (Some(i), _) => Some(LaneDrag::Point { index: i, at: (points[i].beat, points[i].value) }),
-            (None, _) if let Some((index, which)) = handle => Some(LaneDrag::Handle { index, which }),
+            (None, _) if handle.is_some() => handle.map(|(index, which)| LaneDrag::Handle { index, which }),
             // Bezier segments bend with their handles, not with tension.
             (None, Some(index)) if alt && points[index].shape == AutomationShape::Bezier => None,
             (None, Some(index)) if alt => {

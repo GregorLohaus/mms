@@ -868,7 +868,7 @@ fn projects(app: &mut App, _: &egui::Context, _: &Args) -> Did {
 fn audio_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     let inputs = app.audio.inputs();
     let channels = if inputs.device.is_some() { inputs.channels } else { 0 };
-    let choices: Vec<String> = crate::model::TrackInput::choices(channels, inputs.system.is_ok()).iter().map(|i| i.key()).collect();
+    let choices: Vec<String> = crate::model::TrackInput::choices(channels, inputs.system.is_ok(), &inputs.programs).iter().map(|i| i.key()).collect();
     let hint = |silent: bool, system| silent.then(|| crate::audio::silence_hint(system));
     Ok(told(json!({
         "device": inputs.device,
@@ -877,6 +877,7 @@ fn audio_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Did {
         "error": inputs.error,
         "hint": hint(inputs.silent, false),
         "system_sound": { "can_be_recorded": inputs.system.is_ok(), "why_not": inputs.system.as_ref().err(), "recording_it": inputs.system_open, "hint": hint(inputs.system_silent, true) },
+        "programs": { "playing": inputs.programs, "error": inputs.program_error },
         "track_inputs": choices,
     }))
     .into())

@@ -116,14 +116,19 @@ impl Info {
 
 pub fn probe(path: &Path) -> Result<Info, String> {
     let mut command = crate::platform::command("ffprobe");
-    command.args(["-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate:format=duration", "-of", "default=nw=1"]);
+    command.args(["-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate:stream_disposition=attached_pic:format=duration", "-of", "default=nw=1"]);
     crate::ffmpeg::input(&mut command, path)?;
     let output = command.output().map_err(|e| format!("ffprobe: {e}"))?;
     if !output.status.success() {
         // ffprobe calls a file that it was given open "fd:".
         return Err(String::from_utf8_lossy(&output.stderr).trim().replace("fd::", &format!("{}:", path.display())));
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(probed(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// What ffprobe said of a file. A picture that comes with the sound, as the cover of an album in a FLAC or an
+/// MP3, is no video.
+fn probed(text: &str) -> Info {
     let mut info = Info {
         width: 0,
         height: 0,
@@ -132,19 +137,25 @@ pub fn probe(path: &Path) -> Result<Info, String> {
         has_video: false,
         has_audio: false,
     };
-    let mut video = false;
-    for line in text.lines() {
-        let Some((key, value)) = line.split_once('=') else { continue };
+    let mut streams: Vec<Vec<(&str, &str)>> = Vec::new();
+    for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
         match key {
-            "codec_type" => {
-                video = value == "video";
-                info.has_video |= video;
-                info.has_audio |= value == "audio";
-            }
-            "width" if video && info.width == 0 => info.width = value.parse().unwrap_or(0),
-            "height" if video && info.height == 0 => info.height = value.parse().unwrap_or(0),
-            "r_frame_rate" if video => {
-                if let Some((n, d)) = value.split_once('/')
+            "codec_type" => streams.push(vec![(key, value)]),
+            "duration" => info.duration = value.parse().unwrap_or(info.duration),
+            _ => streams.last_mut().into_iter().for_each(|s| s.push((key, value))),
+        }
+    }
+    for stream in streams {
+        let said = |name: &str| stream.iter().find(|(key, _)| *key == name).map(|(_, value)| *value);
+        match said("codec_type") {
+            Some("audio") => info.has_audio = true,
+            Some("video") if said("DISPOSITION:attached_pic") != Some("1") => {
+                if !info.has_video {
+                    info.width = said("width").and_then(|w| w.parse().ok()).unwrap_or(0);
+                    info.height = said("height").and_then(|h| h.parse().ok()).unwrap_or(0);
+                }
+                info.has_video = true;
+                if let Some((n, d)) = said("r_frame_rate").and_then(|r| r.split_once('/'))
                     && let (Ok(n), Ok(d)) = (n.parse::<f64>(), d.parse::<f64>())
                     && d > 0.0
                     && n > 0.0
@@ -152,11 +163,10 @@ pub fn probe(path: &Path) -> Result<Info, String> {
                     info.fps = (n / d).clamp(1.0, 60.0);
                 }
             }
-            "duration" => info.duration = value.parse().unwrap_or(info.duration),
             _ => {}
         }
     }
-    Ok(info)
+    info
 }
 
 struct Stream {
@@ -1455,6 +1465,17 @@ mod tests {
         assert_eq!(peak_bucket(2.0), 23, "a one-shot: about 2000 a second, 4096 across it");
         assert_eq!(peak_bucket(0.05), 8, "never finer than 8 samples a peak");
         assert_eq!(peak_bucket(0.0), 480, "an unknown length gets the plain rate");
+    }
+
+    #[test]
+    fn the_cover_of_an_album_is_no_video() {
+        let flac = "codec_type=audio\nr_frame_rate=0/0\nDISPOSITION:attached_pic=0\ncodec_type=video\nwidth=1280\nheight=1280\nr_frame_rate=90000/1\nDISPOSITION:attached_pic=1\nduration=188.089909\n";
+        let info = probed(flac);
+        assert!(info.has_audio && !info.has_video && info.width == 0, "{info:?}");
+        assert!((info.duration - 188.089909).abs() < 1e-9);
+        let film = "codec_type=video\nwidth=320\nheight=240\nr_frame_rate=25/1\nDISPOSITION:attached_pic=0\ncodec_type=audio\nr_frame_rate=0/0\nDISPOSITION:attached_pic=0\nduration=2.0\n";
+        let info = probed(film);
+        assert!(info.has_video && info.has_audio && (info.width, info.height) == (320, 240) && info.fps == 25.0, "{info:?}");
     }
 
     fn clip(dir: &Path, name: &str, fps: u32, seconds: f32) -> PathBuf {

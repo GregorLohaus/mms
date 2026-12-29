@@ -11,7 +11,7 @@ fn main() {
 /// `cfg(editors_inside)`: plugins' editors are in windows of mms's own there (src/ui/plugin_window.rs).
 fn editors_inside() {
     println!("cargo:rustc-check-cfg=cfg(editors_inside)");
-    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("windows" | "macos")) {
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("windows" | "macos" | "linux")) {
         println!("cargo:rustc-cfg=editors_inside");
     }
 }

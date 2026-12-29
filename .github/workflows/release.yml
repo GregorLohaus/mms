@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag like v0.2.0 builds mms 0.2.0 for macOS and Windows, releases it on GitHub and points the
+# Pushing a tag like v0.2.0 builds mms 0.2.0 for macOS, Windows and Linux, releases it on GitHub and points the
 # Homebrew cask at it.
 # The tag says the version; the one in Cargo.toml is only for builds made by hand. Started by hand, this
 # builds the apps and keeps them with the run, and releases nothing. The tag has to reach GitHub, so the
@@ -165,6 +165,54 @@ jobs:
           name: mms-windows
           path: target/exe/mms-*.zip
           if-no-files-found: error
+
+  # On the oldest Ubuntu with a PipeWire as new as cpal's: the AppImage runs where glibc is 2.39 or later.
+  linux-appimage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Update Rust
+        run: rustup update --no-self-update stable && rustup default stable
+
+      - name: Install what mms is built with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends pkg-config libclang-dev libasound2-dev libpipewire-0.3-dev libdbus-1-dev librsvg2-bin
+
+      - name: Set version
+        if: github.ref_type == 'tag'
+        run: |
+          sed -i "s/^version = .*/version = \"${GITHUB_REF_NAME#v}\"/" Cargo.toml
+          cargo update --workspace
+
+      - uses: actions/cache@v5
+        with:
+          path: target/appimage/downloads
+          key: appimage-${{ hashFiles('xtask/src/appimage.rs') }}
+
+      - name: Build the AppImage
+        run: cargo xtask appimage
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mms-linux
+          path: target/appimage/mms-*.AppImage
+          if-no-files-found: error
+
+  linux-release:
+    if: github.ref_type == 'tag'
+    needs: [macos, linux-appimage]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mms-linux
+
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" mms-*-linux-x86_64.AppImage --clobber --repo "$GITHUB_REPOSITORY"
 
   # Onto the release that the macOS job makes.
   windows-release:

@@ -4,6 +4,7 @@
 use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, pos2, vec2};
 
 use super::theme;
+use super::waveform::{Until, area};
 use super::widgets::Table;
 
 /// The graph, square, with what passes as it came for a line from corner to corner.
@@ -55,9 +56,8 @@ impl Transfer {
 
     /// From the least to the most each value coming in goes out at.
     pub fn band(&self, color: Color32, out: impl Fn(f32) -> Option<[f32; 2]>) {
-        for (v, ends) in self.across().filter_map(|v| Some((v, out(v)?))) {
-            self.painter.rect_filled(Rect::from_two_pos(self.at(v, ends[0]), self.at(v, ends[1]) + vec2(1.0, 0.0)), 0.0, color);
-        }
+        let (least, most): (Vec<Pos2>, Vec<Pos2>) = self.across().filter_map(|v| out(v).map(|ends| (self.at(v, ends[0]), self.at(v, ends[1])))).unzip();
+        area(&self.painter, &least, Until::Line(&most), color);
     }
 
     /// Where what comes in is now.

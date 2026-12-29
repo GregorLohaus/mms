@@ -8,6 +8,7 @@ use super::devices::sidechain_row;
 use super::fx_editor::{PLOT_H, SIDE_W, latest, set};
 use super::response::Response;
 use super::spectrum::{self, log_x, x_hz};
+use super::waveform::{Until, area, under};
 use super::synth_editor::{choice, knob, value};
 use super::theme;
 use super::widgets::{self, Handle, Table, handles, name_area};
@@ -128,21 +129,6 @@ impl Plot {
     }
 }
 
-/// Fills what is between two lines across a plot.
-fn fill_between(painter: &Painter, one: &[Pos2], other: &[Pos2], color: Color32) {
-    let mut mesh = egui::Mesh::default();
-    for (a, b) in one.iter().zip(other) {
-        let k = mesh.vertices.len() as u32;
-        mesh.colored_vertex(*a, color);
-        mesh.colored_vertex(*b, color);
-        if k > 0 {
-            mesh.add_triangle(k - 2, k - 1, k);
-            mesh.add_triangle(k - 1, k, k + 1);
-        }
-    }
-    painter.add(Shape::mesh(mesh));
-}
-
 /// The bands' picture: their curves over the spectrum and a dot for each to drag, and for those that
 /// move (`reach`, empty for the EQ's) how far they do. Gives which is chosen; none, to begin with,
 /// for the EQ.
@@ -160,7 +146,7 @@ fn canvas(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
         let (color, chosen) = (band_color(*i), selected == Some(*i));
         let line = plot.band(band);
         if let Some(r) = reach.get(*i) {
-            fill_between(&painter, &line, &plot.band(&band.moved(r.range)), color.gamma_multiply(if chosen { 0.3 } else { 0.14 }));
+            area(&painter, &line, Until::Line(&plot.band(&band.moved(r.range))), color.gamma_multiply(if chosen { 0.3 } else { 0.14 }));
         }
         painter.add(Shape::line(line, Stroke::new(1.0_f32, color.gamma_multiply(if chosen { 0.8 } else { 0.35 }))));
     }
@@ -397,8 +383,7 @@ fn move_curve(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &m
     let y = |by: f32| rest - by / most * (rect.height() - 26.0);
     painter.line_segment([pos2(rect.left(), rest), pos2(rect.right(), rest)], Stroke::new(1.0_f32, theme::grid_bar()));
     let line: Vec<Pos2> = (0..=160).map(|k| QUIET * (1.0 - k as f32 / 160.0)).map(|db| pos2(level_x(rect, db), y(set_to.moves(db as f64) as f32))).collect();
-    let flat: Vec<Pos2> = line.iter().map(|p| pos2(p.x, rest)).collect();
-    fill_between(&painter, &line, &flat, color.gamma_multiply(0.18));
+    under(&painter, &line, rest, color);
     painter.add(Shape::line(line, Stroke::new(2.0_f32, color)));
     let threshold = Handle::new(d::band(i, d::THRESHOLD), "Threshold", pos2(level_x(rect, set_to.threshold), rest), color);
     if let Some((index, pos)) = handles(&painter, &response, &[threshold]).dragged() {

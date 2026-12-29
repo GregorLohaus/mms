@@ -11,6 +11,7 @@ use super::devices::sidechain_row;
 use super::duck_editor::{Lane, detector, heard_db, legend, scope, scope_over};
 use super::echoes::{self, Echoes, echoes};
 use super::response::Response;
+use super::waveform::{Until, area, under};
 use super::synth_editor::{choice, knobs, load_row, value};
 use super::theme;
 use super::transfer::Transfer;
@@ -245,13 +246,10 @@ fn transient_shaper(table: &mut Table<'_>, track: &mut Track, device: Uid, sessi
             let (before, after) = crate::audio::transient::preview(&params, 0.4, rect.width() as usize);
             let most = after.iter().chain(&before).fold(1f32, |m, x| m.max(*x)) * 1.05;
             let (mid, half) = (rect.center().y, rect.height() / 2.0);
-            for (i, b) in before.iter().enumerate() {
-                let x = rect.left() + i as f32 + 0.5;
-                painter.line_segment([pos2(x, mid - b / most * half), pos2(x, mid + b / most * half)], Stroke::new(1.0_f32, theme::text_dim().gamma_multiply(0.35)));
-            }
+            let edge = |shape: &[f32], side: f32| -> Vec<Pos2> { shape.iter().enumerate().map(|(i, v)| pos2(rect.left() + i as f32 + 0.5, mid + side * v / most * half)).collect() };
+            area(&painter, &edge(&before, -1.0), Until::Line(&edge(&before, 1.0)), theme::text_dim().gamma_multiply(0.35));
             for side in [-1.0, 1.0] {
-                let edge: Vec<Pos2> = after.iter().enumerate().map(|(i, a)| pos2(rect.left() + i as f32 + 0.5, mid + side * a / most * half)).collect();
-                painter.add(Shape::line(edge, Stroke::new(1.5_f32, color)));
+                painter.add(Shape::line(edge(&after, side), Stroke::new(1.5_f32, color)));
             }
             painter.text(rect.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, format!("attack {:+.1} dB  sustain {:+.1} dB", params[transient::ATTACK], params[transient::SUSTAIN]), FontId::monospace(10.0), theme::text_dim());
         });
@@ -839,9 +837,7 @@ fn chorus(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut S
         }).collect()
     };
     let band = along(&copies);
-    for pair in band.windows(2) {
-        painter.add(Shape::convex_polygon(vec![pair[0], pair[1], pos2(pair[1].x, rect.bottom() - 12.0), pos2(pair[0].x, rect.bottom() - 12.0)], color.gamma_multiply(0.18), Stroke::NONE));
-    }
+    under(&painter, &band, rect.bottom() - 12.0, color);
     painter.add(Shape::line(band, Stroke::new(2.0_f32, color)));
     painter.add(Shape::line(along(&itself), Stroke::new(1.4_f32, theme::text_dim())));
     painter.text(pos2(rect.left() + 6.0, to_y(1.0) + 4.0), Align2::LEFT_TOP, "as it was", FontId::proportional(9.0), theme::text_dim());

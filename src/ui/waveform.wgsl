@@ -10,7 +10,10 @@
 // one stretch of each column. A pixel only has to see where between those it is, which costs the same
 // however dense the wave is.
 //
-// Bars fill each column on its own, for levels and meters.
+// An area is what is between two lines, and has two texels for each column: how far down each line is
+// where the area begins in it, at one place on the way and where it ends, with how much of the column is
+// before that place, and after it. Both lines go straight between those, so how much of each pixel is
+// between them is found exactly, however steep they are and where they cross too.
 
 struct Wave {
     // premultiplied, in the framebuffer's encoding; the colours the weights mix: spectrum: bass, mids,
@@ -176,25 +179,55 @@ fn fs_trace(in: Strip) -> @location(0) vec4<f32> {
     return in.color * min(fill + line(in.y, in.high_top, in.high_foot) + line(in.y, in.low_top, in.low_foot), 1.0);
 }
 
+struct Between {
+    @builtin(position) position: vec4<f32>,
+    // in pixels from the top
+    @location(0) y: f32,
+    // the two texels
+    @location(1) @interpolate(flat) one: vec4<f32>,
+    @location(2) @interpolate(flat) other: vec4<f32>,
+};
+
 @vertex
-fn vs_bars(@builtin(vertex_index) corner: u32, @builtin(instance_index) strip: u32) -> Strip {
-    let own = column(i32(strip) + i32(wave.size.w));
-    var out: Strip;
-    if own.x > own.y {
-        out.position = vec4<f32>(-1.0, 1.0, 0.0, 1.0);
-        return out;
-    }
-    // A pixel high at least.
-    let middle = height((own.x + own.y) * 0.5);
-    let half = max((own.y - own.x) * 0.25 * wave.size.y, 0.5);
-    out.fill = vec3<f32>(middle - half, middle + half, 1.0);
-    out.color = tinted(own.z) * wave.fill.z;
-    out.y = clamp(middle + select(-half - 1.0, half + 1.0, corner > 1u), 0.0, wave.size.y);
+fn vs_area(@builtin(vertex_index) corner: u32, @builtin(instance_index) strip: u32) -> Between {
+    let k = i32(wave.count.z) + 2 * i32(strip);
+    var out: Between;
+    out.one = textureLoad(columns, vec2<i32>(k % ROW, k / ROW), 0);
+    out.other = textureLoad(columns, vec2<i32>((k + 1) % ROW, (k + 1) / ROW), 0);
+    let high = min(out.one.xyz, out.other.xyz);
+    let low = max(out.one.xyz, out.other.xyz);
+    let top = floor(min(min(high.x, high.y), high.z));
+    let foot = ceil(max(max(low.x, low.y), low.z));
+    out.y = clamp(select(top, foot, corner > 1u), 0.0, wave.size.y);
     out.position = place(f32(strip) + f32(corner & 1u), out.y);
     return out;
 }
 
+// How much of the pixel at `y` is below a line that goes from `a` to `b` across it.
+fn below(y: f32, a: f32, b: f32) -> f32 {
+    let left = y + 0.5 - a;
+    let right = y + 0.5 - b;
+    if abs(right - left) < 0.05 {
+        return clamp((left + right) * 0.5, 0.0, 1.0);
+    }
+    // What the share at one place adds up to on the way.
+    let start = clamp(left, 0.0, 1.0);
+    let end = clamp(right, 0.0, 1.0);
+    return ((end * end - start * start) * 0.5 + max(right - 1.0, 0.0) - max(left - 1.0, 0.0)) / (right - left);
+}
+
+// How much of the pixel at `y` is between two lines, each from its x to its y.
+fn between(y: f32, one: vec2<f32>, other: vec2<f32>) -> f32 {
+    let apart = other - one;
+    if apart.x * apart.y >= 0.0 {
+        return abs(below(y, one.x, one.y) - below(y, other.x, other.y));
+    }
+    let share = apart.x / (apart.x - apart.y);
+    let meet = mix(one.x, one.y, share);
+    return share * abs(below(y, one.x, meet) - below(y, other.x, meet)) + (1.0 - share) * abs(below(y, meet, one.y) - below(y, meet, other.y));
+}
+
 @fragment
-fn fs_bars(in: Strip) -> @location(0) vec4<f32> {
-    return in.color * clamp(in.y - in.fill.x + 0.5, 0.0, 1.0) * clamp(in.fill.y - in.y + 0.5, 0.0, 1.0);
+fn fs_area(in: Between) -> @location(0) vec4<f32> {
+    return wave.color * (in.one.w * between(in.y, in.one.xy, in.other.xy) + in.other.w * between(in.y, in.one.yz, in.other.yz));
 }

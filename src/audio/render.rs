@@ -576,42 +576,6 @@ fn wake(rest: &mut rest::Rest, fx: &mut dyn dsp::Effect) {
     }
 }
 
-fn effects(track: &mut TrackSnapshot, ctx: &Context, bars: &crate::model::Bars, beat: f64, sinks: &Sinks) {
-    let reports = &sinks.reports;
-    let TrackSnapshot { devices, state, ears, .. } = track;
-    let at = (beat, state.expression);
-    for j in 0..devices.len() {
-        hear_own(ears, Listens::Before(j), &state.block, devices, at, ctx, reports);
-        let slot = &mut devices[j];
-        if !slot.enabled {
-            continue;
-        }
-        match &mut slot.processor {
-            Some(Processor::Effect(fx)) => {
-                let block = &mut state.block;
-                if slot.rest.rests(dsp::peak(block, ctx.len) > rest::SILENT, fx.rests(ctx, &slot.values, &slot.samples), ctx) {
-                    block.clear();
-                } else {
-                    wake(&mut slot.rest, fx.as_mut());
-                    fx.comes_late(slot.late);
-                    fx.follow_bars(bars);
-                    if let Some(cycle) = &slot.cycle {
-                        fx.follow(cycle);
-                    }
-                    fx.process(ctx, &slot.values, block);
-                    slot.rest.ran(dsp::peak(block, ctx.len), ctx.len);
-                }
-                if let Some(gather) = &mut slot.gather {
-                    sinks.scope(slot.id, gather, &state.block, ctx);
-                }
-            }
-            Some(Processor::Plugin(plugin)) => plugin.process(ctx, &[], &slot.values, &mut state.block, None),
-            _ => {}
-        }
-    }
-    hear_own(ears, Listens::After, &state.block, devices, at, ctx, reports);
-}
-
 /// The most outputs an instrument has (a drum machine's pads), for rendering between its notes.
 const MOST_OUTPUTS: usize = 16;
 
@@ -1012,6 +976,112 @@ fn own_key(slot: &mut DeviceSlot, ti: usize, taps: &[Tap], len: usize) {
     }
 }
 
+/// Plays what is on the track at `ti`, or the master, past its note effects: its instruments, with what goes
+/// into them in `effects`, and its effects over what is in its block, up to its fader. Gives the fader's gains.
+fn play_devices(ti: usize, track: &mut TrackSnapshot, effects: &mut Effects, ctx: &Context, written: f64) -> [f32; 2] {
+    let (len, reports) = (ctx.len, &effects.sinks.reports);
+    let TrackSnapshot { devices, state, taps, ears, .. } = track;
+    let at = (written, state.expression);
+    for j in 0..devices.len() {
+        if devices[j].branch.is_some() {
+            continue;
+        }
+        hear_own(ears, Listens::Before(j), &state.block, devices, at, ctx, reports);
+        let slot = &mut devices[j];
+        own_key(slot, ti, taps, len);
+        if !slot.enabled {
+            // An effect that is off lets through what comes to it; an instrument plays nothing.
+            if !slot.instrument {
+                tap::give(taps, At::Device(j), &state.block);
+            }
+            continue;
+        }
+        let mut outputs = None;
+        match &mut slot.processor {
+            Some(Processor::Instrument(inst)) if !slot.outputs.is_empty() => {
+                effects.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.zones.as_ref(), slot.cycle.as_ref(), slot.tuning.as_ref());
+                let mut blocks = std::mem::take(&mut slot.outputs);
+                blocks.iter_mut().for_each(Block::clear);
+                if !slot.rest.rests(!effects.notes.as_slice().is_empty(), inst.rests(ctx, &slot.values), ctx) {
+                    effects.play(inst.as_mut(), &slot.values, &slot.samples, ctx, &mut blocks, true);
+                    slot.rest.ran(blocks.iter().map(|b| dsp::peak(b, len)).fold(0.0, f32::max), len);
+                }
+                outputs = Some(blocks);
+            }
+            // Its input split into its outputs, which come back mixed in its place.
+            Some(Processor::Effect(fx)) if !slot.outputs.is_empty() => {
+                let mut blocks = std::mem::take(&mut slot.outputs);
+                if slot.rest.rests(dsp::peak(&state.block, len) > rest::SILENT, fx.rests(ctx, &slot.values, &slot.samples), ctx) {
+                    blocks.iter_mut().for_each(Block::clear);
+                } else {
+                    wake(&mut slot.rest, fx.as_mut());
+                    fx.split(ctx, &slot.values, &state.block, &mut blocks);
+                    slot.rest.ran(blocks.iter().map(|b| dsp::peak(b, len)).fold(0.0, f32::max), len);
+                }
+                state.block.clear();
+                outputs = Some(blocks);
+            }
+            _ => effects.run(j, slot, ctx, &mut state.block, taps),
+        }
+        project(slot, ctx, reports);
+        // Each output through the parallel chain on it, then lined up and mixed in.
+        let Some(mut blocks) = outputs else { continue };
+        for (block, line) in blocks.iter_mut().zip(&mut slot.own) {
+            line.process(block, len);
+        }
+        let mut own = Block::default();
+        let turns = std::mem::take(&mut devices[j].turns);
+        for turn in &turns {
+            match *turn {
+                Turn::Device(k) => {
+                    let Some(block) = devices[k].branch.and_then(|(_, output)| blocks.get_mut(output)) else { continue };
+                    devices[k].meets.process(block, len);
+                    hear_own(ears, Listens::Before(k), block, devices, at, ctx, reports);
+                    let fx = &mut devices[k];
+                    own_key(fx, ti, taps, len);
+                    if fx.enabled {
+                        effects.run(k, fx, ctx, block, taps);
+                        project(fx, ctx, reports);
+                    } else if !fx.instrument {
+                        tap::give(taps, At::Device(k), block);
+                    }
+                }
+                Turn::Output(k) => {
+                    let slot = &mut devices[j];
+                    let (Some(block), Some(delay)) = (blocks.get_mut(k), slot.output_delays.get_mut(k)) else { continue };
+                    match &mut slot.processor {
+                        Some(Processor::Instrument(inst)) => inst.mix_output(ctx, &slot.values, k, block),
+                        Some(Processor::Effect(fx)) => fx.mix_output(ctx, &slot.values, k, block),
+                        _ => {}
+                    }
+                    tap::give(taps, At::Output(j, k), block);
+                    if let Some(mix) = slot.mix {
+                        slot.switches.weigh(ctx, k, [1.0; 2], mix.heard(&slot.values, k), block);
+                    }
+                    delay.process(block, len);
+                    mix(if slot.apart { &mut own } else { &mut state.block }, block, len);
+                }
+            }
+        }
+        let slot = &mut devices[j];
+        (slot.turns, slot.outputs) = (turns, blocks);
+        if slot.apart {
+            slot.beside.process(&mut state.block, len);
+            mix(&mut state.block, &own, len);
+            tap::give(taps, At::Device(j), &own);
+        } else {
+            tap::give(taps, At::Device(j), &state.block);
+        }
+    }
+    state.out = state.block.clone();
+    tap::give(taps, At::Track, &state.out);
+    hear_own(ears, Listens::After, &state.block, devices, at, ctx, reports);
+    let gains = fader(track, ctx, written);
+    tap::give_faded(&mut track.taps, &track.state.out, gains, len);
+    hear_within(&mut track.ears, ti, &track.taps, ctx, reports);
+    gains
+}
+
 /// Plays a slice of the track at `ti`, all that goes into it having been played.
 fn play_track(ti: usize, track: &mut TrackSnapshot, tracks: &Others, slice: &Slice, work: &mut Work) {
     let Slice { ctx, written, from, end, wrap, loop_range: (loop_start, loop_end), playing, rounded, chase, .. } = *slice;
@@ -1167,7 +1237,7 @@ fn play_track(ti: usize, track: &mut TrackSnapshot, tracks: &Others, slice: &Sli
             _ => {}
         }
     }
-    let TrackSnapshot { devices, state, notes, taps, ears, .. } = track;
+    let TrackSnapshot { devices, state, notes, .. } = track;
     let score = dsp::Score { bars: slice.bars, scales: slice.scales, round: wrap.filter(|_| playing), lap: slice.rounds, known, wanted: 0.0 };
     if chase || round {
         let given = ahead_of_time(devices, ctx.tempo, known);
@@ -1230,104 +1300,7 @@ fn play_track(ti: usize, track: &mut TrackSnapshot, tracks: &Others, slice: &Sli
         bars: slice.bars,
         playing,
     };
-    let at = (written, state.expression);
-    for j in 0..devices.len() {
-        if devices[j].branch.is_some() {
-            continue;
-        }
-        hear_own(ears, Listens::Before(j), &state.block, devices, at, &ctx, &slice.sinks.reports);
-        let slot = &mut devices[j];
-        own_key(slot, ti, taps, len);
-        if !slot.enabled {
-            // An effect that is off lets through what comes to it; an instrument plays nothing.
-            if !slot.instrument {
-                tap::give(taps, At::Device(j), &state.block);
-            }
-            continue;
-        }
-        let mut outputs = None;
-        match &mut slot.processor {
-            Some(Processor::Instrument(inst)) if !slot.outputs.is_empty() => {
-                effects.feed(inst.as_mut(), &slot.routes, slot.pattern.as_ref(), slot.kit.as_deref(), slot.zones.as_ref(), slot.cycle.as_ref(), slot.tuning.as_ref());
-                let mut blocks = std::mem::take(&mut slot.outputs);
-                blocks.iter_mut().for_each(Block::clear);
-                if !slot.rest.rests(!effects.notes.as_slice().is_empty(), inst.rests(&ctx, &slot.values), &ctx) {
-                    effects.play(inst.as_mut(), &slot.values, &slot.samples, &ctx, &mut blocks, true);
-                    slot.rest.ran(blocks.iter().map(|b| dsp::peak(b, len)).fold(0.0, f32::max), len);
-                }
-                outputs = Some(blocks);
-            }
-            // Its input split into its outputs, which come back mixed in its place.
-            Some(Processor::Effect(fx)) if !slot.outputs.is_empty() => {
-                let mut blocks = std::mem::take(&mut slot.outputs);
-                if slot.rest.rests(dsp::peak(&state.block, len) > rest::SILENT, fx.rests(&ctx, &slot.values, &slot.samples), &ctx) {
-                    blocks.iter_mut().for_each(Block::clear);
-                } else {
-                    wake(&mut slot.rest, fx.as_mut());
-                    fx.split(&ctx, &slot.values, &state.block, &mut blocks);
-                    slot.rest.ran(blocks.iter().map(|b| dsp::peak(b, len)).fold(0.0, f32::max), len);
-                }
-                state.block.clear();
-                outputs = Some(blocks);
-            }
-            _ => effects.run(j, slot, &ctx, &mut state.block, taps),
-        }
-        project(slot, &ctx, &slice.sinks.reports);
-        // Each output through the parallel chain on it, then lined up and mixed in.
-        let Some(mut blocks) = outputs else { continue };
-        for (block, line) in blocks.iter_mut().zip(&mut slot.own) {
-            line.process(block, len);
-        }
-        let mut own = Block::default();
-        let turns = std::mem::take(&mut devices[j].turns);
-        for turn in &turns {
-            match *turn {
-                Turn::Device(k) => {
-                    let Some(block) = devices[k].branch.and_then(|(_, output)| blocks.get_mut(output)) else { continue };
-                    devices[k].meets.process(block, len);
-                    hear_own(ears, Listens::Before(k), block, devices, at, &ctx, &slice.sinks.reports);
-                    let fx = &mut devices[k];
-                    own_key(fx, ti, taps, len);
-                    if fx.enabled {
-                        effects.run(k, fx, &ctx, block, taps);
-                        project(fx, &ctx, &slice.sinks.reports);
-                    } else if !fx.instrument {
-                        tap::give(taps, At::Device(k), block);
-                    }
-                }
-                Turn::Output(k) => {
-                    let slot = &mut devices[j];
-                    let (Some(block), Some(delay)) = (blocks.get_mut(k), slot.output_delays.get_mut(k)) else { continue };
-                    match &mut slot.processor {
-                        Some(Processor::Instrument(inst)) => inst.mix_output(&ctx, &slot.values, k, block),
-                        Some(Processor::Effect(fx)) => fx.mix_output(&ctx, &slot.values, k, block),
-                        _ => {}
-                    }
-                    tap::give(taps, At::Output(j, k), block);
-                    if let Some(mix) = slot.mix {
-                        slot.switches.weigh(&ctx, k, [1.0; 2], mix.heard(&slot.values, k), block);
-                    }
-                    delay.process(block, len);
-                    mix(if slot.apart { &mut own } else { &mut state.block }, block, len);
-                }
-            }
-        }
-        let slot = &mut devices[j];
-        (slot.turns, slot.outputs) = (turns, blocks);
-        if slot.apart {
-            slot.beside.process(&mut state.block, len);
-            mix(&mut state.block, &own, len);
-            tap::give(taps, At::Device(j), &own);
-        } else {
-            tap::give(taps, At::Device(j), &state.block);
-        }
-    }
-    state.out = state.block.clone();
-    tap::give(taps, At::Track, &state.out);
-    hear_own(ears, Listens::After, &state.block, devices, at, &ctx, &slice.sinks.reports);
-    let gains = fader(track, &ctx, written);
-    tap::give_faded(&mut track.taps, &track.state.out, gains, len);
-    hear_within(&mut track.ears, ti, &track.taps, &ctx, &slice.sinks.reports);
+    let gains = play_devices(ti, track, &mut effects, &ctx, written);
     track.delay.process(&mut track.state.block, len);
     if slice.shared.metered(track.id) {
         send_metered(&slice.sinks.metered, &track.state.block, len);
@@ -1997,10 +1970,24 @@ impl Renderer {
         hear_others(&mut master.ears, self.snapshot.tracks.len(), |i| &self.snapshot.tracks[i], &ctx, &self.sinks.reports);
         update_values(master, written);
         master.state.block = self.master.clone();
-        effects(master, &ctx, &self.snapshot.bars, written, &self.sinks);
+        // No notes come to the master.
+        let work = &mut self.work[0];
+        work.notes_a.clear();
+        work.expressions.clear();
+        let mut effects = Effects {
+            sinks: &self.sinks,
+            scratch: &mut work.between[..],
+            tap_input: &mut work.tap_input,
+            shared: &self.shared,
+            notes: &work.notes_a,
+            expressions: &work.expressions,
+            controls: &[],
+            bars: &self.snapshot.bars,
+            playing,
+        };
+        play_devices(self.snapshot.tracks.len(), master, &mut effects, &ctx, written);
         self.scopes().finish(&ctx);
         let master = &mut self.snapshot.master;
-        fader(master, &ctx, written);
         if self.shared.metered(master.id) {
             send_metered(&self.sinks.metered, &master.state.block, len);
         }

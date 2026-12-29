@@ -2,9 +2,10 @@
 //! arranger, where they are the clip's at its ends, and in the audio editor, where they are what it
 //! plays has, in every pass of its loop.
 
-use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
+use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
 use super::theme;
+use super::waveform::{Until, area};
 use crate::model::{Clip, fade_curve};
 
 /// How far under the top of what they are drawn over the handles are.
@@ -60,22 +61,12 @@ pub fn paint_fade(painter: &Painter, rect: Rect, x0: f32, x1: f32, rising: bool,
     }
     let steps = ((x1 - x0) / 3.0).clamp(4.0, 64.0) as usize;
     let mut line = Vec::with_capacity(steps + 1);
-    let mut shade = Mesh::default();
-    let dark = Color32::from_black_alpha(80);
     for k in 0..=steps {
         let t = k as f64 / steps as f64;
         let px = x0 + (x1 - x0) * t as f32;
         let gain = fade_curve(if rising { t } else { 1.0 - t }) as f32;
-        let y = rect.bottom() - gain * rect.height();
-        line.push(pos2(px, y));
-        shade.colored_vertex(pos2(px, rect.top()), dark);
-        shade.colored_vertex(pos2(px, y), dark);
-        if k > 0 {
-            let i = (k as u32) * 2;
-            shade.add_triangle(i - 2, i - 1, i);
-            shade.add_triangle(i - 1, i, i + 1);
-        }
+        line.push(pos2(px, rect.bottom() - gain * rect.height()));
     }
-    painter.add(shade);
+    area(painter, &line, Until::Level(rect.top()), Color32::from_black_alpha(80));
     painter.add(Shape::line(line, Stroke::new(1.2_f32, color)));
 }

@@ -413,22 +413,9 @@ pub fn edit_points(
         pts.push(last);
         pts.push(pos2(rect.right().max(last.x), last.y));
 
-        // The fill under the line is one mesh rather than a polygon per pixel.
-        let fill = color.gamma_multiply(0.15);
-        let mut mesh = egui::Mesh::default();
-        for pair in pts.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if b.x <= a.x || !lane.fill {
-                continue;
-            }
-            let base = mesh.vertices.len() as u32;
-            for p in [a, b, pos2(b.x, rect.bottom()), pos2(a.x, rect.bottom())] {
-                mesh.colored_vertex(p, fill);
-            }
-            mesh.add_triangle(base, base + 1, base + 2);
-            mesh.add_triangle(base, base + 2, base + 3);
+        if lane.fill {
+            super::waveform::under(&painter, &pts, rect.bottom(), color);
         }
-        painter.add(Shape::mesh(mesh));
         painter.add(Shape::line(pts, Stroke::new(1.5_f32, line_color)));
         if let Some(index) = active {
             let mut seg = Vec::new();

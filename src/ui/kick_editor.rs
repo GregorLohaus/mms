@@ -141,9 +141,7 @@ fn graph(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
             pos2(px, amp_y(amp_at(t as f64, s.attack as f64, s.hold as f64, s.decay as f64, s.curve as f64) as f32))
         })
         .collect();
-    for pair in amp.windows(2) {
-        painter.add(Shape::convex_polygon(vec![pair[0], pair[1], pos2(pair[1].x, plot.bottom()), pos2(pair[0].x, plot.bottom())], theme::accent().gamma_multiply(0.12), Stroke::NONE));
-    }
+    super::waveform::under(&painter, &amp, plot.bottom(), theme::accent());
     painter.add(Shape::line(amp, Stroke::new(2.0_f32, theme::accent())));
     let pitch: Vec<Pos2> = (0..=steps)
         .map(|i| {

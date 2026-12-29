@@ -3051,13 +3051,13 @@ pub fn loudness(ui: &mut Ui, rect: Rect, id: egui::Id, reading: &crate::audio::m
         }
         let steps = (rest.width() as usize).min(history.len());
         let x = |k: usize| rest.right() - k as f32;
-        let mut mesh = egui::Mesh::default();
-        let fill = theme::accent().gamma_multiply(0.35);
+        let newest: Vec<_> = history.iter().rev().take(steps).enumerate().collect();
+        for part in newest.split(|(_, [_, short])| !short.is_some_and(|s| s > LOUDNESS_FLOOR)) {
+            let loud: Vec<Pos2> = part.iter().rev().filter_map(|(k, [_, short])| short.map(|s| pos2(x(*k), y_of(rest, s)))).collect();
+            waveform::area(&painter, &loud, waveform::Until::Level(rest.bottom()), theme::accent().gamma_multiply(0.35));
+        }
         let mut line = Vec::new();
-        for (k, [momentary, short]) in history.iter().rev().take(steps).enumerate() {
-            if let Some(s) = short.filter(|s| *s > LOUDNESS_FLOOR) {
-                mesh.add_colored_rect(Rect::from_min_max(pos2(x(k + 1), y_of(rest, s)), pos2(x(k), rest.bottom())), fill);
-            }
+        for (k, [momentary, _]) in newest {
             match momentary.filter(|m| *m > LOUDNESS_FLOOR) {
                 Some(m) => line.push(pos2(x(k), y_of(rest, m))),
                 None if line.len() > 1 => {
@@ -3066,7 +3066,6 @@ pub fn loudness(ui: &mut Ui, rect: Rect, id: egui::Id, reading: &crate::audio::m
                 None => line.clear(),
             }
         }
-        painter.add(Shape::mesh(mesh));
         if line.len() > 1 {
             painter.add(Shape::line(line, Stroke::new(1.0_f32, theme::text())));
         }

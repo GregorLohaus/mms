@@ -114,13 +114,17 @@ impl Channels {
 #[derive(Default)]
 struct Repeats {
     last: Option<(i32, Instant)>,
+    /// Whether it fills both halves, one after the other. One that only ever fills the same (FL Studio ASIO) asks
+    /// for something new each time, also twice at once: it wakes every 10 ms, which may be more than a block.
+    both: bool,
 }
 
 impl Repeats {
     /// Whether the call for half `index` at `now` asks for what the last one did, each being `block` long.
     fn again(&mut self, index: i32, now: Instant, block: Duration) -> bool {
+        self.both |= self.last.is_some_and(|(i, _)| i != index);
         // A new one for the same half may come early, after a late one, but not straight away.
-        let again = self.last.is_some_and(|(i, at)| i == index && now.saturating_duration_since(at) < block / 8);
+        let again = self.both && self.last.is_some_and(|(i, at)| i == index && now.saturating_duration_since(at) < block / 8);
         if !again {
             self.last = Some((index, now));
         }
@@ -343,12 +347,20 @@ mod tests {
         let mut repeats = Repeats::default();
         // FL Studio ASIO: the same half each time.
         assert!((0..20).all(|k| !repeats.again(0, start + block * k, block)));
-        // Focusrite's: each half asked for twice in a row.
+        // With blocks shorter than the 10 ms it sleeps for, it asks for two at once.
+        let mut repeats = Repeats::default();
+        let short = Duration::from_micros(5805);
+        for k in 0..20 {
+            let at = start + Duration::from_millis(10) * k;
+            assert!(!repeats.again(0, at, short));
+            assert!(!repeats.again(0, at + Duration::from_micros(50), short), "the {k}th was taken for a repeated one");
+        }
+        // Focusrite's: each half asked for twice in a row, which shows once it has asked for both.
         let mut repeats = Repeats::default();
         for k in 0..20 {
             let at = start + block * k;
             assert!(!repeats.again(k as i32 % 2, at, block));
-            assert!(repeats.again(k as i32 % 2, at + Duration::from_micros(50), block));
+            assert_eq!(repeats.again(k as i32 % 2, at + Duration::from_micros(50), block), k > 0);
         }
     }
 }

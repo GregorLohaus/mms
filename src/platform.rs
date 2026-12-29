@@ -188,7 +188,10 @@ pub fn opened(cc: &eframe::CreationContext<'_>) {
 }
 
 pub fn embeds_editors() -> bool {
-    cfg!(editors_inside) && (!cfg!(target_os = "linux") || window().is_some())
+    #[cfg(target_os = "linux")]
+    return window().is_some();
+    #[cfg(not(target_os = "linux"))]
+    cfg!(editors_inside)
 }
 
 /// A dialog of the system's to pick files with. On Windows it belongs to the app's window: without one it

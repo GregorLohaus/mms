@@ -811,6 +811,7 @@ impl AudioEngine {
         self.meters.clear();
         self.capture = Capture::default();
         self.error = None;
+        self.stream_error = Arc::new(Mutex::new(None));
         let parts = Parts { shared: self.shared.clone(), stream_error: self.stream_error.clone(), reset: self.reset.clone(), waker: self.waker.clone(), target: self.target };
         self.opening = Some(self.drivers.open(self.settings.clone(), Box::new(move |settings| open(settings, parts))));
         self.take_news();
@@ -1457,10 +1458,17 @@ fn engine(rate: u32, channels: u16, parts: &Parts) -> (Renderer, Opened) {
 fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal::StreamConfig, mut renderer: Renderer, parts: Parts) -> Result<cpal::Stream, String> {
     let Parts { shared, stream_error, waker, .. } = parts;
     let rate = config.sample_rate as f64;
+    #[cfg(target_os = "linux")]
+    let (hz, mut ahead) = (config.sample_rate, false);
     device
         .build_output_stream::<T, _, _>(
             *config,
             move |data, info| {
+                #[cfg(target_os = "linux")]
+                if !ahead {
+                    ahead = true;
+                    crew::lead(hz);
+                }
                 // When the driver says the buffer will be heard, the playhead waits for it.
                 let at = info.timestamp();
                 let delay = (at.playback.duration_since(at.callback).as_secs_f64() * rate).round() as u64;
@@ -1468,9 +1476,13 @@ fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal:
                 renderer.process(data)
             },
             move |err| {
-                if err.kind() == cpal::ErrorKind::Xrun {
-                    shared.xruns.fetch_add(1, Ordering::Relaxed);
-                    return;
+                match err.kind() {
+                    cpal::ErrorKind::Xrun => {
+                        shared.xruns.fetch_add(1, Ordering::Relaxed);
+                        return;
+                    }
+                    cpal::ErrorKind::RealtimeDenied => return,
+                    _ => {}
                 }
                 if let Ok(mut slot) = stream_error.try_lock() {
                     *slot = Some(capture::explain(&err));

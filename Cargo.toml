@@ -71,6 +71,7 @@ pipewire = "0.10"
 x11rb = { version = "0.13", features = ["cursor", "render", "shape", "xinput", "xkb"] }
 
 [target.'cfg(windows)'.dependencies]
+cpal = { version = "0.18", features = ["realtime"] }
 # What cpal uses for ASIO: for the drivers' own windows.
 asio-sys = { version = "0.4", optional = true }
 windows-sys = { version = "0.61", features = [
@@ -95,7 +96,7 @@ pipewire = ["cpal/pipewire"]
 pulseaudio = ["cpal/pulseaudio"]
 jack = ["cpal/jack"]
 asio = ["cpal/asio", "dep:asio-sys"]
-realtime = ["cpal/realtime-dbus"]
+realtime = ["audio_thread_priority/with_dbus"]
 # For developing mms: reports of what went wrong go to a Claude Code session here (src/report.rs).
 report = []
 

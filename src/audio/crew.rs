@@ -241,6 +241,39 @@ pub fn available() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
+#[cfg(target_os = "linux")]
+pub fn lead(rate: u32) {
+    if run_ahead(0) {
+        return;
+    }
+    if let Ok(me) = audio_thread_priority::get_current_thread_info() {
+        let _ = std::thread::Builder::new().name("mms lead".into()).spawn(move || {
+            let _ = audio_thread_priority::promote_thread_to_real_time(me, 512, rate);
+        });
+    }
+}
+
+fn run_ahead(below: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        if libc::getrlimit(libc::RLIMIT_RTPRIO, &mut limit) != 0 {
+            return false;
+        }
+        let priority = limit.rlim_cur.min(70) as i32 - below;
+        if priority < 1 {
+            return false;
+        }
+        let param = libc::sched_param { sched_priority: priority };
+        libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, &param) == 0
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = below;
+        false
+    }
+}
+
 /// How many threads are used, the one that renders among them. All of them spin while they are, on cores
 /// that the picture and other programs want too, and past what plays one after another more don't help:
 /// so it tries with fewer, and with more where it gets close, and stays with the fewest that are about as fast.
@@ -349,7 +382,7 @@ impl Crew {
     pub fn of(lanes: usize, rate: Option<u32>) -> Option<Self> {
         Self::start(lanes, move || {
             // Without it (the system may not let it) it helps as well as it can.
-            rate.map(|rate| audio_thread_priority::promote_current_thread_to_real_time(512, rate))
+            rate.map(|rate| run_ahead(1) ||audio_thread_priority::promote_current_thread_to_real_time(512, rate).is_ok())
         })
     }
 

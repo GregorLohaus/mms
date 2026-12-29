@@ -187,7 +187,8 @@ fn write(pieces: Vec<Piece>, apart: &mut [Apart], plugins: &mut Plugins, media: 
         .spawn(move || {
             let mut done = Vec::new();
             let mut result = Ok(());
-            for (snapshot, from, skip, frames, path) in work {
+            for (mut snapshot, from, skip, frames, path) in work {
+                crate::audio::ready::wait(&mut snapshot, RATE as f32, from, &|| false);
                 let mut engine = Offline::new(snapshot, RATE as f32, from);
                 let total = skip + frames;
                 let (mut left, mut right) = (Vec::with_capacity(total), Vec::with_capacity(total));

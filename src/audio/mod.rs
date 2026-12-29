@@ -52,6 +52,7 @@ pub mod input;
 mod outputs;
 mod capture;
 mod device;
+pub mod ready;
 #[cfg(target_os = "macos")]
 mod system_mac;
 pub mod recording;

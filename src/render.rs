@@ -345,7 +345,12 @@ impl Worker {
     }
 
     /// Renders the sound into `path`, and with `heard` what the picture needs of it beside it.
-    fn render_audio(&self, project: &Project, snapshot: Box<crate::audio::Snapshot>, path: &Path, heard: bool, share: f64) -> Result<(), String> {
+    fn render_audio(&self, project: &Project, mut snapshot: Box<crate::audio::Snapshot>, path: &Path, heard: bool, share: f64) -> Result<(), String> {
+        if crate::audio::ready::needed(&snapshot) {
+            self.set("Waiting for plugins", 0.0);
+            crate::audio::ready::wait(&mut snapshot, SAMPLE_RATE, self.spec.start, &|| self.cancelled().is_err());
+            self.cancelled()?;
+        }
         let frames = (self.seconds(project) * SAMPLE_RATE as f64).ceil() as usize;
         let telling = snapshot.telling();
         let mut engine = Offline::new(snapshot, SAMPLE_RATE, self.spec.start);

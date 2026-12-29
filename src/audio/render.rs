@@ -425,7 +425,7 @@ fn reset_track(track: &mut TrackSnapshot, hard: bool) {
     }
 }
 
-fn update_values(track: &mut TrackSnapshot, beat: f64) {
+pub(super) fn update_values(track: &mut TrackSnapshot, beat: f64) {
     let expression = track.state.expression;
     for slot in &mut track.devices {
         for (value, source) in slot.values.iter_mut().zip(&slot.params) {

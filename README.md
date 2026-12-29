@@ -566,7 +566,7 @@ Adds, moves and sets the devices of tracks: instruments, effects and plugins. ge
 | `paste track [after]` | adds the copied devices to a track; gives the new ones' ids |
 | `open_editor device` | opens a device's editor, a plugin's too |
 | `close_editor device` | closes it |
-| `editor_window device [pinned] [collapsed]` | pins the window of a device's editor, so that it stays when the user clicks a panel, or collapses it to its title bar, which stays too; a plugin's only on Windows, where it is in one of mms's |
+| `editor_window device [pinned] [collapsed]` | pins the window of a device's editor, so that it stays when the user clicks a panel, or collapses it to its title bar, which stays too; a plugin's not on Linux or in a process of its own |
 | `show_output device output on` | shows the parallel chain on an output in the device panel, or folds it |
 | `fold device what on` | folds a device in the device panel to its name, or hides its modulators |
 | `reload_plugin device` | starts a plugin that has crashed again |

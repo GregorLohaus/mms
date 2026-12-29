@@ -283,6 +283,7 @@ struct Used {
     /// How long it has been measured with that many, in seconds, and what of that rendering took.
     since: f32,
     took: f32,
+    worst: f32,
     /// How many there were before these, which are being tried, and the load with those.
     before: Option<(usize, f32)>,
     /// Seconds until others are tried, unless it hardly keeps up.
@@ -293,9 +294,11 @@ impl Used {
     /// How long each is measured, and it stays with what it found, in seconds.
     const MEASURES: f32 = 0.4;
     const STAYS: f32 = 3.0;
+    const ROOMY: f32 = 0.35;
+    const TIGHT: f32 = 0.5;
 
     fn of(most: usize) -> Self {
-        Self { now: most, most, since: 0.0, took: 0.0, before: None, settled: 0.0 }
+        Self { now: most, most, since: 0.0, took: 0.0, worst: 0.0, before: None, settled: 0.0 }
     }
 
     /// With a quarter of them at least, until it shows how many it takes.
@@ -310,6 +313,7 @@ impl Used {
     fn adapt(&mut self, load: f32, seconds: f32) {
         self.since += seconds;
         self.took += load * seconds;
+        self.worst = self.worst.max(load);
         self.settled -= seconds;
         if load > 0.95 && self.now < self.most.div_ceil(2) {
             return self.at_least(self.most.div_ceil(2));
@@ -317,21 +321,21 @@ impl Used {
         if self.since < Self::MEASURES {
             return;
         }
-        let load = self.took / self.since;
-        (self.since, self.took) = (0.0, 0.0);
+        let (load, worst) = (self.took / self.since, self.worst);
+        (self.since, self.took, self.worst) = (0.0, 0.0, 0.0);
         if let Some((before, was)) = self.before.take() {
-            if load > was * if self.now < before { 1.08 } else { 0.92 } {
+            if load > was * if self.now < before { 1.08 } else { 0.92 } || (self.now < before && worst > Self::TIGHT) {
                 (self.now, self.settled) = (before, Self::STAYS);
             }
             return;
         }
         let fewer = self.now - (self.now / 4).max(1).min(self.now - 1);
-        let tries = if load < 0.3 {
+        let tries = if load < 0.3 && worst < Self::ROOMY {
             self.now = fewer;
             return;
-        } else if self.settled > 0.0 && load < 0.8 {
+        } else if self.settled > 0.0 && worst <= Self::TIGHT {
             return;
-        } else if load > 0.75 && self.now < self.most {
+        } else if worst > Self::TIGHT && self.now < self.most {
             (self.now + (self.now / 4).max(1)).min(self.most)
         } else if load * (self.now as f32) < 0.85 * fewer as f32 {
             fewer
@@ -382,7 +386,7 @@ impl Crew {
     pub fn of(lanes: usize, rate: Option<u32>) -> Option<Self> {
         Self::start(lanes, move || {
             // Without it (the system may not let it) it helps as well as it can.
-            rate.map(|rate| run_ahead(1) ||audio_thread_priority::promote_current_thread_to_real_time(512, rate).is_ok())
+            rate.map(|rate| run_ahead(1) || audio_thread_priority::promote_current_thread_to_real_time(512, rate).is_ok())
         })
     }
 

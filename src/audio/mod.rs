@@ -51,6 +51,11 @@ pub mod gate;
 pub mod input;
 mod outputs;
 mod capture;
+#[cfg(target_os = "linux")]
+mod programs;
+#[cfg(not(target_os = "linux"))]
+#[path = "no_programs.rs"]
+mod programs;
 mod device;
 pub mod ready;
 #[cfg(target_os = "macos")]
@@ -220,7 +225,12 @@ pub enum Command {
     /// What an input device (or the system's sound) brings in from now on; None for nothing.
     DeviceInput(Option<Box<input::Reader>>),
     SystemInput(Option<Box<input::Reader>>),
+    /// What a program plays, into one of the places for them.
+    ProgramInput(usize, Option<(crate::model::Program, Box<input::Reader>)>),
 }
+
+/// How many programs tracks can take from at once, each alone.
+pub const PROGRAMS: usize = 4;
 
 pub struct Meter {
     pub id: Uid,
@@ -498,6 +508,9 @@ struct Capture {
     /// had: found out once, for a track's choice of input.
     probed: Option<Result<(String, u16), String>>,
     system_probed: Option<Result<(), String>>,
+    /// The programs tracks take from, each in its place, and why one couldn't be opened.
+    programs: [Option<(crate::model::Program, programs::Capture, input::Silence)>; PROGRAMS],
+    program_errors: HashMap<crate::model::Program, String>,
 }
 
 /// What a track's input can be, as the settings and the system have it.
@@ -516,6 +529,9 @@ pub struct Inputs {
     /// or nothing to hear.
     pub silent: bool,
     pub system_silent: bool,
+    /// The programs that play now, each of which a track can take alone.
+    pub programs: Vec<String>,
+    pub program_error: Option<String>,
 }
 
 /// Which input a track records from, and its channels there (see `recording::Spec`).
@@ -527,6 +543,7 @@ pub fn record_source(track: &crate::model::Track) -> Option<(recording::Input, (
         TrackInput::Mono(c) => Some((Input::Device, (c.into(), c.into()), true)),
         TrackInput::Stereo(c) => Some((Input::Device, (c.into(), usize::from(c) + 1), false)),
         TrackInput::System => Some((Input::System, (0, 1), false)),
+        TrackInput::Program(program) => Some((Input::Program(program), (0, 1), false)),
         TrackInput::Source(_) => Some((Input::Inside(track.id), (0, 1), false)),
     }
 }
@@ -574,6 +591,8 @@ pub struct AudioEngine {
     /// them, else the system's default.
     input_device: Option<String>,
     capture: Capture,
+    /// What finds the programs that play and opens what one plays: started once it is asked for.
+    programs: Option<Result<programs::Programs, String>>,
 }
 
 pub fn host_name(id: HostId) -> &'static str {
@@ -629,6 +648,7 @@ impl AudioEngine {
             meters: HashMap::new(),
             input_device: crate::config::settings().audio_input,
             capture: Capture::default(),
+            programs: None,
         };
         engine.set_oversampling(crate::config::settings().oversampling);
         engine.set_preview_volume(crate::config::settings().preview_volume);
@@ -1086,10 +1106,22 @@ impl AudioEngine {
         let (device, channels) = match (open.clone(), probed) {
             (Some((name, channels)), _) | (None, Ok((name, channels))) => (Some(name), channels),
             (None, Err(e)) => {
-                return Inputs { device: None, channels: 0, open: false, error: Some(e), system, system_open, silent, system_silent };
+                let (programs, program_error) = self.programs_playing();
+                return Inputs { device: None, channels: 0, open: false, error: Some(e), system, system_open, silent, system_silent, programs, program_error };
             }
         };
-        Inputs { device, channels, open: open.is_some(), error: self.capture.device_error.clone(), system: self.capture.system_error.clone().map_or(system, Err), system_open, silent, system_silent }
+        let (programs, program_error) = self.programs_playing();
+        Inputs { device, channels, open: open.is_some(), error: self.capture.device_error.clone(), system: self.capture.system_error.clone().map_or(system, Err), system_open, silent, system_silent, programs, program_error }
+    }
+
+    fn programs(&mut self) -> Result<&programs::Programs, String> {
+        self.programs.get_or_insert_with(programs::Programs::start).as_ref().map_err(String::clone)
+    }
+
+    /// The programs that play now, and why one a track takes couldn't be opened.
+    fn programs_playing(&mut self) -> (Vec<String>, Option<String>) {
+        let error = self.capture.program_errors.iter().next().map(|(p, e)| format!("{}: {e}", p.name()));
+        (self.programs().map(|p| p.playing()).unwrap_or_default(), error)
     }
 
     /// The inputs of the ASIO driver that plays: its name and how many channels it has.
@@ -1144,6 +1176,45 @@ impl AudioEngine {
             }
         } else if !system && self.capture.system.is_some() && self.send(Command::SystemInput(None)) {
             self.capture.system = None;
+        }
+        self.sync_programs(project, rate);
+    }
+
+    /// Opens what each program a track takes from plays, as many as there are places for, and closes what
+    /// none takes from.
+    fn sync_programs(&mut self, project: &Project, rate: u32) {
+        use crate::model::TrackInput;
+        let mut wanted: Vec<crate::model::Program> = Vec::new();
+        for track in project.tracks.iter().filter(|t| t.takes_clips()) {
+            if let TrackInput::Program(program) = track.input
+                && !wanted.contains(&program)
+            {
+                wanted.push(program);
+            }
+        }
+        for k in 0..PROGRAMS {
+            let unwanted = self.capture.programs[k].as_ref().is_some_and(|(p, ..)| !wanted.contains(p));
+            if unwanted && self.send(Command::ProgramInput(k, None)) {
+                self.capture.programs[k] = None;
+            }
+        }
+        self.capture.program_errors.retain(|p, _| wanted.contains(p));
+        for program in wanted {
+            if self.capture.programs.iter().flatten().any(|(p, ..)| *p == program) || self.capture.program_errors.contains_key(&program) {
+                continue;
+            }
+            let Some(k) = self.capture.programs.iter().position(Option::is_none) else { break };
+            match self.programs().and_then(|p| p.open(program.name(), rate)) {
+                Ok((open, reader)) => {
+                    let silence = reader.silence();
+                    if self.send(Command::ProgramInput(k, Some((program, Box::new(reader))))) {
+                        self.capture.programs[k] = Some((program, open, silence));
+                    }
+                }
+                Err(e) => {
+                    self.capture.program_errors.insert(program, e);
+                }
+            }
         }
     }
 

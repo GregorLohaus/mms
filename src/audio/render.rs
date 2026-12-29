@@ -9,13 +9,13 @@ use super::crew::Crew;
 use super::dsp::{self, Block, Context, NoteBuffer, NoteOn, Processor, SLICE};
 use super::ears::{Ear, Listens, Reports};
 use super::snapshot::{DelayLine, DeviceSlot, SendSlot, Snapshot, TrackSnapshot};
-use super::{rest, Command, LiveEvent, Meter, Played, Shared, Tapped};
+use super::{rest, Command, LiveEvent, Meter, PROGRAMS, Played, Shared, Tapped};
 use super::input::{MOST_CHANNELS, Reader};
 use super::recording::{Input, Piece};
 use super::sink::Sink;
 use super::tap::{self, At, Tap};
 use crate::audio_data::AudioBuffer;
-use crate::model::{Param, TrackInput, Turn, Uid};
+use crate::model::{Param, Program, TrackInput, Turn, Uid};
 
 /// A file being previewed, looping, at the output's rate.
 struct PreviewLoop {
@@ -103,16 +103,17 @@ pub struct Renderer {
     inputs: Inputs,
 }
 
-/// What comes in: an input device's channels and the system's sound, each read a slice at a time
-/// into the bus, and handed over to be written while recording.
+/// What comes in: an input device's channels, the system's sound and what programs play, each read a
+/// slice at a time into the bus, and handed over to be written while recording.
 struct Inputs {
     device: Option<Box<Reader>>,
     system: Option<Box<Reader>>,
-    /// The device's channels, then the system's two.
-    bus: Box<[[f32; SLICE]; MOST_CHANNELS + 2]>,
-    /// How long ago each of the two was heard, in output frames, for this slice; None when it had
-    /// nothing.
-    ages: [Option<f64>; 2],
+    programs: [Option<(Program, Box<Reader>)>; PROGRAMS],
+    /// The device's channels, then the system's two, then two for each program.
+    bus: Box<[[f32; SLICE]; MOST_CHANNELS + 2 + 2 * PROGRAMS]>,
+    /// How long ago each was heard, in output frames, for this slice: the device, the system and the
+    /// programs; None when it had nothing.
+    ages: [Option<f64>; 2 + PROGRAMS],
     /// When the buffer being rendered was asked for.
     now: Instant,
     record: Option<(Producer<f32>, Producer<Piece>)>,
@@ -134,7 +135,8 @@ impl Inputs {
     }
 
     fn incoming(&self) -> Incoming<'_> {
-        Incoming { bus: &self.bus[..], device: self.device_channels(), there: self.ages.map(|a| a.is_some()), recording: self.recording }
+        let programs = std::array::from_fn(|k| self.programs[k].as_ref().map(|(p, _)| *p));
+        Incoming { bus: &self.bus[..], device: self.device_channels(), there: self.ages.map(|a| a.is_some()), programs, recording: self.recording }
     }
 
     fn put_away(&mut self, reader: Option<Box<Reader>>) {
@@ -155,15 +157,21 @@ struct Heard {
 /// What comes in during a slice, for the tracks to let through.
 struct Incoming<'a> {
     bus: &'a [[f32; SLICE]],
-    /// How many channels of it are the device's, and whether that and the system had anything.
+    /// How many channels of it are the device's, and whether that, the system and each program had anything.
     device: usize,
-    there: [bool; 2],
+    there: [bool; 2 + PROGRAMS],
+    programs: [Option<Program>; PROGRAMS],
     recording: bool,
 }
 
 impl Incoming<'_> {
     /// The left and right channels of the bus `input` takes.
     fn pick(&self, input: TrackInput) -> Option<(usize, usize)> {
+        if let TrackInput::Program(program) = input {
+            let k = self.programs.iter().position(|p| *p == Some(program))?;
+            let left = self.device + 2 + 2 * k;
+            return self.there[2 + k].then_some((left, left + 1));
+        }
         let (l, r) = input.channels(self.device)?;
         self.there[(l >= self.device) as usize].then_some((l, r))
     }
@@ -1367,8 +1375,9 @@ impl Renderer {
             inputs: Inputs {
                 device: None,
                 system: None,
-                bus: Box::new([[0.0; SLICE]; MOST_CHANNELS + 2]),
-                ages: [None; 2],
+                programs: Default::default(),
+                bus: Box::new([[0.0; SLICE]; MOST_CHANNELS + 2 + 2 * PROGRAMS]),
+                ages: [None; 2 + PROGRAMS],
                 now: Instant::now(),
                 record: None,
                 recording: false,
@@ -1389,13 +1398,15 @@ impl Renderer {
     fn read_inputs(&mut self, len: usize) {
         let now = self.inputs.now;
         let device = self.inputs.device_channels();
-        let Inputs { device: reader, system, bus, ages, .. } = &mut self.inputs;
+        let Inputs { device: reader, system, programs, bus, ages, .. } = &mut self.inputs;
         ages[0] = reader.as_mut().and_then(|r| r.read(len, now, &mut bus[..r.channels]));
         let (_, rest) = bus.split_at_mut(device);
-        ages[1] = system.as_mut().and_then(|r| r.read(len, now, &mut rest[..2]));
-        if ages[1].is_none() {
-            rest[0][..len].fill(0.0);
-            rest[1][..len].fill(0.0);
+        let pairs = std::iter::once(system.as_mut()).chain(programs.iter_mut().map(|p| p.as_mut().map(|(_, r)| r)));
+        for ((k, reader), pair) in pairs.enumerate().zip(rest.chunks_exact_mut(2)) {
+            ages[1 + k] = reader.and_then(|r| r.read(len, now, pair));
+            if ages[1 + k].is_none() {
+                pair.iter_mut().for_each(|c| c[..len].fill(0.0));
+            }
         }
         let recording = self.shared.recording.load(Ordering::Relaxed);
         if recording {
@@ -1426,7 +1437,12 @@ impl Renderer {
         let mut behind = false;
         let device = self.inputs.device_channels();
         let sounding = self.sounding() as f64;
-        for (k, source, from, width) in [(0, Input::Device, 0, device), (1, Input::System, device, 2)] {
+        let sources: [Option<(usize, Input, usize, usize)>; 2 + PROGRAMS] = std::array::from_fn(|k| match k {
+            0 => Some((0, Input::Device, 0, device)),
+            1 => Some((1, Input::System, device, 2)),
+            k => self.inputs.programs[k - 2].as_ref().map(|(p, _)| (k, Input::Program(*p), device + 2 * (k - 1), 2)),
+        });
+        for (k, source, from, width) in sources.into_iter().flatten() {
             // Heard when the frame `age` before now was sounding.
             let Some(age) = self.inputs.ages[k] else { continue };
             behind |= self.hand_over(source, (sounding - age).round() as i64, len, width, |r, i, ch| r.inputs.bus[from + ch][i]);
@@ -1841,6 +1857,12 @@ impl Renderer {
                 Command::SystemInput(reader) => {
                     let old = std::mem::replace(&mut self.inputs.system, reader);
                     self.inputs.put_away(old);
+                }
+                Command::ProgramInput(k, program) => {
+                    if let Some(slot) = self.inputs.programs.get_mut(k) {
+                        let old = std::mem::replace(slot, program);
+                        self.inputs.put_away(old.map(|(_, r)| r));
+                    }
                 }
                 Command::Halt => {
                     stop_plugins(&mut self.snapshot);

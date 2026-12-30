@@ -2433,6 +2433,7 @@ fn scope_devices_pass_their_sound_on_and_send_it_over_the_window() {
         while let Ok(p) = rx.pop() {
             traces.take(p);
         }
+        traces.add_up(project.tracks.iter().flat_map(|t| &t.devices).filter(|d| d.name == "Scope").map(|d| d.id));
         traces.settle(crate::audio_data::Band::Full, 0.5);
         (out, traces)
     };
@@ -2483,13 +2484,13 @@ fn a_stopped_song_stays_in_the_scope_until_something_sounds() {
         count
     };
     live.rig.commands.push(Command::Play { count_in: 0.0 }).ok();
-    assert!(sent(&mut live, 0.1) > 9000, "the device's and the sum's while it plays");
+    assert!(sent(&mut live, 0.1) > 4500, "the device's sound while it plays");
     live.rig.commands.push(Command::Pause).ok();
     let after = sent(&mut live, 2.0);
-    assert!(after <= 2 * BLOCK, "neither what rings on nor the silence after goes over it: {after}");
+    assert!(after <= BLOCK, "neither what rings on nor the silence after goes over it: {after}");
     live.note(36, 0.9);
     let key = sent(&mut live, 0.1);
-    assert!(key > 7000, "a key played does: {key}");
+    assert!(key > 3500, "a key played does: {key}");
 }
 
 /// A track whose clip of a click goes round every `round` beats from the start of the song.
@@ -2581,6 +2582,7 @@ fn the_scope_draws_every_device_where_in_the_song_it_sounds_however_late() {
         }
     }
     let all = [0.0, 1.0];
+    traces.add_up(scopes.iter().copied());
     traces.settle(crate::audio_data::Band::Full, 0.5);
     // The click is 100 samples in, ten to a column, and nothing before it.
     for id in scopes.iter().chain([&SUM]) {

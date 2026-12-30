@@ -1,5 +1,5 @@
 //! The Scope panel: what the project's Scope devices hear, over a window of the song's time that
-//! repeats with it: each device's sound in its track's colour, all of them added up, or both. It looks
+//! repeats with it: each device's sound in its track's colour, those shown added up, or both. It looks
 //! as close at a part of the window as a few milliseconds, and at the lows, the mids or the highs
 //! alone, for whether two sounds move together or against each other.
 
@@ -34,7 +34,7 @@ pub const LENGTHS: [(&str, Length); 7] = [
     ("4 bars", Length::Bars(4)),
 ];
 
-/// What it draws: the devices' sound added up, each on its own, or both.
+/// What it draws of the devices shown: their sound added up, each on its own, or both.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Show {
     Sum,
@@ -85,7 +85,7 @@ pub struct ScopePanel {
     sight: Sight,
     /// Whether a drag moves it.
     panning: bool,
-    /// The Scope devices left out of the layers.
+    /// The Scope devices left out, of the layers and of the sum.
     pub hidden: HashSet<Uid>,
     pub traces: Traces,
     /// How many stretches the window is kept in: a sample's worth each.
@@ -141,13 +141,13 @@ impl ScopePanel {
     }
 }
 
-/// The project's Scope devices, in track order: their id, track and the track's colour.
+/// The project's Scope devices that are on, in track order: their id, track and the track's colour.
 pub fn devices(project: &Project) -> Vec<(Uid, String, Color32)> {
     project
         .tracks
         .iter()
         .chain(std::iter::once(&project.master))
-        .flat_map(|t| t.devices.iter().filter(|d| d.name == "Scope" && d.plugin.is_none()).map(move |d| (d.id, t.name.clone(), t.color)))
+        .flat_map(|t| t.devices.iter().filter(|d| d.enabled && d.name == "Scope" && d.plugin.is_none()).map(move |d| (d.id, t.name.clone(), t.color)))
         .collect()
 }
 
@@ -167,7 +167,7 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
         table.line(|ui| {
             for show in Show::ALL {
                 let tip = match show {
-                    Show::Sum => "Every Scope device's sound added up",
+                    Show::Sum => "The sound of the Scope devices shown added up",
                     Show::Layers => "Each Scope device's sound on its own, in its track's colour",
                     Show::Both => "Each on its own, and their sum's edges over them",
                 };
@@ -217,6 +217,7 @@ pub fn show(ui: &mut Ui, project: &Project, session: &mut Session) {
     let seconds = project.beats_to_seconds(window);
     panel.buckets = ((seconds * rate).round() as usize).clamp(1, MOST);
     panel.traces.set_window(window, panel.buckets);
+    panel.traces.add_up(devices.iter().map(|d| d.0).filter(|id| !panel.hidden.contains(id)));
     panel.traces.settle(panel.band, seconds);
     if graph.double_clicked() && keymap::active(ui, Action::ShowAll) {
         panel.sight = Sight::default();

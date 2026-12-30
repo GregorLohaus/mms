@@ -412,6 +412,19 @@ fn an_agent_looks_closer_at_the_lows_in_the_scope() {
 }
 
 #[test]
+fn an_agent_leaves_a_device_out_of_the_scope() {
+    let mut mms = Quiet::new();
+    let track = mms.get("tracks", json!({ "action": "add", "name": "Kick" }))["track"].clone();
+    let mut add = |name: &str| mms.get("devices", json!({ "action": "add", "track": track, "name": name }))["device"].clone();
+    let (scope, other) = (add("Scope"), add("Chorus"));
+    for on in [false, true] {
+        mms.get("meters", json!({ "action": "scope_device", "device": scope, "on": on }));
+        assert_eq!(mms.get("get_song", json!({ "action": "scope" }))["sounds"][0]["hidden"], json!(!on));
+    }
+    assert!(mms.call("meters", json!({ "action": "scope_device", "device": other, "on": false })).is_err());
+}
+
+#[test]
 fn an_agent_writes_an_audio_script() {
     let mut mms = Quiet::new();
     let track = mms.get("tracks", json!({ "action": "add", "name": "Keys" }))["track"].clone();

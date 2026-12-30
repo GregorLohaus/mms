@@ -1,6 +1,6 @@
 //! The Scope: Scope devices pass their sound on untouched, and the Scope panel draws it over a
 //! window of the song's time (a beat, a bar...) that repeats with the song, so a part that repeats
-//! stands still: each device's sound on its own, and all of them added up. The window is kept sample
+//! stands still: each device's sound on its own, and those that are shown added up. The window is kept sample
 //! by sample, so that the panel can look closer at a part of it, or at a band of it, with the song
 //! stopped too.
 
@@ -17,7 +17,7 @@ use crate::model::Uid;
 
 /// The most stretches a window is kept in: a sample's worth each, up to some 87 s at 48 kHz.
 pub const MOST: usize = 1 << 22;
-/// The id the sum of every Scope device's sound comes under.
+/// The id the shown Scope devices' sounds added up are kept under (`Traces::add_up`).
 pub const SUM: Uid = Uid(0);
 
 /// A Scope device's processor: its sound goes on as it came.
@@ -72,15 +72,14 @@ impl Trail {
 }
 
 /// The renderer's side: where the stretches go, the window in beats (0 while no panel shows it) and
-/// how many stretches it is kept in, and this block's sound of every Scope device added up.
+/// how many stretches it is kept in.
 #[derive(Default)]
 pub struct Tap {
     tx: Option<Producer<Point>>,
     window: f64,
     buckets: usize,
-    sum: Block,
-    summed: bool,
-    sum_trail: Trail,
+    /// Whether a Scope device had a sound in this block, however quiet.
+    fed: bool,
     /// How late the mix is, in samples: what comes now is of so much earlier in the song.
     late: u32,
     /// The loudest sample of the block's sounds so far, and for how many samples there was none before.
@@ -113,10 +112,7 @@ impl Tap {
         self.window = window;
         self.late = late;
         self.buckets = buckets.clamp(1, MOST);
-        if self.summed {
-            self.sum.clear();
-            self.summed = false;
-        }
+        self.fed = false;
     }
 
     /// The stretch sample `i` of the block falls in: by the song's beat while it plays, else by the
@@ -144,18 +140,17 @@ impl Tap {
         let shows = self.shows(ctx);
         for i in 0..ctx.len {
             let x = (block.l[i] + block.r[i]) * 0.5;
-            self.sum.l[i] += x;
             let bucket = self.bucket(ctx, i);
             if shows && let Some(tx) = &mut self.tx {
                 gather.trail.take(id, x, bucket, self.buckets, tx);
             }
         }
-        self.summed = true;
+        self.fed = true;
     }
 
-    /// Ends the block: the devices' sound added up goes out as `SUM`.
+    /// Ends the block: how loud it was tells whether the next goes out.
     pub fn finish(&mut self, ctx: &Context) {
-        if self.window <= 0.0 || !self.summed {
+        if self.window <= 0.0 || !self.fed {
             return;
         }
         let shows = self.shows(ctx);
@@ -164,15 +159,6 @@ impl Tap {
         let rings = loudest.max(self.ringing * 0.5f32.powf(ctx.len as f32 / (HALVED * ctx.sample_rate)));
         let over = !ctx.playing && (shows || (rings <= SILENT && self.quiet >= over(ctx)));
         self.ringing = if over { 0.0 } else { rings };
-        if !shows {
-            return;
-        }
-        for i in 0..ctx.len {
-            let bucket = self.bucket(ctx, i);
-            if let Some(tx) = &mut self.tx {
-                self.sum_trail.take(SUM, self.sum.l[i], bucket, self.buckets, tx);
-            }
-        }
     }
 }
 
@@ -344,6 +330,8 @@ pub struct Traces {
     pub lines: HashMap<Uid, Trace>,
     pub head: Option<usize>,
     band: Band,
+    /// The devices whose sounds are added up.
+    added: Vec<Uid>,
 }
 
 impl Traces {
@@ -367,8 +355,50 @@ impl Traces {
         self.head = Some(bucket);
     }
 
+    /// Has the sounds of `ids` added up, and no others: what is kept of them too, so that one left out
+    /// is out of the sum at once, with the song stopped as well.
+    pub fn add_up(&mut self, ids: impl IntoIterator<Item = Uid>) {
+        let ids: Vec<Uid> = ids.into_iter().collect();
+        if ids != self.added {
+            self.added = ids;
+            self.lines.remove(&SUM);
+        }
+    }
+
+    /// Brings the sum up to what came of the sounds in it.
+    fn sum(&mut self) {
+        let mut sum = self.lines.remove(&SUM);
+        let of: Vec<&Trace> = self.added.iter().filter_map(|id| self.lines.get(id)).collect();
+        if !of.is_empty() {
+            let new = sum.is_none();
+            let sum = sum.get_or_insert_with(|| Trace::new(self.buckets));
+            if new {
+                sum.stale();
+            } else {
+                // The devices are heard at the same moments, so mostly these are the same.
+                let mut fresh: Vec<Range<usize>> = of.iter().flat_map(|line| line.fresh.iter().cloned()).collect();
+                fresh.sort_by_key(|run| run.start);
+                for run in fresh {
+                    match sum.fresh.last_mut() {
+                        Some(last) if run.start <= last.end => last.end = last.end.max(run.end),
+                        _ => sum.fresh.push(run),
+                    }
+                }
+            }
+            for run in sum.fresh.clone() {
+                for k in run {
+                    sum.wave[k] = of.iter().map(|line| line.wave[k]).sum();
+                }
+            }
+        }
+        if let Some(sum) = sum {
+            self.lines.insert(SUM, sum);
+        }
+    }
+
     /// Has `band` of every sound ready to draw, the window `seconds` long.
     pub fn settle(&mut self, band: Band, seconds: f64) {
+        self.sum();
         let changed = std::mem::replace(&mut self.band, band) != band;
         for line in self.lines.values_mut() {
             if changed {
@@ -398,6 +428,31 @@ mod tests {
 
     fn tone(hz: f64) -> impl Fn(usize) -> f32 {
         move |k| (std::f64::consts::TAU * hz * k as f64 / RATE).sin() as f32
+    }
+
+    /// A device left out is out of the sum at once, with nothing new coming in, and back in it so too;
+    /// what comes later is added up of those that are in it alone.
+    #[test]
+    fn the_sum_is_of_the_sounds_shown() {
+        let (a, b) = (Uid(1), Uid(2));
+        let mut traces = traces(&[(a, &|_| 0.25), (b, &|_| 0.5)], 1000);
+        let sum = |traces: &mut Traces, ids: &[Uid]| {
+            traces.add_up(ids.iter().copied());
+            traces.settle(Band::Full, 1.0);
+            traces.lines.get(&SUM).map(|line| line.within(0..1000))
+        };
+        assert_eq!(sum(&mut traces, &[a, b]), Some([0.75; 2]));
+        assert_eq!(sum(&mut traces, &[b]), Some([0.5; 2]));
+        assert_eq!(sum(&mut traces, &[]), None);
+        for k in 400..500 {
+            traces.take(Point { id: a, bucket: k, x: 0.0 });
+        }
+        assert_eq!(sum(&mut traces, &[b]), Some([0.5; 2]));
+        assert_eq!(sum(&mut traces, &[a, b]), Some([0.5, 0.75]));
+        for k in 0..400 {
+            traces.take(Point { id: b, bucket: k, x: -0.25 });
+        }
+        assert_eq!(sum(&mut traces, &[a, b]), Some([0.0, 0.75]));
     }
 
     /// The lows come at the same moment as in the whole sound, whatever their frequency, where a

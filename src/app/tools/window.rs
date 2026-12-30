@@ -358,6 +358,15 @@ pub static METERS: Tool<Run> = Tool {
             let project = &app.project;
             let panel = &mut app.session.scope_panel;
             if let Some(length) = args.get::<String>("length") {
+        changes("scope_device", "shows a device in the Scope panel and its sum, or doesn't", &[super::DEVICE, ON.needed()], |app, _, args| {
+            let id = args.need::<crate::model::Uid>("device")?;
+            if !scope::devices(&app.project).iter().any(|d| d.0 == id) {
+                return Err("that is no Scope device that is on (get_song scope tells them)".into());
+            }
+            let hidden = &mut app.session.scope_panel.hidden;
+            if args.on("on") { hidden.remove(&id) } else { hidden.insert(id) };
+            done()
+        }),
                 panel.set_length(scope::LENGTHS.iter().position(|(name, _)| *name == length).ok_or("no such length")?);
             }
             if let Some(band) = args.get::<String>("band") {

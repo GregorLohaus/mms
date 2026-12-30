@@ -39,6 +39,7 @@ mod sampling;
 mod sandbox;
 mod script;
 mod session;
+mod syllables;
 mod ui;
 mod media_cache;
 mod media_store;

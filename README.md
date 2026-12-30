@@ -86,7 +86,7 @@ Tells of the clips in the arrangement: all of them, or all there is in one.
 | `slices clip` | the slices a clip is made of |
 | `takes clip` | the takes recorded in a clip, and which plays when |
 | `markers clip` | how a clip is stretched, and its stretch markers |
-| `transients clip` | where the hits in its file are, in seconds |
+| `transients clip [syllables]` | where the hits in its file are, in seconds |
 | `sung clip [take]` | the notes sung in its file, one voice at a time: each one's start and end in seconds of the file, where it is heard, the pitch it was sung at and is moved to, and what else clip_pitch made of it |
 | `beat_grid clip` | the tempo and beats found in its file, in seconds |
 | `flow clip` | how far a video clip's frames made for slow motion are |
@@ -94,6 +94,7 @@ Tells of the clips in the arrangement: all of them, or all there is in one.
 
 - `track`: Only the clips of the track with this id
 - `clip`: A clip's id
+- `syllables`: A voice's syllables instead
 - `take`: The take whose file it is (get_clips takes); the clip's own file without it
 
 ### `get_device`
@@ -108,7 +109,7 @@ Tells of one device of a track, by its id.
 | `outputs device` | what a device with several outputs has on each |
 | `pattern device` | the steps of an Acid Synth or an Arpeggiator |
 | `script device` | what is written in a Script, what is wrong in it, and its knobs |
-| `notes device [start] [end]` | the notes a note effect plays over a stretch of the song, as a Script's or an Arpeggiator's, without changing anything: each one's start, pitch, length and velocity |
+| `notes device [start] [end]` | the notes a note effect plays over a stretch of the song: each one's start, pitch, length and velocity |
 | `kit device` | the Drum Machine's pads and patterns |
 | `zones device` | the Sampler's zones and the slices of its loop |
 | `cycle device` | the Time device's cycle, or a Ducker's curve: `beat` from 0, the hit, to 1, the end of its Length, `value` 1 the sound as it comes, 0 down by the Amount |
@@ -153,10 +154,10 @@ Tells what there is on this computer to make music with, and how mms is set up.
 | `plugins [find]` | the plugins found here |
 | `missing_plugins` | the plugins the project has that aren't here, and what plays in their place |
 | `files [path]` | the folders and media files in a folder |
-| `sounds [kind] [find] [count]` | the samples and videos in the browser's folders and their subfolders by what they sound like, as in the Nebula panel: each one's kind, and a sound's length in seconds, hits, pitch in Hz, brightness (the middle of its spectrum in Hz) and noisiness (0-1) |
+| `sounds [kind] [find] [count]` | the samples and videos in the browser's folders by what they sound like, as in the Nebula panel: each one's kind, and its length in seconds, hits, pitch in Hz, brightness (the middle of its spectrum in Hz) and noisiness (0-1) |
 | `similar_files path [count]` | the files in the browser's folders that sound most like a sample there, or look most like a video, the most alike first; `off` is how far off they are, under about 0.5 much the same |
 | `dx7_voices path` | the voices in a DX7's file (.syx), for device_content fm_voice |
-| `script_language [of]` | how a Script (notes), an Audio Script (an effect on a sound) or an Instrument Script (what a note sounds like) is written, and all that may be used in one, declared and told of |
+| `script_language [of]` | how a Script (notes), an Audio Script (an effect) or an Instrument Script (an instrument) is written, and all that may be used in one |
 | `script_examples [of] [find]` | whole scripts to learn from and start with: the presets there are |
 | `projects` | the projects that are open, a tab each |
 | `audio_inputs` | the device mms records from and what a track's input can be |
@@ -368,7 +369,7 @@ Stretches audio, video and animation clips and puts their beats where they belon
 | `tempo clip [bpm] [found]` | stretches the whole file to the song from the tempo it is in; without either, not at all; gives that tempo |
 | `length clip length` | stretches a clip from its start to that length |
 | `picture clip picture` | sets what a slowed video clip shows between two frames |
-| `quantize clip [strength]` | moves the hits of an audio clip to the grid that is set; gives how many stretch markers that took |
+| `quantize clip [strength] [syllables]` | moves an audio clip's hits to the grid; gives how many stretch markers that took |
 | `warp_to_grid clip` | puts the beats found in its file on the song's; gives the tempo found |
 | `add_marker clip at` | puts a stretch marker there; gives its id |
 | `move_marker clip marker at` | moves what a stretch marker holds there |
@@ -380,7 +381,8 @@ Stretches audio, video and animation clips and puts their beats where they belon
 - `found`: Instead of bpm: the tempo found in the file
 - `length`: How long it is to be (in beats)
 - `picture`: What a slowed video shows between frames: the last, a blend, or what moved
-- `strength`: How far the hits go to the grid; all the way without it
+- `strength`: How far they go; all the way without it
+- `syllables`: A voice's syllables instead
 - `at`: Where in the clip (in beats of the content)
 - `marker`: A stretch marker's id (get_clips markers)
 
@@ -2057,6 +2059,7 @@ Sources: [browser](src/ui/browser.rs), [files](src/library.rs), [Nebula panel](s
 - **Stretch modes** (below) need a stretch marker at either end of a clip, which switching one on sets. Off leaves the markers there, for when it is on again. A marker is a moment of the file held on a beat of the clip; it moves between its neighbours, and the last two can't be removed. Animation clips have them too, holding a beat of the drawing.
 - **To the beat**: the beats found in a file go on the song's, its first downbeat on one, the clip as long as that makes it. The song's tempo stays.
 - **Quantize** moves the hits found in a clip to the grid, or as far there as its strength says; with the grid off, to every quarter of a beat.
+- **Syllables**, for a voice, are quantized the same way, each by where its vowel starts: that is what is heard on the beat, and the consonants before it stay before it. They are found by how the vowels' part of the spectrum (250 Hz to 2.8 kHz) rises, in bands wide enough not to follow the notes or their vibrato, where what follows has a pitch, so an s or a breath is none and a vowel held over several notes is one. Whispers aren't found, and a long note with a strong vibrato may get some it doesn't have: a lower sensitivity leaves those out.
 
 The stretch modes play a warped or stretched clip's file this way: **Repitch** reads it faster or slower between its samples (a windowed sinc, lowpassed when faster), so pitch moves with speed; **Beats** cuts it at its transients and plays each slice at its own speed from where it falls; **Stretch** overlaps 21 ms grains of it, each placed where it best continues the last (WSOLA); **Tonal** is a phase vocoder of 85 ms frames, its phases locked around each spectral peak. Stretch and Tonal read the file at its own pace around each of its transients (as far as a grain or frame reaches either side, less when transients are close or the stretch is strong) and make up for it in the steady parts between, so a hit comes out whole, once, on the beat it is warped to; Tonal gives a hit's frames the file's own phases only in the bins the hit brings, so what was sounding goes on through it. A 5 ms hit stretched to half speed spread over 9 ms (Stretch) or 30 ms (Tonal) before, with half of it arriving early; now it is 1.5 ms long, as it was, at any speed.
 

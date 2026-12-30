@@ -37,7 +37,7 @@ pub static CLIPS: Tool<Run> = Tool {
         reads("slices", "the slices a clip is made of", &[CLIP], slices),
         reads("takes", "the takes recorded in a clip, and which plays when", &[CLIP], takes),
         reads("markers", "how a clip is stretched, and its stretch markers", &[CLIP], markers),
-        reads("transients", "where the hits in its file are, in seconds", &[CLIP], transients),
+        reads("transients", "where the hits in its file are, in seconds", &[CLIP, super::SUNG], transients),
         reads("sung", "the notes sung in its file, one voice at a time: each one's start and end in seconds of the file, where it is heard, the pitch it was sung at and is moved to, and what else clip_pitch made of it", &[CLIP, super::arrange::FILE_TAKE], sung),
         reads("beat_grid", "the tempo and beats found in its file, in seconds", &[CLIP], beat_grid),
         reads("flow", "how far a video clip's frames made for slow motion are", &[CLIP], flow),
@@ -57,7 +57,7 @@ pub static DEVICE: Tool<Run> = Tool {
         reads("outputs", "what a device with several outputs has on each", &[super::DEVICE], outputs),
         reads("pattern", "the steps of an Acid Synth or an Arpeggiator", &[super::DEVICE], pattern),
         reads("script", "what is written in a Script, what is wrong in it, and its knobs", &[super::DEVICE], script),
-        reads("notes", "the notes a note effect plays over a stretch of the song, as a Script's or an Arpeggiator's, without changing anything: each one's start, pitch, length and velocity", &[super::DEVICE, super::sound::FROM_BEAT, super::sound::TO_BEAT], plays),
+        reads("notes", "the notes a note effect plays over a stretch of the song: each one's start, pitch, length and velocity", &[super::DEVICE, super::sound::FROM_BEAT, super::sound::TO_BEAT], plays),
         reads("kit", "the Drum Machine's pads and patterns", &[super::DEVICE], kit),
         reads("zones", "the Sampler's zones and the slices of its loop", &[super::DEVICE], zones),
         reads("cycle", "the Time device's cycle, or a Ducker's curve: `beat` from 0, the hit, to 1, the end of its Length, `value` 1 the sound as it comes, 0 down by the Amount", &[super::DEVICE], cycle),
@@ -107,12 +107,12 @@ pub static LIBRARY: Tool<Run> = Tool {
         reads("plugins", "the plugins found here", &[FIND], plugins),
         reads("missing_plugins", "the plugins the project has that aren't here, and what plays in their place", &[], missing_plugins),
         reads("files", "the folders and media files in a folder", &[IN_FOLDER], files),
-        reads("sounds", "the samples and videos in the browser's folders and their subfolders by what they sound like, as in the Nebula panel: each one's kind, and a sound's length in seconds, hits, pitch in Hz, brightness (the middle of its spectrum in Hz) and noisiness (0-1)", &[SOUND_KIND, FIND, MOST], sounds),
+        reads("sounds", "the samples and videos in the browser's folders by what they sound like, as in the Nebula panel: each one's kind, and its length in seconds, hits, pitch in Hz, brightness (the middle of its spectrum in Hz) and noisiness (0-1)", &[SOUND_KIND, FIND, MOST], sounds),
         reads("similar_files", "the files in the browser's folders that sound most like a sample there, or look most like a video, the most alike first; `off` is how far off they are, under about 0.5 much the same", &[SIMILAR_TO, MOST], similar_files),
         reads("dx7_voices", "the voices in a DX7's file (.syx), for device_content fm_voice", &[super::PATH], |_, _, args| {
             Ok(json!({ "voices": voices(args)?.iter().map(|v| v.name.trim()).collect::<Vec<_>>() }).into())
         }),
-        reads("script_language", "how a Script (notes), an Audio Script (an effect on a sound) or an Instrument Script (what a note sounds like) is written, and all that may be used in one, declared and told of", &[SCRIPT_OF], |_, _, args| {
+        reads("script_language", "how a Script (notes), an Audio Script (an effect) or an Instrument Script (an instrument) is written, and all that may be used in one", &[SCRIPT_OF], |_, _, args| {
             let language = written_in(args)?;
             Ok(json!({ "language": "Luau", "device": language.device(), "guide": language.guide(), "definitions": language.definitions() }).into())
         }),
@@ -394,8 +394,7 @@ fn markers(app: &mut App, _: &egui::Context, args: &Args) -> Did {
 }
 
 fn transients(app: &mut App, _: &egui::Context, args: &Args) -> Did {
-    let path = app.media_at(args)?;
-    let found = app.video.transients(&path).ok_or(ANALYSING)?;
+    let found = super::hits_of(app, args)?;
     Ok(json!({ "seconds": found.iter().map(|t| round(*t)).collect::<Vec<_>>() }).into())
 }
 

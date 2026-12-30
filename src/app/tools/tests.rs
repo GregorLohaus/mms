@@ -468,6 +468,15 @@ fn an_agent_edits_the_notes_sung_in_a_clip() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         mms.app.video.poll_audio();
     }
+    // Its syllables too, which quantizing goes by when told to.
+    while mms.call("get_clips", with("transients", json!({ "syllables": true }))).is_err_and(|e| e == super::ANALYSING) {
+        assert!(started.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        mms.app.video.poll_audio();
+    }
+    assert_eq!(mms.get("get_clips", with("transients", json!({ "syllables": true })))["seconds"].as_array().map(Vec::len), Some(2));
+    mms.step("clip_timing", with("quantize", json!({ "syllables": true })), "Quantize Audio");
+    mms.get("edit", json!({ "action": "undo" }));
     let told = |mms: &mut Quiet| mms.get("get_clips", asked("sung"))["notes"].as_array().unwrap().clone();
     let of = |notes: &[Value], key: &str| notes.iter().map(|n| n[key].as_f64().unwrap()).collect::<Vec<_>>();
     let near = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.03);

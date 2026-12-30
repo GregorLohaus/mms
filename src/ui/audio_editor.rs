@@ -12,6 +12,7 @@ use super::slip_drag::SlipDrag;
 use super::axis::{self, TimeAxis};
 use super::clip_editor::{Span, shade_outside, spans};
 use super::{theme, widgets};
+use crate::syllables;
 use crate::audio_data::{AudioBuffer, Band, BeatGrid};
 use crate::keymap::{self, Action};
 use crate::media_cache::{Flow, MediaCache};
@@ -50,6 +51,8 @@ fn fade_points(clip: &Clip, spans: &[Span], axis: &TimeAxis) -> Vec<(Handle, f64
 enum Groove {
     Beats,
     Hits,
+    /// Of a voice, each where its vowel starts.
+    Syllables,
 }
 
 enum Apply {
@@ -61,7 +64,15 @@ enum Apply {
     Tempo(f64),
 }
 
-type HitsKey = (PathBuf, Band, u32, u32);
+/// What hits were picked by: the file, the band or the syllables of a voice, how sensitively and how far apart.
+type HitsKey = (PathBuf, Option<Band>, u32, u32);
+
+/// How hits, or syllables, are picked.
+#[derive(Clone, Copy)]
+struct Picking {
+    sensitivity: f32,
+    gap_ms: f32,
+}
 
 /// Media analysis of the clip whose settings are open, shared by the panel and the lane's groove preview.
 pub struct Analysis {
@@ -95,8 +106,8 @@ pub struct AudioEditor {
     strength: f32,
     groove: Groove,
     band: Band,
-    sensitivity: f32,
-    gap_ms: f32,
+    by_hits: Picking,
+    by_syllables: Picking,
     tempo_factor: i32,
     downbeat_shift: i32,
     align_bars: bool,
@@ -273,8 +284,8 @@ impl Default for AudioEditor {
             strength: 1.0,
             groove: Groove::Beats,
             band: Band::Full,
-            sensitivity: 0.5,
-            gap_ms: 50.0,
+            by_hits: Picking { sensitivity: 0.5, gap_ms: 50.0 },
+            by_syllables: Picking { sensitivity: syllables::SENSITIVITY, gap_ms: syllables::MIN_GAP as f32 * 1000.0 },
             tempo_factor: 0,
             downbeat_shift: 0,
             align_bars: true,
@@ -316,21 +327,19 @@ impl AudioEditor {
         };
         let has_audio = path.as_deref().and_then(|p| media.info(p)).is_none_or(|i| i.has_audio);
         let buffer = if has_audio { path.as_deref().and_then(|p| media.audio(p)) } else { None };
-        let curves = if has_audio { path.as_deref().and_then(|p| media.onset_curves(p)) } else { None };
-        let transients = match (&path, &curves, &buffer) {
-            (Some(p), Some(c), Some(b)) => {
-                let key = (p.clone(), self.band, self.sensitivity.to_bits(), self.gap_ms.to_bits());
-                match &self.hits {
-                    Some((k, hits)) if *k == key => Some(hits.clone()),
-                    _ => {
-                        let hits = Arc::new(crate::audio_data::pick_onsets(c, b, self.band, self.sensitivity, self.gap_ms as f64 / 1000.0));
-                        self.hits = Some((key, hits.clone()));
-                        Some(hits)
-                    }
-                }
+        let sung = self.groove == Groove::Syllables;
+        let Picking { sensitivity, gap_ms } = if sung { self.by_syllables } else { self.by_hits };
+        let transients = path.as_ref().filter(|_| has_audio).zip(buffer.as_ref()).and_then(|(p, b)| {
+            let key = (p.clone(), (!sung).then_some(self.band), sensitivity.to_bits(), gap_ms.to_bits());
+            if let Some((_, hits)) = self.hits.as_ref().filter(|(k, _)| *k == key) {
+                return Some(hits.clone());
             }
-            _ => None,
-        };
+            let gap = gap_ms as f64 / 1000.0;
+            let hits = if sung { media.voice(p)?.syllables(sensitivity, gap) } else { crate::audio_data::pick_onsets(media.onset_curves(p)?.as_ref(), b, self.band, sensitivity, gap) };
+            let hits = Arc::new(hits);
+            self.hits = Some((key, hits.clone()));
+            Some(hits)
+        });
         let grid = if has_audio { path.as_deref().and_then(|p| media.beat_grid(p)) } else { Some(None) };
         let error = path.as_deref().and_then(|p| media.audio_error(p));
         Some(Analysis { clip: id, animation: false, video, has_audio, buffer, error, flow, grid, transients })
@@ -475,9 +484,10 @@ impl AudioEditor {
                 let current = match self.groove {
                     Groove::Beats => 0,
                     Groove::Hits => 1,
+                    Groove::Syllables => 2,
                 };
-                if let Some(i) = table.choices(&["Beats", "Hits"], Some(current)) {
-                    self.groove = if i == 0 { Groove::Beats } else { Groove::Hits };
+                if let Some(i) = table.choices(&["Beats", "Hits", "Syllables"], Some(current)) {
+                    self.groove = [Groove::Beats, Groove::Hits, Groove::Syllables][i];
                 }
                 let grid_size = match self.snap {
                     Snap::Grid(g) => g,
@@ -519,20 +529,24 @@ impl AudioEditor {
                             label = Some("Warp to Grid");
                         }
                     }
-                    Groove::Hits => {
-                        table.row("Band", |ui| {
-                            widgets::Dropdown::new("hit_band").picks_on_enter().show_value(ui, &mut self.band, Band::ALL.map(|b| (b, b.label())));
-                        });
-                        table.row("Sensitivity", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.sensitivity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
-                        table.row("Min gap", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.gap_ms, 10.0..=500.0).logarithmic(true).suffix(" ms").fixed_decimals(0)));
+                    Groove::Hits | Groove::Syllables => {
+                        let sung = self.groove == Groove::Syllables;
+                        if !sung {
+                            table.row("Band", |ui| {
+                                widgets::Dropdown::new("hit_band").picks_on_enter().show_value(ui, &mut self.band, Band::ALL.map(|b| (b, b.label())));
+                            });
+                        }
+                        let picking = if sung { &mut self.by_syllables } else { &mut self.by_hits };
+                        table.row("Sensitivity", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut picking.sensitivity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
+                        table.row("Min gap", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut picking.gap_ms, 10.0..=500.0).logarithmic(true).suffix(" ms").fixed_decimals(0)));
                         table.row("Strength", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut self.strength, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
                         let found = match (&a.transients, a.has_audio) {
-                            (Some(t), _) => format!("{} hits → {} grid", t.len(), self.snap.label()),
+                            (Some(t), _) => format!("{} {} → {} grid", t.len(), if sung { "syllables" } else { "hits" }, self.snap.label()),
                             (None, true) => "Analysing…".to_string(),
                             (None, false) => "Needs audio".to_string(),
                         };
                         table.text("Found", found);
-                        if table.button("Quantize Hits", a.transients.is_some()).on_hover_text("Move the detected hits toward the grid by the strength").clicked()
+                        if table.button(if sung { "Quantize Syllables" } else { "Quantize Hits" }, a.transients.is_some()).on_hover_text(if sung { "Move the syllables found toward the grid by the strength, each by where its vowel starts" } else { "Move the detected hits toward the grid by the strength" }).clicked()
                             && let Some(t) = &a.transients
                         {
                             apply = Some(Apply::Quantize(t.clone(), grid_size));
@@ -613,7 +627,7 @@ impl AudioEditor {
                 let targets = MediaRef::beat_targets(&beats, self.align_bars.then_some(down), bpm, bpb, origin);
                 beats.iter().zip(targets).enumerate().map(|(k, (t, target))| (m.beat_at(*t, spb), target, (k + down) % bpb.max(1) as usize == 0)).collect()
             }
-            (Groove::Hits, _, Some(t)) => t.iter().map(|t| (m.beat_at(*t, spb), m.quantize_target(*t, grid_size, self.strength as f64, spb, origin), false)).collect(),
+            (Groove::Hits | Groove::Syllables, _, Some(t)) => t.iter().map(|t| (m.beat_at(*t, spb), m.quantize_target(*t, grid_size, self.strength as f64, spb, origin), false)).collect(),
             _ => Vec::new(),
         }
     }
@@ -1090,7 +1104,7 @@ impl AudioEditor {
                 if !marks.is_empty() {
                     let tick = match self.groove {
                         Groove::Beats => theme::accent(),
-                        Groove::Hits => theme::clip_loop(),
+                        Groove::Hits | Groove::Syllables => theme::clip_loop(),
                     };
                     let lane = wave.bottom() - 10.0;
                     // The hits and beats as heard, each pointing where warping would take it.

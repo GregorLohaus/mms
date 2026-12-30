@@ -48,7 +48,7 @@ fn chosen(ui: &mut Ui, track: &mut Track, device: Uid, session: &mut Session, no
         widgets::segment(ui, false, text).on_hover_text(hint)
     };
     let first = arrow(ui, backwards);
-    let width = width.min(ui.available_width() - first.rect.width());
+    let width = width.min(ui.available_width() - first.rect.width()).max(0.0);
     let shown = match &d.preset {
         Some(name) => widgets::shortened(ui, name, if changed { " •" } else { "" }, width),
         None => none.to_string(),
@@ -225,4 +225,26 @@ fn save(track: &mut Track, device: Uid, name: &str, session: &mut Session) {
         Err(e) => format!("Couldn't save the preset: {e}"),
     };
     session.status = Some((message, Instant::now()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Project;
+
+    #[test]
+    fn the_presets_name_is_left_out_where_there_is_no_room_for_it() {
+        let mut project = Project::empty();
+        let (track, id) = (project.add_track("Keys"), project.new_id());
+        project.track_mut(track).unwrap().devices.push(crate::model::Device::create("Polysynth", id).unwrap());
+        let mut session = Session::default();
+        for width in 0..60 {
+            let _ = egui::Context::default().run(Default::default(), |ctx| {
+                egui::Area::new(egui::Id::new("narrow")).show(ctx, |ui| {
+                    ui.set_max_width(width as f32);
+                    ui.horizontal(|ui| chosen(ui, project.track_mut(track).unwrap(), id, &mut session, "No Preset", 170.0));
+                });
+            });
+        }
+    }
 }

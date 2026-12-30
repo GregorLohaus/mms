@@ -2195,6 +2195,42 @@ mod warp_tests {
     }
 
     #[test]
+    fn hits_are_quantized_where_the_slices_have_them_heard() {
+        let spb = 0.5;
+        let hits: Vec<f64> = (1..40).map(|k| k as f64 * 0.25 + if k % 2 == 0 { 0.02 } else { -0.015 }).collect();
+        for reversed in [false, true] {
+            let mut clip = Clip::new(Uid(1), "a".into(), ClipKind::Audio, 0.25, 12.0);
+            let slices = clip.content.slices_mut();
+            let second = slices.cut(6.3, (0.0, 20.0)).unwrap();
+            let rest = slices.cut(12.0, (0.0, 20.0)).unwrap();
+            let first = slices.at(0.0).unwrap().id;
+            slices.remove(rest);
+            slices.slip(second, 12.17);
+            slices.slip(first, 0.4);
+            if reversed {
+                slices.flip(second);
+            }
+            assert!(clip.quantize(&hits, 0.5, 1.0, spb) > 10);
+            let ClipContent::Audio(m) = &clip.content else { unreachable!() };
+            let (a, b) = clip.visible_content();
+            let mut heard = 0;
+            for t in &hits {
+                for (c, slice) in m.slices.heard_at(m.beat_at(*t, spb)) {
+                    let edge = m.slices.get(slice.unwrap()).unwrap();
+                    if c < a + 0.01 || c > b - 0.01 || c < edge.start + 0.01 || c > edge.end() - 0.01 {
+                        continue;
+                    }
+                    let at = clip.start + c - clip.offset;
+                    assert!((at * 2.0 - (at * 2.0).round()).abs() < 1e-6, "{t} is heard at {at}, reversed {reversed}");
+                    heard += 1;
+                }
+            }
+            assert!(heard > 15, "{heard}");
+            assert!(m.slices.windows(2).all(|w| (w[0].end() - w[1].start).abs() < 1e-9), "{:?}", &m.slices[..]);
+        }
+    }
+
+    #[test]
     fn sections_change_meter_from_their_bar_on() {
         let mut p = Project::empty();
         p.scale = Some(Scale { root: 0, kind: ScaleKind::Major });

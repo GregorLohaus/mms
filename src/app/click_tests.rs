@@ -1100,6 +1100,48 @@ fn the_nebula_is_filtered_zoomed_and_moved_and_follows_the_folders() {
 }
 
 #[test]
+fn a_dragged_slice_plays_where_it_is_while_it_is_dragged() {
+    let file = tone("slice-drag");
+    let mut desk = Desk::new(View::Editor);
+    let id = desk.add_file(&file, 0.0);
+    let second = desk.app.project.clip_mut(id).unwrap().content.slices_mut().cut(1.0, (0.0, 2.0)).unwrap();
+    desk.app.session.selection.select_clip(id, false);
+    desk.app.session.selection.editor_clip = Some(id);
+    desk.app.session.grid = crate::session::Grid::Fixed(0.25);
+    desk.rest();
+    desk.find("Slices");
+    let strip = desk.named.iter().filter(|(n, _)| n == "Slices").map(|n| n.1).max_by(|a, b| a.width().total_cmp(&b.width())).unwrap();
+    let axis = desk.app.editor.clip_axis().clone();
+    let at = |beat: f64| pos2(axis.x(beat), strip.center().y);
+    let spans = |desk: &Desk| desk.app.project.clip(id).unwrap().content.slices().iter().map(|s| (s.start, s.length)).collect::<Vec<_>>();
+    let steps = desk.app.history.entries().len();
+    desk.press(at(1.5));
+    for (to, expected) in [(1.0, vec![(0.0, 0.5), (0.5, 1.0)]), (0.5, vec![(0.0, 1.0)]), (1.25, vec![(0.0, 0.75), (0.75, 1.0)])] {
+        for _ in 0..2 {
+            desk.frame(vec![Event::PointerMoved(at(to))]);
+        }
+        assert_eq!(spans(&desk), expected, "held at {to}");
+    }
+    desk.release(at(1.25));
+    desk.rest();
+    assert_eq!(spans(&desk), [(0.0, 0.75), (0.75, 1.0)]);
+    assert_eq!(desk.app.history.entries().last().unwrap().label, "Move Slice");
+    assert_eq!(desk.app.history.entries().len(), steps + 1, "one step");
+
+    desk.modifiers = egui::Modifiers::COMMAND;
+    desk.press(at(1.0));
+    desk.frame(vec![Event::PointerMoved(at(0.5))]);
+    desk.frame(vec![Event::PointerMoved(at(0.25))]);
+    let made = spans(&desk);
+    desk.release(at(0.25));
+    desk.modifiers = Default::default();
+    desk.rest();
+    assert_eq!(made, spans(&desk), "a copy too");
+    assert!(desk.app.project.clip(id).unwrap().content.slices().get(second).is_some());
+    assert_eq!(desk.app.history.entries().last().unwrap().label, "Duplicate Slice");
+}
+
+#[test]
 fn a_crossfade_is_dragged_where_only_one_of_the_slices_has_more_to_play() {
     let file = tone("crossfade");
     let mut desk = Desk::new(View::Editor);

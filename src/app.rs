@@ -454,6 +454,7 @@ impl App {
             height,
             fps: s.render_fps.clamp(1, 120),
             crf: crate::config::settings().video_quality.clamp(0, 51),
+            sound: None,
         })
     }
 
@@ -729,6 +730,7 @@ impl App {
                         height: 1080,
                         fps: self.project.settings.render_fps.clamp(1, 120),
                         crf: crate::config::settings().video_quality,
+                        sound: None,
                     };
                     self.session.status = Some((format!("Rendering {}…", clip.name), std::time::Instant::now()));
                     self.clip_renders.push(crate::render::ClipRender { pending: Some((spec, crate::render::clip_project(&self.project, id))), apart: None, job: None, dir: dir.clone() });

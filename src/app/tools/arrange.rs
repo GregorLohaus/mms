@@ -718,9 +718,7 @@ pub static TIMING: Tool<Run> = Tool {
             let hits = super::hits_of(app, args)?;
             let (grid, seconds_per_beat, strength) = (app.grid(), app.project.seconds_per_beat(), args.get("strength").unwrap_or(1.0));
             let clip = app.clip_mut(args)?;
-            let end = clip.offset + clip.length;
-            let mut markers = 0;
-            clip.retime(seconds_per_beat, |m, origin| markers = m.quantize(&hits, end, grid, strength, seconds_per_beat, origin));
+            let markers = clip.quantize(&hits, grid, strength, seconds_per_beat);
             app.step("Quantize Audio");
             Ok(json!({ "markers": markers }).into())
         }),

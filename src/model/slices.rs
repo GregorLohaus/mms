@@ -86,6 +86,11 @@ impl Slice {
         if self.reversed { self.start + (self.source_end() - p) } else { self.start + (p - self.source) }
     }
 
+    pub fn followed(&self, c: f64, shift: &dyn Fn(f64) -> f64) -> f64 {
+        let by = shift(self.play(c));
+        if self.reversed { c - by } else { c + by }
+    }
+
     fn covers(&self, c: f64) -> bool {
         c >= self.start - 1e-9 && c < self.end() - 1e-9
     }
@@ -284,6 +289,11 @@ impl Slices {
     /// The slice playing at `c`.
     pub fn at(&self, c: f64) -> Option<&Slice> {
         self.list.iter().find(|s| s.covers(c))
+    }
+
+    pub fn nearest(&self, p: f64) -> Option<&Slice> {
+        let off = |s: &Slice| (s.source - p).max(p - s.source_end()).max(0.0);
+        self.list.iter().min_by(|a, b| off(a).total_cmp(&off(b)))
     }
 
     /// The slice ending where `s` starts, which it can crossfade with.
@@ -751,6 +761,29 @@ impl Slices {
             *s = Slice { start, length: (end - start).max(MIN_LENGTH), source: f(s.source), ..*s };
         }
         self.extent = (f(self.extent.0), f(self.extent.1));
+        self.sort();
+    }
+
+    pub fn follow(&mut self, shift: &dyn Fn(f64) -> f64) {
+        let before = std::mem::take(&mut self.list);
+        let starts: Vec<f64> = before.iter().map(|s| s.followed(s.start, shift)).collect();
+        self.list = before
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let own = s.followed(s.end(), shift);
+                let end = match (before.get(i + 1), starts.get(i + 1)) {
+                    (Some(next), Some(at)) if (s.end() - next.start).abs() < 1e-9 => *at,
+                    (_, Some(at)) => own.min(*at),
+                    _ => own,
+                };
+                let length = (end - starts[i]).max(MIN_LENGTH);
+                let source = if s.reversed { s.source_end() + shift(s.source_end()) - length } else { s.source + shift(s.source) };
+                Slice { start: starts[i], length, source, ..*s }
+            })
+            .collect();
+        untangle(&mut self.list);
+        self.extent = (self.extent.0 + shift(self.extent.0), self.extent.1 + shift(self.extent.1));
         self.sort();
     }
 

@@ -8,6 +8,7 @@ use crate::audio::Snapshot;
 use crate::media_cache::MediaCache;
 use crate::model::{AudioSource, Clip, ClipContent, ClipKind, Device, DeviceKind, Flow, Monitor, ParamTarget, Project, Track, TrackInput, Uid};
 use crate::plugin::{Apart, Plugins, Waker};
+use crate::render::ClipRender;
 use crate::session::Selection;
 
 const RATE: u32 = 48000;
@@ -42,9 +43,14 @@ impl Bounce {
         }
     }
 
-    /// Whether `clip` can be bounced so. A video clip can't, as it would show nothing when it is muted.
+    /// Whether `clip` can be bounced so.
     pub fn takes(self, clip: &Clip) -> bool {
-        clip.kind() == ClipKind::Midi || self == Bounce::PostFx && clip.kind() == ClipKind::Audio && !clip.muted
+        match clip.kind() {
+            ClipKind::Midi => true,
+            ClipKind::Video => !clip.muted,
+            ClipKind::Audio => self == Bounce::PostFx && !clip.muted,
+            ClipKind::Animation => false,
+        }
     }
 }
 
@@ -88,8 +94,19 @@ pub fn source(project: &Project, target: &Target) -> Project {
         track.solo = false;
         track.sends.clear();
         track.clips.retain(|c| c.id == target.clip);
+        if let Some(clip) = track.clips.first_mut().filter(|c| c.kind() == ClipKind::Video) {
+            let (fade_in, fade_out) = kept_fades(clip, target);
+            clip.set_end_fades(fade_in.map(|_| 0.0), fade_out.map(|_| 0.0));
+            track.devices.clear();
+            track.automation.clear();
+        }
     }
     p
+}
+
+fn kept_fades(clip: &Clip, target: &Target) -> (Option<f64>, Option<f64>) {
+    let (fade_in, fade_out) = clip.end_fades();
+    ((target.start <= clip.start + 1e-9).then_some(fade_in), (target.end >= clip.end() - 1e-9).then_some(fade_out))
 }
 
 /// Has a track let what it plays through as it is.
@@ -116,12 +133,7 @@ fn after_devices(project: &Project, track: Uid, targets: &[Target]) -> Project {
         } else if t.id == track {
             // What it takes in goes on being heard where it is.
             (t.input, t.mute) = (TrackInput::None, false);
-            t.clips = targets.iter().filter_map(|target| {
-                let clip = t.clips.iter().find(|c| c.id == target.clip)?;
-                // A note that began before goes on into it. A sound would be heard before it.
-                let from = if clip.kind() == ClipKind::Midi { clip.start } else { target.start };
-                clip.trimmed(from, target.end)
-            }).collect();
+            t.clips = parts_of(t, targets);
         }
     }
     p.fit_routing();
@@ -144,6 +156,121 @@ fn after_devices(project: &Project, track: Uid, targets: &[Target]) -> Project {
     }
     p.fit_routing();
     p
+}
+
+fn parts_of(track: &Track, targets: &[Target]) -> Vec<Clip> {
+    targets.iter().filter_map(|target| {
+        let clip = track.clips.iter().find(|c| c.id == target.clip)?;
+        // A note that began before goes on into it. A sound would be heard before it.
+        let from = if clip.kind() == ClipKind::Midi { clip.start } else { target.start };
+        clip.trimmed(from, target.end)
+    }).collect()
+}
+
+#[derive(Clone)]
+struct Film {
+    project: Project,
+    clip: Uid,
+    effects: bool,
+}
+
+impl Film {
+    fn before(project: &Project, target: &Target) -> Self {
+        Self { project: source(project, target), clip: target.clip, effects: false }
+    }
+
+    fn after(project: &Project, track: Uid, targets: &[Target]) -> Option<Self> {
+        let own = project.track(track)?;
+        let films = targets.iter().any(|t| own.clips.iter().any(|c| c.id == t.clip && c.kind() == ClipKind::Video));
+        if !films && !own.plays_films() {
+            return None;
+        }
+        let mut p = project.clone();
+        p.slots.clear();
+        for t in &mut p.tracks {
+            (t.solo, t.arm) = (false, false);
+            if t.id == track {
+                t.input = TrackInput::None;
+                t.clips = parts_of(t, targets);
+            }
+        }
+        let mut around = Some(track);
+        while let Some(t) = around.and_then(|id| p.track_mut(id)) {
+            t.mute = false;
+            around = t.parent;
+        }
+        let mut seen = HashSet::from([track]);
+        let mut next = vec![track];
+        while let Some(t) = next.pop().and_then(|id| p.track(id)) {
+            next.extend(crate::render::sources_of(t).filter(|source| seen.insert(*source)));
+        }
+        let master = p.tracks.len();
+        let to_master = p.tracks.iter().filter(|t| seen.contains(&t.id)).flat_map(|t| t.ears()).any(|(.., from)| from.is_some_and(|from| p.source_track(from) == Some(master)));
+        if !to_master {
+            bare(&mut p.master);
+        }
+        let heard = p.heard_tracks(|t| seen.contains(&t.id));
+        p.tracks.retain(|t| seen.contains(&t.id) || heard.contains(&t.id));
+        let left: HashSet<Uid> = p.tracks.iter().map(|t| t.id).collect();
+        for t in &mut p.tracks {
+            t.parent = t.parent.filter(|group| left.contains(group));
+            if !heard.contains(&t.id) {
+                t.devices.retain(|d| d.kind == DeviceKind::VideoFx);
+            }
+        }
+        p.fit_routing();
+        Some(Self { project: p, clip: targets.first()?.clip, effects: true })
+    }
+
+    fn render(&self, sound: &Written, name: &str, media: &mut MediaCache) -> Result<ClipRender, String> {
+        let track = self.project.clip_track(self.clip).ok_or("the clip is gone")?;
+        let mut clips: Vec<&Clip> = track.clips.iter().filter(|c| c.kind() == ClipKind::Video && c.start < sound.end - 1e-6 && c.end() > sound.start + 1e-6).collect();
+        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let files: Vec<crate::media_cache::Info> = clips.iter().filter_map(|c| media.info_blocking(&c.file()?)).filter(|i| i.has_video).collect();
+        let fps = files.iter().map(|i| i.fps).fold(0.0, f64::max);
+        let settings = &self.project.settings;
+        let height = settings.render_height.clamp(144, 4320) & !1;
+        let canvas = (((height as f64 * 16.0 / 9.0).round() as u32) & !1, height);
+        let (size, fps) = match files.first() {
+            Some(file) if !self.effects => ((file.width.max(2) & !1, file.height.max(2) & !1), fps),
+            _ => (canvas, fps.max(settings.render_fps as f64)),
+        };
+        let slack = self.project.seconds_to_beats(0.5 / fps.max(1.0));
+        let mut reached = sound.start;
+        for c in &clips {
+            if c.start <= reached + slack {
+                reached = reached.max(c.end());
+            }
+        }
+        let fills = |i: &crate::media_cache::Info| !i.alpha && (i.aspect() as f64 - size.0 as f64 / size.1 as f64).abs() < 0.005;
+        let changed = track.devices.iter().any(|d| d.on() && d.kind == DeviceKind::VideoFx);
+        let solid = files.len() == clips.len() && files.iter().all(fills) && !changed && reached >= sound.end - slack && clips.iter().all(|c| covers(c, slack));
+        let format = if solid { crate::render::Format::Mp4 } else { crate::render::Format::Mov };
+        let path = new_file(name, if solid { "mkv" } else { "mov" })?;
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let spec = crate::render::Spec {
+            path,
+            clip: Some(self.clip),
+            format,
+            start: sound.start,
+            end: sound.end,
+            tail: 0.0,
+            width: size.0,
+            height: size.1,
+            fps: fps.round().clamp(1.0, 120.0) as u32,
+            crf: crate::config::settings().video_quality,
+            sound: Some(sound.path.clone()),
+        };
+        Ok(ClipRender { pending: Some((spec, self.project.clone())), apart: None, job: None, dir })
+    }
+}
+
+fn covers(clip: &Clip, slack: f64) -> bool {
+    let slices = clip.content.slices();
+    let (a, b) = clip.visible_content();
+    let faded = [clip.fades(), clip.end_fades()].iter().any(|f| f.0 > 1e-9 || f.1 > 1e-9) || slices.iter().any(|s| s.fade_in > 1e-9 || s.fade_out > 1e-9);
+    let covered: f64 = slices.parts(a, b).iter().map(|(segment, _)| segment.end - segment.start).sum();
+    !faded && covered >= b - a - slack
 }
 
 /// Writes what comes out of the note effect `device` from `start` to `end` into a new clip on its
@@ -180,6 +307,7 @@ pub struct Piece {
     pub lead: f64,
     /// What the file is called, but for its ending.
     pub name: String,
+    film: Option<Film>,
 }
 
 impl Piece {
@@ -192,7 +320,7 @@ impl Piece {
             track.automation.clear();
             track.clips = vec![Clip { muted: false, ..clip }];
         }
-        Self { project, start, end, parts: Vec::new(), lead: PREROLL, name }
+        Self { project, start, end, parts: Vec::new(), lead: PREROLL, name, film: None }
     }
 }
 
@@ -215,20 +343,54 @@ pub struct Job {
     rx: Option<Receiver<Result<Vec<Written>, String>>>,
     /// The plugins of each piece.
     apart: Vec<Apart>,
+    films: Vec<Option<(Film, String)>>,
+    written: Vec<Written>,
+    film: Option<(usize, Box<ClipRender>)>,
+    sounded: bool,
 }
 
 impl Job {
     pub fn new(pieces: Vec<Piece>) -> Self {
-        Self { waiting: pieces, rx: None, apart: Vec::new() }
+        let mut waiting = pieces;
+        let films = waiting.iter_mut().map(|p| p.film.take().map(|film| (film, p.name.clone()))).collect();
+        Self { waiting, rx: None, apart: Vec::new(), films, written: Vec::new(), film: None, sounded: false }
+    }
+
+    fn poll_films(&mut self, plugins: &mut Plugins, media: &mut MediaCache, waker: &Waker) -> Option<Result<Vec<Written>, String>> {
+        loop {
+            if let Some((n, render)) = &mut self.film {
+                let path = match render.poll(plugins, media, waker)? {
+                    Ok(path) => path,
+                    Err(e) => return Some(Err(e)),
+                };
+                let sound = std::mem::replace(&mut self.written[*n].path, path);
+                let _ = std::fs::remove_file(&sound);
+                let _ = sound.parent().map(std::fs::remove_dir);
+            }
+            let from = self.film.take().map_or(0, |(n, _)| n + 1);
+            let next = (from..self.written.len()).find_map(|n| Some((n, self.films.get(self.written[n].piece)?.as_ref()?)));
+            let Some((n, (film, name))) = next else { return Some(Ok(std::mem::take(&mut self.written))) };
+            match film.render(&self.written[n], name, media) {
+                Ok(render) => self.film = Some((n, Box::new(render))),
+                Err(e) => return Some(Err(e)),
+            }
+        }
     }
 
     /// Goes on with it. When it is done, gives the files, one for each piece in order.
     pub fn poll(&mut self, plugins: &mut Plugins, media: &mut MediaCache, waker: &Waker) -> Option<Result<Vec<Written>, String>> {
         // What a plugin is still to load may wait for its turn here.
         self.apart.iter_mut().for_each(Apart::idle);
+        if self.sounded {
+            return self.poll_films(plugins, media, waker);
+        }
         if let Some(rx) = &self.rx {
             return match rx.try_recv() {
-                Ok(done) => Some(done),
+                Ok(Ok(done)) => {
+                    (self.written, self.sounded) = (done, true);
+                    self.poll_films(plugins, media, waker)
+                }
+                Ok(Err(e)) => Some(Err(e)),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => Some(Err("it stopped unexpectedly".into())),
             };
@@ -389,13 +551,16 @@ fn render(piece: &Piece, mut snapshot: Box<Snapshot>) -> Vec<Sound> {
 pub fn pieces(project: &Project, targets: &[Target], bounce: Bounce) -> Result<Vec<Piece>, String> {
     if targets.is_empty() {
         return Err(match bounce {
-            Bounce::PreFx => "Select MIDI clips or a time range to bounce",
-            Bounce::PostFx => "Select MIDI or audio clips or a time range to bounce",
+            Bounce::PreFx => "Select MIDI or video clips or a time range to bounce",
+            Bounce::PostFx => "Select MIDI, audio or video clips or a time range to bounce",
         }.into());
     }
     let name = |t: &Target| project.clip(t.clip).map_or(String::new(), |c| c.name.clone());
     Ok(match bounce {
-        Bounce::PreFx => targets.iter().map(|t| Piece { project: source(project, t), start: t.start, end: t.end, parts: Vec::new(), lead: PREROLL, name: name(t) }).collect(),
+        Bounce::PreFx => targets.iter().map(|t| {
+            let film = project.clip(t.clip).filter(|c| c.kind() == ClipKind::Video).map(|_| Film::before(project, t));
+            Piece { project: source(project, t), start: t.start, end: t.end, parts: Vec::new(), lead: PREROLL, name: name(t), film }
+        }).collect(),
         Bounce::PostFx => {
             let of_track = by_track(targets);
             of_track.into_iter().map(|targets| {
@@ -403,7 +568,7 @@ pub fn pieces(project: &Project, targets: &[Target], bounce: Bounce) -> Result<V
                 // Notes that began before are given as it starts to play: not longer before than they need.
                 let inside = targets.iter().any(|t| project.clip(t.clip).is_some_and(|c| c.kind() == ClipKind::Midi && c.start < parts[0].0 - 1e-9));
                 let lead = if inside { PREROLL } else { SETTLES };
-                Piece { project: after_devices(project, targets[0].track, &targets), lead, start: parts[0].0, end: parts[parts.len() - 1].1, parts, name: name(&targets[0]) }
+                Piece { project: after_devices(project, targets[0].track, &targets), lead, start: parts[0].0, end: parts[parts.len() - 1].1, parts, name: name(&targets[0]), film: Film::after(project, targets[0].track, &targets) }
             }).collect()
         }
     })
@@ -452,14 +617,15 @@ fn cut_out(project: &mut Project, target: &Target) -> Option<Uid> {
 
 /// A clip that plays the file at `path`, bounced of the clip `of`.
 fn bounced(project: &mut Project, of: &Clip, path: &Path, start: f64, end: f64) -> Clip {
-    let mut audio = project.new_clip(ClipKind::Audio, start, end - start);
+    let kind = ClipKind::from_path(path).unwrap_or(ClipKind::Audio);
+    let mut audio = project.new_clip(kind, start, end - start);
     audio.name = marked(&of.name);
     audio.color = of.color;
-    if let ClipContent::Audio(m) = &mut audio.content {
+    if let ClipContent::Audio(m) | ClipContent::Video(m) = &mut audio.content {
         m.set_path(path.to_path_buf());
     }
     // Where it goes on in the middle of a note that would click.
-    if start > of.start + 1e-9 {
+    if start > of.start + 1e-9 && kind == ClipKind::Audio {
         audio.fade_in = project.seconds_to_beats(CLICKS).min(end - start);
     }
     audio
@@ -480,7 +646,11 @@ pub fn apply(project: &mut Project, results: &[(Target, PathBuf)]) -> Vec<Uid> {
         let Some(clip) = project.clip(target.clip).cloned() else { continue };
         let Some(inside) = cut_out(project, target) else { continue };
         project.remove_clips(&[inside]);
-        let audio = bounced(project, &clip, path, target.start, target.end);
+        let mut audio = bounced(project, &clip, path, target.start, target.end);
+        if audio.kind() == ClipKind::Video {
+            let (fade_in, fade_out) = kept_fades(&clip, target);
+            audio.set_end_fades(fade_in, fade_out);
+        }
         made.push(audio.id);
         if let Some(track) = project.track_mut(target.track) {
             track.clips.push(audio);
@@ -777,6 +947,81 @@ mod tests {
         // As it was heard, whether the track it is keyed by is or not.
         p.track_mut(kick).unwrap().mute = true;
         assert!(p.track(voice).unwrap().clips.len() == 1);
+    }
+
+    fn film(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("mms-bounced-{}-{name}.mov", std::process::id()));
+        let ok = crate::platform::command("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=duration=2:size=160x90:rate=10", "-f", "lavfi", "-i", "sine=frequency=300:duration=2:sample_rate=48000"])
+            .args(["-c:v", "prores_ks", "-c:a", "pcm_s16le"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        path
+    }
+
+    fn filmed(name: &str) -> (Project, Uid, Uid) {
+        let mut p = Project::empty();
+        p.settings.render_height = 144;
+        p.settings.render_fps = 10;
+        let track = p.add_track("Film");
+        let mut clip = p.media_clip(&film(name), 1.0, 3.0).unwrap();
+        assert!(clip.content.slices_mut().cut(1.0, (0.0, 4.0)).is_some());
+        let id = clip.id;
+        p.track_mut(track).unwrap().clips.push(clip);
+        (p, track, id)
+    }
+
+    fn corner(path: &Path) -> Vec<u8> {
+        let out = crate::platform::command("ffmpeg").args(["-v", "error", "-i"]).arg(path).args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        out.stdout[..4].to_vec()
+    }
+
+    #[test]
+    fn a_film_bounced_in_place_is_a_film_with_its_sound_and_fades() {
+        let (mut p, track, id) = filmed("place");
+        p.clip_mut(id).unwrap().set_end_fades(Some(0.5), None);
+        device(&mut p, track, "Chroma Key", &[]);
+        let before = played(&p, 2.0);
+        let mut selection = Selection::default();
+        selection.clips.insert(id);
+        let targets = targets(&p, &selection, Bounce::PreFx);
+        let files = written(pieces(&p, &targets, Bounce::PreFx).unwrap());
+        let done: Vec<_> = targets.into_iter().zip(files.into_iter().map(|f| f.path)).collect();
+        let made = apply(&mut p, &done);
+        let clip = p.clip(made[0]).unwrap();
+        assert_eq!((clip.kind(), clip.start, clip.length, clip.end_fades()), (ClipKind::Video, 1.0, 3.0, (0.5, 0.0)));
+        assert!(p.clip(id).is_none() && clip.content.slices().is_empty() && p.track(track).unwrap().devices.len() == 1);
+        let info = crate::media_cache::probe(&clip.file().unwrap()).unwrap();
+        assert!((info.width, info.height, info.alpha, info.has_audio) == (160, 90, false, true) && (info.duration - 1.5).abs() < 0.11, "{info:?}");
+        let now = played(&p, 2.0);
+        let ends = 2 * RATE as usize - 64;
+        let apart = apart(&before[..ends], &now[..ends]);
+        assert!(apart < -60.0, "{apart} dB apart");
+    }
+
+    #[test]
+    fn a_film_bounced_after_its_effects_has_those_in_it() {
+        let (mut p, track, id) = filmed("after");
+        device(&mut p, track, "Transform", &[("Scale", 50.0)]);
+        let gain = device(&mut p, track, "Utility", &[("Gain", -6.0)]);
+        assert!(p.track(track).unwrap().devices.iter().any(|d| d.id == gain));
+        let before = played(&p, 2.0);
+        let (made, _) = after(&mut p, &[id], None, &[]);
+        let clip = p.clip(made[0]).unwrap();
+        assert!(clip.kind() == ClipKind::Video && clip.start == 1.0 && p.clip(id).unwrap().muted);
+        assert!(p.clip_track(made[0]).unwrap().devices.is_empty());
+        let file = clip.file().unwrap();
+        let info = crate::media_cache::probe(&file).unwrap();
+        assert!((info.width, info.height, info.alpha, info.has_audio) == (256, 144, true, true), "{info:?}");
+        assert_eq!(corner(&file)[3], 0, "what the picture leaves free is see-through");
+        let now = played(&p, 2.0);
+        let ends = 2 * RATE as usize - 64;
+        let apart = apart(&before[..ends], &now[..ends]);
+        assert!(apart < -60.0, "{apart} dB apart");
     }
 
     #[test]

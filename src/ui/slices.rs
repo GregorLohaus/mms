@@ -80,9 +80,6 @@ struct Drag {
     from: f64,
     start: f64,
     meet: f64,
-    /// A slice moved (or copied) goes where it was dragged to when it is let go: until then it
-    /// shows there, and nothing under it changes.
-    to: Option<f64>,
     copy: bool,
 }
 
@@ -96,7 +93,7 @@ const FADE_INSET: f32 = 5.0;
 #[derive(Default)]
 pub struct Strip {
     drag: Option<Drag>,
-    /// The slices as they were when an edge was grabbed: each step of the drag starts from them, so
+    /// The slices as they were when one was grabbed: each step of the drag starts from them, so
     /// slices gone under one come back when it is dragged back.
     before: Option<Slices>,
     menu: Option<(Uid, u32)>,
@@ -299,8 +296,8 @@ impl Strip {
                     _ => 0.0,
                 };
                 if let Some(s) = s {
-                    self.before = matches!(grab, Grab::Start | Grab::End | Grab::Meet(_)).then(|| slices.clone());
-                    self.drag = Some(Drag { clip, slice, shift, grab, from: grid.written(origin.x), start: s.start, meet, to: None, copy });
+                    self.before = matches!(grab, Grab::Move | Grab::Start | Grab::End | Grab::Meet(_)).then(|| slices.clone());
+                    self.drag = Some(Drag { clip, slice, shift, grab, from: grid.written(origin.x), start: s.start, meet, copy });
                     session.slices = Some((clip, BTreeSet::from([slice])));
                 }
             }
@@ -331,8 +328,13 @@ impl Strip {
                 Grab::Move => {
                     let length = slices.get(d.slice).map_or(0.0, |s| s.length);
                     let to = (snap.apply(d.start + d.shift + (beat - d.from), bypass) - d.shift).clamp(lo, (hi - length).max(lo));
-                    self.drag = Some(Drag { to: Some(to), ..d });
-                    ""
+                    let stays = (to - d.start).abs() < 1e-9;
+                    let made = if d.copy && !stays { slices.duplicate(d.slice, to) } else { None };
+                    session.slices = Some((d.clip, BTreeSet::from([made.unwrap_or(d.slice)])));
+                    if !d.copy && !stays {
+                        slices.place(d.slice, to);
+                    }
+                    if d.copy { "Duplicate Slice" } else { "Move Slice" }
                 }
                 Grab::Start => {
                     slices.trim_start(d.slice, edge);
@@ -366,35 +368,10 @@ impl Strip {
                     "Crossfade"
                 }
             };
-            if !label.is_empty() {
-                done = Some(label);
-            }
+            done = Some(label);
             ui.ctx().set_cursor_icon(if d.grab == Grab::Move { CursorIcon::Grabbing } else { CursorIcon::ResizeHorizontal });
         }
-        // Where a moved slice will go: drawn there over the others.
-        if let Some(Drag { clip, slice, shift, to: Some(to), .. }) = self.drag
-            && let Some(c) = project.clip(clip)
-            && let Some(s) = c.content.slices().get(slice)
-            && let Some(lane) = lanes.iter().find(|l| l.id == clip)
-        {
-            let grid = axis.for_clip(c);
-            let ghost = Rect::from_x_y_ranges(grid.x_written(to + shift)..=grid.x_written(to + shift + s.length), rect.top() + 1.0..=rect.bottom() - 1.0);
-            painter.rect_filled(ghost, 0.0, lane.color.gamma_multiply(0.9));
-        }
         if response.drag_stopped() {
-            if let Some(Drag { clip, slice, to: Some(to), copy, .. }) = self.drag
-                && let Some(c) = project.clip_mut(clip)
-            {
-                let slices = c.content.slices_mut();
-                if copy {
-                    if let Some(made) = slices.duplicate(slice, to) {
-                        session.slices = Some((clip, BTreeSet::from([made])));
-                        done = Some("Duplicate Slice");
-                    }
-                } else if slices.place(slice, to) {
-                    done = Some("Move Slice");
-                }
-            }
             self.drag = None;
             self.gain = None;
             self.slip = None;

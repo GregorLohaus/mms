@@ -94,9 +94,9 @@ const CONFIGURE: &[&str] = &[
     "--disable-encoders",
     "--enable-encoder=h264_videotoolbox,prores_ks,rawvideo,aac,libmp3lame,flac,pcm_s16le,pcm_s24le,pcm_f32le",
     "--disable-muxers",
-    "--enable-muxer=mp4,mov,wav,mp3,flac,rawvideo,pcm_f32le",
+    "--enable-muxer=mp4,mov,matroska,wav,mp3,flac,rawvideo,pcm_f32le",
     "--disable-filters",
-    "--enable-filter=scale,fps,trim,atrim,setpts,asetpts,concat,minterpolate,testsrc2,aresample,format,aformat,null,anull,split,asplit",
+    "--enable-filter=scale,crop,fps,trim,atrim,setpts,asetpts,concat,minterpolate,testsrc2,aresample,format,aformat,null,anull,split,asplit",
 ];
 
 pub fn build() -> Result<()> {

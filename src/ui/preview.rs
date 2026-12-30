@@ -259,20 +259,22 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
     let first = voices.first()?;
     let local = media.source_at(first.source, project.seconds_per_beat()).max(0.0);
     let reversed = video.live() && first.reversed;
-    if video.live()
-        && let Some(path) = media.path.as_deref()
-        && let Some(next) = clip.next_jump(project.written_beat(clip, at) - clip.start, project.seconds_to_beats(1.0))
-    {
-        let target = media.source_of(next, project.seconds_per_beat()).max(0.0);
-        video.prefetch(path, target, media.slices.reversed_at(next));
-    }
-    let frame = media.path.as_deref().and_then(|p| match media.picture {
-        PictureMode::Flow => match video.flow(p) {
-            Flow::Ready(flow) => video.frame_toward(ui.ctx(), &flow, local, reversed).or_else(|| video.frame_toward(ui.ctx(), p, local, reversed)),
-            _ => video.frame_toward(ui.ctx(), p, local, reversed),
-        },
-        _ => video.frame_toward(ui.ctx(), p, local, reversed),
+    let flow = media.path.as_deref().filter(|_| media.picture == PictureMode::Flow).and_then(|p| match video.flow(p) {
+        Flow::Ready(flow) => Some(flow),
+        _ => None,
     });
+    let shown = flow.as_deref().or(media.path.as_deref());
+    if video.live()
+        && let Some(path) = shown
+        && let Some((next, reversed)) = clip.next_start(project.written_beat(clip, at) - clip.start, project.seconds_to_beats(1.0))
+    {
+        video.prefetch(path, media.source_at(next, project.seconds_per_beat()).max(0.0), reversed);
+    }
+    let picture = |video: &mut MediaCache, time: f64, reversed: bool, other: Option<&Frame>| {
+        let frame = video.frame_beside(ui.ctx(), shown?, time, reversed, other);
+        frame.or_else(|| flow.is_some().then(|| video.frame_beside(ui.ctx(), media.path.as_deref()?, time, reversed, None))?)
+    };
+    let frame = picture(video, local, reversed, None);
     let Some(frame) = frame else {
         let aspect = 16.0 / 9.0;
         let status = match media.path.as_deref() {
@@ -290,7 +292,8 @@ fn layer(ui: &Ui, project: &Project, track: &Track, clip: &Clip, beat: f64, vide
     };
     let partner = voices.get(1).and_then(|v| {
         let at = media.source_at(v.source, project.seconds_per_beat()).max(0.0);
-        let f = video.frame_toward(ui.ctx(), media.path.as_deref()?, at, video.live() && v.reversed)?;
+        let reversed = video.live() && v.reversed;
+        let f = picture(video, at, reversed, Some(&frame))?;
         Some((image(track.id, 3, f.pixels.clone(), f.size), v.weight))
     });
     Some(frame_layer(ui, project, track, media, (frame, local), partner, look, at, video, size, overlays))

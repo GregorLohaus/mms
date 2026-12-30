@@ -1313,10 +1313,6 @@ impl MediaRef {
         out
     }
 
-    pub fn source_of(&self, c: f64, seconds_per_beat: f64) -> f64 {
-        self.source_at(self.slices.play(c).unwrap_or(c), seconds_per_beat)
-    }
-
     pub fn ensure_markers(&mut self, length: f64, seconds_per_beat: f64) {
         if self.markers.len() >= 2 {
             return;
@@ -1344,12 +1340,22 @@ impl MediaRef {
 
     pub fn quantize_target(&self, source: f64, grid: f64, strength: f64, seconds_per_beat: f64, origin: f64) -> f64 {
         let beat = self.beat_at(source, seconds_per_beat);
-        let target = if grid > 0.0 { ((origin + beat) / grid).round() * grid - origin } else { beat };
-        beat + (target - beat) * strength.clamp(0.0, 1.0)
+        if grid <= 0.0 {
+            return beat;
+        }
+        let slice = self.slices.nearest(beat);
+        let heard = origin + slice.map_or(beat, |s| s.content_of(beat));
+        let by = ((heard / grid).round() * grid - heard) * strength.clamp(0.0, 1.0);
+        if slice.is_some_and(|s| s.reversed) { beat - by } else { beat + by }
     }
 
     pub fn quantize(&mut self, transients: &[f64], length: f64, grid: f64, strength: f64, seconds_per_beat: f64, origin: f64) -> usize {
-        self.enable_warp(length, seconds_per_beat);
+        let played = self.slices.iter().map(|s| s.source_end()).fold(length, f64::max);
+        self.enable_warp(played, seconds_per_beat);
+        if !self.slices.is_empty() && self.markers.last().is_some_and(|m| played > m.beat + 1e-3) {
+            let marker = WarpMarker { id: next_marker_id(&self.markers), beat: played, source: self.source_at(played, seconds_per_beat) };
+            self.markers.push(marker);
+        }
         let first = self.markers[0];
         let last = *self.markers.last().unwrap();
         let mut placed: Vec<WarpMarker> = vec![first];
@@ -1738,6 +1744,20 @@ impl Clip {
         None
     }
 
+    pub fn next_start(&self, t: f64, horizon: f64) -> Option<(f64, bool)> {
+        let slices = self.content.slices();
+        let now = self.content_at(t);
+        let longest = slices.iter().map(|s| slices.crossing(s.id).0).fold(0.0, f64::max);
+        let next = self.next_jump(t, horizon + longest)?;
+        if slices.is_empty() {
+            return (now >= next || next - now <= horizon).then_some((next, false));
+        }
+        let s = slices.at(next)?;
+        let before = if next > now { slices.crossing(s.id).0 } else { 0.0 };
+        let from = if before > 0.0 { s.start - before } else { next };
+        (next <= now || from > now && from - now <= horizon).then(|| (s.play(from), s.reversed))
+    }
+
     pub fn visible_content(&self) -> (f64, f64) {
         self.active_loop().unwrap_or((self.offset, self.offset + self.length))
     }
@@ -1784,6 +1804,34 @@ impl Clip {
         self.offset = self.start - origin;
         self.length = (to - self.offset).max(1.0 / 32.0);
         self.loop_region = looped;
+    }
+
+    pub fn quantize(&mut self, hits: &[f64], grid: f64, strength: f64, seconds_per_beat: f64) -> usize {
+        let (offset, end, looped) = (self.offset, self.offset + self.length, self.active_loop().is_some());
+        let mut count = 0;
+        let (ClipContent::Audio(m) | ClipContent::Video(m)) = &mut self.content else { return 0 };
+        if m.slices.is_empty() {
+            self.retime(seconds_per_beat, |m, origin| count = m.quantize(hits, end, grid, strength, seconds_per_beat, origin));
+            return count;
+        }
+        let origin = self.start - offset;
+        let before = m.clone();
+        count = m.quantize(hits, end, grid, strength, seconds_per_beat, origin);
+        let after = m.clone();
+        let shift = |beat: f64| after.beat_at(before.source_at(beat, seconds_per_beat), seconds_per_beat) - beat;
+        m.slices.follow(&shift);
+        let start_of = |c: f64| before.slices.at(c).map_or(c, |s| s.followed(c, &shift));
+        let end_of = |c: f64| {
+            let Some(s) = before.slices.iter().find(|s| c > s.start + 1e-9 && c < s.end() + 1e-9) else { return c };
+            let now = m.slices.get(s.id).filter(|_| (s.end() - c).abs() < 1e-9);
+            now.map_or_else(|| s.followed(c, &shift), |now| now.end())
+        };
+        let (from, to) = (start_of(offset), if looped { end } else { end_of(end) });
+        self.loop_region = self.loop_region.map(|(a, b)| (start_of(a), end_of(b)));
+        self.start = (origin + from).max(0.0);
+        self.offset = self.start - origin;
+        self.length = (to - self.offset).max(1.0 / 32.0);
+        count
     }
 
     /// Stretches the clip to `length` from its start: its file plays evenly faster or slower, the

@@ -27,6 +27,7 @@ pub struct Info {
     pub duration: f64,
     pub has_video: bool,
     pub has_audio: bool,
+    pub alpha: bool,
 }
 
 pub struct Peaks {
@@ -117,7 +118,7 @@ impl Info {
 
 pub fn probe(path: &Path) -> Result<Info, String> {
     let mut command = crate::platform::command("ffprobe");
-    command.args(["-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate:stream_disposition=attached_pic:format=duration", "-of", "default=nw=1"]);
+    command.args(["-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate,pix_fmt:stream_disposition=attached_pic:format=duration", "-of", "default=nw=1"]);
     crate::ffmpeg::input(&mut command, path)?;
     let output = command.output().map_err(|e| format!("ffprobe: {e}"))?;
     if !output.status.success() {
@@ -137,6 +138,7 @@ fn probed(text: &str) -> Info {
         duration: 0.0,
         has_video: false,
         has_audio: false,
+        alpha: false,
     };
     let mut streams: Vec<Vec<(&str, &str)>> = Vec::new();
     for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
@@ -154,6 +156,7 @@ fn probed(text: &str) -> Info {
                 if !info.has_video {
                     info.width = said("width").and_then(|w| w.parse().ok()).unwrap_or(0);
                     info.height = said("height").and_then(|h| h.parse().ok()).unwrap_or(0);
+                    info.alpha = said("pix_fmt").is_some_and(|f| ["yuva", "rgba", "argb", "bgra", "abgr", "gbrap", "ya", "pal8"].iter().any(|a| f.starts_with(a)));
                 }
                 info.has_video = true;
                 if let Some((n, d)) = said("r_frame_rate").and_then(|r| r.split_once('/'))
@@ -361,6 +364,7 @@ impl Decoder {
             newer_pixels: newer.1,
             size: [w as usize, h as usize],
             fps: info.fps,
+            decoder: self.id,
         }
     }
 
@@ -415,6 +419,7 @@ pub struct Frame {
     pub newer_pixels: Arc<Vec<u8>>,
     pub size: [usize; 2],
     pub fps: f64,
+    decoder: usize,
 }
 
 impl Frame {
@@ -851,6 +856,11 @@ impl MediaCache {
     }
 
     pub fn frame_toward(&mut self, ctx: &egui::Context, path: &Path, time: f64, reversed: bool) -> Option<Frame> {
+        self.frame_beside(ctx, path, time, reversed, None)
+    }
+
+    pub fn frame_beside(&mut self, ctx: &egui::Context, path: &Path, time: f64, reversed: bool, other: Option<&Frame>) -> Option<Frame> {
+        let taken = other.map(|f| f.decoder);
         let waker = self.waker.clone();
         let live = self.live;
         let source = self.source(path);
@@ -862,11 +872,11 @@ impl MediaCache {
         let time = time.clamp(0.0, (info.duration - 1.0 / fps).max(0.0));
         let now = Instant::now();
         let align = |t: f64| ((t * fps) + 1e-6).floor() / fps;
-        let found = source.decoders.iter().position(|d| d.covers(time)).or_else(|| if reversed { None } else { Self::closest(source, time) });
+        let found = source.decoders.iter().position(|d| d.covers(time)).or_else(|| if reversed { None } else { Self::closest(source, time, taken) });
         let index = match found {
             Some(i) => i,
             None => {
-                let backwards = reversed || source.decoders.iter().any(|d| {
+                let backwards = reversed || source.decoders.iter().filter(|d| d.screen.is_some() && Some(d.id) != taken).any(|d| {
                     let lo = d.lowest();
                     time < lo - 0.5 / fps && lo - time < REVERSE_WINDOW + 0.5
                 });
@@ -960,12 +970,12 @@ impl MediaCache {
         if media.is_film() { self.sample_error(path) } else { self.audio_error(path) }
     }
 
-    fn closest(source: &Source, time: f64) -> Option<usize> {
+    fn closest(source: &Source, time: f64, taken: Option<usize>) -> Option<usize> {
         source
             .decoders
             .iter()
             .enumerate()
-            .filter(|(_, d)| d.accepts(time))
+            .filter(|(_, d)| Some(d.id) != taken && d.accepts(time))
             .min_by(|a, b| {
                 let gap = |d: &Decoder| (time - d.stream.current.unwrap_or(d.stream.start)).abs();
                 gap(a.1).total_cmp(&gap(b.1))
@@ -1659,9 +1669,9 @@ mod tests {
                 break;
             }
             let c = model.content_at(t);
-            let (source, reversed) = (m.source_of(c, 1.0), m.slices.reversed_at(c));
-            if prefetch && let Some(next) = model.next_jump(t, 1.0) {
-                cache.prefetch(&path, m.source_of(next, 1.0), m.slices.reversed_at(next));
+            let (source, reversed) = (m.source_at(m.slices.play(c).unwrap(), 1.0), m.slices.reversed_at(c));
+            if prefetch && let Some((next, reversed)) = model.next_start(t, 1.0) {
+                cache.prefetch(&path, m.source_at(next, 1.0), reversed);
             }
             if let Some(f) = cache.frame_toward(&ctx, &path, source, reversed) {
                 let k = index_of(&f.pixels).expect("a real frame") as i64;
@@ -1683,6 +1693,53 @@ mod tests {
         let with = play_across_reversed_part(true);
         eprintln!("late frames without prefetch {without}, with prefetch {with}");
         assert!(with <= 1, "{with} late frames with prefetch");
+    }
+
+    #[test]
+    #[ignore]
+    fn a_crossfade_between_slices_takes_no_more_than_a_stream_for_each() {
+        let dir = std::env::temp_dir().join(format!("mms-crossfade-{}", std::process::id()));
+        let path = clip(&dir, "thirty.mp4", 30, 8.0);
+        let ctx = egui::Context::default();
+        for (from, most) in [(5.0, 2), (2.6, 2)] {
+            let mut model = crate::model::Clip::new(crate::model::Uid(1), "v".into(), crate::model::ClipKind::Video, 0.0, 4.0);
+            let slices = model.content.slices_mut();
+            let second = slices.cut(2.0, (0.0, 8.0)).unwrap();
+            let first = slices.at(0.0).unwrap().id;
+            let rest = slices.cut(4.0, (0.0, 8.0)).unwrap();
+            slices.remove(rest);
+            slices.slip(second, from);
+            assert_eq!(slices.get(second).unwrap().source, from);
+            assert!(slices.crossfade(first, second, 1.0).is_some());
+            let crate::model::ClipContent::Video(m) = model.content.clone() else { unreachable!() };
+            let mut cache = MediaCache::new(std::sync::Arc::new(|| {}));
+            cache.set_live(true);
+            wait(|| cache.info(&path));
+            wait(|| cache.frame(&ctx, &path, 0.0));
+            let started = Instant::now();
+            let mut missed = 0;
+            loop {
+                let t = started.elapsed().as_secs_f64();
+                if t > 3.0 {
+                    break;
+                }
+                if let Some((next, reversed)) = model.next_start(t, 1.0) {
+                    cache.prefetch(&path, m.source_at(next, 1.0), reversed);
+                }
+                let mut shown = None;
+                for v in m.slices.voices(model.content_at(t)) {
+                    let frame = cache.frame_beside(&ctx, &path, v.source, v.reversed, shown.as_ref());
+                    let late = frame.as_ref().is_none_or(|f| f.decoder == shown.as_ref().map_or(0, |s: &Frame| s.decoder));
+                    missed += usize::from(late);
+                    shown = frame;
+                }
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            let spawned = cache.sources.get(&path).unwrap().spawned;
+            assert!(spawned <= most, "from {from}: {spawned} streams for one crossfade");
+            assert_eq!(missed, 0, "from {from}: each has a picture of its own");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

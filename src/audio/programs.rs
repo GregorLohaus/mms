@@ -105,6 +105,25 @@ struct Stream {
     own: bool,
 }
 
+#[derive(Clone, Default)]
+struct Seen {
+    told: Owner,
+    announced: Owner,
+    client: Option<u32>,
+    node: Option<String>,
+    pulse: bool,
+}
+
+impl Seen {
+    fn owner(&self, clients: &HashMap<u32, Owner>) -> Owner {
+        let owner = self.told.clone().or(&self.announced);
+        match self.client.filter(|_| !self.pulse).and_then(|c| clients.get(&c)) {
+            Some(client) => owner.or(client),
+            None => owner,
+        }
+    }
+}
+
 impl Stream {
     fn new(owner: Owner, node: Option<&str>) -> Self {
         let own = owner.pid == Some(std::process::id());
@@ -157,8 +176,9 @@ struct Graph {
     playing: Arc<Mutex<BTreeSet<String>>>,
     /// The streams that programs play through, and whose each is.
     streams: HashMap<u32, Stream>,
-    seen: HashMap<u32, (Owner, Option<u32>, Option<String>)>,
+    seen: HashMap<u32, Seen>,
     clients: HashMap<u32, Owner>,
+    nodes: HashMap<u32, (pw::node::Node, pw::node::NodeListener)>,
     ports: HashMap<u32, Port>,
     recorded: HashMap<u64, Recorded>,
 }
@@ -169,12 +189,37 @@ fn run(asked: pw::channel::Receiver<Ask>, playing: Arc<Mutex<BTreeSet<String>>>,
     let context = pw::context::ContextRc::new(&main, None)?;
     let core = context.connect_rc(None)?;
     let registry = core.get_registry_rc()?;
-    let graph = Rc::new(RefCell::new(Graph { core, playing, streams: HashMap::new(), seen: HashMap::new(), clients: HashMap::new(), ports: HashMap::new(), recorded: HashMap::new() }));
+    let graph = Rc::new(RefCell::new(Graph {
+        core,
+        playing,
+        streams: HashMap::new(),
+        seen: HashMap::new(),
+        clients: HashMap::new(),
+        nodes: HashMap::new(),
+        ports: HashMap::new(),
+        recorded: HashMap::new(),
+    }));
+    let weak = registry.downgrade();
     let _registry = registry
         .add_listener_local()
         .global({
             let graph = graph.clone();
-            move |global| graph.borrow_mut().added(global)
+            move |global| {
+                if !graph.borrow_mut().added(global) {
+                    return;
+                }
+                let Some(Ok(node)) = weak.upgrade().map(|r| r.bind::<pw::node::Node, _>(global)) else { return };
+                let (id, told) = (global.id, Rc::downgrade(&graph));
+                let listener = node
+                    .add_listener_local()
+                    .info(move |info| {
+                        if let (Some(graph), Some(props)) = (told.upgrade(), info.props()) {
+                            graph.borrow_mut().described(id, props);
+                        }
+                    })
+                    .register();
+                graph.borrow_mut().nodes.insert(id, (node, listener));
+            }
         })
         .global_remove({
             let graph = graph.clone();
@@ -191,43 +236,62 @@ fn run(asked: pw::channel::Receiver<Ask>, playing: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl Graph {
-    fn added(&mut self, global: &pw::registry::GlobalObject<&spa::utils::dict::DictRef>) {
-        let Some(props) = global.props else { return };
+    fn added(&mut self, global: &pw::registry::GlobalObject<&spa::utils::dict::DictRef>) -> bool {
+        let Some(props) = global.props else { return false };
         match global.type_ {
             ObjectType::Node if props.get("media.class") == Some("Stream/Output/Audio") => {
-                let client = props.get("client.id").and_then(|c| c.parse::<u32>().ok());
-                let (owner, node) = (Owner::of(props), props.get("node.name").map(str::to_owned));
-                let whole = client.and_then(|c| self.clients.get(&c)).map_or_else(|| owner.clone(), |c| owner.clone().or(c));
-                self.streams.insert(global.id, Stream::new(whole, node.as_deref()));
-                self.seen.insert(global.id, (owner, client, node));
+                let seen = Seen {
+                    told: Owner::default(),
+                    announced: Owner::of(props),
+                    client: props.get("client.id").and_then(|c| c.parse::<u32>().ok()),
+                    node: props.get("node.name").map(str::to_owned),
+                    pulse: props.get("client.api") == Some("pipewire-pulse"),
+                };
+                self.seen.insert(global.id, seen);
+                self.reckon(global.id);
                 self.tell();
                 self.link();
+                return true;
             }
             ObjectType::Client => {
-                let owner = Owner::of(props);
-                let theirs: Vec<u32> = self.seen.iter().filter(|(_, (_, c, _))| *c == Some(global.id)).map(|(id, _)| *id).collect();
+                self.clients.insert(global.id, Owner::of(props));
+                let theirs: Vec<u32> = self.seen.iter().filter(|(_, s)| s.client == Some(global.id)).map(|(id, _)| *id).collect();
                 for id in theirs {
-                    let (own, _, node) = &self.seen[&id];
-                    let stream = Stream::new(own.clone().or(&owner), node.as_deref());
-                    self.streams.insert(id, stream);
+                    self.reckon(id);
                 }
-                self.clients.insert(global.id, owner);
                 self.tell();
                 self.link();
             }
             ObjectType::Port => {
-                let Some(node) = props.get("node.id").and_then(|n| n.parse().ok()) else { return };
+                let Some(node) = props.get("node.id").and_then(|n| n.parse().ok()) else { return false };
                 let (out, channel) = (props.get("port.direction") == Some("out"), props.get("audio.channel").unwrap_or_default().to_owned());
                 self.ports.insert(global.id, Port { node, out, channel });
                 self.link();
             }
             _ => {}
         }
+        false
+    }
+
+    fn reckon(&mut self, id: u32) {
+        if let Some(seen) = self.seen.get(&id) {
+            let stream = Stream::new(seen.owner(&self.clients), seen.node.as_deref());
+            self.streams.insert(id, stream);
+        }
+    }
+
+    fn described(&mut self, id: u32, props: &spa::utils::dict::DictRef) {
+        let Some(seen) = self.seen.get_mut(&id) else { return };
+        seen.told = Owner::of(props);
+        self.reckon(id);
+        self.tell();
+        self.link();
     }
 
     fn removed(&mut self, id: u32) {
         self.clients.remove(&id);
         self.seen.remove(&id);
+        self.nodes.remove(&id);
         if self.streams.remove(&id).is_some() {
             self.tell();
         }
@@ -351,6 +415,14 @@ mod tests {
         assert!(ours.own && !takes(&Whose::All, &ours) && !takes(&Whose::Named("mms".into()), &ours), "what mms plays itself, its client telling whose it is");
         let theirs = Stream::new(owner(Some(child.id()), None), Some("node"));
         assert!(!theirs.own && theirs.name == "node" && theirs.lineage[0] == child.id());
+        let server = 7;
+        let clients = HashMap::from([(1, owner(Some(server), Some("ffplay"))), (2, owner(Some(std::process::id()), None))]);
+        let pulse = Seen { announced: owner(None, Some("ffplay")), client: Some(1), node: Some("ffplay".into()), pulse: true, ..Seen::default() };
+        assert_eq!(pulse.owner(&clients).pid, None, "the PulseAudio server's own process isn't the program's");
+        let told = Seen { told: owner(Some(child.id()), None), ..pulse.clone() };
+        assert_eq!(told.owner(&clients).pid, Some(child.id()), "what the stream itself tells, once asked");
+        let native = Seen { announced: owner(None, None), client: Some(2), node: Some("mms".into()), ..Seen::default() };
+        assert!(Stream::new(native.owner(&clients), native.node.as_deref()).own, "a stream of PipeWire's own clients is whose its client is");
         let mut child = child;
         let _ = child.kill();
         let _ = child.wait();

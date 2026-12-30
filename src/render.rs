@@ -86,6 +86,7 @@ pub struct Spec {
     pub height: u32,
     pub fps: u32,
     pub crf: u32,
+    pub sound: Option<PathBuf>,
 }
 
 pub struct Job {
@@ -178,6 +179,7 @@ impl ClipRender {
             height: h.max(2) & !1,
             fps: fps.round().clamp(1.0, 120.0) as u32,
             crf: crate::config::settings().video_quality,
+            sound: None,
             path,
         };
         let dir = spec.path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -321,7 +323,9 @@ impl Worker {
         // How late the mix came out of the engine, whose frames what was heard is by.
         let latency = snapshot.latency as u64;
         let heard = video && snapshot.telling() > 0;
-        self.render_audio(project, snapshot, audio, heard, share)?;
+        if self.spec.sound.is_none() || heard {
+            self.render_audio(project, snapshot, audio, heard, share)?;
+        }
         if video {
             self.render_video(project, audio, heard.then_some(latency), output)?;
         } else {
@@ -402,15 +406,19 @@ impl Worker {
         let frames = (self.seconds(&project) * fps).ceil() as usize;
         let mut child = crate::platform::command("ffmpeg")
             .args(["-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &spec.fps.to_string(), "-i", "-"])
-            .args(["-f", "f32le", "-ar", &SAMPLE_RATE.to_string(), "-ac", "2", "-i"])
-            .arg(audio)
+            .args(if spec.sound.is_some() { Vec::new() } else { vec!["-f".to_string(), "f32le".into(), "-ar".into(), SAMPLE_RATE.to_string(), "-ac".into(), "2".into()] })
+            .arg("-i")
+            .arg(spec.sound.as_deref().unwrap_or(audio))
             .args(["-map", "0:v", "-map", "1:a"])
             .args(match spec.format {
                 Format::Mov => vec!["-c:v".to_string(), "prores_ks".into(), "-profile:v".into(), "4444".into(), "-pix_fmt".into(), "yuva444p10le".into()],
                 _ => crate::ffmpeg::h264(spec.crf, "medium", crate::ffmpeg::Picture { width: w as u32, height: h as u32, fps }),
             })
-            .args(spec.format.audio_codec())
-            .args(["-shortest", "-movflags", "+faststart"])
+            .args(match spec.sound {
+                Some(_) => &["-c:a", "pcm_f32le"],
+                None => spec.format.audio_codec(),
+            })
+            .args(if spec.sound.is_some() { &[][..] } else { &["-shortest", "-movflags", "+faststart"] })
             .arg(output)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -535,7 +543,7 @@ fn finish(project: &Project, beat: f64, canvas: [usize; 2], heard: &Heard, layer
     finish
 }
 
-fn sources_of(track: &crate::model::Track) -> impl Iterator<Item = Uid> + '_ {
+pub(crate) fn sources_of(track: &crate::model::Track) -> impl Iterator<Item = Uid> + '_ {
     track.devices.iter().filter(|d| d.on()).flat_map(|d| crate::ofx::stage_inputs(d).into_iter().map(|i| i.1))
 }
 
@@ -786,6 +794,7 @@ mod tests {
             height: 180,
             fps: 10,
             crf: 30,
+            sound: None,
         };
         let apart = plugins.apart(project, SAMPLE_RATE);
         let mut job = start(spec, project, apart, &mut plugins, &mut media, Arc::new(|| {})).unwrap();

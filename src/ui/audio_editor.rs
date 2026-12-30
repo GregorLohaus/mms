@@ -588,8 +588,6 @@ impl AudioEditor {
         if let Some(apply) = apply.take()
             && let Some(clip) = project.clip_mut(clip_id)
         {
-            let end = clip.offset + clip.length;
-            let strength = self.strength as f64;
             if let Apply::Tempo(tempo) = apply {
                 let now = match &clip.content {
                     ClipContent::Audio(m) | ClipContent::Video(m) => m.tempo,
@@ -598,14 +596,13 @@ impl AudioEditor {
                 if let Some(now) = now {
                     clip.stretch_to(clip.length * tempo / now, spb);
                 }
+            } else if let Apply::Quantize(hits, grid) = apply {
+                clip.quantize(&hits, grid, self.strength as f64, spb);
             } else {
                 clip.retime(spb, |m, origin| match apply {
                     Apply::Warp(beats, down, bpm) => m.warp_to_beats(&beats, down, bpm, bpb, origin),
-                    Apply::Quantize(hits, grid) => {
-                        m.quantize(&hits, end, grid, strength, spb, origin);
-                    }
                     Apply::Stretch(tempo) => m.tempo = tempo,
-                    Apply::Tempo(_) => {}
+                    Apply::Quantize(..) | Apply::Tempo(_) => {}
                 });
             }
         }

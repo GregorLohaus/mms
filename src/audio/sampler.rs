@@ -33,13 +33,22 @@ const WHOLE: usize = 32;
 const SPARE: usize = 16;
 /// The most parameters notes' expressions move.
 const ROUTES: usize = 64;
-/// How long a note that starts inside its sample takes to come in, in seconds: just enough not to
-/// click. What ends where it starts goes out past there as fast, so the slices of a loop played one
-/// after another are the loop again.
+/// How long a note that starts inside its sample takes to come in, in seconds: where a hit starts
+/// there, so it stays as sharp, and where it cuts into what sounds on, which clicked that fast (see
+/// `Playing::comes_in`). What ends where it starts goes out past there as it comes in, so the slices
+/// of a loop played one after another are the loop again.
 const EDGE: f64 = 0.0005;
-/// How long going over from a loop to what comes after it takes, in seconds, and going out at a
-/// zone's end.
+const INTO: f64 = 0.004;
+/// How long on either side of where a note starts it is told by which of the two that is, in seconds.
+const AROUND: f64 = 0.006;
+/// How long going over from a loop to what comes after it takes, in seconds.
 const LEAVE: f64 = 0.005;
+/// How long going out at a zone's end takes, in seconds.
+const TAIL: f64 = 0.01;
+/// How far back what a zone goes out with is taken from, in seconds, and how much of what is before
+/// its end is held against what is before there.
+const BACK: [f64; 2] = [0.012, 0.03];
+const ALIKE: f64 = 0.004;
 /// Over how many places from left to right grains are spread.
 const SPREAD: usize = 8;
 /// How many octaves the filter's envelope, its LFO and velocity move it at full.
@@ -62,6 +71,9 @@ pub struct Playing {
     start: f64,
     /// Where it ends, an `EDGE` before the sample does at the latest.
     end: f64,
+    /// How far before its end the sound is most like it is there: it goes out with what came after
+    /// that, as what comes after its end may be the next hit, and the start of one ticks.
+    back: f64,
     loop_start: f64,
     gains: [f64; 2],
 }
@@ -73,7 +85,7 @@ impl Playing {
         let (l, r) = pan_gains(zone.pan as f64 / 100.0);
         let gain = 10f64.powf(zone.gain as f64 / 20.0);
         let end = zone.end.map_or(len, |e| e * rate).min(len - EDGE * rate).max(0.0);
-        Self {
+        let mut new = Self {
             zone: zone.clone(),
             film: zone.media.as_ref().is_some_and(|m| m.is_film()),
             backwards,
@@ -81,10 +93,48 @@ impl Playing {
             rate,
             start: (zone.start * rate).min(end),
             end,
+            back: 1.0,
             loop_start: (zone.loop_start * rate).round(),
             gains: [gain * l, gain * r],
             sample,
-        }
+        };
+        new.back = new.most_alike();
+        new
+    }
+
+    /// Both sides of the frame `pos` into it, silent outside its file.
+    fn frame(&self, pos: isize) -> [f32; 2] {
+        let buffer = self.sample.buffer();
+        let at = if self.backwards { buffer.len() as isize - 1 - pos } else { pos };
+        usize::try_from(at).ok().filter(|at| *at < buffer.len()).map_or([0.0; 2], |at| [buffer.left[at], buffer.right[at]])
+    }
+
+    /// See `back`. Never from before its start.
+    fn most_alike(&self) -> f64 {
+        let end = self.end.floor() as isize;
+        let whole = (self.end - self.start.max(0.0)).max(1.0);
+        let [least, most] = [(BACK[0] * self.rate).min(whole / 2.0).max(1.0), (BACK[1] * self.rate).min(whole).max(1.0)];
+        // Some of the frames are enough to tell.
+        let held: Vec<(isize, [f32; 2])> = (0..32).map(|k| end - (k as f64 * ALIKE * self.rate / 32.0) as isize).map(|at| (at, self.frame(at))).collect();
+        let apart = |back: isize| {
+            let of = |(at, [l, r]): &(isize, [f32; 2])| {
+                let [bl, br] = self.frame(at - back);
+                (l - bl).powi(2) + (r - br).powi(2)
+            };
+            held.iter().map(of).sum::<f32>()
+        };
+        (least as isize..=most as isize).map(|back| (back, apart(back))).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(1.0, |(back, _)| back as f64)
+    }
+
+    /// How long a note that starts `pos` frames in takes to come in, in seconds: the longer the less
+    /// steep what follows is against what is before, up to as steep, where no hit starts there. By how
+    /// steep they are, not how loud, a hat over a bass is one too.
+    fn comes_in(&self, pos: f64) -> f64 {
+        let (at, around) = (pos.floor() as isize, (AROUND * self.rate) as isize);
+        let steepest = |from: isize, to: isize| (from..to).map(|i| (self.frame(i), self.frame(i + 1))).fold(0f32, |m, (a, b)| m.max((b[0] - a[0]).abs()).max((b[1] - a[1]).abs())) as f64;
+        let (before, after) = (steepest(at - around, at), steepest(at, at + around));
+        let x = if after > 0.0 { (before / after * 2.0 - 0.5).clamp(0.0, 1.0) } else { 0.0 };
+        EDGE + (INTO - EDGE) * x
     }
 
     /// How many of its frames there are to a second.
@@ -126,6 +176,11 @@ impl Playing {
         let semitones = (pitch - self.zone.root as f64) * self.zone.track as f64 / 100.0 + (self.zone.tune as f64 + cents) / 100.0;
         self.rate * 2f64.powf(semitones / 12.0)
     }
+}
+
+/// From 0 to 1 as `x` does, slowly at both ends: what comes in by it and what goes out by it make one.
+fn eased(x: f64) -> f64 {
+    x * x * (3.0 - 2.0 * x)
 }
 
 /// How many of the samples sounding an editor is told of.
@@ -378,10 +433,13 @@ pub(super) struct Layer {
     round: Option<f64>,
     /// How much of the loop is still heard, let go to what comes after it.
     leaving: f64,
-    /// 0 to 1 over the first moment of a note that starts inside its sample.
+    /// 0 to 1 over the first moment of a note that starts inside its sample, and how long that is, in
+    /// seconds.
     rise: f64,
-    /// Whether another has started where its zone ends, just as it got there: a loop's next slice.
-    joined: bool,
+    rises: f64,
+    /// Once another has started where its zone ends, just as it got there, a loop's next slice: how
+    /// long that takes to come in, and how much of it has, from 0 to 1.
+    joined: Option<(f64, f64)>,
     /// The grains it plays instead, where its note does, and how far into its zone they are asked for.
     cloud: Option<(Granulator, f64)>,
     pub(super) step: Ramp,
@@ -426,7 +484,7 @@ impl Layer {
     /// From `share` of the way (0 to 1) into its zone.
     pub(super) fn start(zone: &Arc<Playing>, index: usize, level: f64, share: f64) -> Self {
         let pos = zone.start + (zone.end - zone.start) * share.clamp(0.0, 1.0);
-        Self { zone: Some(zone.clone()), index, level, pos, rise: if pos > 0.0 { 0.0 } else { 1.0 }, ..Self::default() }
+        Self { zone: Some(zone.clone()), index, level, pos, rise: if pos > 0.0 { 0.0 } else { 1.0 }, rises: zone.comes_in(pos), ..Self::default() }
     }
 
     /// Plays grains of it from now on instead of going through it.
@@ -454,8 +512,7 @@ impl Layer {
     pub(super) fn run(&mut self, fast: f64, held: bool, out: [&mut [f64]; 2]) {
         let Some(zone) = &self.zone else { return };
         let kernel = sample::fine();
-        let edge = EDGE * zone.rate;
-        let rise = 1.0 / (EDGE * fast);
+        let rise = 1.0 / (self.rises * fast);
         if !held && zone.zone.looping == LoopMode::UntilRelease && self.leaving == 0.0
             && let Some(round) = self.round
         {
@@ -491,21 +548,40 @@ impl Layer {
                     }
                 }
             } else {
-                let past = (self.pos - zone.end).max(0.0);
-                // On into what the next slice comes in with; or else back over what it has just
-                // played: what comes after its end may be the next hit, and the start of one ticks.
-                let (at, left) = if self.joined { (self.pos, 1.0 - past / edge) } else { (self.pos.min(zone.end - past), 1.0 - past / (LEAVE * fast * step)) };
-                if left <= 0.0 {
-                    self.zone = None;
-                    return;
+                if let Some((over, come)) = &mut self.joined {
+                    // On into what the next slice comes in with, as that does.
+                    if *come >= 1.0 {
+                        self.zone = None;
+                        return;
+                    }
+                    sound = zone.read(self.pos, step);
+                    let left = 1.0 - eased(*come);
+                    sound = (sound.0 * left, sound.1 * left);
+                    *come += 1.0 / (*over * fast);
+                } else if self.pos <= zone.end {
+                    sound = zone.read(self.pos, step);
+                } else {
+                    // On as what it has just played went on where it was as it is here.
+                    let past = self.pos - zone.end;
+                    let left = 1.0 - past / (TAIL * fast * step).min(zone.back);
+                    if left <= 0.0 {
+                        self.zone = None;
+                        return;
+                    }
+                    sound = zone.read(self.pos - zone.back, step);
+                    let over = 1.0 - past / (EDGE * zone.rate);
+                    if over > 0.0 {
+                        let on = zone.read(self.pos, step);
+                        sound = (sound.0 + (on.0 - sound.0) * over, sound.1 + (on.1 - sound.1) * over);
+                    }
+                    let level = eased(left);
+                    sound = (sound.0 * level, sound.1 * level);
                 }
-                sound = zone.read(at, step);
-                let level = if self.joined { left } else { left * left * (3.0 - 2.0 * left) };
-                sound = (sound.0 * level, sound.1 * level);
                 self.pos += step;
             }
-            *l_out += sound.0 * gain_l * self.rise;
-            *r_out += sound.1 * gain_r * self.rise;
+            let come = eased(self.rise);
+            *l_out += sound.0 * gain_l * come;
+            *r_out += sound.1 * gain_r * come;
             self.rise = (self.rise + rise).min(1.0);
         }
     }
@@ -568,6 +644,12 @@ impl Voice {
         if !self.note.stolen {
             (self.note.stolen, self.note.fade) = (true, 1.0);
         }
+    }
+
+    /// Whether all it plays goes over into what comes after it: that ends it, and nothing else.
+    fn joined(&self) -> bool {
+        let mut playing = self.layers.iter().filter(|l| l.zone.is_some()).peekable();
+        playing.peek().is_some() && playing.all(|l| l.joined.is_some())
     }
 
     fn chokes(&self, group: u8) -> bool {
@@ -683,13 +765,14 @@ impl Sampler {
         for next in picked.all().iter().map(|(zone, _)| &self.set.zones[*zone]) {
             // As near as a note's place in the song comes to a sample.
             let near = EDGE * next.rate / 8.0;
+            let comes_in = next.comes_in(next.start);
             for layer in self.notes.iter_mut().chain(&mut self.whole).flat_map(|v| &mut v.layers) {
                 if let Some(zone) = &layer.zone
                     && Arc::ptr_eq(zone.sample.buffer(), next.sample.buffer())
                     && (zone.end - next.start).abs() < 1.0
                     && (layer.pos - zone.end).abs() < near
                 {
-                    layer.joined = true;
+                    layer.joined = Some((comes_in, 0.0));
                 }
             }
         }
@@ -875,7 +958,8 @@ impl Instrument for Sampler {
                 let shift = routes.note(pressure.clamp(0.0, 1.0), timbre.clamp(-0.5, 0.5) * 2.0, bend);
                 let value = |i: usize| shift.value(i, if glides(i) { knobs.at(i, at, 0.0) } else { param(params, i, 0.0) });
                 v.note.releasing |= i >= end;
-                let held = v.whole || !v.note.releasing;
+                let joined = v.joined();
+                let held = v.whole || joined || !v.note.releasing;
                 if !held {
                     v.amp.release();
                     v.env.release();
@@ -936,7 +1020,7 @@ impl Instrument for Sampler {
                 v.gains[1].aim(gain * r, glide);
                 for j in 0..m {
                     let mut level = v.amp.advance(&shapes.0, 1.0 / os as f64);
-                    if v.note.stolen {
+                    if v.note.stolen && !joined {
                         level *= v.note.fade.max(0.0);
                         v.note.fade -= fade_step;
                     }
@@ -1272,7 +1356,112 @@ mod tests {
         // The tone moves 0.3 * 2 pi * 70 / 48000 a sample at most.
         let steepest = steepest(&x[4000..]);
         assert!(steepest < 0.004, "it moves {steepest} in a sample");
-        assert!(rms(&x[23000..23900]) > 0.1 && x[24400..].iter().all(|v| v.abs() < 1e-4), "it plays to its end, and no further");
+        assert!(rms(&x[23000..23900]) > 0.1 && x[24600..].iter().all(|v| v.abs() < 1e-4), "it plays to its end, and no further");
+    }
+
+    /// One that plays `sound` cut into slices as `cuts` and `parts` have it.
+    fn sliced(sound: AudioBuffer, cuts: Cuts, parts: usize) -> Rig {
+        let mut rig = Rig::new(RATE);
+        for (param, value) in [(model::VELOCITY, 0.0), (model::VOLUME, 0.0)] {
+            rig.set(param, value);
+        }
+        rig.media.insert_sample(Path::new("loop.wav"), sound);
+        rig.model.slices = true;
+        rig.model.slicing = Slicing { media: Some(MediaRef { path: Some("loop.wav".into()), ..MediaRef::default() }), cuts, parts, sensitivity: 0.7, ..Slicing::default() };
+        rig.ready();
+        rig
+    }
+
+    /// The loudest of `x` above 2 kHz, in dB.
+    fn ticks(x: &[f32]) -> f64 {
+        let mut high = [super::super::dsp::Biquad::default(); 2];
+        high.iter_mut().for_each(|h| h.highpass(2000.0, RATE as f64));
+        let [a, b] = &mut high;
+        20.0 * x.iter().map(|v| b.run(a.run(*v as f64, 0), 0).abs()).skip(200).fold(1e-9, f64::max).log10()
+    }
+
+    #[test]
+    fn a_slice_starts_and_ends_in_a_tone_without_a_click() {
+        // Cut anywhere in a tone that sounds on: its corner at the end, where it turned back over what
+        // it had just played, was at -26 dB, and it came in at -34.
+        for hz in [60.0, 110.0, 220.0, 440.0] {
+            for turn in [0.0, 0.125, 0.25, 0.375] {
+                for shift in [-12.0, 0.0, 7.0] {
+                    let up = 2f64.powf(shift as f64 / 12.0);
+                    // The higher the tone, the more of it going out or coming in is up there.
+                    let most = if hz * up < 500.0 { -50.0 } else { -42.0 };
+                    let tone = |t: f64| 0.5 * (std::f64::consts::TAU * (hz * (t - 0.25) + turn)).sin();
+                    let mut rig = sliced(mono(48000, 48000, tone), Cuts::Equal, 4);
+                    rig.set(model::TRANSPOSE, shift);
+                    rig.note(37, 1.0, 4.0);
+                    let played = [vec![0.0; 300], rig.play(0.25 / up + 0.05)].concat();
+                    let heard = ticks(&played);
+                    assert!(heard < most, "{hz} Hz, {turn} round, {shift} st: {heard:.1} dB");
+                    // Let go early, it goes out over its release.
+                    rig.note(37, 1.0, 0.2);
+                    let early = ticks(&[vec![0.0; 300], rig.play(0.3)].concat());
+                    assert!(early < most, "let go early at {hz} Hz, {turn} round, {shift} st: {early:.1} dB");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn backwards_a_zone_ends_without_a_click() {
+        let mut rig = Rig::with(RATE, sine(48000, 1.0, 220.0), |_| {});
+        let zone = Zone { start: 0.2001, end: Some(0.4013), ..rig.model.zones[0].clone() };
+        let set = Set::made(rig.device.id, false, [(&zone, true)].into_iter(), &mut rig.media);
+        rig.sampler.follow_zones(&set);
+        rig.note(60, 1.0, 4.0);
+        let heard = ticks(&[vec![0.0; 300], rig.play(0.4)].concat());
+        assert!(heard < -50.0, "{heard:.1} dB");
+    }
+
+    #[test]
+    fn a_hit_at_a_cut_stays_as_sharp() {
+        // A shrill hit over a low tone as loud as it, cut where it starts.
+        let sound = |t: f64| {
+            let hit = t - 0.5;
+            0.4 * (std::f64::consts::TAU * 60.0 * t).sin() + if hit >= 0.0 { 0.4 * (-hit * 60.0).exp() * (std::f64::consts::TAU * 5000.0 * hit).cos() } else { 0.0 }
+        };
+        let mut rig = sliced(mono(48000, 48000, sound), Cuts::Equal, 2);
+        rig.note(37, 1.0, 4.0);
+        let x = rig.play(0.1);
+        // Just after the hit, which has the lead a slice has before it, it is as it was.
+        let lead = 0.0008 * 48000.0;
+        let apart = (48..1000).map(|i| (x[i + oversample::DELAY] as f64 - sound(0.5 + (i as f64 - lead) / 48000.0)).abs()).fold(0.0, f64::max);
+        assert!(apart < 0.0005, "{apart} apart");
+    }
+
+    #[test]
+    fn slices_that_follow_each_other_add_up_however_they_are_played() {
+        let mut seed = 7u32;
+        let noise: Vec<f32> = (0..48000).map(|_| (voices::random(&mut seed) as f32 - 0.5) * 0.5).collect();
+        let tone = |t: f64| 0.5 * (std::f64::consts::TAU * 220.0 * t).sin();
+        for sound in [AudioBuffer::bare(48000, noise.clone(), noise), mono(48000, 48000, tone)] {
+            for (mode, whole, shift, beats) in [(poly::POLY, false, 0.0, 0.5), (poly::POLY, true, 0.0, 0.1), (poly::MONO, false, 0.0, 0.5), (poly::MONO, false, 0.0, 4.0), (poly::POLY, false, 12.0, 0.25)] {
+                let play = |parts: usize| {
+                    let mut rig = sliced(AudioBuffer::bare(48000, sound.left.to_vec(), sound.right.to_vec()), Cuts::Equal, parts);
+                    rig.model.slicing.whole = whole;
+                    rig.ready();
+                    for (param, value) in [(model::VOICES, mode as f32), (model::TRANSPOSE, shift), (model::RELEASE, 0.0)] {
+                        rig.set(param, value);
+                    }
+                    let frames = 48000 / if shift > 0.0 { 2 } else { 1 } / parts;
+                    let mut played = Vec::new();
+                    for k in 0..parts {
+                        // Each let go of just as the next starts, or too late or early to matter.
+                        rig.note(36 + k as u8, 1.0, if parts == 1 { 4.0 } else { beats });
+                        played.extend_from_slice(&rig.play_in(frames, &[60])[0]);
+                    }
+                    played
+                };
+                let (one, cut) = (play(1), play(4));
+                let apart: Vec<f32> = one.iter().zip(&cut).map(|(a, b)| a - b).collect();
+                let level = 20.0 * (rms(&apart) / rms(&one)).log10();
+                assert!(level < -60.0, "voices {mode}, to its end {whole}, {shift} st, {beats} beats: {level:.1} dB apart");
+            }
+        }
     }
 
     #[test]

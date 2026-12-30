@@ -774,12 +774,13 @@ mod tests {
         };
         let (out, on) = play("s:play {}", 100, 60000);
         assert!(near(&out, &|i| i, 0..47000) && !on, "a silence in it is not its end");
+        // From where it sounds on, once it has come in.
         let (out, on) = play("s:play { from = 0.65, to = 0.8 }", 100, 24000);
-        assert!(near(&out, &|i| 31200 + i, 100..7000) && rms(&out[9000..]) < 1e-4 && !on);
+        assert!(near(&out, &|i| 31200 + i, 250..7000) && rms(&out[9000..]) < 1e-4 && !on);
         let (out, _) = play("s:play { backwards = true }", 100, 60000);
         assert!(near(&out, &|i| 47999 - i, 100..47000));
         let (out, on) = play("s:play { backwards = true, from = 0.3, to = 0.1 }", 100, 24000);
-        assert!(near(&out, &|i| 14399 - i, 100..9000) && rms(&out[11500..]) < 1e-4 && !on);
+        assert!(near(&out, &|i| 14399 - i, 250..9000) && rms(&out[11500..]) < 1e-4 && !on);
         assert!(!play("s:play { from = 0.9, to = 0.5 }", 100, 9600).1);
         // Round and round, and out of it to the end.
         let round = "loop = Looping.WhileHeld, loopFrom = 0.7, loopTo = 0.9, fade = 0";

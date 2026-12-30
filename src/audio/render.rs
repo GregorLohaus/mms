@@ -17,6 +17,51 @@ use super::tap::{self, At, Tap};
 use crate::audio_data::AudioBuffer;
 use crate::model::{Param, Program, TrackInput, Turn, Uid};
 
+#[cfg(test)]
+pub mod profile {
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    use std::time::Instant;
+
+    use crate::model::Uid;
+
+    thread_local! {
+        static SPENT: RefCell<HashMap<(Uid, u8), (u64, u64)>> = RefCell::new(HashMap::new());
+        static ON: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub struct Timed(Option<(Uid, u8, Instant)>);
+
+    impl Timed {
+        pub fn new(id: Uid, kind: u8) -> Self {
+            Self(ON.with(Cell::get).then(|| (id, kind, Instant::now())))
+        }
+    }
+
+    impl Drop for Timed {
+        fn drop(&mut self) {
+            let Some((id, kind, at)) = self.0 else { return };
+            let ns = at.elapsed().as_nanos() as u64;
+            SPENT.with(|s| {
+                let mut s = s.borrow_mut();
+                let e = s.entry((id, kind)).or_default();
+                e.0 += ns;
+                e.1 += 1;
+            });
+        }
+    }
+
+    pub fn start() {
+        SPENT.with(|s| s.borrow_mut().clear());
+        ON.with(|on| on.set(true));
+    }
+
+    pub fn take() -> HashMap<(Uid, u8), (u64, u64)> {
+        ON.with(|on| on.set(false));
+        SPENT.with(|s| std::mem::take(&mut *s.borrow_mut()))
+    }
+}
+
 /// A file being previewed, looping, at the output's rate.
 struct PreviewLoop {
     buffer: Arc<AudioBuffer>,
@@ -999,6 +1044,8 @@ fn play_devices(ti: usize, track: &mut TrackSnapshot, effects: &mut Effects, ctx
         if devices[j].branch.is_some() {
             continue;
         }
+        #[cfg(test)]
+        let _timed = profile::Timed::new(devices[j].id, 0);
         hear_own(ears, Listens::Before(j), &state.block, devices, at, ctx, reports);
         let slot = &mut devices[j];
         own_key(slot, ti, taps, len);
@@ -1097,6 +1144,8 @@ fn play_devices(ti: usize, track: &mut TrackSnapshot, effects: &mut Effects, ctx
 
 /// Plays a slice of the track at `ti`, all that goes into it having been played.
 fn play_track(ti: usize, track: &mut TrackSnapshot, tracks: &Others, slice: &Slice, work: &mut Work) {
+    #[cfg(test)]
+    let _timed = profile::Timed::new(track.id, 1);
     let Slice { ctx, written, from, end, wrap, loop_range: (loop_start, loop_end), playing, rounded, chase, .. } = *slice;
     let (len, beats_per_sample) = (ctx.len, ctx.beats_per_sample);
     for slot in &mut track.devices {
@@ -1922,6 +1971,8 @@ impl Renderer {
     }
 
     fn render_slice(&mut self, len: usize) {
+        #[cfg(test)]
+        let _timed = profile::Timed::new(Uid(0), 3);
         let beats_per_sample = crate::model::seconds_to_beats(1.0 / self.sample_rate as f64, self.snapshot.tempo);
         self.gather_live();
         // Stopped, a clock of its own keeps time for what plays live (an arpeggiator's steps), but
@@ -2029,7 +2080,11 @@ impl Renderer {
             bars: &self.snapshot.bars,
             playing,
         };
-        play_devices(self.snapshot.tracks.len(), master, &mut effects, &ctx, written);
+        {
+            #[cfg(test)]
+            let _timed = profile::Timed::new(Uid(0), 2);
+            play_devices(self.snapshot.tracks.len(), master, &mut effects, &ctx, written);
+        }
         self.scopes().finish(&ctx);
         let master = &mut self.snapshot.master;
         if self.shared.metered(master.id) {

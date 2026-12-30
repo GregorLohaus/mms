@@ -3751,3 +3751,424 @@ fn a_halted_engine_has_given_back_what_it_played() {
     let back = rig.garbage.pop().expect("the snapshot it played");
     assert_eq!(back.tracks.len(), Project::demo().tracks.len());
 }
+
+#[test]
+#[ignore]
+fn where_the_time_goes() {
+    let path = std::env::var("MMS_TIME").unwrap();
+    let frames: usize = std::env::var("MMS_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(256);
+    let seconds: f64 = std::env::var("MMS_SECONDS").ok().and_then(|f| f.parse().ok()).unwrap_or(30.0);
+    let project = crate::file::load(path.as_ref()).unwrap().project;
+    let mut rig = Rig::new();
+    if std::env::var("MMS_OVERSAMPLE").is_err() {
+        rig.shared.set_oversample(crate::config::Oversampling::Off);
+    }
+    rig.media = Some(crate::media_cache::MediaCache::new(Arc::new(|| {})));
+    rig.sync(&project, true);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    rig.sync(&project, true);
+    rig.commands.push(Command::Seek { beat: 0.0, seq: 1 }).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let mut buf = vec![0f32; frames * 2];
+    for _ in 0..(2.0 * SR as f64 / frames as f64) as usize {
+        rig.renderer.process(&mut buf);
+        while rig.garbage.pop().is_ok() {}
+        while rig.meters.pop().is_ok() {}
+    }
+    super::render::profile::start();
+    let blocks = (seconds * SR as f64 / frames as f64) as usize;
+    let mut total = 0u64;
+    for _ in 0..blocks {
+        let at = std::time::Instant::now();
+        rig.renderer.process(&mut buf);
+        total += at.elapsed().as_nanos() as u64;
+        while rig.garbage.pop().is_ok() {}
+        while rig.meters.pop().is_ok() {}
+    }
+    let spent = super::render::profile::take();
+    let audio = blocks as f64 * frames as f64 / SR as f64 * 1e9;
+    let pct = |ns: u64| ns as f64 / audio * 100.0;
+    let get = |id: Uid, kind: u8| spent.get(&(id, kind)).map_or(0, |e| e.0);
+    eprintln!("all of process: {:.1}%  render_slice: {:.1}%  master: {:.1}%", pct(total), pct(get(Uid(0), 3)), pct(get(Uid(0), 2)));
+    let mut tracks_sum = 0;
+    for track in project.tracks.iter() {
+        let whole = get(track.id, 1);
+        tracks_sum += whole;
+        let devices: u64 = track.devices.iter().map(|d| get(d.id, 0)).sum();
+        eprintln!("{:>6.2}%  {} (around its devices {:.2}%)", pct(whole), track.name, pct(whole.saturating_sub(devices)));
+        for d in &track.devices {
+            eprintln!("          {:>6.2}%  {}", pct(get(d.id, 0)), d.name);
+        }
+    }
+    for d in &project.master.devices {
+        eprintln!("          {:>6.2}%  master {}", pct(get(d.id, 0)), d.name);
+    }
+    eprintln!("tracks: {:.1}%", pct(tracks_sum));
+}
+
+#[allow(static_mut_refs)]
+mod sampler {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
+
+    const DEPTH: usize = 64;
+    const MOST: usize = 100_000;
+    static mut STACKS: [[u64; DEPTH]; MOST] = [[0; DEPTH]; MOST];
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    static TID: AtomicI32 = AtomicI32::new(0);
+    static LO: AtomicU64 = AtomicU64::new(0);
+    static HI: AtomicU64 = AtomicU64::new(0);
+    static mut TIMER: usize = 0;
+    static TEXT_LO: AtomicU64 = AtomicU64::new(0);
+    static TEXT_HI: AtomicU64 = AtomicU64::new(0);
+
+    extern "C" fn on_prof(_: libc::c_int, _: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+        unsafe {
+            if libc::syscall(libc::SYS_gettid) as i32 != TID.load(Ordering::Relaxed) {
+                return;
+            }
+            let n = COUNT.fetch_add(1, Ordering::Relaxed);
+            if n >= MOST {
+                return;
+            }
+            let uc = ctx as *const libc::ucontext_t;
+            let regs = &(*uc).uc_mcontext.gregs;
+            let (lo, hi) = (LO.load(Ordering::Relaxed), HI.load(Ordering::Relaxed));
+            let slot = &mut (*(&raw mut STACKS))[n];
+            let rip = regs[libc::REG_RIP as usize] as u64;
+            slot[0] = rip;
+            let mut rbp = regs[libc::REG_RBP as usize] as u64;
+            let mut d = 1;
+            let (text_lo, text_hi) = (TEXT_LO.load(Ordering::Relaxed), TEXT_HI.load(Ordering::Relaxed));
+            if rip < text_lo || rip >= text_hi {
+                let rsp = regs[libc::REG_RSP as usize] as u64;
+                for w in 0..128u64 {
+                    let at = rsp + w * 8;
+                    if at + 8 > hi {
+                        break;
+                    }
+                    let v = *(at as *const u64);
+                    if v >= text_lo && v < text_hi {
+                        slot[d] = v;
+                        d += 1;
+                        break;
+                    }
+                }
+            }
+            while d < DEPTH && rbp >= lo && rbp + 16 <= hi && rbp % 8 == 0 {
+                let ret = *((rbp + 8) as *const u64);
+                let next = *(rbp as *const u64);
+                slot[d] = ret;
+                d += 1;
+                if next <= rbp {
+                    break;
+                }
+                rbp = next;
+            }
+            if d < DEPTH {
+                slot[d] = 0;
+            }
+        }
+    }
+
+    pub fn start(every_us: i64) {
+        let exe = std::fs::read_link("/proc/self/exe").unwrap();
+        for line in std::fs::read_to_string("/proc/self/maps").unwrap().lines() {
+            if line.contains("r-xp") && line.ends_with(exe.to_string_lossy().as_ref()) {
+                let range = line.split_whitespace().next().unwrap();
+                let (lo, hi) = range.split_once('-').unwrap();
+                TEXT_LO.store(u64::from_str_radix(lo, 16).unwrap(), Ordering::Relaxed);
+                TEXT_HI.store(u64::from_str_radix(hi, 16).unwrap(), Ordering::Relaxed);
+            }
+        }
+        unsafe {
+            TID.store(libc::syscall(libc::SYS_gettid) as i32, Ordering::Relaxed);
+            let mut attr: libc::pthread_attr_t = std::mem::zeroed();
+            libc::pthread_getattr_np(libc::pthread_self(), &mut attr);
+            let (mut addr, mut size) = (std::ptr::null_mut(), 0usize);
+            libc::pthread_attr_getstack(&attr, &mut addr, &mut size);
+            LO.store(addr as u64, Ordering::Relaxed);
+            HI.store(addr as u64 + size as u64, Ordering::Relaxed);
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = on_prof as *const () as usize;
+            action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
+            libc::sigaction(libc::SIGPROF, &action, std::ptr::null_mut());
+            let mut event: libc::sigevent = std::mem::zeroed();
+            event.sigev_notify = libc::SIGEV_THREAD_ID;
+            event.sigev_signo = libc::SIGPROF;
+            event.sigev_notify_thread_id = TID.load(Ordering::Relaxed);
+            let mut timer: libc::timer_t = std::mem::zeroed();
+            assert_eq!(libc::timer_create(libc::CLOCK_THREAD_CPUTIME_ID, &mut event, &mut timer), 0);
+            TIMER = timer as usize;
+            let every = libc::timespec { tv_sec: 0, tv_nsec: every_us * 1000 };
+            let spec = libc::itimerspec { it_interval: every, it_value: every };
+            assert_eq!(libc::timer_settime(timer, 0, &spec, std::ptr::null_mut()), 0);
+        }
+    }
+
+    pub fn stop() -> Vec<Vec<u64>> {
+        unsafe {
+            libc::timer_delete(TIMER as libc::timer_t);
+            let n = COUNT.load(Ordering::Relaxed).min(MOST);
+            (0..n).map(|i| STACKS[i].iter().take_while(|a| **a != 0).copied().collect()).collect()
+        }
+    }
+
+    fn names(addrs: &[u64]) -> HashMap<u64, Vec<String>> {
+        let exe = std::fs::read_link("/proc/self/exe").unwrap();
+        let mut out = HashMap::new();
+        let mut ours = Vec::new();
+        for &a in addrs {
+            let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+            if unsafe { libc::dladdr(a as *const libc::c_void, &mut info) } == 0 || info.dli_fname.is_null() {
+                out.insert(a, vec![format!("?{a:x}")]);
+                continue;
+            }
+            let file = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) }.to_string_lossy().into_owned();
+            if std::path::Path::new(&file).canonicalize().ok().as_deref() == Some(exe.as_path()) || file == exe.to_string_lossy() {
+                ours.push((a, a - info.dli_fbase as u64));
+            } else {
+                let sym = if info.dli_sname.is_null() { "?".into() } else { unsafe { std::ffi::CStr::from_ptr(info.dli_sname) }.to_string_lossy().into_owned() };
+                let lib = std::path::Path::new(&file).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                out.insert(a, vec![format!("{sym} [{lib}]")]);
+            }
+        }
+        let input: String = ours.iter().map(|(_, off)| format!("0x{off:x}\n")).collect();
+        let mut child = std::process::Command::new("addr2line")
+            .args(["-f", "-i", "-C", "-a", "-e"])
+            .arg(&exe)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        }
+        let text = String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned();
+        let mut lines = text.lines().peekable();
+        let mut k = 0;
+        while let Some(line) = lines.next() {
+            if !line.starts_with("0x") {
+                continue;
+            }
+            let mut chain = Vec::new();
+            while let Some(next) = lines.peek() {
+                if next.starts_with("0x") {
+                    break;
+                }
+                let func = lines.next().unwrap().to_string();
+                let place = lines.next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+                chain.push(format!("{func} ({place})"));
+            }
+            if let Some((a, _)) = ours.get(k) {
+                out.insert(*a, chain);
+            }
+            k += 1;
+        }
+        out
+    }
+
+    fn short(name: &str) -> String {
+        let mut s = name.to_string();
+        for cut in ["mms::audio::", "mms::", "core::", "alloc::"] {
+            s = s.replace(cut, "");
+        }
+        s.chars().take(150).collect()
+    }
+
+    pub fn report(stacks: &[Vec<u64>], top: usize) {
+        let mut addrs: Vec<u64> = stacks.iter().enumerate().flat_map(|(_, s)| s.iter().enumerate().map(|(i, a)| if i == 0 { *a } else { a - 1 })).collect();
+        addrs.sort_unstable();
+        addrs.dedup();
+        let names = names(&addrs);
+        let total = stacks.len() as f64;
+        let mut leaf: HashMap<String, usize> = HashMap::new();
+        let mut leaf_fn: HashMap<String, usize> = HashMap::new();
+        let mut inclusive: HashMap<String, usize> = HashMap::new();
+        for s in stacks {
+            let mut seen = std::collections::HashSet::new();
+            for (i, a) in s.iter().enumerate() {
+                let a = if i == 0 { *a } else { a - 1 };
+                let chain = names.get(&a).cloned().unwrap_or_default();
+                if i == 0 {
+                    if let Some(f) = chain.first() {
+                        *leaf.entry(short(f)).or_default() += 1;
+                    }
+                    if let Some(f) = chain.last() {
+                        *leaf_fn.entry(short(f)).or_default() += 1;
+                    }
+                }
+                for f in &chain {
+                    let f = short(f.split(" (").next().unwrap_or(f));
+                    if seen.insert(f.clone()) {
+                        *inclusive.entry(f).or_default() += 1;
+                    }
+                }
+            }
+        }
+        let show = |title: &str, map: HashMap<String, usize>| {
+            let mut v: Vec<_> = map.into_iter().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1));
+            eprintln!("== {title}");
+            for (name, n) in v.into_iter().take(top) {
+                eprintln!("{:>6.2}%  {name}", n as f64 / total * 100.0);
+            }
+        };
+        eprintln!("{} samples", stacks.len());
+        let mut folded: HashMap<String, usize> = HashMap::new();
+        let depth: usize = std::env::var("MMS_FOLD").ok().and_then(|f| f.parse().ok()).unwrap_or(4);
+        for s in stacks {
+            let mut frames: Vec<String> = Vec::new();
+            for (i, a) in s.iter().enumerate().rev() {
+                let a = if i == 0 { *a } else { a - 1 };
+                for f in names.get(&a).cloned().unwrap_or_default().iter().rev() {
+                    frames.push(f.clone());
+                }
+            }
+            let cut = frames.iter().rposition(|f| f.starts_with("mms::audio::render::Effects::process ") || f.starts_with("mms::audio::render::play_devices ") || f.starts_with("mms::audio::render::play_track ") || f.starts_with("mms::audio::tests::bench_effect ")).map_or(0, |p| p + 1);
+            let rest: Vec<String> = frames[cut..].iter().map(|f| short(f)).collect();
+            let key = rest.iter().take(depth).cloned().collect::<Vec<_>>().join("  >  ");
+            *folded.entry(key).or_default() += 1;
+        }
+        show("folded", folded);
+        if std::env::var("MMS_HOT").is_ok() {
+            let mut hot: HashMap<u64, usize> = HashMap::new();
+            for s in stacks {
+                *hot.entry(s[0]).or_default() += 1;
+            }
+            let mut v: Vec<_> = hot.into_iter().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1));
+            let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+            unsafe { libc::dladdr(report as *const () as *const libc::c_void, &mut info) };
+            let base = info.dli_fbase as u64;
+            eprintln!("== hot instructions (file offsets)");
+            for (a, n) in v.into_iter().take(60) {
+                let line = names.get(&a).and_then(|c| c.first()).cloned().unwrap_or_default();
+                eprintln!("{:>6.2}%  0x{:x}  {}", n as f64 / total * 100.0, a.wrapping_sub(base), short(&line));
+            }
+        }
+        show("innermost (inlined) at the leaf", leaf);
+        show("function at the leaf", leaf_fn);
+        show("inclusive", inclusive);
+    }
+}
+
+#[test]
+#[ignore]
+fn sampled() {
+    let path = std::env::var("MMS_TIME").unwrap();
+    let frames: usize = std::env::var("MMS_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(256);
+    let seconds: f64 = std::env::var("MMS_SECONDS").ok().and_then(|f| f.parse().ok()).unwrap_or(30.0);
+    let top: usize = std::env::var("MMS_TOP").ok().and_then(|f| f.parse().ok()).unwrap_or(60);
+    let project = crate::file::load(path.as_ref()).unwrap().project;
+    let mut rig = Rig::new();
+    rig.shared.set_oversample(crate::config::Oversampling::Off);
+    rig.media = Some(crate::media_cache::MediaCache::new(Arc::new(|| {})));
+    rig.sync(&project, true);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    rig.sync(&project, true);
+    rig.commands.push(Command::Seek { beat: 0.0, seq: 1 }).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let mut buf = vec![0f32; frames * 2];
+    for _ in 0..(2.0 * SR as f64 / frames as f64) as usize {
+        rig.renderer.process(&mut buf);
+        while rig.garbage.pop().is_ok() {}
+        while rig.meters.pop().is_ok() {}
+    }
+    sampler::start(250);
+    for _ in 0..(seconds * SR as f64 / frames as f64) as usize {
+        rig.renderer.process(&mut buf);
+        while rig.garbage.pop().is_ok() {}
+        while rig.meters.pop().is_ok() {}
+    }
+    let stacks = sampler::stop();
+    sampler::report(&stacks, top);
+}
+
+#[test]
+#[ignore]
+fn bench_effect() {
+    let name = std::env::var("MMS_FX").unwrap();
+    let seconds: f64 = std::env::var("MMS_SECONDS").ok().and_then(|f| f.parse().ok()).unwrap_or(20.0);
+    let mut device = Device::create(&name, Uid(1)).unwrap();
+    if let Ok(preset) = std::env::var("MMS_PRESET") {
+        let presets = crate::presets::built_in(&name);
+        presets.iter().find(|p| p.name == preset).expect("preset").apply(&mut device);
+    }
+    let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+    let Some(super::dsp::Processor::Effect(mut fx)) = super::dsp::create(&name, SR) else { panic!("an effect") };
+    let mut seed = 1u32;
+    let mut noise = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32 - 0.5
+    };
+    let blocks = (seconds * SR as f64 / super::dsp::SLICE as f64) as usize;
+    let profile = std::env::var("MMS_SAMPLE").is_ok();
+    let mut spent = 0u64;
+    for b in 0..blocks + 200 {
+        if b == 200 && profile {
+            sampler::start(250);
+        }
+        let ctx = super::dsp::Context { sample_rate: SR, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: super::dsp::SLICE, tempo: 120.0, playing: true, frame: (b * super::dsp::SLICE) as u64, scale: 0, swing: Default::default(), oversample: 1, behind: 0.0 };
+        let mut block = super::dsp::Block::default();
+        for i in 0..super::dsp::SLICE {
+            let x = noise() * 0.3;
+            (block.l[i], block.r[i]) = (x, noise() * 0.3);
+        }
+        let at = std::time::Instant::now();
+        fx.process_with(&ctx, &params, &mut block, None, &[]);
+        if b >= 200 {
+            spent += at.elapsed().as_nanos() as u64;
+        }
+    }
+    let audio = blocks as f64 * super::dsp::SLICE as f64 / SR as f64 * 1e9;
+    eprintln!("{name}: {:.3}% of one core, {:.1} ns a sample", spent as f64 / audio * 100.0, spent as f64 / (blocks * super::dsp::SLICE) as f64);
+    if profile {
+        let stacks = sampler::stop();
+        sampler::report(&stacks, 50);
+    }
+}
+
+#[test]
+#[ignore]
+fn live_like() {
+    let path = std::env::var("MMS_TIME").unwrap();
+    let frames: usize = std::env::var("MMS_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(256);
+    let lanes: usize = std::env::var("MMS_LANES").ok().and_then(|f| f.parse().ok()).unwrap_or(16);
+    let project = crate::file::load(path.as_ref()).unwrap().project;
+    let mut rig = Rig::new();
+    rig.shared.set_oversample(crate::config::Oversampling::Off);
+    rig.media = Some(crate::media_cache::MediaCache::new(Arc::new(|| {})));
+    rig.renderer.share(super::crew::Crew::of(lanes, Some(48000)), std::env::var("MMS_EAGER").is_ok());
+    super::crew::lead(48000);
+    rig.sync(&project, true);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    rig.sync(&project, true);
+    rig.commands.push(Command::Seek { beat: 0.0, seq: 1 }).ok();
+    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    let mut buf = vec![0f32; frames * 2];
+    let budget = frames as f64 / SR as f64;
+    let mut times = Vec::new();
+    let period = std::time::Duration::from_secs_f64(budget);
+    let mut next = std::time::Instant::now();
+    for _ in 0..(30.0 * SR as f64 / frames as f64) as usize {
+        let at = std::time::Instant::now();
+        rig.renderer.process(&mut buf);
+        times.push(at.elapsed().as_secs_f64() / budget);
+        while rig.garbage.pop().is_ok() {}
+        while rig.meters.pop().is_ok() {}
+        next += period;
+        if let Some(wait) = next.checked_duration_since(std::time::Instant::now()) {
+            std::thread::sleep(wait);
+        }
+    }
+    let times = &times[times.len() / 3..];
+    let mean = times.iter().sum::<f64>() / times.len() as f64;
+    let mut sorted = times.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let q = |p: f64| sorted[((sorted.len() - 1) as f64 * p) as usize];
+    eprintln!("load: mean {:.1}%  p99 {:.1}%  max {:.1}%", mean * 100.0, q(0.99) * 100.0, q(1.0) * 100.0);
+}

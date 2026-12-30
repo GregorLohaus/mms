@@ -60,7 +60,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: mms-macos
-          path: target/bundle/mms-*.zip
+          path: target/bundle/mms-macos-arm64.zip
           if-no-files-found: error
 
       # ffmpeg's licence wants its source to be had where the app is: the archives it was built from.
@@ -71,7 +71,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" target/bundle/mms-*.zip target/ffmpeg-macos/downloads/*.tar.* \
+            gh release create "$GITHUB_REF_NAME" target/bundle/mms-macos-arm64.zip target/ffmpeg-macos/downloads/*.tar.* \
               --verify-tag --title "mms ${GITHUB_REF_NAME#v}" --generate-notes
 
       # The checksum is of the zip as Homebrew gets it: the released one, downloaded without signing in.
@@ -81,7 +81,7 @@ jobs:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          zip="mms-$version-macos-arm64.zip"
+          zip="mms-macos-arm64.zip"
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 5 --retry-all-errors -O "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$zip"
           git clone -q --depth 1 "https://x-access-token:$TAP_TOKEN@github.com/$TAP.git" tap
@@ -156,14 +156,13 @@ jobs:
 
       - name: Zip it
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           cd target/exe
-          "$SYSTEMROOT/System32/tar.exe" -a -cf "mms-$version-windows-x64.zip" mms.exe
+          "$SYSTEMROOT/System32/tar.exe" -a -cf mms-windows-x64.zip mms.exe
 
       - uses: actions/upload-artifact@v7
         with:
           name: mms-windows
-          path: target/exe/mms-*.zip
+          path: target/exe/mms-windows-x64.zip
           if-no-files-found: error
 
   # On the oldest Ubuntu with a PipeWire as new as cpal's: the AppImage runs where glibc is 2.39 or later.
@@ -197,7 +196,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: mms-linux
-          path: target/appimage/mms-*.AppImage
+          path: target/appimage/mms-linux-x86_64.AppImage
           if-no-files-found: error
 
   linux-release:
@@ -212,7 +211,7 @@ jobs:
       - name: Add it to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" mms-*-linux-x86_64.AppImage --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$GITHUB_REF_NAME" mms-linux-x86_64.AppImage --clobber --repo "$GITHUB_REPOSITORY"
 
   # Onto the release that the macOS job makes.
   windows-release:
@@ -227,4 +226,4 @@ jobs:
       - name: Add it to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" mms-*-windows-x64.zip --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$GITHUB_REF_NAME" mms-windows-x64.zip --clobber --repo "$GITHUB_REPOSITORY"

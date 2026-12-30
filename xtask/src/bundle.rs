@@ -1,6 +1,6 @@
 //! `cargo xtask bundle` builds mms, wraps it in mms.app with its icon and the ffmpeg and ffprobe of
 //! `cargo xtask ffmpeg` (the first time takes some minutes and the network), signs it all ad hoc and
-//! zips it: target/bundle/mms.app and target/bundle/mms-<version>-macos-<arch>.zip. resvg (brew install
+//! zips it: target/bundle/mms.app and target/bundle/mms-macos-<arch>.zip. resvg (brew install
 //! resvg) draws the icon from assets/mms.svg.
 
 use std::path::Path;
@@ -23,7 +23,7 @@ pub fn build() -> Result<()> {
     // Apple Silicon runs no unsigned code; an ad-hoc signature is enough to start.
     Signing { identity: "-", id: ID, runs: Runs::Free, dated: false }.sign(&app)?;
 
-    let zip = dir.join(format!("mms-{version}-macos-{}.zip", read(Command::new("uname").arg("-m"))?));
+    let zip = dir.join(format!("mms-macos-{}.zip", read(Command::new("uname").arg("-m"))?));
     run(Command::new("ditto").args(["-c", "-k", "--keepParent"]).arg(&app).arg(&zip))?;
     println!("Built {}", zip.display());
     Ok(())

@@ -1,6 +1,6 @@
 //! `cargo xtask cask` prints the Homebrew cask for a release, as it goes into GregorLohaus/homebrew-tap:
 //!
-//!   cargo xtask cask 0.2.0 mms-0.2.0-macos-arm64.zip > Casks/mms.rb
+//!   cargo xtask cask 0.2.0 mms-macos-arm64.zip > Casks/mms.rb
 //!
 //! The release workflow runs this for every tag, so edit the cask here, not there.
 
@@ -17,7 +17,7 @@ cask "mms" do
   version "{version}"
   sha256 "{sha256}"
 
-  url "https://github.com/{repo}/releases/download/v#{{version}}/mms-#{{version}}-macos-arm64.zip"
+  url "https://github.com/{repo}/releases/download/v#{{version}}/mms-macos-arm64.zip"
   name "mms"
   desc "Digital audio workstation with video tracks and shared sessions"
   homepage "https://github.com/{repo}"

@@ -1,5 +1,5 @@
 //! mms for Linux as an AppImage, one file that runs where it is put:
-//! target/appimage/mms-<version>-linux-x86_64.AppImage. rsvg-convert (librsvg2-bin) draws its icon from
+//! target/appimage/mms-linux-x86_64.AppImage. rsvg-convert (librsvg2-bin) draws its icon from
 //! assets/mms.svg. appimagetool and the runtime it puts in front of mms are fetched, once, into
 //! target/appimage/downloads.
 //!
@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::ffmpeg::{Source, fetch};
-use crate::run::{Result, cargo, copy, fresh_dir, make_dir, remove, run, version, write};
+use crate::run::{Result, cargo, copy, fresh_dir, make_dir, remove, run, write};
 
 const TOOL: Source = Source {
     name: "appimagetool-x86_64",
@@ -64,7 +64,7 @@ pub fn build() -> Result<()> {
     make_dir(&downloads)?;
     let (tool, runtime) = (fetch(&TOOL, &downloads)?, fetch(&RUNTIME, &downloads)?);
     run(Command::new("chmod").arg("+x").arg(&tool))?;
-    let out = root.join(format!("mms-{}-linux-x86_64.AppImage", version()?));
+    let out = root.join("mms-linux-x86_64.AppImage");
     remove(&out)?;
     // Unpacked to run, as FUSE, which an AppImage mounts itself with, may not be there.
     run(Command::new(&tool).env("APPIMAGE_EXTRACT_AND_RUN", "1").env("ARCH", "x86_64").arg("--runtime-file").arg(&runtime).arg(&app).arg(&out))?;

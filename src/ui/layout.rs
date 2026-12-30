@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, CursorIcon, Id, Rect, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Id, Rect, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 use super::theme;
@@ -669,9 +669,8 @@ impl Layouts {
     }
 }
 
-/// The line between two panels of a dock, and how far either side of it grabs it.
+/// How thick the line between two panels of a dock is.
 const SPLIT: f32 = 1.0;
-const GRAB: f32 = 3.0;
 const MIN_SHARE: f32 = 0.06;
 
 /// `rect`, a dock's between those at the sides (`left` and `right`, where there are), reaching onto the
@@ -725,13 +724,7 @@ pub fn stack(ui: &mut Ui, id: Id, rect: Rect, slots: &mut [Slot], vertical: bool
         } else {
             Rect::from_min_max(pos2(rects[k].right(), rect.top()), pos2(rects[k + 1].left(), rect.bottom()))
         };
-        let response = ui.interact(if vertical { gap.expand2(vec2(0.0, GRAB)) } else { gap.expand2(vec2(GRAB, 0.0)) }, id.with(("split", k)), Sense::drag());
-        super::widgets::name_line(&response, &format!("Line between {} and {}", slots[a].panel.label(), slots[b].panel.label()));
-        let lit = response.hovered() || response.dragged();
-        if lit {
-            ui.ctx().set_cursor_icon(if vertical { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal });
-        }
-        ui.painter().rect_filled(gap, 0.0, if lit { theme::accent() } else { theme::separator() });
+        let response = super::widgets::splitter(ui, id.with(("split", k)), gap, vertical, &format!("Line between {} and {}", slots[a].panel.label(), slots[b].panel.label()));
         if response.dragged() {
             let delta = if vertical { response.drag_delta().y } else { response.drag_delta().x };
             let pair = slots[a].share.max(MIN_SHARE) + slots[b].share.max(MIN_SHARE);

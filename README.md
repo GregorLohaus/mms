@@ -1059,16 +1059,17 @@ Sets up the Meters and Scope panels. Place them first (panels place); get_song m
 | --- | --- |
 | `measure track` | sets what the meters measure |
 | `section section on` | shows a part of the Meters panel or hides it |
+| `resize section size` | sizes a part of the Meters panel, at the cost of the next |
 | `reset` | starts measuring loudness and peaks anew |
-| `scope [length] [show] [band] [level] [from] [to]` | sets what is given of the Scope panel |
 | `scope_device device on` | shows a device in the Scope panel and its sum, or doesn't |
+| `scope [length] [show] [band] [level] [from] [to]` | sets what is given of the Scope panel |
 
 - `track`: What they measure: a track's id, or the master track's
 - `section`: A part of the Meters panel
 - `on`: On (true) or off (false)
-- `length`: How long a stretch it shows
 - `size`: Its length along the panel (in points)
 - `device`: A device's id
+- `length`: How long a stretch it shows
 - `show`: The sounds together, each on its own, or both
 - `band`: What of them is drawn: low is under 150 Hz, high over 2 kHz
 - `level`: How many times larger the band is drawn: 1, 2, 4 or 8

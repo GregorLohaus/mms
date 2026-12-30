@@ -49,11 +49,18 @@ pub fn log_x(rect: Rect, hz: f32) -> f32 {
 
 /// Lines across a plot `rect` wide at round frequencies, each named at its foot.
 pub fn frequency_grid(painter: &egui::Painter, rect: Rect) {
-    for hz in [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0] {
+    const LINES: [f32; 8] = [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0];
+    for (k, hz) in LINES.into_iter().enumerate() {
         let x = log_x(rect, hz);
         painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
         let label = if hz >= 1000.0 { format!("{}k", hz / 1000.0) } else { format!("{hz}") };
-        painter.text(pos2(x + 3.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, label, FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
+        let color = theme::text_dim().gamma_multiply(0.7);
+        let label = painter.layout_no_wrap(label, FontId::proportional(9.0), color);
+        // Where it fits before the next line, or the edge.
+        let end = LINES.get(k + 1).map_or(rect.right(), |next| log_x(rect, *next));
+        if x + 3.0 + label.size().x <= end {
+            painter.galley(pos2(x + 3.0, rect.bottom() - 3.0 - label.size().y), label, color);
+        }
     }
 }
 

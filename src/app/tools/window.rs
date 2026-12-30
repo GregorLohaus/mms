@@ -324,6 +324,7 @@ fn tab_views(args: &Args) -> Result<Vec<View>, String> {
 
 const METER_TRACK: Param = Param::new("track", Kind::Id, "What they measure: a track's id, or the master track's").needed();
 const SECTION: Param = Param::new("section", Kind::Choice(|| Section::ALL.into_iter().map(|s| s.key()).collect()), "A part of the Meters panel").needed();
+const LONG: Param = Param::new("size", Kind::Number { least: 1.0, most: 10000.0, unit: "points" }, "Its length along the panel").needed();
 /// What the Scope can show, as `scope::Show::ALL` has it.
 const SHOWS: [&str; scope::Show::ALL.len()] = ["sum", "layers", "both"];
 const SCOPE_LENGTH: Param = Param::new("length", Kind::Choice(|| scope::LENGTHS.iter().map(|(name, _)| *name).collect()), "How long a stretch it shows");
@@ -349,15 +350,14 @@ pub static METERS: Tool<Run> = Tool {
             Section::from_key(&args.need::<String>("section")?).ok_or("no such section")?.set_shown(args.on("on"));
             done()
         }),
+        changes("resize", "sizes a part of the Meters panel, at the cost of the next", &[SECTION, LONG], |app, _, args| {
+            app.session.meters_panel.resize(Section::from_key(&args.need::<String>("section")?).ok_or("no such section")?, args.need("size")?)?;
+            done()
+        }),
         changes("reset", "starts measuring loudness and peaks anew", &[], |app, _, _| {
             app.session.meters_panel.reset();
             done()
         }),
-        changes("scope", "sets what is given of the Scope panel", SCOPE, |app, _, args| {
-            something(args, SCOPE)?;
-            let project = &app.project;
-            let panel = &mut app.session.scope_panel;
-            if let Some(length) = args.get::<String>("length") {
         changes("scope_device", "shows a device in the Scope panel and its sum, or doesn't", &[super::DEVICE, ON.needed()], |app, _, args| {
             let id = args.need::<crate::model::Uid>("device")?;
             if !scope::devices(&app.project).iter().any(|d| d.0 == id) {
@@ -367,6 +367,11 @@ pub static METERS: Tool<Run> = Tool {
             if args.on("on") { hidden.remove(&id) } else { hidden.insert(id) };
             done()
         }),
+        changes("scope", "sets what is given of the Scope panel", SCOPE, |app, _, args| {
+            something(args, SCOPE)?;
+            let project = &app.project;
+            let panel = &mut app.session.scope_panel;
+            if let Some(length) = args.get::<String>("length") {
                 panel.set_length(scope::LENGTHS.iter().position(|(name, _)| *name == length).ok_or("no such length")?);
             }
             if let Some(band) = args.get::<String>("band") {

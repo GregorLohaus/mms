@@ -38,6 +38,24 @@ pub fn name_line(line: &Response, name: &str) {
     line.ctx.accesskit_node_builder(line.id, |node| node.set_role(accesskit::Role::Splitter));
 }
 
+/// How far either side of the line between two parts of a panel grabs it.
+const SPLITTER_GRAB: f32 = 3.0;
+
+/// The line in `gap` between two parts side by side, or one over the other when `stacked`, which is
+/// dragged to give one of them of the other's room, and named `name`. Drawn over both once they are.
+/// The response's `drag_delta` along them is how far.
+pub fn splitter(ui: &Ui, id: egui::Id, gap: Rect, stacked: bool, name: &str) -> Response {
+    let grab = if stacked { vec2(0.0, SPLITTER_GRAB) } else { vec2(SPLITTER_GRAB, 0.0) };
+    let line = ui.interact(gap.expand2(grab), id, Sense::drag());
+    name_line(&line, name);
+    let lit = line.hovered() || line.dragged();
+    if lit {
+        ui.ctx().set_cursor_icon(if stacked { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal });
+    }
+    ui.painter().rect_filled(gap, 0.0, if lit { theme::accent() } else { theme::separator() });
+    line
+}
+
 /// Names a parameter's control, its value as it is shown.
 fn param_info(ui: &Ui, response: &Response, param: &Param) {
     response.widget_info(|| WidgetInfo { current_text_value: Some(param.format(param.value)), ..WidgetInfo::slider(ui.is_enabled(), param.value.into(), &param.name) });
@@ -2978,14 +2996,23 @@ pub fn level_meter(ui: &mut Ui, rect: Rect, id: egui::Id, level: Level) -> Optio
     (top > 1e-4).then(|| db(top))
 }
 
-/// The dB marks of a `level_meter` the same shape as `rect`, beside it (standing) or under it (lying).
+/// The dB marks of a `level_meter` the same shape as `rect`, beside it (standing) or under it (lying):
+/// those there is room for, full scale first.
 pub fn meter_scale(painter: &egui::Painter, rect: Rect) {
     let (bars, standing) = meter_bars(rect);
-    for mark in [6.0f32, 0.0, -6.0, -12.0, -24.0, -48.0] {
+    let mut taken: Vec<Rect> = Vec::new();
+    for mark in [0.0f32, -24.0, -12.0, -48.0, -6.0, 6.0] {
         let t = meter_level(10f32.powf(mark / 20.0));
         let text = if mark > 0.0 { format!("+{mark:.0}") } else { format!("{mark:.0}") };
         let (at, align) = if standing { (pos2(rect.left(), bars.bottom() - t * bars.height()), Align2::LEFT_CENTER) } else { (pos2(bars.left() + t * bars.width(), rect.top()), Align2::CENTER_TOP) };
-        painter.text(at, align, text, FontId::proportional(8.5), theme::text_dim());
+        let text = painter.layout_no_wrap(text, FontId::proportional(8.5), theme::text_dim());
+        // The font's line is taller than its figures, so standing they come closer than that.
+        let place = align.anchor_size(at, text.size());
+        let room = if standing { place.shrink2(vec2(0.0, 1.0)) } else { place.expand2(vec2(1.0, 0.0)) };
+        if taken.iter().all(|other| !other.intersects(room)) {
+            painter.galley(place.min, text, theme::text_dim());
+            taken.push(room);
+        }
     }
 }
 
@@ -3065,10 +3092,14 @@ pub fn loudness(ui: &mut Ui, rect: Rect, id: egui::Id, reading: &crate::audio::m
     if rest.height() >= 24.0 {
         // The graph: a point a step, newest at the right.
         painter.rect_filled(rest, 0.0, theme::bg());
-        for mark in LOUDNESS_MARKS {
+        // Low, only the first is named.
+        let apart = y_of(rest, LOUDNESS_MARKS[1]) - y_of(rest, LOUDNESS_MARKS[0]);
+        for (k, mark) in LOUDNESS_MARKS.into_iter().enumerate() {
             let y = y_of(rest, mark).round() + 0.5;
             painter.line_segment([pos2(rest.left(), y), pos2(rest.right(), y)], Stroke::new(1.0_f32, theme::grid_sub()));
-            painter.text(pos2(rest.left() + 2.0, y - 1.0), Align2::LEFT_BOTTOM, format!("{mark:.0}"), FontId::proportional(8.5), theme::text_dim().gamma_multiply(0.7));
+            if k == 0 || apart >= 10.0 {
+                painter.text(pos2(rest.left() + 2.0, y - 1.0), Align2::LEFT_BOTTOM, format!("{mark:.0}"), FontId::proportional(8.5), theme::text_dim().gamma_multiply(0.7));
+            }
         }
         let steps = (rest.width() as usize).min(history.len());
         let x = |k: usize| rest.right() - k as f32;
@@ -3196,7 +3227,7 @@ pub fn stereo_scope<'a>(ui: &Ui, rect: Rect, before: impl IntoIterator<Item = &'
     painter.line_segment([pos2(c.x - half, c.y), pos2(c.x + half, c.y)], faint);
     painter.line_segment([c + vec2(-half, -half) * 0.7, c + vec2(half, half) * 0.7], faint);
     painter.line_segment([c + vec2(-half, half) * 0.7, c + vec2(half, -half) * 0.7], faint);
-    painter.text(pos2(c.x, field.top() + 2.0), Align2::CENTER_TOP, "M", FontId::proportional(8.5), theme::text_dim());
+    painter.text(pos2(c.x - 3.0, field.top() + 2.0), Align2::RIGHT_TOP, "M", FontId::proportional(8.5), theme::text_dim());
     painter.text(pos2(field.left() + 3.0, c.y), Align2::LEFT_CENTER, "L", FontId::proportional(8.5), theme::text_dim());
     painter.text(pos2(field.right() - 3.0, c.y), Align2::RIGHT_CENTER, "R", FontId::proportional(8.5), theme::text_dim());
     let scope = StereoField { centre: c, half };

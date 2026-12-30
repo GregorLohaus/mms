@@ -18,6 +18,7 @@
 //! Each part of the app reads its keys with `read` and writes them back with `write`, which keeps
 //! everything else in the file.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 
@@ -49,6 +50,10 @@ pub struct Settings {
     pub hidden_bar_items: Vec<String>,
     /// The sections of the Meters panel left out, by key (see `ui::meters::Section`).
     pub hidden_meter_sections: Vec<String>,
+    /// How wide those are that were resized, in points, with the panel lying along the window, and how
+    /// tall with it standing at a side, by key. The graphs share what the others leave in proportion.
+    pub meter_section_widths: BTreeMap<String, f32>,
+    pub meter_section_heights: BTreeMap<String, f32>,
     /// How many seconds a spectrogram spans, and the levels in dB its colours go from and to.
     pub spectrogram_seconds: f32,
     pub spectrogram_floor: f32,
@@ -235,6 +240,8 @@ impl Default for Settings {
             shortcut_hints: true,
             hidden_bar_items: Vec::new(),
             hidden_meter_sections: Vec::new(),
+            meter_section_widths: BTreeMap::new(),
+            meter_section_heights: BTreeMap::new(),
             spectrogram_seconds: 8.0,
             spectrogram_floor: -90.0,
             spectrogram_ceiling: 0.0,

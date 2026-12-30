@@ -37,6 +37,7 @@ mod render;
 mod report;
 mod sampling;
 mod sandbox;
+mod screen;
 mod script;
 mod session;
 mod syllables;

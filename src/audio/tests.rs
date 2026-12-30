@@ -3044,7 +3044,7 @@ fn record(project: &mut Project, tracks: &[Uid], from: f64, looping: bool, compi
 #[allow(clippy::too_many_arguments)]
 fn record_on(mut rig: Rig, project: &mut Project, tracks: &[Uid], from: f64, looping: bool, comping: bool, seconds: f32, signal: &dyn Fn(usize, usize) -> f32, late: (u64, u32)) -> (String, crate::media_cache::MediaCache) {
     let (mut input, writer) = rig.plug(2);
-    let (mut rec, specs) = crate::audio_recorder::AudioRecorder::start(project, tracks, from, looping, comping, writer.progress.clone()).expect("tracks to record");
+    let (mut rec, specs) = crate::audio_recorder::AudioRecorder::start(project, tracks, from, looping, comping, writer.progress.clone(), &mut crate::screen::Captures::default()).expect("tracks to record");
     let heard = rec.engine_view(project);
     if late.1 > 0 {
         rig.sync_late(&heard, late.1);
@@ -3066,7 +3066,7 @@ fn record_on(mut rig: Rig, project: &mut Project, tracks: &[Uid], from: f64, loo
     while blocks > 0 {
         let n = blocks.min(8);
         rig.play_input(&mut input, (n * BLOCK) as f32 / SR, signal);
-        rec.update(project, &mut media);
+        rec.update(project, &mut media, None);
         blocks -= n;
     }
     rig.shared.recording.store(false, Ordering::Relaxed);

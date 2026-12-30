@@ -68,7 +68,7 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["st
 [target.'cfg(target_os = "linux")'.dependencies]
 # Recording what one program plays (src/audio/programs.rs). cpal brings it.
 pipewire = "0.10"
-x11rb = { version = "0.13", features = ["cursor", "render", "shape", "xinput", "xkb"] }
+x11rb = { version = "0.13", features = ["composite", "cursor", "randr", "render", "shape", "shm", "xfixes", "xinput", "xkb"] }
 
 [target.'cfg(windows)'.dependencies]
 cpal = { version = "0.18", features = ["realtime"] }

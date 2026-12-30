@@ -869,7 +869,10 @@ fn projects(app: &mut App, _: &egui::Context, _: &Args) -> Did {
 fn audio_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Did {
     let inputs = app.audio.inputs();
     let channels = if inputs.device.is_some() { inputs.channels } else { 0 };
-    let choices: Vec<String> = crate::model::TrackInput::choices(channels, inputs.system.is_ok(), &inputs.programs).iter().map(|i| i.key()).collect();
+    let video = app.video.captures.offered();
+    let pictures = crate::model::TrackInput::video_choices(video.screens, &video.windows);
+    let choices: Vec<String> = crate::model::TrackInput::choices(channels, inputs.system.is_ok(), &inputs.programs).iter().chain(&pictures).map(|i| i.key()).collect();
+    let errors: Vec<Value> = video.errors.iter().map(|(input, e)| json!({ "input": input.key(), "error": e })).collect();
     let hint = |silent: bool, system| silent.then(|| crate::audio::silence_hint(system));
     Ok(told(json!({
         "device": inputs.device,
@@ -879,6 +882,7 @@ fn audio_inputs(app: &mut App, _: &egui::Context, _: &Args) -> Did {
         "hint": hint(inputs.silent, false),
         "system_sound": { "can_be_recorded": inputs.system.is_ok(), "why_not": inputs.system.as_ref().err(), "recording_it": inputs.system_open, "hint": hint(inputs.system_silent, true) },
         "programs": { "playing": inputs.programs, "error": inputs.program_error },
+        "screens_and_windows": { "screens": video.screens, "windows": video.windows, "why_not": video.why_not, "errors": errors },
         "track_inputs": choices,
     }))
     .into())

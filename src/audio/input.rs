@@ -52,8 +52,12 @@ fn epoch() -> Instant {
     *EPOCH.get_or_init(Instant::now)
 }
 
-fn nanos(at: Instant) -> u64 {
+pub(crate) fn nanos(at: Instant) -> u64 {
     at.saturating_duration_since(epoch()).as_nanos() as u64
+}
+
+pub(crate) fn instant(nanos: u64) -> Instant {
+    epoch() + std::time::Duration::from_nanos(nanos)
 }
 
 /// The end the sound comes in at: an input stream's callback.

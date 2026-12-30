@@ -195,7 +195,7 @@ Plays, stops and records the song.
 | `stop` | stops, and goes back to where it was played from; when it was stopped already, to the start |
 | `seek beat` | moves the playhead |
 | `loop on [start] [end]` | turns the loop on or off |
-| `record on` | starts or stops recording: MIDI into the selected track, and each armed track with an input into an audio clip |
+| `record on` | starts or stops recording: MIDI into the selected track, and each armed track with an input into a clip |
 
 - `beat`: Where in the song (in beats)
 - `on`: On (true) or off (false)
@@ -253,7 +253,7 @@ Makes, groups and sets up tracks, and what they send to returns, tracks whose ef
 - `solo`: Only it and other soloed ones are heard
 - `inverted`: The phase of what comes out of it is turned
 - `armed`: Its input is recorded when the song is
-- `input`: What it records and lets through: none, a channel from 1, two as 1+2, system (all the computer plays) or program:<name> (one program; get_library audio_inputs), or a track or device by its key (get_library audio_sources)
+- `input`: What it records and lets through: none, a channel from 1, two as 1+2, system (all it plays), program:<name>, screen:<n> or window:<class> (with their sound; get_library audio_inputs), or a track or device by its key (get_library audio_sources)
 - `monitor`: When its input is heard: auto is while armed, unless the song plays without recording
 - `collapsed`: A group's tracks are hidden in the arrangement
 - `own_process`: Its plugins run in a process of their own, so that one that crashes takes nothing with it

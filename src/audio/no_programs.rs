@@ -15,7 +15,7 @@ impl Programs {
         Vec::new()
     }
 
-    pub fn open(&self, _name: &str, _rate: u32) -> Result<(Capture, Reader), String> {
+    pub fn open(&self, _whose: super::Whose, _rate: u32) -> Result<(Capture, Reader), String> {
         Err("Only on Linux, with PipeWire".into())
     }
 }

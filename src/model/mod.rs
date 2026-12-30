@@ -54,7 +54,7 @@ pub mod visualizer;
 pub mod velocity;
 
 pub use bank::Banked;
-pub use input::{Monitor, Program, TrackInput};
+pub use input::{Monitor, Playing, TrackInput};
 pub use launcher::{MIN_ROWS as MIN_LAUNCHER_ROWS, Slot, lap, looped};
 #[cfg(test)]
 pub use launcher::fill as launcher_fill;

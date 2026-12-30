@@ -538,7 +538,7 @@ pub fn apply_after(project: &mut Project, targets: &[Target], files: &[Written])
 
 /// Whether what comes into `track` beside its clips is heard.
 fn takes_in(track: &Track) -> bool {
-    track.input != TrackInput::None && track.monitor == Monitor::In
+    track.input != TrackInput::None && !track.input.is_video() && track.monitor == Monitor::In
 }
 
 /// Has what listens to all the track `from` plays listen to `to`, where that plays all of it now. Says which tracks

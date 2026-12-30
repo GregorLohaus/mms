@@ -439,8 +439,12 @@ fn song_layers(ui: &Ui, project: &Project, beat: f64, only: Option<Uid>, except:
 #[allow(clippy::too_many_arguments)]
 fn track_layers(ui: &Ui, project: &Project, track: &Track, beat: f64, only: Option<Uid>, video: &mut MediaCache, size: [u32; 2], overlays: &mut Vec<Overlay>) -> Vec<compositor::Layer> {
     let mut layers = Vec::new();
-    let mut drawn = false;
-    for clip in &track.clips {
+    let live = only.is_none() && video.captures.shows(track.id);
+    if live {
+        layers.extend(live_layer(ui, track, beat, video));
+    }
+    let mut drawn = live;
+    for clip in track.clips.iter().filter(|_| !live) {
         let inside = match only {
             Some(id) => clip.id == id,
             None => !clip.muted && clip.kind().is_picture() && beat >= clip.start && beat < clip.end(),
@@ -466,6 +470,17 @@ fn track_layers(ui: &Ui, project: &Project, track: &Track, beat: f64, only: Opti
         give_mattes(ui, project, &mut layer.effects, track.id, beat, video, size);
     }
     layers
+}
+
+fn live_layer(ui: &Ui, track: &Track, beat: f64, video: &mut MediaCache) -> Option<compositor::Layer> {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+    let shot = video.captures.showing(track.id)?;
+    let look = look(track, beat, &video.heard);
+    if look.opacity <= 0.001 {
+        return None;
+    }
+    let aspect = shot.size[0] as f32 / shot.size[1].max(1) as f32;
+    Some(compositor::Layer { image: image(track.id, 0, shot.pixels, shot.size), blend: None, aspect, effects: look.effects, opacity: look.opacity })
 }
 
 /// What `track` shows at `beat`, where it has a picture there.

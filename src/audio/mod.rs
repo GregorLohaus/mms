@@ -226,7 +226,18 @@ pub enum Command {
     DeviceInput(Option<Box<input::Reader>>),
     SystemInput(Option<Box<input::Reader>>),
     /// What a program plays, into one of the places for them.
-    ProgramInput(usize, Option<(crate::model::Program, Box<input::Reader>)>),
+    ProgramInput(usize, Option<(crate::model::Playing, Box<input::Reader>)>),
+}
+
+type Family = Option<(Vec<u32>, Vec<String>)>;
+
+type Taken = (crate::model::Playing, Vec<u32>, programs::Capture, input::Silence);
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub enum Whose {
+    Named(String),
+    Family { pids: Vec<u32>, names: Vec<String> },
+    All,
 }
 
 /// How many programs tracks can take from at once, each alone.
@@ -326,6 +337,9 @@ pub struct Shared {
     preview_gain: PreviewGain,
     /// Recording: what comes in is handed over to be written, and Auto monitoring lets it through.
     recording: std::sync::atomic::AtomicBool,
+    heard_turn: AtomicU64,
+    heard_beat: AtomicU64,
+    heard_at: AtomicU64,
 }
 
 /// A gain for `Shared::preview_gain`, unity until the settings say otherwise.
@@ -366,6 +380,31 @@ impl Shared {
 
     pub(crate) fn tapped(&self, device: Uid) -> bool {
         self.taps.iter().any(|t| t.load(Ordering::Relaxed) == device.0)
+    }
+
+    pub(crate) fn tell_heard(&self, beat: f64, at: std::time::Instant) {
+        let turn = self.heard_turn.load(Ordering::Relaxed);
+        self.heard_turn.store(turn + 1, Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        self.heard_beat.store(beat.to_bits(), Ordering::Relaxed);
+        self.heard_at.store(input::nanos(at), Ordering::Relaxed);
+        self.heard_turn.store(turn + 2, Ordering::Release);
+    }
+
+    fn heard(&self) -> Option<(f64, std::time::Instant)> {
+        for _ in 0..64 {
+            let turn = self.heard_turn.load(Ordering::Acquire);
+            if turn % 2 == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let (beat, at) = (self.heard_beat.load(Ordering::Relaxed), self.heard_at.load(Ordering::Relaxed));
+            std::sync::atomic::fence(Ordering::Acquire);
+            if self.heard_turn.load(Ordering::Relaxed) == turn {
+                return (turn > 0).then(|| (f64::from_bits(beat), input::instant(at)));
+            }
+        }
+        None
     }
 }
 
@@ -510,8 +549,8 @@ struct Capture {
     probed: Option<Result<(String, u16), String>>,
     system_probed: Option<Result<(), String>>,
     /// The programs tracks take from, each in its place, and why one couldn't be opened.
-    programs: [Option<(crate::model::Program, programs::Capture, input::Silence)>; PROGRAMS],
-    program_errors: HashMap<crate::model::Program, String>,
+    programs: [Option<Taken>; PROGRAMS],
+    program_errors: HashMap<crate::model::Playing, (String, std::time::Instant)>,
 }
 
 /// What a track's input can be, as the settings and the system have it.
@@ -533,6 +572,7 @@ pub struct Inputs {
     /// The programs that play now, each of which a track can take alone.
     pub programs: Vec<String>,
     pub program_error: Option<String>,
+    pub video: crate::screen::Offered,
 }
 
 /// Which input a track records from, and its channels there (see `recording::Spec`).
@@ -544,7 +584,7 @@ pub fn record_source(track: &crate::model::Track) -> Option<(recording::Input, (
         TrackInput::Mono(c) => Some((Input::Device, (c.into(), c.into()), true)),
         TrackInput::Stereo(c) => Some((Input::Device, (c.into(), usize::from(c) + 1), false)),
         TrackInput::System => Some((Input::System, (0, 1), false)),
-        TrackInput::Program(program) => Some((Input::Program(program), (0, 1), false)),
+        TrackInput::Program(_) | TrackInput::Screen(_) | TrackInput::Screens | TrackInput::Window(_) => Some((Input::Program(track.input.playing()?), (0, 1), false)),
         TrackInput::Source(_) => Some((Input::Inside(track.id), (0, 1), false)),
     }
 }
@@ -1081,6 +1121,13 @@ impl AudioEngine {
         Some(f64::from_bits(self.shared.playhead.load(Ordering::Relaxed)))
     }
 
+    pub fn heard(&self) -> Option<(f64, std::time::Instant)> {
+        if self.running.is_none() || self.shared.seq.load(Ordering::Acquire) != self.seq {
+            return None;
+        }
+        self.shared.heard()
+    }
+
     /// The input device the settings ask for (None: the output device's own inputs, else the
     /// system's default), opened afresh when a track takes from it.
     pub fn set_input_device(&mut self, name: Option<String>) {
@@ -1124,11 +1171,23 @@ impl AudioEngine {
             (Some((name, channels)), _) | (None, Ok((name, channels))) => (Some(name), channels),
             (None, Err(e)) => {
                 let (programs, program_error) = self.programs_playing();
-                return Inputs { device: None, channels: 0, open: false, error: Some(e), system, system_open, silent, system_silent, programs, program_error };
+                return Inputs { device: None, channels: 0, open: false, error: Some(e), system, system_open, silent, system_silent, programs, program_error, video: Default::default() };
             }
         };
         let (programs, program_error) = self.programs_playing();
-        Inputs { device, channels, open: open.is_some(), error: self.capture.device_error.clone(), system: self.capture.system_error.clone().map_or(system, Err), system_open, silent, system_silent, programs, program_error }
+        Inputs {
+            device,
+            channels,
+            open: open.is_some(),
+            error: self.capture.device_error.clone(),
+            system: self.capture.system_error.clone().map_or(system, Err),
+            system_open,
+            silent,
+            system_silent,
+            programs,
+            program_error,
+            video: Default::default(),
+        }
     }
 
     fn programs(&mut self) -> Result<&programs::Programs, String> {
@@ -1137,7 +1196,7 @@ impl AudioEngine {
 
     /// The programs that play now, and why one a track takes couldn't be opened.
     fn programs_playing(&mut self) -> (Vec<String>, Option<String>) {
-        let error = self.capture.program_errors.iter().next().map(|(p, e)| format!("{}: {e}", p.name()));
+        let error = self.capture.program_errors.iter().next().map(|(p, (e, _))| format!("{}: {e}", p.label()));
         (self.programs().map(|p| p.playing()).unwrap_or_default(), error)
     }
 
@@ -1200,36 +1259,49 @@ impl AudioEngine {
     /// Opens what each program a track takes from plays, as many as there are places for, and closes what
     /// none takes from.
     fn sync_programs(&mut self, project: &Project, rate: u32) {
-        use crate::model::TrackInput;
-        let mut wanted: Vec<crate::model::Program> = Vec::new();
+        use crate::model::Playing;
+        let mut wanted: Vec<(Playing, Family)> = Vec::new();
         for track in project.tracks.iter().filter(|t| t.takes_clips()) {
-            if let TrackInput::Program(program) = track.input
-                && !wanted.contains(&program)
+            if let Some(playing) = track.input.playing()
+                && !wanted.iter().any(|(p, _)| *p == playing)
             {
-                wanted.push(program);
+                let family = match playing {
+                    Playing::Window(class) => crate::screen::family(class.name()),
+                    _ => None,
+                };
+                wanted.push((playing, family));
             }
         }
+        let pids = |family: &Family| family.as_ref().map_or(Vec::new(), |(p, _)| p.clone());
         for k in 0..PROGRAMS {
-            let unwanted = self.capture.programs[k].as_ref().is_some_and(|(p, ..)| !wanted.contains(p));
+            let unwanted = self.capture.programs[k].as_ref().is_some_and(|(p, whose, ..)| !wanted.iter().any(|(w, family)| w == p && pids(family) == *whose));
             if unwanted && self.send(Command::ProgramInput(k, None)) {
                 self.capture.programs[k] = None;
             }
         }
-        self.capture.program_errors.retain(|p, _| wanted.contains(p));
-        for program in wanted {
-            if self.capture.programs.iter().flatten().any(|(p, ..)| *p == program) || self.capture.program_errors.contains_key(&program) {
+        let again = std::time::Duration::from_secs(2);
+        self.capture.program_errors.retain(|p, (_, at)| wanted.iter().any(|(w, _)| w == p) && !(matches!(p, Playing::Window(_)) && at.elapsed() > again));
+        for (playing, family) in wanted {
+            if self.capture.programs.iter().flatten().any(|(p, ..)| *p == playing) || self.capture.program_errors.contains_key(&playing) {
                 continue;
             }
             let Some(k) = self.capture.programs.iter().position(Option::is_none) else { break };
-            match self.programs().and_then(|p| p.open(program.name(), rate)) {
+            let whose = pids(&family);
+            let who = match (playing, family) {
+                (Playing::Program(program), _) => Ok(Whose::Named(program.name().into())),
+                (Playing::Window(_), Some((pids, names))) => Ok(Whose::Family { pids, names }),
+                (Playing::Window(class), None) => Err(format!("No window of {} is open", class.name())),
+                (Playing::All, _) => Ok(Whose::All),
+            };
+            match who.and_then(|who| self.programs().and_then(|p| p.open(who, rate))) {
                 Ok((open, reader)) => {
                     let silence = reader.silence();
-                    if self.send(Command::ProgramInput(k, Some((program, Box::new(reader))))) {
-                        self.capture.programs[k] = Some((program, open, silence));
+                    if self.send(Command::ProgramInput(k, Some((playing, Box::new(reader))))) {
+                        self.capture.programs[k] = Some((playing, whose, open, silence));
                     }
                 }
                 Err(e) => {
-                    self.capture.program_errors.insert(program, e);
+                    self.capture.program_errors.insert(playing, (e, std::time::Instant::now()));
                 }
             }
         }

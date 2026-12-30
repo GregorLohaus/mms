@@ -1108,10 +1108,16 @@ impl App {
             match self.audio.recording_progress() {
                 Some(progress) => {
                     let (looping, comping) = (self.session.transport.looping, self.project.settings.comping);
-                    if let Some((rec, specs)) = crate::audio_recorder::AudioRecorder::start(&mut self.project, &armed, playhead, looping, comping, progress) {
-                        self.audio.begin_recording(specs);
-                        self.audio_recorder = Some(rec);
-                        self.session.transport.recording = true;
+                    match crate::audio_recorder::AudioRecorder::start(&mut self.project, &armed, playhead, looping, comping, progress, &mut self.video.captures) {
+                        Ok((rec, specs)) => {
+                            if let Some(problem) = rec.problems.first() {
+                                self.session.status = Some((problem.clone(), std::time::Instant::now()));
+                            }
+                            self.audio.begin_recording(specs);
+                            self.audio_recorder = Some(rec);
+                            self.session.transport.recording = true;
+                        }
+                        Err(e) => self.session.status = Some((e, std::time::Instant::now())),
                     }
                 }
                 None => self.session.status = Some(("Audio is off: nothing to record from".into(), std::time::Instant::now())),
@@ -1159,7 +1165,7 @@ impl App {
                 self.session.transport.recording = false;
             }
         }
-        rec.update(&mut self.project, &mut self.video);
+        rec.update(&mut self.project, &mut self.video, self.audio.heard());
         if !rec.done() && self.audio.is_running() {
             return;
         }
@@ -1315,7 +1321,8 @@ impl App {
             self.session.latency.clone_from(&self.audio.latency);
         }
         self.session.mix_latency = self.audio.mix_latency;
-        let inputs = self.audio.inputs();
+        let mut inputs = self.audio.inputs();
+        inputs.video = self.video.captures.offered();
         if self.session.inputs.as_ref() != Some(&inputs) {
             self.session.inputs = Some(inputs);
         }
@@ -1465,6 +1472,9 @@ impl eframe::App for App {
         }
         self.global_keys(ctx);
         self.project_requests(ctx);
+        let filming = self.audio_recorder.as_ref().map(|r| r.filming()).unwrap_or_default();
+        let transport = &self.session.transport;
+        self.video.captures.sync(&self.project, transport.playing, transport.recording, &filming);
         self.sync_recording();
         // A piano roll asks anew below, unless it is no longer in sight.
         self.session.key_play = self.session.key_play.filter(|(on, ..)| matches!(on, Keyboard::Device(_)));

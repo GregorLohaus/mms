@@ -15,7 +15,7 @@ use super::recording::{Input, Piece};
 use super::sink::Sink;
 use super::tap::{self, At, Tap};
 use crate::audio_data::AudioBuffer;
-use crate::model::{Param, Program, TrackInput, Turn, Uid};
+use crate::model::{Param, TrackInput, Turn, Uid};
 
 #[cfg(test)]
 pub mod profile {
@@ -153,7 +153,7 @@ pub struct Renderer {
 struct Inputs {
     device: Option<Box<Reader>>,
     system: Option<Box<Reader>>,
-    programs: [Option<(Program, Box<Reader>)>; PROGRAMS],
+    programs: [Option<(crate::model::Playing, Box<Reader>)>; PROGRAMS],
     /// The device's channels, then the system's two, then two for each program.
     bus: Box<[[f32; SLICE]; MOST_CHANNELS + 2 + 2 * PROGRAMS]>,
     /// How long ago each was heard, in output frames, for this slice: the device, the system and the
@@ -205,15 +205,15 @@ struct Incoming<'a> {
     /// How many channels of it are the device's, and whether that, the system and each program had anything.
     device: usize,
     there: [bool; 2 + PROGRAMS],
-    programs: [Option<Program>; PROGRAMS],
+    programs: [Option<crate::model::Playing>; PROGRAMS],
     recording: bool,
 }
 
 impl Incoming<'_> {
     /// The left and right channels of the bus `input` takes.
     fn pick(&self, input: TrackInput) -> Option<(usize, usize)> {
-        if let TrackInput::Program(program) = input {
-            let k = self.programs.iter().position(|p| *p == Some(program))?;
+        if let Some(playing) = input.playing() {
+            let k = self.programs.iter().position(|p| *p == Some(playing))?;
             let left = self.device + 2 + 2 * k;
             return self.there[2 + k].then_some((left, left + 1));
         }
@@ -899,7 +899,7 @@ fn monitor(inputs: &Incoming, taken: Option<&Block>, track: &mut TrackSnapshot, 
     if let Some(taken) = taken {
         mix(&mut track.state.block, taken, len);
     }
-    let Some((l, r)) = inputs.pick(track.input) else { return };
+    let Some((l, r)) = inputs.pick(track.input).filter(|_| !track.input.is_video()) else { return };
     for i in 0..len {
         track.state.block.l[i] += inputs.bus[l][i];
         track.state.block.r[i] += inputs.bus[r][i];
@@ -2261,6 +2261,7 @@ impl Renderer {
         self.publish_meters();
         self.shared.preview_frame.store(self.preview.as_ref().map_or(-1, |p| p.at), Ordering::Relaxed);
         let (beat, lap) = self.heard(self.sounding());
+        self.shared.tell_heard(beat, self.inputs.now);
         self.shared.playhead.store(beat.to_bits(), Ordering::Relaxed);
         self.shared.sounding.store(self.sounding(), Ordering::Relaxed);
         self.shared.lap.store(lap, Ordering::Release);

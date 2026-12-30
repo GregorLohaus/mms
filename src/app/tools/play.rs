@@ -46,7 +46,7 @@ pub static TRANSPORT: Tool<Run> = Tool {
             app.session.transport.looping = args.on("on");
             done()
         }),
-        changes("record", "starts or stops recording: MIDI into the selected track, and each armed track with an input into an audio clip", &[ON.needed()], |app, _, args| {
+        changes("record", "starts or stops recording: MIDI into the selected track, and each armed track with an input into a clip", &[ON.needed()], |app, _, args| {
             if args.on("on") != app.session.transport.recording {
                 app.session.transport.toggle_record();
             }

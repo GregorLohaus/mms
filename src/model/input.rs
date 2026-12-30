@@ -17,8 +17,28 @@ pub enum TrackInput {
     System,
     /// What one program plays, where the system lets one be had alone.
     Program(Program),
+    Screen(u8),
+    Screens,
+    Window(Program),
     /// What another track plays, or what comes out of one of its devices.
     Source(AudioSource),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Playing {
+    Program(Program),
+    Window(Program),
+    All,
+}
+
+impl Playing {
+    pub fn label(self) -> String {
+        match self {
+            Playing::Program(program) => program.name().into(),
+            Playing::Window(program) => format!("{} Window", program.name()),
+            Playing::All => "Every program but mms".into(),
+        }
+    }
 }
 
 impl TrackInput {
@@ -30,6 +50,9 @@ impl TrackInput {
             TrackInput::Stereo(c) => format!("{}+{}", c + 1, c + 2),
             TrackInput::System => "system".into(),
             TrackInput::Program(program) => format!("program:{}", program.name()),
+            TrackInput::Screen(k) => format!("screen:{}", u16::from(k) + 1),
+            TrackInput::Screens => "screens".into(),
+            TrackInput::Window(program) => format!("window:{}", program.name()),
             TrackInput::Source(source) => source.key(),
         }
     }
@@ -39,7 +62,10 @@ impl TrackInput {
         match key {
             "none" => Some(TrackInput::None),
             "system" => Some(TrackInput::System),
+            "screens" => Some(TrackInput::Screens),
             _ if key.starts_with("program:") => Program::new(&key["program:".len()..]).map(TrackInput::Program),
+            _ if key.starts_with("window:") => Program::new(&key["window:".len()..]).map(TrackInput::Window),
+            _ if key.starts_with("screen:") => key["screen:".len()..].trim().parse::<u16>().ok().filter(|n| (1..=256).contains(n)).map(|n| TrackInput::Screen((n - 1) as u8)),
             _ => match key.split_once('+') {
                 Some((a, b)) => {
                     let (a, b) = (channel(a)?, channel(b)?);
@@ -56,15 +82,40 @@ impl TrackInput {
             TrackInput::None => "No Input".into(),
             TrackInput::System => "System Audio".into(),
             TrackInput::Program(program) => program.name().into(),
+            TrackInput::Screen(k) => format!("Screen {}", u16::from(k) + 1),
+            TrackInput::Screens => "All Screens".into(),
+            TrackInput::Window(program) => format!("{} Window", program.name()),
             other => format!("In {}", other.key()),
         }
+    }
+
+    pub fn is_video(self) -> bool {
+        matches!(self, TrackInput::Screen(_) | TrackInput::Screens | TrackInput::Window(_))
+    }
+
+    pub fn playing(self) -> Option<Playing> {
+        match self {
+            TrackInput::Program(program) => Some(Playing::Program(program)),
+            TrackInput::Window(program) => Some(Playing::Window(program)),
+            TrackInput::Screen(_) | TrackInput::Screens => Some(Playing::All),
+            _ => None,
+        }
+    }
+
+    pub fn video_choices(screens: usize, windows: &[String]) -> Vec<TrackInput> {
+        let mut out: Vec<TrackInput> = (0..screens.min(256)).map(|k| TrackInput::Screen(k as u8)).collect();
+        if screens > 1 {
+            out.push(TrackInput::Screens);
+        }
+        out.extend(windows.iter().filter_map(|w| Program::new(w)).map(TrackInput::Window));
+        out
     }
 
     /// The channels of the input bus it takes, left and right (the same for one channel): the
     /// device's `device` channels come first, then the system's two.
     pub fn channels(self, device: usize) -> Option<(usize, usize)> {
         match self {
-            TrackInput::None | TrackInput::Source(_) | TrackInput::Program(_) => None,
+            TrackInput::None | TrackInput::Source(_) | TrackInput::Program(_) | TrackInput::Screen(_) | TrackInput::Screens | TrackInput::Window(_) => None,
             TrackInput::Mono(c) => (usize::from(c) < device).then_some((c.into(), c.into())),
             TrackInput::Stereo(c) => (usize::from(c) + 1 < device).then_some((c.into(), usize::from(c) + 1)),
             TrackInput::System => Some((device, device + 1)),
@@ -187,6 +238,24 @@ mod tests {
         assert_eq!(TrackInput::Stereo(2).label(), "In 3+4");
         assert_eq!(TrackInput::System.channels(2), Some((2, 3)));
         assert_eq!(TrackInput::Stereo(1).channels(2), None, "a pair the device hasn't");
+    }
+
+    #[test]
+    fn screens_and_windows_are_inputs_with_what_their_programs_play() {
+        let all = TrackInput::video_choices(2, &["firefox-esr".into(), "".into()]);
+        let keys: Vec<String> = all.iter().map(|i| i.key()).collect();
+        assert_eq!(keys, ["screen:1", "screen:2", "screens", "window:firefox-esr"]);
+        for i in &all {
+            assert_eq!(TrackInput::from_key(&i.key()), Some(*i));
+            assert!(i.is_video() && i.channels(2).is_none());
+        }
+        assert_eq!(TrackInput::video_choices(1, &[]), [TrackInput::Screen(0)]);
+        assert_eq!(TrackInput::from_key("screen:0"), None);
+        assert_eq!(TrackInput::Screen(1).label(), "Screen 2");
+        assert_eq!(TrackInput::from_key("window:Discord").map(TrackInput::label).as_deref(), Some("Discord Window"));
+        assert_eq!(TrackInput::Screens.playing(), Some(Playing::All));
+        assert_eq!(TrackInput::from_key("window:kitty").and_then(TrackInput::playing), Program::new("kitty").map(Playing::Window));
+        assert!(!TrackInput::System.is_video() && TrackInput::System.playing().is_none());
     }
 
     #[test]

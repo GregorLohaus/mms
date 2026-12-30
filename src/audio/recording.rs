@@ -19,7 +19,7 @@ pub enum Input {
     /// The system's sound.
     System,
     /// What one program plays.
-    Program(crate::model::Program),
+    Program(crate::model::Playing),
     /// What this track takes of another.
     Inside(Uid),
 }

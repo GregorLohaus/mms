@@ -1133,3 +1133,229 @@ fn a_crossfade_is_dragged_where_only_one_of_the_slices_has_more_to_play() {
     assert_eq!(crossing(&desk), (0.0, 0.0));
     assert!(desk.app.session.status.as_ref().is_some_and(|s| s.0.contains("can't crossfade")), "it says why");
 }
+
+impl Desk {
+    /// The arranger with the editor in a window, and a clip on the first track with `notes` (pitch, start, length).
+    fn with_notes(notes: &[(u8, f64, f64)]) -> (Self, Uid) {
+        let mut desk = Desk::new(View::Arranger);
+        let clip = desk.add_clip(ClipKind::Midi, 0, 0.0);
+        desk.fill(clip, notes);
+        desk.frame(vec![]);
+        desk.app.session.grid = crate::session::Grid::Fixed(0.25);
+        (desk, clip)
+    }
+
+    fn fill(&mut self, clip: Uid, notes: &[(u8, f64, f64)]) {
+        let Some(crate::model::ClipContent::Midi(m)) = self.app.project.clip_mut(clip).map(|c| &mut c.content) else { panic!("no notes") };
+        m.notes = (1..).zip(notes).map(|(id, (pitch, start, length))| crate::model::Note { id, ..crate::model::Note::new(*pitch, *start, *length, 0.8) }).collect();
+    }
+
+    fn midi(&self, clip: Uid) -> &crate::model::MidiData {
+        let Some(crate::model::ClipContent::Midi(m)) = self.app.project.clip(clip).map(|c| &c.content) else { panic!("no notes") };
+        m
+    }
+
+    fn notes(&self, clip: Uid) -> Vec<(u8, f64, f64)> {
+        let mut notes: Vec<_> = self.midi(clip).notes.iter().map(|n| (n.pitch, n.start, n.length)).collect();
+        notes.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        notes
+    }
+}
+
+#[test]
+fn a_clip_clicked_has_the_editors_keys_and_those_it_has_no_use_for_are_the_arrangers() {
+    let (mut desk, first) = Desk::with_notes(&[(60, 1.0, 0.5), (64, 1.5, 0.5), (67, 2.0, 1.0)]);
+    let second = desk.add_clip(ClipKind::Midi, 0, 8.0);
+    desk.click(desk.at(0, 2.0));
+    assert_eq!(desk.app.session.focus, crate::session::Focus::Clip);
+    // Everything is every note, not every clip.
+    desk.key(egui::Key::A, Modifiers::COMMAND);
+    assert_eq!((desk.app.session.selection.notes.len(), desk.app.session.selection.clips.len()), (3, 1));
+    // Copied they go into the other clip once that is clicked, from where it begins.
+    desk.key(egui::Key::C, Modifiers::COMMAND);
+    desk.rest();
+    desk.click(desk.at(0, 10.0));
+    desk.key(egui::Key::V, Modifiers::COMMAND);
+    assert_eq!(desk.notes(second), [(60, 0.0, 0.5), (64, 0.5, 0.5), (67, 1.0, 1.0)]);
+    assert_eq!((desk.notes(first).len(), desk.app.project.tracks[0].clips.len()), (3, 2));
+    // They are picked, so they are what is deleted, and after them the clip.
+    assert_eq!(desk.app.session.selection.notes.len(), 3);
+    desk.key(egui::Key::Delete, Modifiers::NONE);
+    assert!(desk.notes(second).is_empty());
+    desk.app.undo();
+    desk.frame(vec![]);
+    assert_eq!(desk.notes(second).len(), 3, "deleted in a step of its own");
+    desk.key(egui::Key::Escape, Modifiers::NONE);
+    desk.key(egui::Key::Delete, Modifiers::NONE);
+    assert!(desk.app.project.clip(second).is_none() && desk.app.project.clip(first).is_some());
+    // A clip copied after notes is what is pasted.
+    desk.rest();
+    desk.click(desk.at(0, 2.0));
+    desk.key(egui::Key::C, Modifiers::COMMAND);
+    desk.app.session.transport.playhead = 12.0;
+    desk.key(egui::Key::V, Modifiers::COMMAND);
+    assert_eq!(desk.app.project.tracks[0].clips.iter().map(|c| c.start).collect::<Vec<_>>(), [0.0, 12.0]);
+    assert_eq!(desk.notes(first).len(), 3);
+}
+
+#[test]
+fn a_layers_key_sets_what_it_does_and_then_does_it_to_the_notes() {
+    let written = [(60, 0.1, 0.5), (64, 1.05, 0.5)];
+    let (mut desk, clip) = Desk::with_notes(&written);
+    desk.click(desk.at(0, 2.0));
+    let settings = |desk: &mut Desk| {
+        desk.frame(vec![]);
+        desk.named.iter().any(|(name, _)| name == "Make It a Layer")
+    };
+    assert!(!settings(&mut desk));
+
+    // Escape leaves the notes as they are.
+    desk.key(egui::Key::Q, Modifiers::NONE);
+    assert!(settings(&mut desk));
+    assert_eq!(desk.notes(clip), written, "not before it is said how");
+    desk.key(egui::Key::Escape, Modifiers::NONE);
+    assert!(!settings(&mut desk));
+    assert_eq!(desk.notes(clip), written);
+
+    // Enter does it, and so do the key again and a click elsewhere.
+    let quantized = [(60, 0.0, 0.5), (64, 1.0, 0.5)];
+    for way in 0..3 {
+        desk.key(egui::Key::Q, Modifiers::NONE);
+        assert!(settings(&mut desk));
+        match way {
+            0 => desk.key(egui::Key::Enter, Modifiers::NONE),
+            1 => desk.key(egui::Key::Q, Modifiers::NONE),
+            _ => {
+                desk.rest();
+                desk.click(pos2(SIZE.x - 5.0, SIZE.y / 2.0));
+            }
+        }
+        assert!(!settings(&mut desk), "way {way}");
+        assert_eq!(desk.notes(clip), quantized, "way {way}");
+        assert!(desk.midi(clip).layers.is_empty());
+        desk.app.undo();
+        desk.frame(vec![]);
+        assert_eq!(desk.notes(clip), written, "one step, way {way}");
+        desk.rest();
+        desk.click(desk.at(0, 2.0));
+    }
+
+    // Cut into steps of the grid, those picked.
+    desk.key(egui::Key::A, Modifiers::COMMAND);
+    desk.key(egui::Key::C, Modifiers::NONE);
+    desk.key(egui::Key::Enter, Modifiers::NONE);
+    assert_eq!((desk.notes(clip).len(), desk.app.session.selection.notes.len()), (4, 4));
+    desk.app.undo();
+    desk.frame(vec![]);
+
+    // Or a layer does it, with what was set.
+    desk.key(egui::Key::Q, Modifiers::NONE);
+    let layer = desk.find("Make It a Layer").center();
+    desk.rest();
+    desk.click(layer);
+    assert_eq!((desk.notes(clip), desk.midi(clip).layers.len()), (written.to_vec(), 1));
+    assert!(!settings(&mut desk));
+}
+
+#[test]
+fn the_brush_draws_a_note_in_every_step_it_crosses_and_its_right_button_erases() {
+    let (mut desk, clip) = Desk::with_notes(&[]);
+    desk.click(desk.at(0, 2.0));
+    desk.app.session.tool = crate::session::Tool::Brush;
+    let notes = desk.find("Notes");
+    desk.rest();
+    let at = pos2(notes.left() + 40.0, notes.center().y);
+    desk.press(at);
+    for x in [60.0, 160.0, 161.0] {
+        desk.frame(vec![Event::PointerMoved(pos2(notes.left() + x, at.y))]);
+    }
+    desk.release(pos2(notes.left() + 161.0, at.y));
+    let drawn = desk.notes(clip);
+    assert!(drawn.len() > 2, "{drawn:?}");
+    assert!(drawn.iter().all(|n| n.0 == drawn[0].0 && n.2 == 0.25) && drawn.windows(2).all(|w| w[1].1 - w[0].1 == 0.25), "{drawn:?}");
+    // Over them again it draws no more, and a click draws one.
+    desk.rest();
+    desk.click(at);
+    assert_eq!(desk.notes(clip), drawn);
+    desk.rest();
+    desk.click(at + vec2(0.0, 40.0));
+    assert_eq!(desk.notes(clip).len(), drawn.len() + 1);
+    desk.app.undo();
+    desk.frame(vec![]);
+    assert_eq!(desk.notes(clip), drawn);
+    let right = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    desk.frame(vec![Event::PointerMoved(at)]);
+    desk.frame(vec![right(true)]);
+    desk.frame(vec![right(false)]);
+    desk.frame(vec![]);
+    assert_eq!(desk.notes(clip).len(), drawn.len() - 1);
+}
+
+#[test]
+fn picked_notes_bars_are_dragged_together_or_over_their_chord_and_a_chord_is_strummed() {
+    let (mut desk, clip) = Desk::with_notes(&[(60, 1.0, 1.0), (64, 1.0, 1.0), (67, 1.0, 1.0), (72, 3.0, 0.5)]);
+    desk.click(desk.at(0, 2.0));
+    let values = |desk: &Desk, of: fn(&crate::model::Note) -> f32| {
+        let mut notes = desk.midi(clip).notes.clone();
+        notes.sort_by_key(|n| n.pitch);
+        notes.iter().map(|n| (of(n) * 100.0).round() / 100.0).collect::<Vec<_>>()
+    };
+    let near = |got: f32, want: f32| assert!((got - want).abs() < 0.03, "{got} for {want}");
+    let pull = |desk: &mut Desk, from: Pos2, to: Pos2, modifiers: Modifiers| {
+        desk.rest();
+        desk.modifiers = modifiers;
+        desk.press(from);
+        for step in 1..=5 {
+            desk.frame(vec![Event::PointerMoved(from.lerp(to, step as f32 / 5.0))]);
+        }
+        desk.release(to);
+        desk.modifiers = Modifiers::NONE;
+        desk.frame(vec![]);
+    };
+    let velocity = |n: &crate::model::Note| n.velocity;
+    let pan = |n: &crate::model::Note| n.pan;
+    desk.key(egui::Key::A, Modifiers::COMMAND);
+    let lane = desk.find("Velocity");
+    let lane = if lane.width() > 100.0 { lane } else { desk.named.iter().filter(|(n, _)| n == "Velocity").map(|(_, r)| *r).max_by(|a, b| a.width().total_cmp(&b.width())).unwrap() };
+    let x = |desk: &Desk, beat: f64| desk.app.editor.clip.place(60, beat).x;
+    let at = pos2(x(&desk, 3.0), lane.center().y);
+    let reach = lane.height() - 6.0;
+    // All by as much, in one step.
+    pull(&mut desk, at, at + vec2(0.0, reach * 0.3), Modifiers::NONE);
+    values(&desk, velocity).iter().for_each(|v| near(*v, 0.5));
+    // With Shift by how high in the chord they are; what is on its own stays.
+    pull(&mut desk, at, at - vec2(0.0, reach * 0.4), Modifiers::SHIFT);
+    let ramped = values(&desk, velocity);
+    ramped.iter().zip([0.5, 0.7, 0.9, 0.5]).for_each(|(v, w)| near(*v, w));
+    desk.app.undo();
+    desk.app.undo();
+    desk.frame(vec![]);
+    assert_eq!(values(&desk, velocity), [0.8; 4]);
+    // One with nothing picked stays in hand wherever the pointer goes, past the others too.
+    desk.key(egui::Key::Escape, Modifiers::NONE);
+    let far = pos2(x(&desk, 0.5), at.y);
+    pull(&mut desk, at - vec2(0.0, reach * 0.3), far, Modifiers::NONE);
+    values(&desk, velocity).iter().zip([0.8, 0.8, 0.8, 0.5]).for_each(|(v, w)| near(*v, w));
+    desk.app.undo();
+    desk.frame(vec![]);
+    desk.key(egui::Key::A, Modifiers::COMMAND);
+    // The pan goes apart.
+    desk.app.session.note_lane = crate::session::NoteLane::Pan;
+    desk.frame(vec![]);
+    pull(&mut desk, at, at - vec2(0.0, reach * 0.25), Modifiers::SHIFT);
+    values(&desk, pan).iter().zip([-0.5, 0.0, 0.5, 0.0]).for_each(|(v, w)| near(*v, w));
+
+    // A note of the chord pulled sideways, with nothing picked, strums it.
+    desk.key(egui::Key::Escape, Modifiers::NONE);
+    let note = desk.app.editor.clip.place(67, 1.5);
+    let by = vec2(x(&desk, 1.2) - x(&desk, 1.0), 0.0);
+    pull(&mut desk, note, note + by, Modifiers::COMMAND | Modifiers::SHIFT);
+    let strummed = desk.notes(clip);
+    for (got, want) in strummed.iter().zip([(60, 1.0), (64, 1.1), (67, 1.2), (72, 3.0)]) {
+        assert!(got.0 == want.0 && (got.1 - want.1).abs() < 0.02, "{strummed:?}");
+        assert!((got.1 + got.2 - if want.0 == 72 { 3.5 } else { 2.0 }).abs() < 1e-6);
+    }
+    desk.app.undo();
+    desk.frame(vec![]);
+    assert_eq!(desk.notes(clip)[2], (67, 1.0, 1.0));
+}

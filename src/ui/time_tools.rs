@@ -6,7 +6,7 @@ use super::axis::TimeAxis;
 use super::theme;
 use crate::keymap::{self, Action};
 use crate::model::{Project, TimeBoard, Uid, View};
-use crate::session::{Focus, Session, TimeSelection, Tool};
+use crate::session::{Session, TimeSelection, Tool};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TimeOp {
@@ -74,7 +74,7 @@ pub fn paint_slice(painter: &Painter, x: f32, top: f32, bottom: f32) {
 /// The key pressed for a time range in the editor. Picked notes keep Delete and Duplicate for
 /// themselves: the range has them only while no note is picked.
 pub fn time_op(ui: &Ui, session: &Session, delete: Action, duplicate: Action) -> Option<TimeOp> {
-    if session.focus != Focus::Editor || session.selection.time.is_none() || ui.ctx().wants_keyboard_input() {
+    if !session.focus.edits() || session.selection.time.is_none() || ui.ctx().wants_keyboard_input() {
         return None;
     }
     let picked = !session.selection.notes.is_empty();
@@ -86,7 +86,7 @@ pub fn time_op(ui: &Ui, session: &Session, delete: Action, duplicate: Action) ->
 }
 
 pub fn reverse(ui: &Ui, project: &mut Project, session: &mut Session, clips: &[Uid], view: View) {
-    if session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() || !ui.ctx().input_mut(|i| keymap::pressed(i, Action::Reverse)) {
+    if !session.focus.edits() || ui.ctx().wants_keyboard_input() || !ui.ctx().input_mut(|i| keymap::pressed(i, Action::Reverse)) {
         return;
     }
     if let Some(label) = crate::ops::reverse(project, &mut session.selection, clips, view) {
@@ -153,7 +153,7 @@ pub fn cut(project: &mut Project, session: &mut Session, clips: &[Uid], sliced: 
     let Some(mut board) = copy(project, session, clips, view) else { return false };
     board.gone = !sliced;
     session.status = Some((format!("Cut {} beats", beats(board.length)), std::time::Instant::now()));
-    session.range_clipboard = Some(board);
+    session.keep_time(board);
     apply(project, session, clips, if sliced { TimeOp::DeleteSliced } else { TimeOp::Delete }, view);
     session.action_label = Some(if sliced { "Cut Time Sliced" } else { "Cut Time" }.into());
     true
@@ -165,32 +165,29 @@ pub fn cut(project: &mut Project, session: &mut Session, clips: &[Uid], sliced: 
 /// their own, at the start of the time selection, else at the playhead; Duplicate Sliced cuts the
 /// range into slices and places linked copies right after it. Plain Duplicate is the time ops'.
 pub fn range_keys(ui: &Ui, project: &mut Project, session: &mut Session, clips: &[Uid], view: View) {
-    if session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() {
+    if !session.focus.edits() || ui.ctx().wants_keyboard_input() {
         return;
     }
     let pressed = |action| ui.ctx().input_mut(|i| keymap::pressed(i, action));
     let time = session.selection.time;
-    if time.is_some() && pressed(Action::RangeCopy) {
+    // Picked notes are copied themselves, not the range they are in.
+    let ranged = time.is_some() && session.selection.notes.is_empty();
+    if ranged && pressed(Action::RangeCopy) {
         if let Some(board) = copy(project, session, clips, view) {
             session.status = Some((format!("Copied {} beats", beats(board.length)), std::time::Instant::now()));
-            session.range_clipboard = Some(board);
+            session.keep_time(board);
         }
         return;
     }
     for (action, sliced) in [(Action::RangeCutSliced, true), (Action::RangeCut, false)] {
-        if time.is_some() && pressed(action) {
+        if ranged && pressed(action) {
             cut(project, session, clips, sliced, view);
             return;
         }
     }
-    let sliced = if pressed(Action::RangePasteSliced) {
-        Some(true)
-    } else if pressed(Action::RangePaste) {
-        Some(false)
-    } else {
-        None
-    };
-    if let (Some(sliced), Some(board)) = (sliced, session.range_clipboard.clone()) {
+    if let Some(board) = session.range_clipboard.clone()
+        && let Some(sliced) = [(Action::RangePasteSliced, true), (Action::RangePaste, false)].into_iter().find(|(action, _)| pressed(*action)).map(|(_, sliced)| sliced)
+    {
         let playhead = match clips {
             [id] => session.playhead_in(project, *id),
             _ => session.transport.playhead,

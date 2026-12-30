@@ -10,6 +10,7 @@ use super::pitch_view::PitchView;
 use super::time_tools::{self, TimeOp};
 use super::{theme, widgets};
 use crate::keymap::{self, Action};
+use crate::model::note_ops::NoteLayer;
 use crate::session::NoteLane;
 use crate::media_cache::MediaCache;
 use crate::model::note_ops::LayerResult;
@@ -124,6 +125,8 @@ pub struct ClipEditor {
     /// Which pass of each looped clip is edited, by where it shows its content from: the one
     /// the pointer is over (every pass plays the same content), kept while a button is down.
     live_passes: HashMap<Uid, f64>,
+    /// What is being done to notes, while its settings are open.
+    edit: Option<note_layers::Edit>,
 }
 
 /// The clip whose sung notes the editor shows, on its own: an audio or video clip, where they are
@@ -214,10 +217,11 @@ fn nearest(sources: &[Source], beat: f64) -> usize {
 
 #[allow(clippy::too_many_arguments)]
 /// The rows a folded piano roll shows, top to bottom, and what the instrument calls them: the notes an
-/// instrument on the track plays something of its own on (a drum machine's pads), else the scale's
-/// notes at the playhead, else none; and always the notes there are, so none is hidden.
-fn fold(project: &Project, track: Uid, notes: &[Note], playhead: f64) -> (Vec<u8>, HashMap<u8, String>) {
-    let advertised: Vec<(u8, String)> = project.track(track).map_or_else(Vec::new, |t| t.devices.iter().filter(|d| d.on()).filter_map(|d| d.played_notes()).flatten().collect());
+/// instrument on the track plays something of its own on (a drum machine's pads, the slices of a
+/// Sampler's loop), else the scale's notes at the playhead, else none; and always the notes there are,
+/// so none is hidden.
+fn fold(project: &Project, track: Uid, notes: &[Note], playhead: f64, media: &mut MediaCache) -> (Vec<u8>, HashMap<u8, String>) {
+    let advertised: Vec<(u8, String)> = project.track(track).map_or_else(Vec::new, |t| t.devices.iter().filter(|d| d.on()).filter_map(|d| d.played_notes().or_else(|| crate::audio::sampler::slice_notes(d.sampler.as_ref()?, media))).flatten().collect());
     let mut pitches: BTreeSet<u8> = notes.iter().map(|n| n.pitch).collect();
     if !advertised.is_empty() {
         pitches.extend(advertised.iter().map(|a| a.0));
@@ -405,6 +409,12 @@ fn lane_title(ui: &mut Ui, row: Rect, title: &str, folded: Option<bool>, id: egu
 }
 
 impl ClipEditor {
+    /// Where `beat` is on the row of `pitch`, as last shown.
+    #[cfg(test)]
+    pub fn place(&self, pitch: u8, beat: f64) -> egui::Pos2 {
+        pos2(self.roll.axis.x_written(beat), self.roll.y_at(self.roll.grid, pitch as f32))
+    }
+
     #[cfg(test)]
     pub fn axis(&self) -> &TimeAxis {
         &self.roll.axis
@@ -476,6 +486,7 @@ impl ClipEditor {
             self.rank.clear();
             self.roll.selected.clear();
             session.selection.notes.clear();
+            self.edit = None;
         }
 
         // Picked slices take their shortcuts first; they are only picked in clips shown here.
@@ -504,7 +515,7 @@ impl ClipEditor {
             && midi.is_empty()
             && session.selection.time.is_none()
             && session.slices.is_none()
-            && session.focus == Focus::Editor
+            && session.focus.edits()
             && !ui.ctx().wants_keyboard_input()
             && ui.ctx().input_mut(|i| keymap::pressed(i, duplicate))
         {
@@ -685,7 +696,7 @@ impl ClipEditor {
                     ui.painter().rect_filled(gutter, 0.0, theme::panel());
                     self.midi_overview(ui, canvas, project, ids);
                 }
-                LaneKey::Midi => self.midi_lane(ui, rect, project, session, ids, &tracks_in, single),
+                LaneKey::Midi => self.midi_lane(ui, rect, project, session, media, ids, &tracks_in, single),
                 LaneKey::Track(track) if pitched.is_some() => {
                     session.people.place_in_time(ui, On::Clips(*track), canvas, canvas, &view);
                     self.pitch.lane(ui, canvas, project, session, ids[0], &self.roll);
@@ -855,7 +866,7 @@ impl ClipEditor {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn midi_lane(&mut self, ui: &mut Ui, area: Rect, project: &mut Project, session: &mut Session, all: &[Uid], tracks_in: &dyn Fn(f32, f32) -> BTreeSet<Uid>, single: bool) {
+    fn midi_lane(&mut self, ui: &mut Ui, area: Rect, project: &mut Project, session: &mut Session, media: &mut MediaCache, all: &[Uid], tracks_in: &dyn Fn(f32, f32) -> BTreeSet<Uid>, single: bool) {
         let mut tracks: Vec<Uid> = Vec::new();
         for id in all {
             if let Some(t) = project.clip_track(*id).map(|t| t.id)
@@ -878,6 +889,7 @@ impl ClipEditor {
             self.roll.selected.clear();
             self.rank.clear();
             session.selection.notes.clear();
+            self.edit = None;
         }
         self.target = Some(target);
         let ids: Vec<Uid> = all.iter().copied().filter(|id| project.clip_track(*id).is_some_and(|t| t.id == target)).collect();
@@ -991,7 +1003,7 @@ impl ClipEditor {
             self.roll.labels.clear();
         } else if !ui.input(|i| i.pointer.any_down()) || !self.folded {
             // With nothing to fold to (no notes, scale or named notes) every row shows.
-            let (rows, labels) = fold(project, target, &combined, session.transport.playhead);
+            let (rows, labels) = fold(project, target, &combined, session.transport.playhead, media);
             let rows = (!rows.is_empty()).then_some(rows);
             if self.roll.rows != rows {
                 self.refit_pitch = true;
@@ -1047,10 +1059,20 @@ impl ClipEditor {
         }
         let before = combined.clone();
         self.roll.time = note_layers::time_range(session, target);
+        // Where a paste of a time goes too: at the time range, else the playhead, in the pass shown there. A
+        // clip on its own that the playhead isn't in takes it from its beginning.
+        self.roll.paste_at = match (self.roll.time, project.clip(ids[0])) {
+            (Some((a, _)), _) => a,
+            (None, Some(c)) if single => {
+                let beat = session.playhead_in(project, ids[0]);
+                sources[0].origin + content_at(c, beat, true).unwrap_or(c.visible_content().0)
+            }
+            _ => session.transport.playhead,
+        };
         self.slice_notes(ui, &response, project, session, ids, single, bypass);
         // Editing expression has the clicks on the notes: the notes themselves hold still, the
         // curve shown is edited. E switches it, Escape leaves it.
-        if session.focus == Focus::Editor && !ui.ctx().wants_keyboard_input() {
+        if session.focus.edits() && !ui.ctx().wants_keyboard_input() {
             let toggle = ui.input_mut(|i| keymap::pressed(i, Action::ExpressionEdit));
             let leave = session.expression_edit && ui.input_mut(|i| keymap::pressed(i, Action::NoteDeselect));
             if toggle || leave {
@@ -1066,9 +1088,40 @@ impl ClipEditor {
         if response.is_pointer_button_down_on() {
             session.slices = None;
         }
+        // Q and the like open the settings of what they do to notes; pressed again they do it, and so does
+        // another, before its own. Or they ask for a layer.
+        let mut layer = None;
+        let mut left = None;
+        if let Some(asked) = self.roll.asked.take() {
+            let again = self.edit.as_ref().is_some_and(|e| !asked.layer && e.kind() == asked.kind);
+            left = self.edit.take().map(|e| (e, note_layers::Done::Apply));
+            if asked.layer {
+                layer = Some(NoteLayer::new(Uid(0), asked.kind, asked.span.0, asked.span.1, asked.grid));
+            } else if !again {
+                let at = response.hover_pos().unwrap_or(grid.center());
+                self.edit = Some(note_layers::Edit::open(ui.ctx(), asked, at, session));
+            }
+        }
+        if left.is_none()
+            && let Some(mut edit) = self.edit.take().filter(|e| e.stands(&combined))
+        {
+            match edit.show(&response, session) {
+                Some(done) => left = Some((edit, done)),
+                None => self.edit = Some(edit),
+            }
+        }
+        match left {
+            Some((edit, note_layers::Done::Apply)) => {
+                let picked: BTreeSet<u32> = self.roll.selected.iter().filter_map(|i| combined.get(*i)).map(|n| n.id).collect();
+                let picked = edit.apply(&mut combined, session).unwrap_or(picked);
+                self.roll.selected = combined.iter().enumerate().filter(|(_, n)| picked.contains(&n.id)).map(|(i, _)| i).collect();
+            }
+            Some((edit, note_layers::Done::Layer)) => layer = Some(edit.layer()),
+            Some((_, note_layers::Done::Cancel)) | None => {}
+        }
         // A layer goes into the clip on the target track the range covers most, in its content.
-        if let Some((kind, start, end, layer_grid, _)) = self.roll.layer_request.take() {
-            let overlap = |c: &crate::model::Clip| (end.min(c.end()) - start.max(c.start)).max(0.0);
+        if let Some(layer) = layer {
+            let overlap = |c: &crate::model::Clip| (layer.end.min(c.end()) - layer.start.max(c.start)).max(0.0);
             let clip = ids
                 .iter()
                 .filter_map(|id| project.clip(*id).filter(|c| c.kind() == crate::model::ClipKind::Midi && project.clip_track(*id).is_some_and(|t| t.id == target)))
@@ -1079,9 +1132,9 @@ impl ClipEditor {
                 && let Some(c) = project.clip_mut(clip)
                 && let ClipContent::Midi(m) = &mut c.content
             {
-                m.layers.push(crate::model::note_ops::NoteLayer::new(id, kind, start - origin, end - origin, layer_grid));
                 session.show_layers = true;
-                session.action_label = Some(format!("{} Layer", kind.label()));
+                session.action_label = Some(format!("{} Layer", layer.kind.label()));
+                m.layers.push(NoteLayer { id, start: layer.start - origin, end: layer.end - origin, ..layer });
             }
         }
         time_tools::time_drag(ui, &response, &self.roll.axis, session, 0.0, &mut self.time_anchor, tracks_in);
@@ -1163,8 +1216,12 @@ impl ClipEditor {
                         }),
                 );
             }
-            note_layers::paint_results(&painter, grid, &self.roll, &results, session.show_expression.then_some(session.expression));
         }
+        // And what an edit being set would, in its place while that is so.
+        if let Some(edit) = &self.edit {
+            results = edit.results(&combined);
+        }
+        note_layers::paint_results(&painter, grid, &self.roll, &results, session.show_expression.then_some(session.expression));
         // What the track's Key Filters make of the notes, and of what the layers move.
         let played: Vec<(&Note, Color32)> = combined.iter().zip(colors.iter().copied()).chain(results.iter().filter(|r| r.0.moved).map(|(r, color)| (&r.note, *color))).collect();
         let filtered: Vec<(Note, Option<u8>, Color32)> = key_filtered(project, target, played.iter().map(|p| p.0)).into_iter().map(|(i, to)| (played[i].0.clone(), to, played[i].1)).collect();
@@ -1220,13 +1277,8 @@ impl ClipEditor {
             session.key_play = Some((Keyboard::Track(target), pitch, velocity));
         }
         let color_of = |i: usize| colors.get(i).copied().unwrap_or(theme::accent());
-        match session.note_lane {
-            NoteLane::Velocity => self.roll.velocity_lane(ui, velocity, &mut combined, &color_of, &results),
-            NoteLane::Pan => {
-                if let Some(done) = self.roll.pan_lane(ui, velocity, &mut combined, &color_of, &results) {
-                    session.action_label = Some(done.into());
-                }
-            }
+        if let Some(done) = self.roll.value_lane(ui, velocity, session.note_lane, &mut combined, &color_of, &results) {
+            session.action_label = Some(done.into());
         }
         let vcorner = Rect::from_min_max(pos2(area.left(), velocity.top()), pos2(velocity.left(), area.bottom()));
         lane_picker(ui, vcorner, session);
@@ -1324,28 +1376,68 @@ mod fold_tests {
 
     #[test]
     fn folding_shows_the_scale_the_notes_or_what_the_instrument_names() {
+        let media = &mut MediaCache::new(std::sync::Arc::new(|| {}));
         let mut project = Project::empty();
         let track = project.add_track("Keys");
-        assert!(fold(&project, track, &[], 0.0).0.is_empty(), "nothing to fold to");
+        assert!(fold(&project, track, &[], 0.0, media).0.is_empty(), "nothing to fold to");
         project.scale = Scale::parse("C minor");
-        let (rows, labels) = fold(&project, track, &[], 0.0);
+        let (rows, labels) = fold(&project, track, &[], 0.0, media);
         let scale = project.scale.unwrap();
         assert_eq!(rows, (0..128u8).rev().filter(|p| scale.contains(*p)).collect::<Vec<_>>(), "no notes yet: the scale's notes, top to bottom");
         assert!(labels.is_empty());
         // E is not in C minor; a note on it gets its row anyway.
         let notes = [Note::new(64, 0.0, 1.0, 0.8), Note::new(60, 1.0, 1.0, 0.8)];
-        let (rows, _) = fold(&project, track, &notes, 0.0);
+        let (rows, _) = fold(&project, track, &notes, 0.0, media);
         assert!(rows.contains(&64) && rows.contains(&60) && rows.contains(&63) && !rows.contains(&61));
         // A drum machine names its pads and patterns: those, and a stray note, and not the scale.
         let id = project.new_id();
         project.track_mut(track).unwrap().devices.push(Device::create("Drum Machine", id).unwrap());
-        let (rows, labels) = fold(&project, track, &[Note::new(90, 0.0, 1.0, 0.8)], 0.0);
+        let (rows, labels) = fold(&project, track, &[Note::new(90, 0.0, 1.0, 0.8)], 0.0, media);
         let kit = crate::model::drum_machine::Kit::starter();
         let mut expected: Vec<u8> = kit.played_notes().iter().map(|n| n.0).chain([90]).collect();
         expected.sort_by(|a, b| b.cmp(a));
         assert_eq!(rows, expected);
         assert_eq!(labels.get(&36).map(String::as_str), Some("Kick"));
         assert_eq!(labels.get(&24).map(String::as_str), Some("Pattern 1"));
+    }
+
+    #[test]
+    fn folding_shows_the_slices_of_a_loop() {
+        use crate::model::sampler::Cuts;
+        let media = &mut MediaCache::new(std::sync::Arc::new(|| {}));
+        let mut project = Project::empty();
+        let track = project.add_track("Loop");
+        project.scale = Scale::parse("C minor");
+        let id = project.new_id();
+        project.track_mut(track).unwrap().devices.push(Device::create("Sampler", id).unwrap());
+        // Four hits, half a second apart.
+        let side: Vec<f32> = (0..96000).map(|i| (i % 24000) as f32 / 48000.0).map(|t| 0.5 * (-t * 30.0).exp() * (t * 3000.0).sin()).collect();
+        media.insert_sample(std::path::Path::new("loop.wav"), crate::audio_data::AudioBuffer::bare(48000, side.clone(), side));
+        let slicing = |project: &mut Project, change: &dyn Fn(&mut crate::model::sampler::Slicing)| change(&mut project.track_mut(track).unwrap().devices[0].sampler.as_mut().unwrap().slicing);
+        let stray = [Note::new(90, 0.0, 1.0, 0.8)];
+        assert!(fold(&project, track, &stray, 0.0, media).0.len() > 60, "playing zones it is any other instrument");
+        project.track_mut(track).unwrap().devices[0].sampler.as_mut().unwrap().slice("loop.wav".into());
+        slicing(&mut project, &|s| (s.cuts, s.parts) = (Cuts::Equal, 4));
+        let (rows, labels) = fold(&project, track, &stray, 0.0, media);
+        assert_eq!(rows, [90, 39, 38, 37, 36], "each slice, and a note where there is none");
+        assert_eq!([36, 39, 90].map(|p| labels.get(&p).map(String::as_str)), [Some("Slice 1"), Some("Slice 4"), None]);
+        slicing(&mut project, &|s| (s.parts, s.first) = (2, 60));
+        assert_eq!(fold(&project, track, &[], 0.0, media).0, [61, 60], "as they are cut now");
+        // Cut at the hits, once those are heard.
+        slicing(&mut project, &|s| s.cuts = Cuts::Hits);
+        for _ in 0..2000 {
+            media.poll_audio();
+            if fold(&project, track, &[], 0.0, media).0.len() < 10 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let of = project.track(track).unwrap().devices[0].sampler.as_ref().unwrap();
+        let heard = crate::audio::sampler::cuts(&of.slicing, media).len();
+        assert!((3..=5).contains(&heard), "{heard} slices");
+        assert_eq!(fold(&project, track, &[], 0.0, media).0.len(), heard);
+        project.track_mut(track).unwrap().devices[0].enabled = false;
+        assert!(fold(&project, track, &[], 0.0, media).0.len() > 60, "switched off, the scale's");
     }
 
     #[test]

@@ -1,10 +1,12 @@
+use std::collections::BTreeSet;
+
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Sense, Stroke, Ui, pos2};
 
 use super::axis::TimeAxis;
 use super::theme;
 use crate::keymap::{self, Action};
 use crate::model::{ExpressionKind, Note};
-use crate::model::note_ops::{LayerKind, LayerResult, NoteLayer};
+use crate::model::note_ops::{self, LayerKind, LayerResult, NoteLayer};
 use crate::model::Uid;
 use crate::session::Session;
 
@@ -26,6 +28,7 @@ pub fn color(kind: LayerKind) -> Color32 {
         LayerKind::Slide => theme::accent(),
         LayerKind::Strum => theme::clip_loop(),
         LayerKind::Humanize => theme::arm(),
+        LayerKind::Slice => theme::select(),
     }
 }
 
@@ -169,6 +172,121 @@ pub fn apply(project: &mut crate::model::Project, clip: Uid, k: usize, session: 
     }
 }
 
+/// How wide the settings are, of a layer and of an edit alike.
+const SETTINGS_W: f32 = 470.0;
+
+/// What a key asks to have done to notes: to have a layer put over them, or it done to them at once.
+pub struct Asked {
+    pub kind: LayerKind,
+    pub layer: bool,
+    /// From where to where a layer over them goes, in the editor's beats.
+    pub span: (f64, f64),
+    pub grid: f64,
+    pub notes: BTreeSet<u32>,
+    /// Whether the notes were picked, and whether a time range was.
+    pub picked: bool,
+    pub ranged: bool,
+}
+
+/// What a layer does, done to notes at once: its settings are open, the same as a layer's, and what comes
+/// of them shows over the notes. Once the settings are closed it is written.
+pub struct Edit {
+    asked: Asked,
+    /// How it is done: a layer that is in no clip.
+    how: NoteLayer,
+}
+
+/// How an edit's settings were left.
+pub enum Done {
+    Apply,
+    Cancel,
+    /// A layer is to do it instead.
+    Layer,
+}
+
+impl Edit {
+    fn id() -> egui::Id {
+        egui::Id::new("note_edit")
+    }
+
+    /// Opens the settings at `at`, as they were when that was last done to notes. The grid is the
+    /// editor's, unless another was picked on that one before.
+    pub fn open(ctx: &egui::Context, asked: Asked, at: egui::Pos2, session: &Session) -> Self {
+        let mut how = NoteLayer::new(Uid(0), asked.kind, asked.span.0, asked.span.1, asked.grid);
+        if let Some((on, grid, settings)) = session.note_edits.get(&asked.kind) {
+            how.settings = settings.clone();
+            if *on == asked.grid {
+                how.grid = *grid;
+            }
+        }
+        super::widgets::open_panel(ctx, Self::id(), at);
+        Self { asked, how }
+    }
+
+    pub fn kind(&self) -> LayerKind {
+        self.asked.kind
+    }
+
+    /// Whether any of its notes are still there.
+    pub fn stands(&self, notes: &[Note]) -> bool {
+        notes.iter().any(|n| self.asked.notes.contains(&n.id))
+    }
+
+    /// Shows the settings over `under`. Says how they were left, once they are: by a click elsewhere or
+    /// Enter it is done, by Escape it isn't.
+    pub fn show(&mut self, under: &egui::Response, session: &mut Session) -> Option<Done> {
+        use super::widgets::{Opener, menu_heading, menu_item, panel, panel_open, table, typed_in};
+        let ctx = under.ctx.clone();
+        let enter = typed_in(&ctx).is_none() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        // Nothing of the project changes by them yet.
+        let label = session.action_label.take();
+        let picked = panel(under, Self::id(), Opener::Asked, |ui| {
+            ui.set_width(SETTINGS_W);
+            menu_heading(ui, self.kind().label());
+            table(ui, |table| how(table, &mut self.how, session));
+            let count = self.asked.notes.len();
+            let apply = menu_item(ui, format!("Apply to {count} Note{}", if count == 1 { "" } else { "s" })).on_hover_text("So does Enter, or a click elsewhere; Escape leaves the notes as they are").clicked();
+            let layer = menu_item(ui, "Make It a Layer").on_hover_text("Changes how the notes play and leaves them as they are written").clicked();
+            if apply { Some(Done::Apply) } else { layer.then_some(Done::Layer) }
+        });
+        session.action_label = label;
+        picked.flatten().or(enter.then_some(Done::Apply)).or_else(|| (!panel_open(&ctx, Self::id())).then(|| if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { Done::Cancel } else { Done::Apply }))
+    }
+
+    /// Does it to `notes`. Says which there are for those it was done to.
+    fn write(&self, notes: &mut Vec<Note>) -> BTreeSet<u32> {
+        let window = if self.asked.ranged { self.asked.span } else { (0.0, f64::INFINITY) };
+        note_ops::apply_in(self.how.kind, notes, Some(&self.asked.notes), window, self.how.grid, &self.how.settings)
+    }
+
+    /// What it would make of `notes`, to show over them.
+    pub fn results(&self, notes: &[Note]) -> Vec<(LayerResult, Color32)> {
+        let mut laid = notes.to_vec();
+        self.write(&mut laid);
+        let mut before = notes.to_vec();
+        before.sort_by(|a, b| a.start.total_cmp(&b.start));
+        note_ops::changed(&before, laid).map(|(note, moved)| (LayerResult { note, layer: 0, moved }, color(self.kind()))).collect()
+    }
+
+    /// Does it to `notes` for good, and has it be set the same next time. Gives the notes to pick, if those
+    /// it was done to were.
+    pub fn apply(mut self, notes: &mut Vec<Note>, session: &mut Session) -> Option<BTreeSet<u32>> {
+        let made = self.write(notes);
+        // Done again, it varies them another way.
+        if self.kind() == LayerKind::Humanize {
+            self.how.settings.seed = self.how.settings.seed.wrapping_add(1);
+        }
+        session.action_label = Some(format!("{} Notes", self.kind().label()));
+        session.note_edits.insert(self.asked.kind, (self.asked.grid, self.how.grid, self.how.settings));
+        self.asked.picked.then_some(made)
+    }
+
+    /// The layer that does it instead, in the editor's beats.
+    pub fn layer(self) -> NoteLayer {
+        self.how
+    }
+}
+
 enum Request {
     Apply,
     Delete,
@@ -193,94 +311,103 @@ fn percent_row(table: &mut super::widgets::Table<'_>, label: &str, value: &mut f
     }
 }
 
+/// The rows for how a layer, or an edit made at once, does what it does: the settings its kind uses.
+fn how(table: &mut super::widgets::Table<'_>, layer: &mut NoteLayer, session: &mut Session) {
+    use crate::model::note_ops::{Direction, Pattern, beats};
+    let changed = |session: &mut Session| session.action_label = Some("Layer Settings".into());
+    let s = &mut layer.settings;
+    match layer.kind {
+        LayerKind::Quantize => {
+            grid_row(table, "Grid", &mut layer.grid, session);
+            let before = s.pattern;
+            table.row("Pattern", |ui| super::widgets::Dropdown::new(("quantize_pattern", layer.id)).show_value(ui, &mut s.pattern, Pattern::ALL.map(|p| (p, p.label()))))
+                .on_hover_text("The feel notes are pulled to on the grid: straight, its triplets, every second step late (Swing, Shuffle, Dotted) or early (Push)");
+            if s.pattern != before {
+                changed(session);
+            }
+            percent_row(table, "Strength", &mut s.strength, 0.0..=1.0, session);
+            if table.switch("Note ends", &mut s.ends).changed() {
+                changed(session);
+            }
+            percent_row(table, "Velocity", &mut s.accent, 0.0..=1.0, session);
+        }
+        LayerKind::Arpeggiate => {
+            grid_row(table, "Rate", &mut layer.grid, session);
+            table.row("Direction", |ui| {
+                for d in Direction::ALL {
+                    if super::widgets::segment(ui, s.direction == d, d.label()).clicked() && s.direction != d {
+                        s.direction = d;
+                        changed(session);
+                    }
+                }
+            });
+            if table.row("Octaves", |ui| super::widgets::fill_slider(ui, egui::Slider::new(&mut s.octaves, 1..=4))).changed() {
+                changed(session);
+            }
+            percent_row(table, "Gate", &mut s.gate, 0.05..=1.0, session);
+        }
+        LayerKind::Slice => {
+            grid_row(table, "Into", &mut layer.grid, session);
+            percent_row(table, "Gate", &mut s.gate, 0.05..=1.0, session);
+        }
+        LayerKind::Legato => {
+            let slider = egui::Slider::new(&mut s.gap, -0.25..=0.25).step_by(1.0 / 64.0).custom_formatter(|v, _| match v {
+                v if v > 1e-9 => format!("{} gap", beats(v)),
+                v if v < -1e-9 => format!("{} overlap", beats(-v)),
+                _ => "none".into(),
+            });
+            if table.row("Gap", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("Space left before the next note; to the left the notes overlap it").changed() {
+                changed(session);
+            }
+        }
+        LayerKind::Slide => {
+            percent_row(table, "Glide", &mut s.glide, 0.05..=1.0, session);
+        }
+        LayerKind::Strum => {
+            let slider = egui::Slider::new(&mut s.spread, 0.0..=0.25).step_by(1.0 / 96.0).custom_formatter(|v, _| if v > 1e-9 { beats(v) } else { "none".into() });
+            if table.row("Spread", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("Time from one note of a chord to the next").changed() {
+                changed(session);
+            }
+            table.row("Direction", |ui| {
+                for d in Direction::ALL {
+                    if super::widgets::segment(ui, s.direction == d, d.strum_label()).clicked() && s.direction != d {
+                        s.direction = d;
+                        changed(session);
+                    }
+                }
+            });
+            let slider = egui::Slider::new(&mut s.ramp, -0.5..=0.5).step_by(0.01).custom_formatter(|v, _| match v {
+                v if v > 1e-9 => format!("+{:.0}% louder", v * 100.0),
+                v if v < -1e-9 => format!("{:.0}% softer", v * 100.0),
+                _ => "even".into(),
+            });
+            if table.row("Velocity", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("How much louder (right) or softer (left) each later note of a strum comes, up to this by the last").changed() {
+                changed(session);
+            }
+        }
+        LayerKind::Humanize => {
+            percent_row(table, "Velocity", &mut s.velocity, 0.0..=0.5, session);
+            percent_row(table, "Pan", &mut s.pan, 0.0..=0.5, session);
+            percent_row(table, "Pressure", &mut s.pressure, 0.0..=0.5, session);
+            percent_row(table, "Timbre", &mut s.timbre, 0.0..=0.5, session);
+            if table.row("Variation", |ui| super::widgets::segment(ui, false, format!("{} · Another", s.seed + 1))).on_hover_text("Vary the notes another way").clicked() {
+                s.seed = s.seed.wrapping_add(1);
+                changed(session);
+            }
+        }
+    }
+}
+
 /// A layer's settings, the ones its kind uses, as a table, and the actions on it as rows.
 fn settings(ui: &mut Ui, layer: &mut NoteLayer, session: &mut Session, within: Option<(f64, f64)>, above: usize, (up, down): (bool, bool)) -> Option<Request> {
-    use crate::model::note_ops::{Direction, Pattern, beats};
     use super::widgets::{table, menu_heading, menu_item};
-    ui.set_width(470.0);
+    ui.set_width(SETTINGS_W);
     menu_heading(ui, &format!("{} layer", layer.kind.label()));
-    let changed = |session: &mut Session| session.action_label = Some("Layer Settings".into());
     table(ui, |table| {
         if table.switch("On", &mut layer.enabled).changed() {
             session.action_label = Some("Toggle Layer".into());
         }
-        let s = &mut layer.settings;
-        match layer.kind {
-            LayerKind::Quantize => {
-                grid_row(table, "Grid", &mut layer.grid, session);
-                let before = s.pattern;
-                table.row("Pattern", |ui| super::widgets::Dropdown::new(("quantize_pattern", layer.id)).show_value(ui, &mut s.pattern, Pattern::ALL.map(|p| (p, p.label()))))
-                    .on_hover_text("The feel notes are pulled to on the grid: straight, its triplets, every second step late (Swing, Shuffle, Dotted) or early (Push)");
-                if s.pattern != before {
-                    changed(session);
-                }
-                percent_row(table, "Strength", &mut s.strength, 0.0..=1.0, session);
-                if table.switch("Note ends", &mut s.ends).changed() {
-                    changed(session);
-                }
-                percent_row(table, "Velocity", &mut s.accent, 0.0..=1.0, session);
-            }
-            LayerKind::Arpeggiate => {
-                grid_row(table, "Rate", &mut layer.grid, session);
-                table.row("Direction", |ui| {
-                    for d in Direction::ALL {
-                        if super::widgets::segment(ui, s.direction == d, d.label()).clicked() && s.direction != d {
-                            s.direction = d;
-                            changed(session);
-                        }
-                    }
-                });
-                if table.row("Octaves", |ui| super::widgets::fill_slider(ui, egui::Slider::new(&mut s.octaves, 1..=4))).changed() {
-                    changed(session);
-                }
-                percent_row(table, "Gate", &mut s.gate, 0.05..=1.0, session);
-            }
-            LayerKind::Legato => {
-                let slider = egui::Slider::new(&mut s.gap, -0.25..=0.25).step_by(1.0 / 64.0).custom_formatter(|v, _| match v {
-                    v if v > 1e-9 => format!("{} gap", beats(v)),
-                    v if v < -1e-9 => format!("{} overlap", beats(-v)),
-                    _ => "none".into(),
-                });
-                if table.row("Gap", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("Space left before the next note; to the left the notes overlap it").changed() {
-                    changed(session);
-                }
-            }
-            LayerKind::Slide => {
-                percent_row(table, "Glide", &mut s.glide, 0.05..=1.0, session);
-            }
-            LayerKind::Strum => {
-                let slider = egui::Slider::new(&mut s.spread, 0.0..=0.25).step_by(1.0 / 96.0).custom_formatter(|v, _| if v > 1e-9 { beats(v) } else { "none".into() });
-                if table.row("Spread", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("Time from one note of a chord to the next").changed() {
-                    changed(session);
-                }
-                table.row("Direction", |ui| {
-                    for d in Direction::ALL {
-                        if super::widgets::segment(ui, s.direction == d, d.strum_label()).clicked() && s.direction != d {
-                            s.direction = d;
-                            changed(session);
-                        }
-                    }
-                });
-                let slider = egui::Slider::new(&mut s.ramp, -0.5..=0.5).step_by(0.01).custom_formatter(|v, _| match v {
-                    v if v > 1e-9 => format!("+{:.0}% louder", v * 100.0),
-                    v if v < -1e-9 => format!("{:.0}% softer", v * 100.0),
-                    _ => "even".into(),
-                });
-                if table.row("Velocity", |ui| super::widgets::fill_slider(ui, slider)).on_hover_text("How much louder (right) or softer (left) each later note of a strum comes, up to this by the last").changed() {
-                    changed(session);
-                }
-            }
-            LayerKind::Humanize => {
-                percent_row(table, "Velocity", &mut s.velocity, 0.0..=0.5, session);
-                percent_row(table, "Pan", &mut s.pan, 0.0..=0.5, session);
-                percent_row(table, "Pressure", &mut s.pressure, 0.0..=0.5, session);
-                percent_row(table, "Timbre", &mut s.timbre, 0.0..=0.5, session);
-                if table.row("Variation", |ui| super::widgets::segment(ui, false, format!("{} · Another", s.seed + 1))).on_hover_text("Vary the notes another way").clicked() {
-                    s.seed = s.seed.wrapping_add(1);
-                    changed(session);
-                }
-            }
-        }
+        how(table, layer, session);
     });
     let label = if within.is_some() { "Apply to Notes in Time Selection" } else { "Apply to Notes" };
     let mut hint = if within.is_some() { "Write the layer into the notes inside the selected time range; the rest of the layer stays" } else { "Write the layer into the notes and remove it" }.to_string();
@@ -315,6 +442,10 @@ pub fn paint_results(painter: &egui::Painter, grid: Rect, roll: &super::piano_ro
         }
         // Faintly where they play; those a layer moves stronger.
         painter.rect_filled(r, 0.0, color.gamma_multiply(if result.moved { 0.45 } else { 0.2 }));
+        // Where each starts, as those of a sliced note follow each other without a gap.
+        if result.moved {
+            painter.vline(r.left() + 0.5, r.y_range().intersection(grid.y_range()), Stroke::new(1.0_f32, theme::panel_dark()));
+        }
         let kinds = [ExpressionKind::Pitch].into_iter().chain(expression.filter(|k| *k != ExpressionKind::Pitch));
         for kind in kinds {
             if !note.curve(kind).is_empty() && (kind != ExpressionKind::Pitch || result.moved) {

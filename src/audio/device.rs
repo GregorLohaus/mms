@@ -35,6 +35,7 @@ pub enum News {
 /// of it.
 pub type Open = Box<dyn FnOnce(&Settings) -> Result<(Playing, Opened), String> + Send>;
 
+#[cfg(windows)]
 type Job = Box<dyn FnOnce(&mut Here) + Send>;
 
 /// What both threads have.

@@ -479,7 +479,7 @@ fn copy_range(app: &mut App, args: &Args, start: f64, end: f64, gone: bool) -> D
     let mut board = app.project.copy_time(&[id], start, end, View::Alone).ok_or_else(|| format!("clip {} doesn't play that part of its content", id.0))?;
     board.gone = gone;
     let length = board.length;
-    app.session.range_clipboard = Some(board);
+    app.session.keep_time(board);
     Ok(json!({ "length": length }).into())
 }
 
@@ -918,7 +918,7 @@ fn select_time(app: &mut App, args: &Args, tracks: BTreeSet<Uid>, lanes: BTreeSe
 fn copied(app: &mut App, board: Option<crate::ops::Clipboard>) -> Did {
     let board = board.ok_or("nothing selected")?;
     let what = board.describe();
-    app.session.clipboard = Some(board);
+    app.session.keep_clips(board);
     Ok(json!({ "copied": what }).into())
 }
 

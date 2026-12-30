@@ -601,9 +601,9 @@ fn notes_are_written_changed_and_deleted() {
     let first = told(&mut mms)[0].clone();
     assert_eq!((&first["pitch"], &first["velocity"], &first["start"], &first["length"]), (&json!(62), &json!(1.0), &json!(0.0), &json!(1.0)), "the rest stays");
     // Only those it is to, and with none given all.
-    mms.get("notes", json!({ "action": "quantize", "clip": clip, "grid": 0.5, "note_ids": [ids[0], ids[2]] }));
+    mms.get("note_layers", json!({ "action": "write", "kind": "quantize", "clip": clip, "grid": 0.5, "note_ids": [ids[0], ids[2]] }));
     assert_eq!(told(&mut mms)[1]["start"], 1.1);
-    mms.step("notes", json!({ "action": "quantize", "clip": clip, "grid": 0.5 }), "Quantize Notes");
+    mms.step("note_layers", json!({ "action": "write", "kind": "quantize", "clip": clip, "grid": 0.5 }), "Quantize Notes");
     assert_eq!(told(&mut mms)[1]["start"], 1.0);
 
     mms.step("notes", json!({ "action": "stretch", "clip": clip, "factor": 2, "note_ids": [ids[1], ids[2]] }), "Stretch Notes");

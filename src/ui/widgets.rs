@@ -918,6 +918,19 @@ pub fn segment(ui: &mut Ui, selected: bool, text: impl Into<String>) -> Response
     flat_button(ui, selected, text.into().into(), Wide::Text(0.0), theme::accent())
 }
 
+/// A `segment` with a picture called `name`, which `draw` draws in the square it is given in the colour
+/// a text would have.
+pub fn icon_segment(ui: &mut Ui, selected: bool, name: &str, draw: impl FnOnce(&egui::Painter, Rect, Color32)) -> Response {
+    let response = flat_button(ui, selected, "".into(), Wide::Text(ICON + BUTTON_PAD), theme::accent());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, name));
+    let color = if selected || response.hovered() { theme::text() } else { theme::text_dim() };
+    draw(ui.painter(), Rect::from_center_size(response.rect.center(), vec2(ICON, ICON)), color);
+    response
+}
+
+/// How wide and tall the picture of an `icon_segment` is.
+const ICON: f32 = 14.0;
+
 /// A `segment` with its text in `color`, which says how something goes (the audio, a recording).
 pub fn status_segment(ui: &mut Ui, selected: bool, text: impl Into<String>, color: Color32) -> Response {
     flat_button(ui, selected, egui::RichText::new(text).color(color).into(), Wide::Text(0.0), theme::accent())
@@ -1845,6 +1858,8 @@ pub enum Opener {
     Below,
     /// A click of this button on it opens the panel where the pointer is (or moves it there).
     AtPointer(egui::PointerButton),
+    /// `open_panel` opens it, for a key.
+    Asked,
 }
 
 /// Whether a panel is open, and where, kept between passes. Not in egui's memory of popups, which
@@ -1855,6 +1870,18 @@ struct PanelState {
     at: Option<Pos2>,
     /// Whether a field was typed in or a list open over it when it last showed: Escape leaves that.
     busy: bool,
+    /// Whether `open_panel` opened it since it last showed.
+    asked: bool,
+}
+
+/// Opens the `panel` called `id`, whose opener is `Opener::Asked`, at `at`.
+pub fn open_panel(ctx: &egui::Context, id: egui::Id, at: Pos2) {
+    ctx.data_mut(|d| d.insert_temp(id.with("panel"), PanelState { open: true, at: Some(at), busy: false, asked: true }));
+}
+
+/// Whether the `panel` called `id` stays open after this pass.
+pub fn panel_open(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<PanelState>(id.with("panel"))).is_some_and(|s| s.open)
 }
 
 /// A panel of controls (settings, a table, a list to edit) that `opener` opens, `id` telling it from
@@ -1872,16 +1899,17 @@ pub fn panel<R>(opener: &Response, id: egui::Id, opens: Opener, add: impl FnOnce
             state.open
         }
         Opener::AtPointer(button) if opener.clicked_by(button) => {
-            state = PanelState { open: true, at: opener.interact_pointer_pos(), busy: false };
+            state = PanelState { open: true, at: opener.interact_pointer_pos(), busy: false, asked: false };
             true
         }
+        Opener::Asked => std::mem::take(&mut state.asked),
         _ => false,
     };
     let mut shown = None;
     if state.open {
         let mut open = true;
         let mut popup = egui::Popup::menu(opener).id(id).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::IgnoreClicks);
-        if let (Opener::AtPointer(_), Some(at)) = (opens, state.at) {
+        if let (Opener::AtPointer(_) | Opener::Asked, Some(at)) = (opens, state.at) {
             popup = popup.at_position(at);
         }
         let inner = popup.show(add);
@@ -2847,12 +2875,13 @@ const KEY_TEXT: f32 = 10.0;
 
 /// A shortcut's `key` in a cell as wide as it, `name` saying what a click on it does: change the
 /// shortcut, which it is marked for while that goes on.
-pub fn key_cell(ui: &mut Ui, name: &str, key: &str, changing: bool) -> Response {
+pub fn key_cell(ui: &mut Ui, name: &str, key: &str, changing: bool, unassigned: bool) -> Response {
     let galley = ui.painter().layout_no_wrap(key.to_string(), FontId::monospace(KEY_TEXT), Color32::PLACEHOLDER);
     let (cell, response) = ui.allocate_exact_size(vec2(galley.size().x + 2.0 * INDENT, row_h(ui)), Sense::click());
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), changing, name));
     let (fill, ink) = match (changing, response.hovered()) {
         (true, _) => (theme::accent().gamma_multiply(0.18), theme::accent()),
+        (false, hovered) if unassigned => (theme::arm().gamma_multiply(if hovered { 0.3 } else { 0.15 }), theme::arm()),
         (false, true) => (theme::row_selected(), theme::text()),
         (false, false) => (theme::header(), theme::text().gamma_multiply(0.9)),
     };
@@ -3960,9 +3989,9 @@ mod tests {
             let (first, next, more) = drawn(&ctx, &[], |ui| {
                 table_in(ui, "table", Rect::from_min_size(Pos2::ZERO, vec2(600.0, 100.0)), |table| {
                     let (first, next) = table.line(|ui| {
-                        let first = key_cell(ui, does, key, false).rect;
+                        let first = key_cell(ui, does, key, false, false).rect;
                         aside_cell(ui, does);
-                        (first, key_cell(ui, does, key, false).rect)
+                        (first, key_cell(ui, does, key, false, false).rect)
                     });
                     assert!((next.left() - first.left() - shortcut_width(table.ui(), key, does)).abs() < 0.01, "{does}");
                     let more = table.line(|ui| aside_cell(ui, "+7 more").rect.width() - aside_width(ui, "+7 more"));

@@ -1343,9 +1343,8 @@ impl App {
         if file.is_some() {
             self.session.file_request = file;
         }
-        let tools = [Action::ToolSelect, Action::ToolTime, Action::ToolPen, Action::ToolErase, Action::ToolSlice];
-        if let Some(n) = tools.iter().position(|a| pressed(*a)) {
-            self.session.tool = crate::session::Tool::ALL[n].0;
+        if let Some((tool, _)) = crate::session::Tool::ALL.into_iter().find(|(tool, _)| pressed(tool.action())) {
+            self.session.tool = tool;
         }
         let (play, undo, redo, view) = (pressed(Action::Play), pressed(Action::Undo), pressed(Action::Redo), pressed(Action::SwitchView));
         if pressed(Action::PlayOn) {
@@ -1645,6 +1644,7 @@ impl eframe::App for App {
             }
         }
         let clicked = panels.clicked.take();
+        panels.arranger.keys(ctx, panels.project, panels.session);
         let asked = std::mem::take(&mut session.layouts.asked);
         if let Some(clicked) = &clicked {
             session.close_unpinned_editors(clicked);

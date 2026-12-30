@@ -13,11 +13,6 @@ fn ids(notes: &[Note], picked: &[usize]) -> BTreeSet<u32> {
     picked.iter().map(|i| notes[*i].id).collect()
 }
 
-/// Moves note starts onto the grid, keeping their lengths.
-pub fn quantize(notes: &mut [Note], selected: &BTreeSet<u32>, grid: f64) -> BTreeSet<u32> {
-    quantize_with(notes, selected, grid, &LayerSettings::default())
-}
-
 /// The feel a quantize pulls notes to: steps of its grid, written straight and played through a
 /// groove of their own (on top of the song's swing), or the grid's triplets.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -115,11 +110,7 @@ pub fn quantize_with(notes: &mut [Note], selected: &BTreeSet<u32>, grid: f64, se
 
 /// Stretches each note to where the next later note starts, so the line plays legato. Only the notes
 /// being edited count as "next", which lets one voice be tied without touching the rest.
-pub fn legato(notes: &mut [Note], selected: &BTreeSet<u32>) -> BTreeSet<u32> {
-    legato_with(notes, selected, 0.0)
-}
-
-/// Legato that stops `gap` beats before the next note, or overlaps it when `gap` is negative.
+/// It stops `gap` beats before the next note, or overlaps it when `gap` is negative.
 pub fn legato_with(notes: &mut [Note], selected: &BTreeSet<u32>, gap: f64) -> BTreeSet<u32> {
     let picked = chosen(notes, selected);
     let mut starts: Vec<f64> = picked.iter().map(|i| notes[*i].start).collect();
@@ -150,12 +141,6 @@ pub fn stretch(notes: &mut [Note], selected: &BTreeSet<u32>, factor: f64) -> BTr
         notes[i].length *= factor;
     }
     ids(notes, &picked)
-}
-
-/// Turns every chord (two or more notes starting together) into a rising arpeggio that steps through
-/// its pitches once per grid step for as long as the chord lasted. Single notes are left alone.
-pub fn arpeggiate(notes: &mut Vec<Note>, selected: &BTreeSet<u32>, grid: f64) -> BTreeSet<u32> {
-    arpeggiate_with(notes, selected, grid, &LayerSettings::default())
 }
 
 /// The order an arpeggio steps through a chord.
@@ -230,7 +215,9 @@ impl Direction {
     }
 }
 
-/// Arpeggiates chords in the settings' direction over its number of octaves, each step sounding for
+/// Turns every chord (two or more notes starting together) into an arpeggio that steps through its
+/// pitches once per grid step for as long as the chord lasted; single notes are left alone. It goes in
+/// the settings' direction over its number of octaves, each step sounding for
 /// its gate (a fraction of the step).
 pub fn arpeggiate_with(notes: &mut Vec<Note>, selected: &BTreeSet<u32>, grid: f64, settings: &LayerSettings) -> BTreeSet<u32> {
     let picked = chosen(notes, selected);
@@ -279,6 +266,39 @@ pub fn arpeggiate_with(notes: &mut Vec<Note>, selected: &BTreeSet<u32>, grid: f6
     keep
 }
 
+/// Cuts each chosen note into steps of `grid` from where it starts, each sounding for `gate` (a
+/// fraction of the step) and with its part of the note's curves. What is left at the end is a step too.
+pub fn slice_with(notes: &mut Vec<Note>, selected: &BTreeSet<u32>, grid: f64, gate: f64) -> BTreeSet<u32> {
+    let picked = chosen(notes, selected);
+    let mut keep = ids(notes, &picked);
+    let mut next = fresh_note_id(notes);
+    for i in picked {
+        let steps = ((notes[i].length / grid - 1e-6).ceil() as usize).max(1);
+        let start = notes[i].start;
+        let mut rest = notes[i].clone();
+        for k in 1..=steps {
+            let mut step = if k < steps {
+                let (step, after) = rest.split_at(start + k as f64 * grid);
+                rest = after;
+                step
+            } else {
+                rest.clone()
+            };
+            if gate < 1.0 {
+                step = step.split_at(step.start + step.length * gate.max(0.05)).0;
+            }
+            if k == 1 {
+                notes[i] = step;
+            } else {
+                keep.insert(next);
+                notes.push(Note { id: next, ..step });
+                next = super::ids::next_inside(next + 1);
+            }
+        }
+    }
+    keep
+}
+
 /// Makes each chosen note slide into the pitch of the note after it (the nearest in pitch when a
 /// chord follows) over the last `glide` of its length, the way a 303 slide ties a line together. A
 /// note with a pitch curve of its own keeps it.
@@ -295,23 +315,84 @@ pub fn slide_with(notes: &mut [Note], selected: &BTreeSet<u32>, glide: f64) -> B
     ids(notes, &picked)
 }
 
+/// The chords among `picked`, one after another, each from its lowest note up: two or more notes that
+/// sound together, each starting less than `apart` beats after the one before it.
+fn chords(notes: &[Note], picked: &[usize], apart: f64) -> Vec<Vec<usize>> {
+    let mut order = picked.to_vec();
+    order.sort_by(|a, b| notes[*a].start.total_cmp(&notes[*b].start));
+    let mut chords: Vec<Vec<usize>> = Vec::new();
+    for i in order {
+        let start = notes[i].start;
+        match chords.last_mut().filter(|c| start - notes[c[c.len() - 1]].start < apart && c.iter().all(|k| notes[*k].end() > start)) {
+            Some(chord) => chord.push(i),
+            None => chords.push(vec![i]),
+        }
+    }
+    chords.retain(|c| c.len() > 1);
+    for chord in &mut chords {
+        chord.sort_by_key(|i| notes[*i].pitch);
+    }
+    chords
+}
+
+/// How far apart the notes of a chord that was strummed start at the most, in beats, to be taken for
+/// one by what is dragged.
+const STRUMMED: f64 = 0.125;
+
+/// The note at `index` of `notes` and those it is a chord with, strummed or not.
+pub fn chord_of(notes: &[Note], index: usize) -> BTreeSet<usize> {
+    let all: Vec<usize> = (0..notes.len()).collect();
+    chords(notes, &all, STRUMMED).into_iter().find(|c| c.contains(&index)).map_or_else(|| BTreeSet::from([index]), |c| c.into_iter().collect())
+}
+
+/// How far up its chord each of `notes` is, from 0, the lowest, to 1, the highest; none for one on its
+/// own. Where all are, how far along they are from the first to the last.
+pub fn ramp(notes: &[Note]) -> Vec<Option<f32>> {
+    let mut all: Vec<usize> = (0..notes.len()).collect();
+    let mut groups = chords(notes, &all, STRUMMED);
+    if groups.is_empty() && all.len() > 1 {
+        all.sort_by(|a, b| notes[*a].start.total_cmp(&notes[*b].start));
+        groups.push(all);
+    }
+    let mut places = vec![None; notes.len()];
+    for group in groups {
+        let last = (group.len() - 1) as f32;
+        for (k, i) in group.into_iter().enumerate() {
+            places[i] = Some(k as f32 / last);
+        }
+    }
+    places
+}
+
+/// Strums the chords of `notes` by hand: the one at `grabbed` starts `by` beats later (or earlier), the
+/// note at the far end of its chord stays, and the ones between are spread out evenly, in every chord
+/// alike. The notes still end where they did.
+pub fn strum_by(notes: &mut [Note], grabbed: usize, by: f64) {
+    let all: Vec<usize> = (0..notes.len()).collect();
+    let chords = chords(notes, &all, STRUMMED);
+    let Some((place, last)) = chords.iter().find_map(|c| Some((c.iter().position(|i| *i == grabbed)?, c.len() - 1))) else { return };
+    // From the lowest up where the note is in the upper half, else from the highest down.
+    let up = place * 2 >= last;
+    let far = if up { place } else { last - place } as f64 / last as f64;
+    for chord in chords {
+        let last = chord.len() - 1;
+        for (k, &i) in chord.iter().enumerate() {
+            let along = if up { k } else { last - k } as f64 / last as f64;
+            let n = &mut notes[i];
+            let end = n.end();
+            n.start = (n.start + by * along / far).min(end - n.length * 0.1).max(0.0);
+            n.length = end - n.start;
+        }
+    }
+}
+
 /// Spreads every chord (two or more notes starting together) out like a strum, each note `spread`
 /// beats after the one before it in the settings' direction (Up & Down alternates chord by chord),
 /// each louder or softer than the one before by the settings' ramp, up to it by the last. The notes
 /// still end where they did.
 pub fn strum_with(notes: &mut [Note], selected: &BTreeSet<u32>, settings: &LayerSettings) -> BTreeSet<u32> {
     let picked = chosen(notes, selected);
-    let mut chords: Vec<Vec<usize>> = Vec::new();
-    for &i in &picked {
-        match chords.iter_mut().find(|c| (notes[c[0]].start - notes[i].start).abs() < 1e-6) {
-            Some(chord) => chord.push(i),
-            None => chords.push(vec![i]),
-        }
-    }
-    chords.retain(|c| c.len() > 1);
-    chords.sort_by(|a, b| notes[a[0]].start.total_cmp(&notes[b[0]].start));
-    for (k, mut chord) in chords.into_iter().enumerate() {
-        chord.sort_by_key(|i| notes[*i].pitch);
+    for (k, mut chord) in chords(notes, &picked, 1e-6).into_iter().enumerate() {
         let mut seed = Seed::new(notes[chord[0]].start, 0, 0);
         settings.direction.strike(&mut chord, k % 2 == 1, || seed.next());
         let last = (chord.len() - 1) as f64;
@@ -377,8 +458,8 @@ impl Seed {
     }
 }
 
-/// What a note layer does to the notes under it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// What a note layer does to the notes under it, and what the note editor does to notes at once.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum LayerKind {
     Quantize,
     Arpeggiate,
@@ -386,10 +467,11 @@ pub enum LayerKind {
     Slide,
     Strum,
     Humanize,
+    Slice,
 }
 
 impl LayerKind {
-    pub const ALL: [LayerKind; 6] = [LayerKind::Quantize, LayerKind::Arpeggiate, LayerKind::Legato, LayerKind::Slide, LayerKind::Strum, LayerKind::Humanize];
+    pub const ALL: [LayerKind; 7] = [LayerKind::Quantize, LayerKind::Arpeggiate, LayerKind::Legato, LayerKind::Slide, LayerKind::Strum, LayerKind::Humanize, LayerKind::Slice];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -399,6 +481,7 @@ impl LayerKind {
             LayerKind::Slide => "slide",
             LayerKind::Strum => "strum",
             LayerKind::Humanize => "humanize",
+            LayerKind::Slice => "slice",
         }
     }
 
@@ -410,6 +493,7 @@ impl LayerKind {
             LayerKind::Slide => "Slide",
             LayerKind::Strum => "Strum",
             LayerKind::Humanize => "Humanize",
+            LayerKind::Slice => "Slice",
         }
     }
 
@@ -426,12 +510,13 @@ impl LayerKind {
             LayerKind::Slide => slide_with(notes, selected, settings.glide),
             LayerKind::Strum => strum_with(notes, selected, settings),
             LayerKind::Humanize => humanize_with(notes, selected, settings),
+            LayerKind::Slice => slice_with(notes, selected, grid, settings.gate),
         }
     }
 
     /// Whether it steps on a grid, the layer's own, which its label shows.
     pub fn gridded(self) -> bool {
-        matches!(self, LayerKind::Quantize | LayerKind::Arpeggiate)
+        matches!(self, LayerKind::Quantize | LayerKind::Arpeggiate | LayerKind::Slice)
     }
 }
 
@@ -469,7 +554,7 @@ pub struct LayerSettings {
     pub direction: Direction,
     /// Arpeggiate: how many octaves the arpeggio climbs through, from 1.
     pub octaves: u8,
-    /// Arpeggiate: how long each step sounds, as a fraction of the step.
+    /// Arpeggiate and Slice: how long each step sounds, as a fraction of the step.
     pub gate: f64,
     /// Legato: beats left free before the next note; negative overlaps it.
     pub gap: f64,
@@ -543,6 +628,11 @@ impl LayerSettings {
                     parts.push(format!("gate {:.0}%", self.gate * 100.0));
                 }
             }
+            LayerKind::Slice => {
+                if self.gate != d.gate {
+                    parts.push(format!("gate {:.0}%", self.gate * 100.0));
+                }
+            }
             LayerKind::Legato => {
                 if self.gap > 1e-9 {
                     parts.push(format!("gap {}", beats(self.gap)));
@@ -593,15 +683,16 @@ pub fn beats(length: f64) -> String {
 /// Where every layer acts, whatever its kind: on the notes starting inside `window` (song beats),
 /// and only there. Nothing it makes leaves the window: a note it would move out stays where it was,
 /// a note it lengthens or adds stops at the window's end (unless the note already went further),
-/// and a chord it replaces plays on as written from the end of the window.
-pub fn apply_in(kind: LayerKind, notes: &mut Vec<Note>, (a, b): (f64, f64), grid: f64, settings: &LayerSettings) {
+/// and a chord it replaces plays on as written from the end of the window. The same edit made to notes
+/// at once names those `picked`. Says which notes are there now for those it was made to.
+pub fn apply_in(kind: LayerKind, notes: &mut Vec<Note>, picked: Option<&BTreeSet<u32>>, (a, b): (f64, f64), grid: f64, settings: &LayerSettings) -> BTreeSet<u32> {
     let inside = |t: f64| t >= a - 1e-9 && t < b - 1e-9;
-    let before: std::collections::HashMap<u32, Note> = notes.iter().filter(|n| inside(n.start)).map(|n| (n.id, n.clone())).collect();
+    let before: std::collections::HashMap<u32, Note> = notes.iter().filter(|n| inside(n.start) && picked.is_none_or(|p| p.contains(&n.id))).map(|n| (n.id, n.clone())).collect();
     if before.is_empty() || b <= a {
-        return;
+        return BTreeSet::new();
     }
     let chosen: BTreeSet<u32> = before.keys().copied().collect();
-    let made = kind.apply(notes, &chosen, grid, settings);
+    let mut made = kind.apply(notes, &chosen, grid, settings);
     for n in notes.iter_mut().filter(|n| made.contains(&n.id)) {
         let old = before.get(&n.id);
         if let Some(old) = old.filter(|_| !inside(n.start)) {
@@ -622,13 +713,15 @@ pub fn apply_in(kind: LayerKind, notes: &mut Vec<Note>, (a, b): (f64, f64), grid
         notes.push(Note { id: next, ..old.split_at(b).1 });
         next = super::ids::next_inside(next + 1);
     }
+    made.retain(|id| notes.iter().any(|n| n.id == *id));
+    made
 }
 
 /// Runs a clip's layers, in order, over the notes its slices play: each takes what the ones before
 /// it made.
 pub fn apply_layers(layers: &[NoteLayer], mut notes: Vec<Note>) -> Vec<Note> {
     for layer in layers.iter().filter(|l| l.enabled) {
-        apply_in(layer.kind, &mut notes, (layer.start, layer.end), layer.grid, &layer.settings);
+        apply_in(layer.kind, &mut notes, None, (layer.start, layer.end), layer.grid, &layer.settings);
     }
     notes
 }
@@ -665,29 +758,34 @@ pub fn layer_results(midi: &super::MidiData, (a, b): (f64, f64)) -> Vec<LayerRes
     let mut laid = if midi.slices.is_empty() { midi.comped() } else { midi.slices.notes(&midi.comped(), a, b) };
     laid.sort_by(|x, y| x.start.total_cmp(&y.start));
     let result = layered(&midi.layers, laid.clone());
-    let at = |n: &Note| {
-        let from = laid.partition_point(|o| o.start < n.start - 1e-6);
-        laid[from..].iter().take_while(|o| o.start <= n.start + 1e-6).cloned().collect::<Vec<_>>()
-    };
-    let placed = |o: &Note, n: &Note| o.pitch == n.pitch && (o.length - n.length).abs() < 1e-6 && o.slide == n.slide;
-    let sounds = |o: &Note, n: &Note| placed(o, n) && o.velocity == n.velocity && o.pan == n.pan && o.pressure == n.pressure && o.timbre == n.timbre;
     let layers = &midi.layers;
     let source = |n: &Note| {
         let inside = layers.iter().rposition(|l| on(l) && n.start >= l.start - 1e-9 && n.start < l.end - 1e-9);
         let distance = |l: &NoteLayer| if n.start < l.start { l.start - n.start } else { n.start - l.end };
         inside.or_else(|| (0..layers.len()).filter(|k| on(&layers[*k])).min_by(|a, b| distance(&layers[*a]).total_cmp(&distance(&layers[*b])))).unwrap_or(0)
     };
+    changed(&laid, result).map(|(note, moved)| LayerResult { layer: source(&note), moved, note }).collect()
+}
+
+/// The notes of `result` that weren't there in `laid` (sorted by start), each with whether it plays
+/// somewhere else (see `LayerResult::moved`).
+pub fn changed(laid: &[Note], result: Vec<Note>) -> impl Iterator<Item = (Note, bool)> {
+    let at = |n: &Note| {
+        let from = laid.partition_point(|o| o.start < n.start - 1e-6);
+        laid[from..].iter().take_while(|o| o.start <= n.start + 1e-6).cloned().collect::<Vec<_>>()
+    };
+    let placed = |o: &Note, n: &Note| o.pitch == n.pitch && (o.length - n.length).abs() < 1e-6 && o.slide == n.slide;
+    let sounds = move |o: &Note, n: &Note| placed(o, n) && o.velocity == n.velocity && o.pan == n.pan && o.pressure == n.pressure && o.timbre == n.timbre;
     result
         .into_iter()
-        .filter_map(|n| {
+        .filter_map(move |n| {
             let there = at(&n);
             if there.iter().any(|o| sounds(o, &n)) {
                 return None;
             }
             let moved = !there.iter().any(|o| placed(o, &n));
-            Some(LayerResult { layer: source(&n), moved, note: n })
+            Some((n, moved))
         })
-        .collect()
 }
 
 /// Writes layer `index` of a clip into what it plays (inside its range of the content) and removes
@@ -722,7 +820,7 @@ pub fn bake_layer(midi: &mut super::MidiData, index: usize, within: Option<(f64,
     }
     let run = |notes: &mut Vec<Note>| {
         for l in &baked {
-            apply_in(l.kind, notes, (a.max(l.start), b.min(l.end)), l.grid, &l.settings);
+            apply_in(l.kind, notes, None, (a.max(l.start), b.min(l.end)), l.grid, &l.settings);
         }
     };
     if midi.slices.is_empty() {
@@ -760,6 +858,18 @@ pub fn layers_above(layers: &[NoteLayer], index: usize, (a, b): (f64, f64)) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn quantize(notes: &mut [Note], selected: &BTreeSet<u32>, grid: f64) -> BTreeSet<u32> {
+        quantize_with(notes, selected, grid, &LayerSettings::default())
+    }
+
+    fn legato(notes: &mut [Note], selected: &BTreeSet<u32>) -> BTreeSet<u32> {
+        legato_with(notes, selected, 0.0)
+    }
+
+    fn arpeggiate(notes: &mut Vec<Note>, selected: &BTreeSet<u32>, grid: f64) -> BTreeSet<u32> {
+        arpeggiate_with(notes, selected, grid, &LayerSettings::default())
+    }
 
     fn notes(spec: &[(u8, f64, f64)]) -> Vec<Note> {
         spec.iter().enumerate().map(|(i, &(pitch, start, length))| Note { id: i as u32 + 1, ..Note::new(pitch, start, length, 0.8) }).collect()
@@ -802,6 +912,64 @@ mod tests {
         assert_eq!(picked.len(), 5);
         let unique: BTreeSet<u32> = n.iter().map(|x| x.id).collect();
         assert_eq!(unique.len(), n.len(), "every note keeps a distinct id");
+    }
+
+    #[test]
+    fn a_chord_is_strummed_by_the_note_pulled_and_can_be_again() {
+        let near = |n: &[Note], want: [f64; 3]| assert!(n.iter().zip(want).all(|(n, w)| (n.start - w).abs() < 1e-9 && (n.end() - 2.0).abs() < 1e-9), "{:?}", shape(n));
+        let chord = notes(&[(60, 1.0, 1.0), (64, 1.0, 1.0), (67, 1.0, 1.0)]);
+        // The highest pulled: up from the lowest. The lowest: down from the highest.
+        let mut up = chord.clone();
+        strum_by(&mut up, 2, 0.1);
+        near(&up, [1.0, 1.05, 1.1]);
+        let mut down = chord.clone();
+        strum_by(&mut down, 0, 0.1);
+        near(&down, [1.1, 1.05, 1.0]);
+        // It is a chord still, and put back.
+        strum_by(&mut up, 2, -0.1);
+        near(&up, [1.0, 1.0, 1.0]);
+        // Never past its end, and a line of notes is no chord.
+        strum_by(&mut down, 0, 9.0);
+        assert!(down.iter().all(|n| n.length > 0.0));
+        let line = notes(&[(60, 0.0, 0.5), (64, 0.5, 0.5)]);
+        let mut same = line.clone();
+        strum_by(&mut same, 1, 0.1);
+        assert_eq!(same, line);
+        assert_eq!(ramp(&chord), [Some(0.0), Some(0.5), Some(1.0)]);
+        assert_eq!(ramp(&line), [Some(0.0), Some(1.0)]);
+        assert_eq!(chord_of(&chord, 1).len(), 3);
+    }
+
+    #[test]
+    fn slicing_cuts_notes_into_steps_from_where_they_start() {
+        let mut n = notes(&[(60, 0.1, 1.0), (62, 2.0, 0.6), (64, 3.0, 0.25), (65, 4.0, 1.0)]);
+        let made = slice_with(&mut n, &BTreeSet::from([1, 2, 3]), 0.25, 1.0);
+        let near = |got: Vec<(u8, f64, f64)>, want: &[(u8, f64, f64)]| {
+            assert_eq!(got.len(), want.len(), "{got:?}");
+            assert!(got.iter().zip(want).all(|(g, w)| g.0 == w.0 && (g.1 - w.1).abs() < 1e-9 && (g.2 - w.2).abs() < 1e-9), "{got:?}");
+        };
+        near(shape(&n), &[(60, 0.1, 0.25), (60, 0.35, 0.25), (60, 0.6, 0.25), (60, 0.85, 0.25), (62, 2.0, 0.25), (62, 2.25, 0.25), (62, 2.5, 0.1), (64, 3.0, 0.25), (65, 4.0, 1.0)]);
+        assert_eq!(made.len(), 8);
+        assert_eq!(n.iter().map(|x| x.id).collect::<BTreeSet<_>>().len(), n.len(), "every note keeps a distinct id");
+        let mut gated = notes(&[(60, 0.0, 0.5)]);
+        slice_with(&mut gated, &BTreeSet::new(), 0.25, 0.5);
+        near(shape(&gated), &[(60, 0.0, 0.125), (60, 0.25, 0.125)]);
+    }
+
+    #[test]
+    fn an_edit_made_at_once_is_what_a_layer_there_does_to_the_notes_picked() {
+        for kind in LayerKind::ALL {
+            let all = notes(&[(60, 0.1, 1.0), (64, 0.1, 1.0), (67, 0.1, 1.0), (60, 1.3, 0.5), (62, 2.0, 2.0)]);
+            let settings = LayerSettings::default();
+            let layered = apply_layers(&[NoteLayer::new(Uid(1), kind, 0.0, 8.0, 0.25)], all.clone());
+            let mut at_once = all.clone();
+            let made = apply_in(kind, &mut at_once, Some(&(1..=5).collect()), (0.0, 8.0), 0.25, &settings);
+            assert_eq!(at_once, layered, "{}", kind.key());
+            assert_eq!(made.len(), at_once.len());
+            let mut one = all.clone();
+            apply_in(kind, &mut one, Some(&BTreeSet::from([4])), (0.0, f64::INFINITY), 0.25, &settings);
+            assert!(all.iter().filter(|n| n.id != 4).all(|n| one.contains(n)), "{} leaves those not picked", kind.key());
+        }
     }
 
     #[test]

@@ -335,6 +335,7 @@ fn layers(app: &mut App, _: &egui::Context, args: &Args) -> Did {
         let settings = match l.kind {
             LayerKind::Quantize => json!({ "strength": s.strength, "ends": s.ends, "pattern": s.pattern.key(), "accent": s.accent }),
             LayerKind::Arpeggiate => json!({ "direction": s.direction.key(), "octaves": s.octaves, "gate": s.gate }),
+            LayerKind::Slice => json!({ "gate": s.gate }),
             LayerKind::Legato => json!({ "gap": s.gap }),
             LayerKind::Slide => json!({ "glide": s.glide }),
             LayerKind::Strum => json!({ "spread": s.spread, "direction": s.direction.key(), "ramp": s.ramp }),

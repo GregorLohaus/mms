@@ -781,7 +781,7 @@ impl AudioEditor {
             }
         }
 
-        let editing = matches!(session.tool, Tool::Pointer | Tool::Pen);
+        let editing = session.tool == Tool::Pointer || session.tool.draws();
         if editing
             && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())

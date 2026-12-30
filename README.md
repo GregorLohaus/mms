@@ -481,7 +481,7 @@ Writes, changes and deletes the notes of a MIDI clip, and says how the piano rol
 | `add clip notes` | writes notes; gives their ids |
 | `set clip changes` | changes what is given of notes |
 | `remove clip note_ids` | deletes notes |
-| `stretch clip factor [note_ids]` | makes notes and the gaps between them longer or shorter together, from where the first starts, as stretching a clip of sound does |
+| `stretch clip factor [note_ids]` | makes notes and the gaps between them longer or shorter together, from where the first starts |
 | `cut clip note at` | cuts a note in two; gives the second one's id |
 | `express clip note expression [curve]` | draws how a note's pitch, pressure or timbre changes while it sounds |
 | `show_lane lane` | picks what the bars under the notes are |
@@ -492,7 +492,7 @@ Writes, changes and deletes the notes of a MIDI clip, and says how the piano rol
 - `clip`: A clip's id
 - `notes`: The notes to write: `pitch start length [velocity] [pan]` each
 - `changes`: Each note with what is to be different of it: `note [pitch] [start] [length] [velocity] [pan]` each
-- `note_ids`: For remove: Which notes, by their ids. For stretch: Which notes, by their ids; without it the selected ones, or else all
+- `note_ids`: Which notes, by their ids; where it may be left out, the selected ones, or else all
 - `factor`: How many times as long: 2 is twice, 0.5 half
 - `note`: A note's id in its clip (get_clips notes)
 - `at`: Where in the clip (in beats of the content)
@@ -522,7 +522,7 @@ Puts effects over a stretch of a MIDI clip's notes that change what plays and le
 - `start`: Where it starts (in beats of the content)
 - `end`: Where it ends (in beats of the content)
 - `grid`: How far apart its steps are: 0.25 is a sixteenth (in beats)
-- `note_ids`: Which notes, by their ids; without it the selected ones, or else all
+- `note_ids`: Which notes, by their ids; where it may be left out, the selected ones, or else all
 - `strength`: quantize: how far notes go to the grid
 - `ends`: quantize: the ends of notes too
 - `pattern`: quantize: where the grid's steps are

@@ -658,6 +658,18 @@ struct Effects<'a> {
 }
 
 impl Sinks {
+    /// Tells the app whether the device in `slot` rests, when that changed.
+    fn rest(&self, slot: &mut DeviceSlot) {
+        if self.rests.on() {
+            let id = slot.id;
+            slot.rest.tell(|resting| {
+                let mut there = false;
+                self.rests.with(|tx| there = tx.push((id, resting)).is_ok());
+                there
+            });
+        }
+    }
+
     fn scope(&self, id: Uid, gather: &mut super::scope::Gather, block: &Block, ctx: &Context) {
         if let Ok(mut scopes) = self.scopes.lock() {
             scopes.feed(id, gather, block, ctx);
@@ -755,7 +767,7 @@ impl Effects<'_> {
                     });
                 }
                 if live
-                    && let Some(p) = fx.probe()
+                    && let Some(p) = if slot.rest.resting() { fx.probe_resting(ctx) } else { fx.probe() }
                 {
                     self.sinks.probes.push((slot.id, p));
                 }
@@ -785,9 +797,11 @@ impl Effects<'_> {
                 } else {
                     plugin.process(ctx, self.notes.as_slice(), &slot.values, block, slot.sidechain.map(|_| &slot.key))
                 }
+                slot.rest.set_resting(plugin.resting());
             }
             _ => {}
         }
+        self.sinks.rest(slot);
     }
 
     /// Gives an instrument its pattern, kit or zones and the block's expressions.
@@ -935,6 +949,8 @@ struct Sinks {
     /// The Scope devices' sound, for the Scope panel.
     scopes: Mutex<super::scope::Tap>,
     probes: Sink<(Uid, super::Probe)>,
+    /// Which devices rest from now on and which no longer do.
+    rests: Sink<(Uid, bool)>,
     taps: Sink<Tapped>,
     /// Watched devices' grains, for their pictures.
     grains: Sink<(Uid, usize, super::grains::GrainView)>,
@@ -1083,6 +1099,7 @@ fn play_devices(ti: usize, track: &mut TrackSnapshot, effects: &mut Effects, ctx
             }
             _ => effects.run(j, slot, ctx, &mut state.block, taps),
         }
+        effects.sinks.rest(slot);
         project(slot, ctx, reports);
         // Each output through the parallel chain on it, then lined up and mixed in.
         let Some(mut blocks) = outputs else { continue };
@@ -1664,6 +1681,10 @@ impl Renderer {
 
     pub fn connect_probes(&mut self, probes: Producer<(Uid, super::Probe)>) {
         self.sinks.probes = probes.into();
+    }
+
+    pub fn connect_rests(&mut self, rests: Producer<(Uid, bool)>) {
+        self.sinks.rests = rests.into();
     }
 
     pub fn connect_grains(&mut self, grains: Producer<(Uid, usize, super::grains::GrainView)>) {

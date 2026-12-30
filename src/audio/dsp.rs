@@ -357,6 +357,10 @@ pub trait Effect: Send {
     fn rests(&self, _ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
         Some(super::rest::After::fed(0.5))
     }
+    /// What it is doing while it rests, for its picture.
+    fn probe_resting(&self, _ctx: &Context) -> Option<super::Probe> {
+        self.probe()
+    }
     /// It runs again after it rested for `samples`, for an effect that counts what goes by.
     fn rested(&mut self, _samples: u32) {}
     /// The device's cycle, for an effect shaped by one; given before each block.
@@ -542,6 +546,10 @@ pub trait PluginProcessor: Send {
     }
     /// Whether it said, when it last ran, that it needn't until something new comes to it.
     fn sleeps(&self) -> bool {
+        false
+    }
+    /// Whether it rests: it wasn't run for the last block, or only looked in on (`plugin::resting`).
+    fn resting(&self) -> bool {
         false
     }
     /// Whether it asked to be run since it was last asked this.

@@ -2552,9 +2552,10 @@ pub fn add_card(ui: &Ui, id_salt: impl std::hash::Hash, rect: Rect, name: &str, 
 
 /// Something folded to a strip `FOLDED_W` wide (a device, its modulators), `id_salt` telling it
 /// from others, filling `rect`: its fold arrow at the top, then the cells `add` puts under it, one
-/// row high, then `text` running down the rest, dim when `dim` (a device switched off). Says how its
+/// row high, then `text` running down the rest, dim when `dim` (a device switched off), and a moon at its
+/// foot when it is `resting`. Says how its
 /// arrow and its text were used: either clicked unfolds it, and its text may be dragged.
-pub fn folded_strip(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, text: &str, dim: bool, add: impl FnOnce(&mut Ui)) -> (Response, Response) {
+pub fn folded_strip(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, text: &str, dim: bool, resting: bool, add: impl FnOnce(&mut Ui)) -> (Response, Response) {
     let mut strip = ui.new_child(egui::UiBuilder::new().id_salt(id_salt).max_rect(rect).layout(egui::Layout::top_down_justified(egui::Align::Center)));
     strip.set_clip_rect(rect.intersect(ui.clip_rect()));
     strip.spacing_mut().item_spacing = vec2(-1.0, -1.0);
@@ -2562,7 +2563,12 @@ pub fn folded_strip(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, text
     let arrow = fold_button(&strip, cell, arrow, true);
     add(&mut strip);
     let top = strip.min_rect().bottom() - 1.0;
-    let room = Rect::from_min_max(pos2(rect.left(), top), rect.max);
+    let foot = if resting { theme::ROW_H } else { 0.0 };
+    let room = Rect::from_min_max(pos2(rect.left(), top), rect.max - vec2(0.0, foot));
+    if resting {
+        let moon = Rect::from_min_max(pos2(rect.left(), room.bottom()), rect.max);
+        resting_mark(&strip, moon, &strip.interact(moon, strip.id().with("resting"), Sense::hover()));
+    }
     let label = strip.interact(room, strip.id().with("folded_label"), Sense::click_and_drag());
     label.widget_info(|| WidgetInfo::labeled(WidgetType::Button, strip.is_enabled(), text));
     let painter = strip.painter_at(room);
@@ -2570,7 +2576,7 @@ pub fn folded_strip(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, text
         painter.rect_filled(room, 0.0, hover_tint());
     }
     // Turned a quarter clockwise, reading down, cut short with "…" where it runs out of room.
-    let color = if dim && !label.hovered() { theme::text_dim() } else { theme::text() };
+    let color = if (dim || resting) && !label.hovered() { theme::text_dim() } else { theme::text() };
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), egui::TextStyle::Button.resolve(ui.style()), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width((room.height() - 16.0).max(0.0));
     let galley = ui.fonts_mut(|f| f.layout_job(job));
@@ -2637,6 +2643,30 @@ pub fn unheard(ui: &mut Ui, off: bool) {
         ui.multiply_opacity(UNHEARD);
     }
 }
+
+/// How much is left of the colours of what rests.
+const RESTING: f32 = 0.35;
+
+/// The colour of what is told by `color` while it is at work, `resting` or not.
+pub fn at_work(color: Color32, resting: bool) -> Color32 {
+    if resting { color.gamma_multiply(RESTING) } else { color }
+}
+
+/// A moon at the end of a row: what the row names rests, it isn't run.
+pub fn resting_cell(ui: &mut Ui) {
+    let (cell, mark) = ui.allocate_exact_size(vec2(theme::ROW_H, theme::ROW_H), Sense::hover());
+    resting_mark(ui, cell, &mark);
+}
+
+/// The moon of a `resting_cell` in `rect`, which `area` is over.
+fn resting_mark(ui: &Ui, rect: Rect, area: &Response) {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, MOON, font, theme::accent());
+    name_area(area, "Resting");
+    area.clone().on_hover_text("Resting: nothing goes into it and nothing is left in it to be heard, so it takes no processing until something comes");
+}
+
+const MOON: &str = "🌙";
 
 /// A title (a window's, a card's) in the rest of its row, dim when what it names is off.
 pub fn title_cell(ui: &mut Ui, title: &str, on: bool) -> Response {

@@ -1281,6 +1281,9 @@ impl App {
         if self.session.probes_seen.values().sum::<u64>() != probes {
             ctx.request_repaint();
         }
+        if self.audio.take_rests(&mut self.session.resting) {
+            ctx.request_repaint();
+        }
         // Devices whose editors show what they hear (a spectrum), their grains (a Polysynth, a Sampler), their
         // bands or the notes that go through them (a note effect).
         let watched: Vec<crate::model::Uid> = self

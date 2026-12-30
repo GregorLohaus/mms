@@ -143,6 +143,10 @@ impl PluginProcessor for Resting {
         self.processor.stop();
     }
 
+    fn resting(&self) -> bool {
+        self.rest.resting()
+    }
+
     fn midi(&mut self, message: [u8; 3]) {
         self.given = true;
         self.processor.midi(message);

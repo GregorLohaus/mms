@@ -385,11 +385,20 @@ impl Clock {
         news
     }
 
+    /// Whether the song goes on to `ctx` from the last block it was told of as it did then, with those
+    /// between skipped or not.
+    pub(super) fn goes_on(&self, ctx: &Context) -> bool {
+        let Some((beat, frame)) = self.expected.filter(|(_, frame)| *frame <= ctx.frame) else { return false };
+        let ahead = beat + (ctx.frame - frame) as f64 * self.pace - ctx.beat;
+        ctx.playing == self.playing && ctx.swing == self.swing && ctx.beats_per_sample.max(1e-12) == self.pace && ahead.abs() <= self.pace * 2.0 + 1e-9
+    }
+
     /// Goes on `samples` later, as if it had been told of each block.
     pub(super) fn skip(&mut self, samples: u64) {
         if let Some((beat, frame)) = &mut self.expected {
             *beat += samples as f64 * self.pace;
             *frame += samples;
+            self.beat = *beat;
         }
         self.before = (0.0, 0);
     }

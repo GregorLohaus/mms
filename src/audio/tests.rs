@@ -2732,6 +2732,47 @@ fn a_device_reports_what_it_hears_with_the_song_stopped_and_then_falls_quiet() {
     assert_eq!(count(&mut probes), 0, "and once it has died away the device falls quiet");
 }
 
+/// The devices of a track whose clip is muted rest while the song plays, and the app is told so; a note
+/// has them all run, and once that has died away they rest again.
+#[test]
+fn devices_with_nothing_to_play_rest_and_say_so() {
+    let mut project = Project::empty();
+    let track = project.add_track("Keys");
+    let mut clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 32.0);
+    if let crate::model::ClipContent::Midi(m) = &mut clip.content {
+        m.add(crate::model::Note::new(60, 0.0, 32.0, 0.8));
+    }
+    clip.muted = true;
+    project.track_mut(track).unwrap().clips.push(clip);
+    let mut chain = HashSet::new();
+    for (name, preset) in [("Polysynth", "Keys"), ("Chorus", "Ensemble"), ("Beat Repeat", "Backwards Answer"), ("Time", "Half Speed")] {
+        let id = project.new_id();
+        let mut device = Device::create(name, id).unwrap();
+        crate::presets::built_in(name).iter().find(|p| p.name == preset).unwrap().apply(&mut device);
+        project.track_mut(track).unwrap().devices.push(device);
+        chain.insert(id);
+    }
+    let mut live = LiveRig::new(&project, Some(track), false);
+    let (tx, mut rx) = rtrb::RingBuffer::new(64);
+    live.rig.renderer.connect_rests(tx);
+    let mut resting = HashSet::new();
+    let mut told = |resting: &mut HashSet<Uid>| while let Ok((id, rests)) = rx.pop() {
+        if rests { resting.insert(id) } else { resting.remove(&id) };
+    };
+    live.rig.commands.push(Command::Play { count_in: 0.0 }).ok();
+    live.rig.run(4.0);
+    told(&mut resting);
+    assert_eq!(resting, chain, "all of them rest while the song plays");
+    live.note(60, 0.9);
+    live.rig.run(0.5);
+    told(&mut resting);
+    assert!(resting.is_empty(), "a note has them all run: {resting:?}");
+    live.note(60, 0.0);
+    live.rig.run(25.0);
+    told(&mut resting);
+    assert_eq!(resting, chain, "and after it they rest again");
+}
+
 /// A project whose first track has a clip of `kind` on the timeline sounding low (a 220 Hz file, or
 /// A2 on its Polysynth) all through, and a slot of `kind` sounding high (880 Hz, A5), two beats long;
 /// with the files for both in the rig.

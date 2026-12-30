@@ -1017,6 +1017,8 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
         let cards = place(&items(track, &session.open_outputs, size.y, bars, &arriving_on(track_id, session)), flow, pos2(0.0, 0.0), size, &height);
         let content = cards.iter().fold(Rect::NOTHING, |r, c| r.union(c.1));
         let mut measured = std::collections::HashMap::new();
+        // Whether a device is run now.
+        let mut works = false;
         let dragging = egui::DragAndDrop::payload::<DeviceDrag>(ui.ctx()).map(|p| p.0);
         if let Some(device) = dragging.and_then(|i| track.devices.get(i)) {
             widgets::drag_label(ui.ctx(), &device.name, kind_color(device.kind));
@@ -1092,8 +1094,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                 (d.id, d.kind, d.name.clone(), d.plugin.as_ref().map(|p| p.format))
                             };
                             let accent = kind_color(kind);
+                            // One that is off isn't run either, and looks it.
+                            let resting = track.devices[index].enabled && session.resting.contains(&id);
+                            works |= track.devices[index].enabled && !resting && matches!(kind, DeviceKind::Instrument | DeviceKind::AudioFx);
                             session.people.place_whole(ui, On::Device(id), rect, ui.clip_rect());
-                            let top = if dragging == Some(index) { theme::select() } else { accent };
+                            let top = if dragging == Some(index) { theme::select() } else { widgets::at_work(accent, resting) };
                             let picked = Pick::By(session.selection.devices.contains(&id));
                             let adds = keymap::active(ui, keymap::Action::AddToSelection);
                             // Its title clicked, or Shift-clicked a folded device's name, which a
@@ -1104,7 +1109,7 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                             if folded && flow == Flow::Across {
                                 // A strip: its arrow, its switch and its name, which unfolds it or drags it.
                                 let mut enabled = track.devices[index].enabled;
-                                let (arrow, label) = widgets::folded_strip(ui, ("folded_device", id), rect, &name, !enabled, |ui| {
+                                let (arrow, label) = widgets::folded_strip(ui, ("folded_device", id), rect, &name, !enabled, resting, |ui| {
                                     if widgets::fill_segment_in(ui, enabled, "I", accent).on_hover_text("Enable").clicked() {
                                         enabled = !enabled;
                                     }
@@ -1153,8 +1158,11 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                                                     super::modulators::fold(device, shown, session);
                                                 }
                                             }
+                                            if resting {
+                                                widgets::resting_cell(ui);
+                                            }
                                         });
-                                        let title = widgets::title_handle(ui, &name, enabled, DeviceDrag(index)).on_hover_text("Click to put another in its place, Shift-click to pick more; drag to reorder");
+                                        let title = widgets::title_handle(ui, &name, enabled && !resting, DeviceDrag(index)).on_hover_text("Click to put another in its place, Shift-click to pick more; drag to reorder");
                                         named |= title.clicked();
                                         // Picking several, it opens nothing over them.
                                         if !(title.clicked() && adds)
@@ -1338,6 +1346,10 @@ pub fn show(ui: &mut Ui, project: &mut Project, session: &mut Session, plugins: 
                 }
             }
         });
+        if works {
+            // With the song stopped it comes to rest while nothing else moves.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
         // Down a tall panel the cards take the heights they measured, from the next frame on.
         if flow == Flow::Down {
             if measured.iter().any(|(item, h)| known.get(item).is_none_or(|k| (k - h).abs() > 0.5)) {

@@ -154,6 +154,7 @@ impl App {
             "plugin": d.plugin.as_ref().map(|p| p.format.key()),
             "params": d.params.len(),
             "off": !d.enabled,
+            "resting": d.enabled && self.session.resting.contains(&d.id),
             "stands_in_for": d.stands_in_for.map(|o| o.0),
             "not_needed_here": d.stands_in_for.is_some() && !d.on(),
             "on_output": d.branch.map(|b| json!({ "device": b.source.0, "output": b.output + 1 })),

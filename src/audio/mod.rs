@@ -465,6 +465,7 @@ struct Running {
     scopes: rtrb::Consumer<scope::Point>,
     metered: rtrb::Consumer<[f32; 2]>,
     probes: rtrb::Consumer<(Uid, Probe)>,
+    rests: rtrb::Consumer<(Uid, bool)>,
     taps: rtrb::Consumer<Tapped>,
     grains: rtrb::Consumer<(Uid, usize, grains::GrainView)>,
     /// What the Audio modulators and the Visualizers heard.
@@ -1020,6 +1021,21 @@ impl AudioEngine {
         self.running.as_ref().map(|r| r.sample_rate)
     }
 
+    /// Brings `out`, the devices that rest, up to date, and says whether that changed it: nothing goes
+    /// into them and nothing is left in them to be heard, so they aren't run (`rest`).
+    pub fn take_rests(&mut self, out: &mut HashSet<Uid>) -> bool {
+        let Some(running) = &mut self.running else {
+            let any = !out.is_empty();
+            out.clear();
+            return any;
+        };
+        let mut changed = false;
+        while let Ok((id, resting)) = running.rests.pop() {
+            changed |= if resting { out.insert(id) } else { out.remove(&id) };
+        }
+        changed
+    }
+
     /// Takes the probes the devices sent, counting them in `seen` and noting in `heard` when each
     /// device last sent one.
     pub fn take_probes(&mut self, out: &mut HashMap<Uid, std::collections::VecDeque<Probe>>, seen: &mut HashMap<Uid, u64>, heard: &mut HashMap<Uid, std::time::Instant>, keep: usize) {
@@ -1414,6 +1430,8 @@ fn engine(rate: u32, channels: u16, parts: &Parts) -> (Renderer, Opened) {
     renderer.connect_metered(metered_tx);
     let (probes_tx, probes_rx) = rtrb::RingBuffer::new(16384);
     renderer.connect_probes(probes_tx);
+    let (rests_tx, rests_rx) = rtrb::RingBuffer::new(4096);
+    renderer.connect_rests(rests_tx);
     let (taps_tx, taps_rx) = rtrb::RingBuffer::new(1 << 16);
     renderer.connect_taps(taps_tx);
     let (grains_tx, grains_rx) = rtrb::RingBuffer::new(256);
@@ -1443,6 +1461,7 @@ fn engine(rate: u32, channels: u16, parts: &Parts) -> (Renderer, Opened) {
         scopes: scopes_rx,
         metered: metered_rx,
         probes: probes_rx,
+        rests: rests_rx,
         taps: taps_rx,
         grains: grains_rx,
         heard,

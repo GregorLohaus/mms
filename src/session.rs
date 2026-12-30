@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -758,6 +758,8 @@ pub struct Session {
     pub scope_panel: crate::ui::scope::ScopePanel,
     pub meters_panel: crate::ui::meters::MetersPanel,
     pub probes: HashMap<Uid, std::collections::VecDeque<crate::audio::Probe>>,
+    /// The devices that rest: nothing goes into them and nothing comes out, so they aren't run.
+    pub resting: HashSet<Uid>,
     /// How many probes each device has sent in total, so scopes can group them by a fixed count.
     pub probes_seen: HashMap<Uid, u64>,
     /// When each device last sent a probe.
@@ -987,6 +989,7 @@ impl Default for Session {
             scope_panel: Default::default(),
             meters_panel: Default::default(),
             probes: HashMap::new(),
+            resting: HashSet::new(),
             probes_seen: HashMap::new(),
             probes_heard: HashMap::new(),
             taps: HashMap::new(),

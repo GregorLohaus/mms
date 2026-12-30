@@ -58,12 +58,16 @@ pub struct Rest {
     slept: u32,
     /// How many samples it is still to be run for as a new one.
     sets_up: u32,
+    /// Whether it rests now, also while it is run now and then to catch up; and what the app was told
+    /// of that last, if anything.
+    resting: bool,
+    told: Option<bool>,
 }
 
 /// One that was never given anything, with nothing in it to wait for.
 impl Default for Rest {
     fn default() -> Self {
-        Self { fed: u32::MAX, heard: u32::MAX, catches_up: 0, slept: 0, sets_up: SETS_UP }
+        Self { fed: u32::MAX, heard: u32::MAX, catches_up: 0, slept: 0, sets_up: SETS_UP, resting: false, told: None }
     }
 }
 
@@ -91,6 +95,7 @@ impl Rest {
 
     /// Whether it rests in this slice, which brings it something or not (`fed`).
     pub fn rests(&mut self, fed: bool, after: Option<After>, ctx: &Context) -> bool {
+        self.resting = false;
         let Some(after) = after.filter(|_| !fed) else {
             self.fed = 0;
             return false;
@@ -98,12 +103,29 @@ impl Rest {
         if self.sets_up > 0 || !self.due(after, ctx.sample_rate) {
             return false;
         }
+        self.resting = true;
         if self.catches_up > 0 && (ctx.frame / SLICE as u64).is_multiple_of(EVERY) {
             self.catches_up -= 1;
             return false;
         }
         self.slept = self.slept.saturating_add(ctx.len as u32);
         true
+    }
+
+    pub fn resting(&self) -> bool {
+        self.resting
+    }
+
+    /// The same of one that keeps count itself: a plugin.
+    pub fn set_resting(&mut self, resting: bool) {
+        self.resting = resting;
+    }
+
+    /// Whether it rests, where that is news to the app; `tell` says whether that got there.
+    pub fn tell(&mut self, tell: impl FnOnce(bool) -> bool) {
+        if self.told != Some(self.resting) && tell(self.resting) {
+            self.told = Some(self.resting);
+        }
     }
 
     /// It is about to run: for how many samples it has not been, just before.

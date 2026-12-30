@@ -46,6 +46,8 @@ const PAST: f64 = 1e-9;
 const NEAR: f64 = 1e-3;
 /// Nearer than this, in beats, two lines are one.
 const APART: f64 = 2e-6;
+/// How long before what it caught a repeat reads the tape at most, in seconds: to fade in over.
+const BEFORE: f64 = 0.2;
 /// Quieter than this, in dB, a repeat is silence.
 const SILENT: f64 = -90.0;
 
@@ -204,6 +206,8 @@ pub struct BeatRepeat {
     /// The next place it may catch, as written and as heard, and up to where that has been settled.
     line: (f64, f64),
     settled: f64,
+    /// How many samples were written when a sound last came in.
+    sounded: f64,
     /// The first sample heard since the song was started or stopped.
     first: f64,
     /// Whether Hold is on; where a hold just pressed catches, as written, and from which sample on
@@ -216,8 +220,9 @@ pub struct BeatRepeat {
     beside: Swap,
     alone: Swap,
     tone: Tone,
-    /// The settings a block before, for when the grid is changed.
+    /// The settings a block before, for when the grid is changed, and how long its fades are.
     was: Option<Settings>,
+    smooth: f64,
     glides: Glides,
     last: Option<super::Probe>,
 }
@@ -236,6 +241,7 @@ impl BeatRepeat {
             voice: None,
             line: (f64::INFINITY, f64::INFINITY),
             settled: f64::NEG_INFINITY,
+            sounded: f64::NEG_INFINITY,
             first: 0.0,
             holding: false,
             press: None,
@@ -245,6 +251,7 @@ impl BeatRepeat {
             alone: Swap::at(1.0),
             tone: Tone::new(rate),
             was: None,
+            smooth: 0.0,
             glides: Glides::new(),
             last: None,
         }
@@ -474,6 +481,11 @@ impl BeatRepeat {
         }
     }
 
+    /// What was caught at `line` last, where it still has that.
+    fn last_catch(&self, line: f64) -> Option<(f64, f64)> {
+        self.catches.iter().filter(|c| (c.0 - line).abs() < 1e-6 && self.tape.has(c.1)).copied().max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
     /// The clock went elsewhere, and what comes out is about to: `beat` is where that is, as heard,
     /// `LEAD` samples before it.
     fn rejoin(&mut self, set: &Settings, beat: f64, smooth: f64) {
@@ -488,7 +500,7 @@ impl BeatRepeat {
         }
         self.repeat = None;
         // Into the middle of a repeat it still has.
-        let caught = set.going_on(&self.bars, to).filter(|line| *line < to - APART * 2.0).and_then(|line| self.catches.iter().filter(|c| (c.0 - line).abs() < 1e-6 && self.tape.has(c.1)).copied().max_by(|a, b| a.1.total_cmp(&b.1)));
+        let caught = set.going_on(&self.bars, to).filter(|line| *line < to - APART * 2.0).and_then(|line| self.last_catch(line));
         match caught {
             Some(caught) => {
                 self.resume(set, caught, false, beat + LEAD as f64 * self.clock.pace, beat, smooth);
@@ -508,9 +520,58 @@ impl Effect for BeatRepeat {
         self.bars.copy(bars);
     }
 
-    fn rests(&self, ctx: &Context, _params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
-        // While the song plays it repeats what its lines catch, silence too, so it follows them.
-        (!ctx.playing && !self.holding && self.repeat.is_none()).then(|| super::rest::After::fed(1.0))
+    fn rests(&self, ctx: &Context, params: &[f32], _samples: &[Option<std::sync::Arc<crate::audio_data::AudioBuffer>>]) -> Option<super::rest::After> {
+        // It repeats silence as it does a sound, and has where it is made up for after (`rested`). What it
+        // can't is going elsewhere in the song, and a hold: it runs for those.
+        let busy = self.was.is_none()
+            || self.holding
+            || self.press.is_some()
+            || self.release.is_some()
+            || param(params, b::HOLD, 0.0) >= 0.5
+            || self.clock.behind_a_jump()
+            || !self.clock.goes_on(ctx)
+            || self.repeat.as_ref().is_some_and(|r| r.at - BEFORE * self.rate < self.sounded);
+        Some(super::rest::After::fed(if busy { f64::INFINITY } else { 0.5 }))
+    }
+
+    /// Goes on `samples` later, having heard nothing: with what it would have caught until then, silence,
+    /// and in the middle of what it would be repeating.
+    fn rested(&mut self, samples: u32) {
+        let Some(set) = self.was else { return };
+        self.clock.skip(samples as u64);
+        self.tape.skip(samples as u64, u64::MAX);
+        let (pace, now, next) = (self.clock.pace, self.tape.now(), self.clock.beat(0));
+        // What came out last, and up to where it has caught by then.
+        let beat = next - pace;
+        let to = self.clock.swing.written(beat + LEAD as f64 * pace);
+        let kept = to - KEPT * self.rate * pace;
+        if kept > self.settled {
+            self.look_from(&set, kept);
+        } else {
+            self.look_on(&set);
+        }
+        while beat + APART >= self.line.1 - LEAD as f64 * pace {
+            let (line, heard) = self.line;
+            if set.fires(line) {
+                self.catches[self.caught % CATCHES] = (line, now + (heard - beat) / pace);
+                self.caught += 1;
+            }
+            self.settled = line;
+            self.look_on(&set);
+        }
+        self.settled = self.settled.max(to);
+        (self.repeat, self.voice, self.inside) = (None, None, Swap::at(0.0));
+        if let Some(caught) = set.going_on(&self.bars, to).and_then(|line| self.last_catch(line)) {
+            self.resume(&set, caught, false, next, next, self.smooth);
+            self.end(&set);
+            // It has been in the repeats for long, or is in the piece they are of.
+            self.inside = Swap::at(self.inside.to);
+        }
+    }
+
+    fn probe_resting(&self, ctx: &Context) -> Option<super::Probe> {
+        let beat = ctx.beat - self.clock.late() as f64 * ctx.beats_per_sample;
+        self.last.map(|last| super::Probe { input: 0.0, output: 0.0, beat: ctx.swing.written(beat), caught: None, ..last })
     }
 
     fn probe(&self) -> Option<super::Probe> {
@@ -520,6 +581,7 @@ impl Effect for BeatRepeat {
     fn process(&mut self, ctx: &Context, params: &[f32], buf: &mut Block) {
         let set = Settings::read(params);
         let smooth = param(params, b::SMOOTH, 5.0) / 1000.0 * self.rate;
+        self.smooth = smooth;
         let sink = 1.0 / (QUICK * self.rate);
         let kind = param(params, b::FILTER, 0.0).round() as usize;
         // How much of the sound itself is heard beside the repeats, and where there are none.
@@ -530,6 +592,9 @@ impl Effect for BeatRepeat {
         }
         self.beside.aim(beside, smooth);
         self.alone.aim(alone, smooth);
+        if peak(buf, ctx.len) > super::rest::SILENT {
+            self.sounded = self.tape.written() as f64 + ctx.len as f64;
+        }
         self.begin(ctx, &set);
         let glide = self.glides.begin(params, ctx.len);
         let mut input = 0f32;
@@ -1048,5 +1113,72 @@ mod tests {
         let first = song(0.0);
         assert_eq!(first, song(0.0));
         assert_ne!(first, song(1.0));
+    }
+
+    /// With nothing coming in it rests while the song plays, and what comes in after it does so as if it
+    /// never had: in the middle of what it repeats, on a line, round a loop with a catch there still has
+    /// the sound of, and with another there made of silence since.
+    #[test]
+    fn it_rests_while_the_song_plays_and_goes_on_as_if_it_had_not() {
+        use super::super::rest::{Rest, SILENT};
+        let settings: [&[(usize, f32)]; 5] = [
+            &[(b::INTERVAL, 3.0), (b::OFFSET, 4.0), (b::LENGTH, 8.0), (b::GRID, 3.0)],
+            &[(b::INTERVAL, 4.0), (b::OFFSET, 20.0), (b::LENGTH, 8.0), (b::GRID, 2.0), (b::REVERSE, 100.0)],
+            &[(b::INTERVAL, 1.0), (b::OFFSET, 0.0), (b::LENGTH, 3.0), (b::GRID, 4.0), (b::CHANCE, 60.0)],
+            &[(b::INTERVAL, 3.0), (b::OFFSET, 0.0), (b::LENGTH, 16.0), (b::GRID, 2.0), (b::MODE, 0.0), (b::PITCH, 3.0), (b::VARIATION, 50.0)],
+            &[(b::INTERVAL, 3.0), (b::OFFSET, 8.0), (b::LENGTH, 6.0), (b::GRID, 3.0), (b::MODE, 2.0), (b::FILTER, 1.0)],
+        ];
+        // Sounds from a second on, for so long.
+        let heard = [(0.3, 1.5), (7.13, 0.4), (12.5, 0.9), (55.6, 1.2), (60.01, 0.2), (75.0, 2.0)];
+        let sound = |n: usize| {
+            let t = n as f64 / RATE;
+            heard.iter().find(|(from, long)| (*from..from + long).contains(&t)).map_or(0.0, |_| (0.4 * (TAU * 330.0 * t).sin()) as f32)
+        };
+        let play = |params: &[f32], swing: Groove, looping: Option<(f64, f64)>, rests: bool| {
+            let mut fx = BeatRepeat::new(RATE);
+            let bars = Bars::new(&[]);
+            let (mut rest, mut out, mut ran, mut beat, mut jumped) = (Rest::default(), Vec::new(), 0, 0.0, 0);
+            let slices = (80.0 * RATE) as usize / SLICE;
+            for k in 0..slices {
+                let n = k * SLICE;
+                let mut block = Block::default();
+                (0..SLICE).for_each(|i| (block.l[i], block.r[i]) = (sound(n + i), sound(n + i)));
+                let pace = 2.0 / RATE;
+                let ctx = Context { sample_rate: RATE as f32, beat, position: beat, beats_per_sample: pace, len: SLICE, tempo: 120.0, playing: true, frame: n as u64, scale: 0, swing, oversample: 1, behind: 0.0 };
+                if rests && rest.rests(peak(&block, SLICE) > SILENT, fx.rests(&ctx, params, &[]), &ctx) {
+                    block.clear();
+                } else {
+                    let slept = rest.wakes();
+                    if slept > 0 {
+                        fx.rested(slept);
+                    }
+                    ran += 1;
+                    fx.follow_bars(&bars);
+                    fx.process(&ctx, params, &mut block);
+                    rest.ran(peak(&block, SLICE), SLICE);
+                }
+                // For 10 ms after a jump it may still be fading from one silent piece to the next, which what is
+                // jumped to waits for: that isn't compared.
+                let compared = n - jumped >= 480 || jumped == 0;
+                out.extend_from_slice(&if compared { block.l } else { [0.0; SLICE] });
+                beat += SLICE as f64 * pace;
+                if let Some((from, to)) = looping
+                    && beat >= to - 1e-9
+                {
+                    (beat, jumped) = (from, n + SLICE);
+                }
+            }
+            (out, ran as f64 / slices as f64)
+        };
+        for edits in settings {
+            let params = values(edits);
+            for (swing, looping) in [(Groove::default(), None), (Groove { amount: 0.3, ..Default::default() }, None), (Groove::default(), Some((0.0, 32.0))), (Groove::default(), Some((2.0, 18.0)))] {
+                let ((always, _), (resting, ran)) = (play(&params, swing, looping, false), play(&params, swing, looping, true));
+                assert!(rms(&always) > 0.01, "something is heard");
+                let apart = always.iter().zip(&resting).enumerate().fold((0, 0f32), |most, (n, (a, b))| if (a - b).abs() > most.1 { (n, (a - b).abs()) } else { most });
+                assert!(apart.1 < 1e-3, "{edits:?}, loop {looping:?}: {} apart at {:.4} s", apart.1, apart.0 as f64 / RATE);
+                assert!(ran < 0.7, "{edits:?}, loop {looping:?}: it ran {ran:.2} of the time");
+            }
+        }
     }
 }

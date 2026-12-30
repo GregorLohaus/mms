@@ -12,6 +12,7 @@ use std::sync::Arc;
 use crate::audio::retune::Retuned;
 use crate::audio::sample::{Loop, LoopAt, SampleMips};
 use crate::audio_data::AudioBuffer;
+use crate::model::sampler::Cuts;
 use crate::model::{Melody, PitchEdits};
 use crate::plugin::Waker;
 
@@ -576,14 +577,16 @@ struct SampleEntry {
     halved: Asked,
     curves: Option<Arc<crate::audio_data::OnsetCurves>>,
     curves_asked: bool,
-    /// The hits last picked from its curves, and how sensitively.
-    hits: Option<(f32, Arc<Vec<f64>>)>,
+    voice: Option<Arc<crate::syllables::Voice>>,
+    voice_asked: bool,
+    /// Where it was last cut, at what and how sensitively.
+    cuts: Option<((Cuts, f32), Arc<Vec<f64>>)>,
     asked: Instant,
 }
 
 impl SampleEntry {
     fn new() -> Self {
-        Self { sample: None, halved: Asked::No, curves: None, curves_asked: false, hits: None, asked: Instant::now() }
+        Self { sample: None, halved: Asked::No, curves: None, curves_asked: false, voice: None, voice_asked: false, cuts: None, asked: Instant::now() }
     }
 }
 
@@ -605,6 +608,7 @@ enum Made {
     Sample(PathBuf, Result<AudioBuffer, String>),
     Halved(PathBuf, SampleMips),
     Curves(PathBuf, crate::audio_data::OnsetCurves),
+    Voice(PathBuf, crate::syllables::Voice),
     Loop((PathBuf, LoopAt), Option<Loop>),
 }
 
@@ -1168,6 +1172,11 @@ impl MediaCache {
                         entry.curves = Some(Arc::new(curves));
                     }
                 }
+                Made::Voice(path, voice) => {
+                    if let Some(entry) = self.samples.get_mut(&path) {
+                        entry.voice = Some(Arc::new(voice));
+                    }
+                }
                 Made::Loop(key, made) => {
                     if let Some(entry) = self.loops.get_mut(&key) {
                         entry.made = Some(made.map(Arc::new));
@@ -1236,24 +1245,28 @@ impl MediaCache {
         None
     }
 
-    /// Where to cut before each hit in the sample at `path`, in seconds, those as faint as
-    /// `sensitivity` (0 to 1) has them; None until it has been listened to.
-    pub fn hits(&mut self, path: &Path, sensitivity: f32) -> Option<Arc<Vec<f64>>> {
+    /// Where to cut the sample at `path` before each hit, or each syllable sung, in seconds, those as faint
+    /// as `sensitivity` (0 to 1) has them; None until it has been listened to.
+    pub fn cuts(&mut self, path: &Path, at: Cuts, sensitivity: f32) -> Option<Arc<Vec<f64>>> {
         let sample = self.sample(path)?;
         let entry = self.samples.get_mut(path)?;
-        if !entry.curves_asked {
-            entry.curves_asked = true;
+        let sung = at == Cuts::Syllables;
+        let asked = if sung { &mut entry.voice_asked } else { &mut entry.curves_asked };
+        if !std::mem::replace(asked, true) {
             let (path, buffer) = (path.to_path_buf(), sample.buffer().clone());
-            self.give(move || Made::Curves(path, crate::audio_data::onset_curves(&buffer)));
+            self.give(move || if sung { Made::Voice(path, crate::syllables::listen(&buffer)) } else { Made::Curves(path, crate::audio_data::onset_curves(&buffer)) });
             return None;
         }
-        let curves = entry.curves.as_ref()?;
-        if entry.hits.as_ref().is_none_or(|(of, _)| *of != sensitivity) {
-            let hits = crate::audio_data::pick_onsets(curves, sample.buffer(), crate::audio_data::Band::Full, sensitivity, 0.03);
-            let cuts = hits.into_iter().map(|at| crate::audio_data::before_onset(sample.buffer(), at)).collect();
-            entry.hits = Some((sensitivity, Arc::new(cuts)));
+        if entry.cuts.as_ref().is_none_or(|(of, _)| *of != (at, sensitivity)) {
+            let cuts = if sung {
+                entry.voice.as_ref()?.cuts(sensitivity, crate::syllables::MIN_GAP)
+            } else {
+                let hits = crate::audio_data::pick_onsets(entry.curves.as_ref()?, sample.buffer(), crate::audio_data::Band::Full, sensitivity, 0.03);
+                hits.into_iter().map(|at| crate::audio_data::before_onset(sample.buffer(), at)).collect()
+            };
+            entry.cuts = Some(((at, sensitivity), Arc::new(cuts)));
         }
-        entry.hits.as_ref().map(|(_, hits)| hits.clone())
+        entry.cuts.as_ref().map(|(_, cuts)| cuts.clone())
     }
 
     /// Puts `buffer` in as the sample of `path`, as if read from there.

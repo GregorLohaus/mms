@@ -868,9 +868,9 @@ const SET_ZONE: &[Param] = &[
     Param::new("play", Kind::Choice(|| ZonePlay::ALL.map(ZonePlay::key).to_vec()), "As long as its note, its whole length, or when a note is let go"),
 ];
 const SAMPLE_GAIN: Param = Param::new("gain", Kind::Number { least: -crate::model::Param::SAMPLE_GAIN as f64, most: crate::model::Param::SAMPLE_GAIN as f64, unit: "dB" }, "How much louder its sample is");
-const CUTS: Param = Param::new("cuts", Kind::Choice(|| Cuts::ALL.into_iter().map(|c| c.key()).collect()), "At its hits, into equal parts, or by hand").needed();
+const CUTS: Param = Param::new("cuts", Kind::Choice(|| Cuts::ALL.into_iter().map(|c| c.key()).collect()), "What it is cut at").needed();
 const CUTS_AT: Param = Param::new("at", Kind::List(&Kind::from_zero("seconds")), "With cuts hand: where, in the file");
-const SENSITIVITY: Param = Param::new("sensitivity", Kind::within(0.0, 1.0), "The more, the fainter a hit it is cut at").needed();
+const SENSITIVITY: Param = Param::new("sensitivity", Kind::within(0.0, 1.0), "The more, the fainter it is cut at").needed();
 const PARTS: Param = Param::new("parts", Kind::count(1, MOST_SLICES as i64), "How many equal parts").needed();
 const FIRST_KEY: Param = Param { needed: true, about: "The key of the first slice: C1 or 36", ..FROM_KEY };
 

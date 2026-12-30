@@ -771,7 +771,7 @@ fn slices(table: &mut Table<'_>, device: Uid, of: &mut Sampler, view: &mut View,
                 }
             });
             match slicing.cuts {
-                Cuts::Hits => {
+                Cuts::Hits | Cuts::Syllables => {
                     table.row("Sensitivity", |ui| widgets::fill_slider(ui, egui::Slider::new(&mut slicing.sensitivity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|t| t.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0))));
                 }
                 Cuts::Equal => {

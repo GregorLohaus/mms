@@ -366,12 +366,12 @@ fn script_zones(plan: &instrument::Plan, samples: &[Option<MediaRef>], media: &m
     plan.reads.iter().enumerate().filter_map(zone).collect()
 }
 
-/// How long the loop `slicing` cuts is and where the hits in it are: none until it is decoded and
+/// How long the loop `slicing` cuts is and where the hits, or syllables, in it are: none until it is decoded and
 /// listened to.
 fn heard(slicing: &Slicing, media: &mut MediaCache) -> Option<(f64, Arc<Vec<f64>>)> {
     let path = slicing.media.as_ref()?.path.as_deref()?;
     let duration = media.sample(path)?.buffer().duration();
-    let hits = if slicing.cuts == model::Cuts::Hits { media.hits(path, slicing.sensitivity)? } else { Arc::default() };
+    let hits = if slicing.cuts.heard() { media.cuts(path, slicing.cuts, slicing.sensitivity)? } else { Arc::default() };
     Some((duration, hits))
 }
 
@@ -406,7 +406,7 @@ pub fn waiting(sampler: &model::Sampler, media: &mut MediaCache) -> usize {
         if media.sample_error(path).is_some() {
             return 0;
         }
-        return (media.sample(path).is_none() || sampler.slicing.cuts == model::Cuts::Hits && media.hits(path, sampler.slicing.sensitivity).is_none()) as usize;
+        return (media.sample(path).is_none() || heard(&sampler.slicing, media).is_none()) as usize;
     }
     sampler.zones.iter().filter(|zone| waits(zone, output, media)).count()
 }
@@ -1376,6 +1376,21 @@ mod tests {
         rig.model.slicing = Slicing { media: Some(MediaRef { path: Some("loop.wav".into()), ..MediaRef::default() }), cuts, parts, sensitivity: 0.7, ..Slicing::default() };
         rig.ready();
         rig
+    }
+
+    #[test]
+    fn a_vocal_loop_is_cut_at_its_syllables() {
+        use super::super::measure::{sung, vowel};
+        let voice = |hz: f64| vowel(&sung(RATE as f64, 0.5, |_| hz, 0.0, 40).0, RATE as f64);
+        let rest = vec![0.0; 12000];
+        let side: Vec<f32> = [rest.clone(), voice(220.0), rest.clone(), voice(247.0), rest].concat().iter().map(|v| *v as f32).collect();
+        let mut rig = sliced(AudioBuffer::bare(48000, side.clone(), side), Cuts::Syllables, 1);
+        let slicing = rig.model.slicing.clone();
+        let starts: Vec<f64> = super::cuts(&slicing, &mut rig.media).iter().map(|c| c[0]).collect();
+        assert!(starts.len() == 3 && starts.iter().zip([0.0, 0.25, 1.0]).all(|(a, b)| (a - b).abs() < 0.03), "{starts:?}");
+        // The same loop at its hits is listened to for those.
+        let hits = Slicing { cuts: Cuts::Hits, ..slicing.clone() };
+        assert!(super::waiting(&model::Sampler { slicing: hits, ..rig.model.clone() }, &mut rig.media) == 1 && super::waiting(&rig.model, &mut rig.media) == 0);
     }
 
     /// The loudest of `x` above 2 kHz, in dB.

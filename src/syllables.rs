@@ -25,6 +25,13 @@ const SPANS: [(usize, usize); 2] = [(6, 3), (10, 12)];
 const FALLS: f32 = 0.6;
 /// From where on it counts as having a pitch: not much, as there may be reverb or a second voice on it.
 const VOICED: f32 = 0.45;
+/// How long the consonants before a vowel are at most, and a vowel at least, in seconds.
+const LEADS: f64 = 0.3;
+const VOWEL: f64 = 0.06;
+/// How far under the vowel it is quiet between two syllables, in dB, and how much of the way up from
+/// there a consonant is.
+const QUIET: f32 = 20.0;
+const RISES: f32 = 0.15;
 /// How many looks either side of where a rise was told its steepest is looked for.
 const NEAR: usize = 5;
 
@@ -37,6 +44,8 @@ pub struct Voice {
     steep: Vec<f32>,
     /// How loud those bands are together, in dB under the loudest.
     level: Vec<f32>,
+    /// How loud all of it is, in dB under the loudest.
+    whole: Vec<f32>,
     /// Whether what sounds has a pitch, from 0 to 1.
     pitched: Vec<f32>,
 }
@@ -73,6 +82,7 @@ pub fn listen(buffer: &AudioBuffer) -> Voice {
 
     let mut bands: Vec<[f32; BANDS.len()]> = Vec::with_capacity(looks);
     let mut pitched = Vec::with_capacity(looks);
+    let mut whole = Vec::with_capacity(looks);
     let mut frame = vec![Complex::new(0f32, 0f32); size];
     for look in 0..looks {
         let from = (look * hop) as isize - n as isize / 2;
@@ -87,6 +97,7 @@ pub fn listen(buffer: &AudioBuffer) -> Voice {
             power.iter_mut().zip(shares).for_each(|(sum, share)| *sum += p * share);
         }
         bands.push(power);
+        whole.push(frame[(100.0 / hz) as usize..size / 2].iter().map(|c| c.norm_sqr()).sum::<f32>());
         // How much it is the same again a period later, from what is under 2 kHz.
         for (bin, c) in frame.iter_mut().enumerate() {
             let low = (bin.min(size - bin) as f32 * hz) < 2000.0;
@@ -103,6 +114,8 @@ pub fn listen(buffer: &AudioBuffer) -> Voice {
     let loudest = bands.iter().flatten().copied().fold(0f32, f32::max).max(1e-12);
     let floor = 10f32.powf(-DEPTH / 10.0);
     let db = |p: f32| 10.0 * (p / loudest + floor).log10();
+    let most = whole.iter().copied().fold(1e-12f32, f32::max);
+    whole.iter_mut().for_each(|p| *p = 10.0 * (*p / most + floor).log10());
     let level = bands.iter().map(|b| db(b.iter().sum())).collect();
     let bands: Vec<[f32; BANDS.len()]> = bands.iter().map(|b| b.map(db)).collect();
     // How far the bands went up, from what they were a moment ago to what they are for a moment from now.
@@ -118,7 +131,7 @@ pub fn listen(buffer: &AudioBuffer) -> Voice {
     };
     let rise = (0..looks).map(|t| SPANS.iter().map(|s| over(t, *s)).fold(0f32, f32::max)).collect();
     let steep = (0..looks).map(|t| over(t, (2, 2))).collect();
-    Voice { rate: buffer.rate, rise, steep, level, pitched }
+    Voice { rate: buffer.rate, rise, steep, level, whole, pitched }
 }
 
 impl Voice {
@@ -146,6 +159,36 @@ impl Voice {
         let hop = (HOP * self.rate as f64) as usize;
         let steepest = |t: usize| (t.saturating_sub(NEAR)..(t + NEAR + 1).min(n)).max_by(|a, b| self.steep[*a].total_cmp(&self.steep[*b])).unwrap_or(t);
         found.into_iter().map(|t| (steepest(t) * hop) as f64 / self.rate as f64).collect()
+    }
+
+    /// Where to cut before each of `syllables`, so that it has the consonants that lead up to its vowel:
+    /// after the last quiet before it, as a t has, or else where the vowel before ends.
+    pub fn cuts(&self, sensitivity: f32, min_gap: f64) -> Vec<f64> {
+        let looks = |seconds: f64| (seconds / HOP).round() as usize;
+        let mut before = 0;
+        let cut = |vowel: f64| {
+            let t = looks(vowel).min(self.level.len() - 1);
+            // Not in the vowel before, but where that is long gone.
+            let from = before.max(t.saturating_sub(looks(LEADS)));
+            before = t + looks(VOWEL);
+            if from + 1 >= t {
+                return vowel;
+            }
+            let loud = self.whole[t..(t + looks(VOWEL)).min(self.whole.len())].iter().copied().fold(f32::MIN, f32::max);
+            let least = self.whole[from..t].iter().copied().fold(f32::MAX, f32::min);
+            let quiet = if loud - least > QUIET { least + (loud - least) * RISES } else { f32::MIN };
+            let at = match (from..t).rev().find(|k| self.whole[*k] < quiet) {
+                Some(quiet) => quiet + 1,
+                None => {
+                    let mean = |r: std::ops::Range<usize>| self.level[r.clone()].iter().sum::<f32>() / r.len() as f32;
+                    // Two looks before where it falls the most it begins to.
+                    let fall = |k: usize| mean(k.saturating_sub(4)..k.max(1)) - mean(k..(k + 4).min(self.level.len()));
+                    (from..t).max_by(|a, b| fall(*a).total_cmp(&fall(*b))).map_or(t, |k| k.saturating_sub(2).max(from))
+                }
+            };
+            at as f64 * HOP
+        };
+        self.syllables(sensitivity, min_gap).into_iter().map(cut).collect()
     }
 
     /// Whether what follows is a vowel: it has a pitch, and is about as loud as what is around it.
@@ -243,6 +286,25 @@ mod tests {
             ]);
             near(&listen(&sung).syllables(SENSITIVITY, 0.1), &[0.35, 0.75, 1.15, 1.53]);
         }
+    }
+
+    #[test]
+    fn a_cut_leaves_a_syllable_the_consonants_before_its_vowel() {
+        let sung = voice(&[
+            (Rest, 0.2, 220.0),
+            (Hiss(5000.0), 0.15, 220.0),
+            (A, 0.3, 220.0),
+            // No rest before this s, nor before the m.
+            (Hiss(5000.0), 0.15, 220.0),
+            (I, 0.3, 220.0),
+            (Hum, 0.1, 220.0),
+            (A, 0.3, 220.0),
+            (Rest, 0.3, 220.0),
+            (O, 0.3, 220.0),
+        ]);
+        let heard = listen(&sung);
+        near(&heard.syllables(SENSITIVITY, 0.1), &[0.35, 0.8, 1.2, 1.8]);
+        near(&heard.cuts(SENSITIVITY, 0.1), &[0.2, 0.65, 1.1, 1.8]);
     }
 
     #[test]

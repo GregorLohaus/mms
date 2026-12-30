@@ -349,6 +349,8 @@ pub enum Cuts {
     /// At the hits heard in it.
     #[default]
     Hits,
+    /// Before the syllables sung in it, each with the consonants before its vowel.
+    Syllables,
     /// Into parts as long as each other.
     Equal,
     /// Where they were put by hand.
@@ -356,11 +358,12 @@ pub enum Cuts {
 }
 
 impl Cuts {
-    pub const ALL: [Cuts; 3] = [Cuts::Hits, Cuts::Equal, Cuts::Hand];
+    pub const ALL: [Cuts; 4] = [Cuts::Hits, Cuts::Syllables, Cuts::Equal, Cuts::Hand];
 
     pub fn label(self) -> &'static str {
         match self {
             Cuts::Hits => "Hits",
+            Cuts::Syllables => "Syllables",
             Cuts::Equal => "Equal",
             Cuts::Hand => "By Hand",
         }
@@ -369,9 +372,15 @@ impl Cuts {
     pub fn key(self) -> &'static str {
         match self {
             Cuts::Hits => "hits",
+            Cuts::Syllables => "syllables",
             Cuts::Equal => "equal",
             Cuts::Hand => "hand",
         }
+    }
+
+    /// Whether where it is cut has to be heard in the loop first.
+    pub fn heard(self) -> bool {
+        matches!(self, Cuts::Hits | Cuts::Syllables)
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
@@ -384,7 +393,7 @@ impl Cuts {
 pub struct Slicing {
     pub media: Option<MediaRef>,
     pub cuts: Cuts,
-    /// How faint a hit still cuts, from 0 to 1.
+    /// How faint a hit, or a syllable, still cuts, from 0 to 1.
     pub sensitivity: f32,
     /// How many equal parts.
     pub parts: usize,
@@ -411,15 +420,15 @@ pub const SHORTEST_SLICE: f64 = 0.005;
 const LEAD: f64 = 0.0008;
 
 impl Slicing {
-    /// Each slice of a file `duration` seconds long whose hits are at `hits`: from where to where. The
+    /// Each slice of a file `duration` seconds long whose hits, or syllables, are at `hits`: from where to where. The
     /// first starts at the file's own start, but for the silence before the first hit.
     pub fn slices(&self, duration: f64, hits: &[f64]) -> Vec<[f64; 2]> {
         let mut starts = match self.cuts {
-            Cuts::Hits => hits.to_vec(),
+            Cuts::Hits | Cuts::Syllables => hits.to_vec(),
             Cuts::Equal => (0..self.parts.clamp(1, MOST_SLICES)).map(|k| duration * k as f64 / self.parts.clamp(1, MOST_SLICES) as f64).collect(),
             Cuts::Hand => self.hand.clone(),
         };
-        if self.cuts != Cuts::Hits || starts.first().is_none_or(|first| *first > 0.05) {
+        if !self.cuts.heard() || starts.first().is_none_or(|first| *first > 0.05) {
             starts.insert(0, 0.0);
         }
         starts.retain(|s| s.is_finite() && (0.0..duration - SHORTEST_SLICE).contains(s));

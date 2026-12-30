@@ -789,9 +789,9 @@ Lays samples out over the keys and velocities of a Sampler, or cuts one loop int
 - `choke`: A note cuts off the others of its group; 0 is none
 - `play`: As long as its note, its whole length, or when a note is let go
 - `zones`: The numbers of zones
-- `cuts`: At its hits, into equal parts, or by hand
+- `cuts`: What it is cut at
 - `at`: With cuts hand: where, in the file (in seconds)
-- `sensitivity`: The more, the fainter a hit it is cut at
+- `sensitivity`: The more, the fainter it is cut at
 - `parts`: How many equal parts
 - `on`: On (true) or off (false)
 
@@ -1529,7 +1529,7 @@ A sample is read between its samples through a windowed sinc 24 samples long, fr
 
 **An SFZ instrument** (`.sfz`, dropped or added like samples, or the folder it is in) takes the place of the zones there are: `<control>`, `<global>`, `<master>`, `<group>` and `<region>`, `#include` and `#define`, `default_path`, the keys, velocities, crossfades, tuning, loops, round robins, chokes, triggers, levels and pans of its regions, and what most of them say of the envelopes and the filter, which are the whole Sampler's here. The status line says what was left out: opcodes there is nothing for here, regions on controllers and key switches but the one it starts with, samples that aren't there.
 
-**Slices** cut a loop at the hits heard in it (as the audio editor finds them, how faint a hit still cuts set by the Sensitivity), into equal parts, or by hand, each on a key from the first one up at its own pitch. A hit is whole in its slice and not heard at the end of the one before, and slices played one after another in the loop's time are the loop again. The loop has a gain as a zone's sample does. Make Zones of Them turns them into zones to tune and loop one by one.
+**Slices** cut a loop at the hits heard in it (as the audio editor finds them, how faint a hit still cuts set by the Sensitivity), at the syllables sung in it, each slice with the consonants before its vowel, into equal parts, or by hand, each on a key from the first one up at its own pitch. A hit is whole in its slice and not heard at the end of the one before, and slices played one after another in the loop's time are the loop again. The loop has a gain as a zone's sample does. Make Zones of Them turns them into zones to tune and loop one by one.
 
 **Grains** have every note play short pieces of its samples over one another, for as long as it is held and at its own pitch wherever they are taken from: from Start, a Spray to either side, moving on by Scan (at 100% as fast as it was recorded), each a Size long and out of tune by a Jitter, spread from left to right by the Width. They are the Polysynth's, taken only from between a zone's start and end, or from a slice: held on its key, a hit of a loop becomes a tone. Start can be moved while they play, by a modulator or by each note's own expression. Loops aren't gone round, and a zone that plays to its end lasts as long as its note; one for the key's being let go plays as recorded. The editor draws them where they are in the sample.
 

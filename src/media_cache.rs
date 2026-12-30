@@ -515,6 +515,8 @@ struct AudioEntry {
     transients_rx: Option<Receiver<Vec<f64>>>,
     curves: Option<Arc<crate::audio_data::OnsetCurves>>,
     curves_rx: Option<Receiver<crate::audio_data::OnsetCurves>>,
+    voice: Option<Arc<crate::syllables::Voice>>,
+    voice_rx: Option<Receiver<crate::syllables::Voice>>,
     grid: Option<Option<Arc<crate::audio_data::BeatGrid>>>,
     grid_rx: Option<Receiver<Option<crate::audio_data::BeatGrid>>>,
     melody: Option<Arc<Melody>>,
@@ -536,6 +538,8 @@ impl AudioEntry {
             transients_rx: None,
             curves: None,
             curves_rx: None,
+            voice: None,
+            voice_rx: None,
             grid: None,
             grid_rx: None,
             melody: None,
@@ -1090,6 +1094,13 @@ impl MediaCache {
                 entry.transients_rx = None;
                 done = true;
             }
+            if let Some(rx) = &entry.voice_rx
+                && let Ok(voice) = rx.try_recv()
+            {
+                entry.voice = Some(Arc::new(voice));
+                entry.voice_rx = None;
+                done = true;
+            }
             if let Some(rx) = &entry.curves_rx
                 && let Ok(c) = rx.try_recv()
             {
@@ -1297,6 +1308,22 @@ impl MediaCache {
             entry.curves_rx = Some(rx);
         }
         entry.curves.clone()
+    }
+
+    /// The voice in the file at `path`, to pick its syllables from; None until it has been listened to.
+    pub fn voice(&mut self, path: &Path) -> Option<Arc<crate::syllables::Voice>> {
+        let waker = self.waker.clone();
+        let buffer = self.audio(path)?;
+        let entry = self.audio_entry(path);
+        if entry.voice.is_none() && entry.voice_rx.is_none() {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::syllables::listen(&buffer));
+                waker();
+            });
+            entry.voice_rx = Some(rx);
+        }
+        entry.voice.clone()
     }
 
     pub fn transients(&mut self, path: &Path) -> Option<Arc<Vec<f64>>> {

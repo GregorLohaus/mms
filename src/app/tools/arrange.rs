@@ -686,7 +686,7 @@ const STRETCH: Param = Param::new("mode", Kind::Choice(|| StretchMode::ALL.into_
 const FILE_TEMPO: Param = Param::new("bpm", Kind::Number { least: 1.0, most: 1000.0, unit: "beats per minute" }, "The tempo its file is in");
 const FOUND: Param = Param::new("found", Kind::Flag, "Instead of bpm: the tempo found in the file");
 const PICTURE: Param = Param::new("picture", Kind::Choice(|| PictureMode::ALL.into_iter().map(|m| m.key()).collect()), "What a slowed video shows between frames: the last, a blend, or what moved").needed();
-const STRENGTH: Param = Param::new("strength", Kind::within(0.0, 1.0), "How far the hits go to the grid; all the way without it");
+const STRENGTH: Param = Param::new("strength", Kind::within(0.0, 1.0), "How far they go; all the way without it");
 const MARKER: Param = Param::new("marker", Kind::Id, "A stretch marker's id (get_clips markers)").needed();
 
 pub static TIMING: Tool<Run> = Tool {
@@ -714,8 +714,8 @@ pub static TIMING: Tool<Run> = Tool {
             m.picture = PictureMode::from_key(&args.need::<String>("picture")?).ok_or("no such mode")?;
             app.did("Picture Mode")
         }),
-        changes("quantize", "moves the hits of an audio clip to the grid that is set; gives how many stretch markers that took", &[CLIP, STRENGTH], |app, _, args| {
-            let hits = app.video.transients(&app.media_at(args)?).ok_or(super::ANALYSING)?;
+        changes("quantize", "moves an audio clip's hits to the grid; gives how many stretch markers that took", &[CLIP, STRENGTH, super::SUNG], |app, _, args| {
+            let hits = super::hits_of(app, args)?;
             let (grid, seconds_per_beat, strength) = (app.grid(), app.project.seconds_per_beat(), args.get("strength").unwrap_or(1.0));
             let clip = app.clip_mut(args)?;
             let end = clip.offset + clip.length;

@@ -434,6 +434,15 @@ const NO_SEND: &str = "what that track sends there would come back to it";
 /// Why there is nothing to tell of a file yet.
 const ANALYSING: &str = "still analysing the file: ask again in a moment";
 
+const SUNG: Param = Param::new("syllables", Kind::Flag, "A voice's syllables instead");
+
+/// The hits in a clip's file, in seconds, or the syllables where those are asked for.
+fn hits_of(app: &mut App, args: &Args) -> Result<std::sync::Arc<Vec<f64>>, String> {
+    let path = app.media_at(args)?;
+    let found = if args.on("syllables") { app.video.voice(&path).map(|voice| voice.plain().into()) } else { app.video.transients(&path) };
+    Ok(found.ok_or(ANALYSING)?)
+}
+
 fn no_param(device: &Device, param: usize) -> String {
     format!("{} has no parameter {param} (get_device params lists them)", device.name)
 }

@@ -3806,6 +3806,18 @@ fn where_the_time_goes() {
     eprintln!("tracks: {:.1}%", pct(tracks_sum));
 }
 
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+mod sampler {
+    pub fn start(_: i64) {}
+
+    pub fn stop() -> Vec<Vec<u64>> {
+        Vec::new()
+    }
+
+    pub fn report(_: &[Vec<u64>], _: usize) {}
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[allow(static_mut_refs)]
 mod sampler {
     use std::collections::HashMap;
@@ -4143,6 +4155,7 @@ fn live_like() {
     rig.shared.set_oversample(crate::config::Oversampling::Off);
     rig.media = Some(crate::media_cache::MediaCache::new(Arc::new(|| {})));
     rig.renderer.share(super::crew::Crew::of(lanes, Some(48000)), std::env::var("MMS_EAGER").is_ok());
+    #[cfg(target_os = "linux")]
     super::crew::lead(48000);
     rig.sync(&project, true);
     std::thread::sleep(std::time::Duration::from_secs(4));

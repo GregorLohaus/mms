@@ -380,6 +380,12 @@ pub fn cuts(slicing: &Slicing, media: &mut MediaCache) -> Vec<[f64; 2]> {
     heard(slicing, media).map_or_else(Vec::new, |(duration, hits)| slicing.slices(duration, &hits))
 }
 
+/// The keys that play a slice of `sampler`'s loop, and which; None where it plays its zones.
+pub fn slice_notes(sampler: &model::Sampler, media: &mut MediaCache) -> Option<Vec<(u8, String)>> {
+    let name = |k: usize| (sampler.slicing.first + k as u8, format!("Slice {}", k + 1));
+    sampler.slices.then(|| (0..cuts(&sampler.slicing, media).len()).map(name).collect())
+}
+
 /// The slices of the loop `slicing` cuts as zones, each on its key.
 pub fn slice_zones(slicing: &Slicing, media: &mut MediaCache) -> Vec<Zone> {
     heard(slicing, media).map_or_else(Vec::new, |(duration, hits)| slicing.zones(duration, &hits))

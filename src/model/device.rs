@@ -1998,7 +1998,8 @@ impl Device {
     }
 
     /// The notes the device plays something of its own on, and what: a drum machine's pads and
-    /// patterns. Other devices play whatever they are given.
+    /// patterns. A Sampler's slices are known once its loop is heard (`audio::sampler::slice_notes`).
+    /// Other devices play whatever they are given.
     pub fn played_notes(&self) -> Option<Vec<(u8, String)>> {
         self.kit.as_ref().map(|k| k.played_notes())
     }

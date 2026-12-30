@@ -135,15 +135,18 @@ pub enum Tool {
     Pen,
     Erase,
     Slice,
+    /// Draws a note of the grid's length in every step it is dragged over; for the rest it is the pen.
+    Brush,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str); 5] = [
+    pub const ALL: [(Tool, &'static str); 6] = [
         (Tool::Pointer, "Select"),
         (Tool::Time, "Time"),
         (Tool::Pen, "Pen"),
         (Tool::Erase, "Erase"),
         (Tool::Slice, "Slice"),
+        (Tool::Brush, "Brush"),
     ];
 
     pub fn key(self) -> &'static str {
@@ -153,7 +156,26 @@ impl Tool {
             Tool::Pen => "pen",
             Tool::Erase => "erase",
             Tool::Slice => "slice",
+            Tool::Brush => "brush",
         }
+    }
+
+    /// The shortcut that picks it.
+    pub fn action(self) -> crate::keymap::Action {
+        use crate::keymap::Action;
+        match self {
+            Tool::Pointer => Action::ToolSelect,
+            Tool::Time => Action::ToolTime,
+            Tool::Pen => Action::ToolPen,
+            Tool::Erase => Action::ToolErase,
+            Tool::Slice => Action::ToolSlice,
+            Tool::Brush => Action::ToolBrush,
+        }
+    }
+
+    /// Whether it puts something where it is clicked: the pen or the brush.
+    pub fn draws(self) -> bool {
+        matches!(self, Tool::Pen | Tool::Brush)
     }
 
     pub fn from_key(key: &str) -> Option<Tool> {
@@ -236,11 +258,30 @@ pub enum ClipView {
 pub enum Focus {
     Arranger,
     Editor,
+    /// A clip clicked in the arranger, which the editor shows: the editor has the keys first, and those it
+    /// has no use for are the arranger's.
+    Clip,
     /// The device panel, whose keys copy, paste and remove the devices picked in it.
     Devices,
     /// The Paint panel, whose keys step through frames and pick tools.
     Paint,
 }
+
+impl Focus {
+    /// Whether the editor's shortcuts are heard.
+    pub fn edits(self) -> bool {
+        matches!(self, Focus::Editor | Focus::Clip)
+    }
+
+    /// Whether the arranger's are.
+    pub fn arranges(self) -> bool {
+        matches!(self, Focus::Arranger | Focus::Clip)
+    }
+}
+
+/// Notes copied in the note editor, from the step of the grid the first is in, to paste from another.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct NoteBoard(pub Vec<crate::model::Note>);
 
 /// The snap grid as picked: off, a note value, or one that follows each view's zoom.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -708,7 +749,12 @@ pub struct Session {
     pub sample_requests: Vec<Uid>,
     /// Slices to join that take a file for it (see `joining`).
     pub join_request: Option<crate::joining::Join>,
+    /// Clips copied. What of clips, a time in them and notes was copied last is the only one there is, so
+    /// that a paste is of that: `keep_clips`, `keep_time` and `keep_notes` put it here.
     pub clipboard: Option<crate::ops::Clipboard>,
+    pub note_clipboard: Option<NoteBoard>,
+    /// How each edit of notes was last set: the grid it was opened on, the one picked, and the rest.
+    pub note_edits: HashMap<crate::model::note_ops::LayerKind, (f64, f64, crate::model::note_ops::LayerSettings)>,
     /// Devices copied in the device panel, for pasting onto a track.
     pub device_clipboard: Option<crate::model::DeviceBoard>,
     pub synth_editors: std::collections::BTreeSet<Uid>,
@@ -956,6 +1002,8 @@ impl Default for Session {
             sample_requests: Vec::new(),
             join_request: None,
             clipboard: None,
+            note_clipboard: None,
+            note_edits: HashMap::new(),
             device_clipboard: None,
             synth_editors: Default::default(),
             pad_editors: Default::default(),
@@ -1102,6 +1150,10 @@ impl Session {
     /// animation clip brings the window of the Paint panel up as well, where there is one.
     pub fn open_clip(&mut self, project: &Project, id: Uid, from: Option<crate::ui::layout::View>) {
         self.pick_clip(project, id);
+        // One of several picked is the arranger's still.
+        if self.focus == Focus::Arranger && self.selection.clips.iter().eq([&id]) {
+            self.focus = Focus::Clip;
+        }
         self.show_from(crate::ui::layout::View::Editor, from);
         if project.clip(id).is_some_and(|c| c.kind() == crate::model::ClipKind::Animation) {
             self.show_paint_window();
@@ -1154,6 +1206,18 @@ impl Session {
             Some(_) => self.slot_beat = beat.max(0.0),
             None => self.transport.seek(beat),
         }
+    }
+
+    pub fn keep_clips(&mut self, board: crate::ops::Clipboard) {
+        (self.clipboard, self.range_clipboard, self.note_clipboard) = (Some(board), None, None);
+    }
+
+    pub fn keep_time(&mut self, board: crate::model::TimeBoard) {
+        (self.clipboard, self.range_clipboard, self.note_clipboard) = (None, Some(board), None);
+    }
+
+    pub fn keep_notes(&mut self, board: NoteBoard) {
+        (self.clipboard, self.range_clipboard, self.note_clipboard) = (None, None, Some(board));
     }
 
     /// Opens a track's automation lane in the automation editor, as `open_clip` does a clip.
@@ -1425,6 +1489,30 @@ impl NoteLane {
         match self {
             NoteLane::Velocity => "velocity",
             NoteLane::Pan => "pan",
+        }
+    }
+
+    pub fn of(self, note: &crate::model::Note) -> f32 {
+        match self {
+            NoteLane::Velocity => note.velocity,
+            NoteLane::Pan => note.pan,
+        }
+    }
+
+    pub fn set(self, note: &mut crate::model::Note, value: f32) {
+        match self {
+            NoteLane::Velocity => note.velocity = value.clamp(0.0, 1.0),
+            NoteLane::Pan => note.pan = value.clamp(-1.0, 1.0),
+        }
+    }
+
+    /// How much of a drag with the ramp's shortcut goes to a note that is at `place` in its chord, from 0,
+    /// the lowest, to 1: a strum gets louder or softer from its first note on, and its notes go apart to
+    /// both sides.
+    pub fn share(self, place: f32) -> f32 {
+        match self {
+            NoteLane::Velocity => place,
+            NoteLane::Pan => place * 2.0 - 1.0,
         }
     }
 

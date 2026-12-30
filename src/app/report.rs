@@ -377,6 +377,7 @@ impl App {
             match session.focus {
                 Focus::Arranger => "the Arranger",
                 Focus::Editor => "the Editor (or Automation)",
+                Focus::Clip => "the Editor, and the Arranger what it has no use for",
                 Focus::Devices => "Devices",
                 Focus::Paint => "Paint",
             }

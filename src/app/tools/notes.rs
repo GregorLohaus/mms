@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::{App, CLIP, Did, ON, Run, changes, done, something};
 use crate::mcp::tool::{Args, Kind, Param, Tool};
-use crate::model::note_ops::{self, Direction, LayerKind, NoteLayer, Pattern};
+use crate::model::note_ops::{self, Direction, LayerKind, LayerSettings, NoteLayer, Pattern};
 use crate::model::{AutomationPoint, AutomationShape, ExpressionKind, MidiData, Note, Uid};
 use crate::session::NoteLane;
 
@@ -19,7 +19,7 @@ const VELOCITY: Param = Param::new("velocity", Kind::within(0.0, 1.0), "How hard
 const PAN: Param = Param::new("pan", Kind::within(-1.0, 1.0), "From left (-1) to right (1)");
 const NEW_NOTES: Param = Param::new("notes", Kind::List(&Kind::Fields(&[PITCH.needed(), AT_START.needed(), LASTS.needed(), VELOCITY, PAN])), "The notes to write").needed();
 const NOTE_CHANGES: Param = Param::new("changes", Kind::List(&Kind::Fields(&[NOTE, PITCH, AT_START, LASTS, VELOCITY, PAN])), "Each note with what is to be different of it").needed();
-const NOTE_IDS: Param = Param::new("note_ids", Kind::List(&Kind::Id), "Which notes, by their ids; without it the selected ones, or else all").needed();
+const NOTE_IDS: Param = Param::new("note_ids", Kind::List(&Kind::Id), "Which notes, by their ids; where it may be left out, the selected ones, or else all").needed();
 const SOME: Param = Param { needed: false, ..NOTE_IDS };
 const AT: Param = Param::new("at", Kind::any("beats of the content"), "Where in the clip").needed();
 const WHAT: Param = Param::new("expression", Kind::Choice(|| ExpressionKind::ALL.into_iter().map(|k| k.key()).collect()), "Slide is the pitch, in semitones from the note's own; pressure and timbre go from 0 to 1").needed();
@@ -66,7 +66,7 @@ pub static NOTES: Tool<Run> = Tool {
             }
             done()
         }),
-        changes("remove", "deletes notes", &[CLIP, Param { about: "Which notes, by their ids", ..NOTE_IDS }], |app, _, args| {
+        changes("remove", "deletes notes", &[CLIP, NOTE_IDS], |app, _, args| {
             let ids: BTreeSet<u32> = args.need("note_ids")?;
             let midi = app.midi_mut(args)?;
             all_there(midi, ids.iter().copied())?;
@@ -74,16 +74,7 @@ pub static NOTES: Tool<Run> = Tool {
             app.session.selection.prune(&app.project);
             done()
         }),
-        changes("quantize", "moves notes to the grid", &[CLIP, GRID, SOME], |app, _, args| {
-            let grid = args.get("grid").unwrap_or(app.grid());
-            on_notes(app, args, "Quantize Notes", |midi, ids| note_ops::quantize(&mut midi.notes, ids, grid))
-        }),
-        changes("arpeggiate", "plays the notes of chords one after another", &[CLIP, GRID, SOME], |app, _, args| {
-            let grid = args.get("grid").unwrap_or(app.grid());
-            on_notes(app, args, "Arpeggiate", |midi, ids| note_ops::arpeggiate(&mut midi.notes, ids, grid))
-        }),
-        changes("legato", "makes each note reach the next", &[CLIP, SOME], |app, _, args| on_notes(app, args, "Legato", |midi, ids| note_ops::legato(&mut midi.notes, ids))),
-        changes("stretch", "makes notes and the gaps between them longer or shorter together, from where the first starts, as stretching a clip of sound does", &[CLIP, FACTOR, SOME], |app, _, args| {
+        changes("stretch", "makes notes and the gaps between them longer or shorter together, from where the first starts", &[CLIP, FACTOR, SOME], |app, _, args| {
             let factor = args.need("factor")?;
             on_notes(app, args, "Stretch Notes", |midi, ids| note_ops::stretch(&mut midi.notes, ids, factor))
         }),
@@ -202,27 +193,34 @@ const FROM: Param = Param { needed: false, ..START };
 const TO: Param = Param { needed: false, ..END };
 const PLACE: Param = Param::new("place", Kind::INDEX, "The index it goes to").needed();
 
-const SETTINGS: &[Param] = &[
-    CLIP,
-    LAYER,
-    GRID,
-    Param::new("strength", Kind::within(0.0, 1.0), "quantize: how far notes go to the grid"),
-    Param::new("ends", Kind::Flag, "quantize: the ends of notes too"),
-    Param::new("pattern", Kind::Choice(|| Pattern::ALL.into_iter().map(|p| p.key()).collect()), "quantize: where the grid's steps are"),
-    Param::new("accent", Kind::within(0.0, 1.0), "quantize: how far velocities follow the pattern's accents"),
-    Param::new("direction", Kind::Choice(|| Direction::ALL.into_iter().map(|d| d.key()).collect()), "arpeggiate and strum: the order of the notes"),
-    Param::new("octaves", Kind::count(1, 4), "arpeggiate: over how many octaves"),
-    Param::new("gate", Kind::within(0.05, 1.0), "arpeggiate: how much of a step a note lasts"),
-    Param::new("gap", Kind::Number { least: -0.25, most: 0.25, unit: "beats" }, "legato: between a note and the next"),
-    Param::new("glide", Kind::within(0.05, 1.0), "slide: how much of a note the slide takes"),
-    Param::new("spread", Kind::Number { least: 0.0, most: 0.25, unit: "beats" }, "strum: from one note to the next"),
-    Param::new("ramp", Kind::within(-0.5, 0.5), "strum: how much louder the last note is than the first"),
-    Param::new("velocity", Kind::within(0.0, 0.5), "humanize: how far velocities stray"),
-    Param::new("pan", Kind::within(0.0, 0.5), "humanize: how far notes stray to the sides"),
-    Param::new("pressure", Kind::within(0.0, 0.5), "humanize: how far pressure strays"),
-    Param::new("timbre", Kind::within(0.0, 0.5), "humanize: how far timbre strays"),
-    Param::new("seed", Kind::count(0, u32::MAX as i64), "humanize: another number strays otherwise"),
-];
+/// What a layer can be set to, after what says which it is.
+macro_rules! settings {
+    ($($which:expr),*) => {
+        &[
+            $($which,)*
+            GRID,
+            Param::new("strength", Kind::within(0.0, 1.0), "quantize: how far notes go to the grid"),
+            Param::new("ends", Kind::Flag, "quantize: the ends of notes too"),
+            Param::new("pattern", Kind::Choice(|| Pattern::ALL.into_iter().map(|p| p.key()).collect()), "quantize: where the grid's steps are"),
+            Param::new("accent", Kind::within(0.0, 1.0), "quantize: how far velocities follow the pattern's accents"),
+            Param::new("direction", Kind::Choice(|| Direction::ALL.into_iter().map(|d| d.key()).collect()), "arpeggiate and strum: the order of the notes"),
+            Param::new("octaves", Kind::count(1, 4), "arpeggiate: over how many octaves"),
+            Param::new("gate", Kind::within(0.05, 1.0), "arpeggiate and slice: how much of a step a note lasts"),
+            Param::new("gap", Kind::Number { least: -0.25, most: 0.25, unit: "beats" }, "legato: between a note and the next"),
+            Param::new("glide", Kind::within(0.05, 1.0), "slide: how much of a note the slide takes"),
+            Param::new("spread", Kind::Number { least: 0.0, most: 0.25, unit: "beats" }, "strum: from one note to the next"),
+            Param::new("ramp", Kind::within(-0.5, 0.5), "strum: how much louder the last note is than the first"),
+            Param::new("velocity", Kind::within(0.0, 0.5), "humanize: how far velocities stray"),
+            Param::new("pan", Kind::within(0.0, 0.5), "humanize: how far notes stray to the sides"),
+            Param::new("pressure", Kind::within(0.0, 0.5), "humanize: how far pressure strays"),
+            Param::new("timbre", Kind::within(0.0, 0.5), "humanize: how far timbre strays"),
+            Param::new("seed", Kind::count(0, u32::MAX as i64), "humanize: another number strays otherwise"),
+        ]
+    };
+}
+
+const SETTINGS: &[Param] = settings![CLIP, LAYER];
+const WRITING: &[Param] = settings![CLIP, KIND, SOME];
 
 pub static LAYERS: Tool<Run> = Tool {
     name: "note_layers",
@@ -239,6 +237,16 @@ pub static LAYERS: Tool<Run> = Tool {
             let index = layers.len() - 1;
             app.step(format!("{} Layer", kind.label()));
             Ok(json!({ "layer": index }).into())
+        }),
+        changes("write", "does to notes at once what a layer would", WRITING, |app, _, args| {
+            let kind = LayerKind::from_key(&args.need::<String>("kind")?).ok_or("no such kind")?;
+            let grid = args.get("grid").unwrap_or(app.grid());
+            let mut settings = LayerSettings::default();
+            given(&mut settings, args);
+            on_notes(app, args, &format!("{} Notes", kind.label()), |midi, ids| {
+                let ids = if ids.is_empty() { midi.notes.iter().map(|n| n.id).collect() } else { ids.clone() };
+                note_ops::apply_in(kind, &mut midi.notes, Some(&ids), (0.0, f64::INFINITY), grid, &settings)
+            })
         }),
         changes("move", "has a layer cover another stretch", &[CLIP, LAYER, START, END], |app, _, args| {
             let (start, end) = stretch(args)?;
@@ -305,7 +313,12 @@ fn set_layer(app: &mut App, _: &eframe::egui::Context, args: &Args) -> Did {
     something(args, &SETTINGS[2..])?;
     let layer = layer_mut(app, args)?;
     layer.grid = args.get("grid").unwrap_or(layer.grid);
-    let s = &mut layer.settings;
+    given(&mut layer.settings, args);
+    app.did("Layer Settings")
+}
+
+/// Puts what is given of a layer's settings in `s`.
+fn given(s: &mut LayerSettings, args: &Args) {
     s.ends = args.get("ends").unwrap_or(s.ends);
     s.octaves = args.get("octaves").unwrap_or(s.octaves);
     s.seed = args.get("seed").unwrap_or(s.seed);
@@ -327,5 +340,4 @@ fn set_layer(app: &mut App, _: &eframe::egui::Context, args: &Args) -> Did {
     for (setting, name) in numbers {
         *setting = args.get(name).unwrap_or(*setting);
     }
-    app.did("Layer Settings")
 }

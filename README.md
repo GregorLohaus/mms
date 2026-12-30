@@ -481,9 +481,6 @@ Writes, changes and deletes the notes of a MIDI clip, and says how the piano rol
 | `add clip notes` | writes notes; gives their ids |
 | `set clip changes` | changes what is given of notes |
 | `remove clip note_ids` | deletes notes |
-| `quantize clip [grid] [note_ids]` | moves notes to the grid |
-| `arpeggiate clip [grid] [note_ids]` | plays the notes of chords one after another |
-| `legato clip [note_ids]` | makes each note reach the next |
 | `stretch clip factor [note_ids]` | makes notes and the gaps between them longer or shorter together, from where the first starts, as stretching a clip of sound does |
 | `cut clip note at` | cuts a note in two; gives the second one's id |
 | `express clip note expression [curve]` | draws how a note's pitch, pressure or timbre changes while it sounds |
@@ -495,8 +492,7 @@ Writes, changes and deletes the notes of a MIDI clip, and says how the piano rol
 - `clip`: A clip's id
 - `notes`: The notes to write: `pitch start length [velocity] [pan]` each
 - `changes`: Each note with what is to be different of it: `note [pitch] [start] [length] [velocity] [pan]` each
-- `note_ids`: For remove: Which notes, by their ids. For quantize, arpeggiate, legato, stretch: Which notes, by their ids; without it the selected ones, or else all
-- `grid`: How far apart its steps are: 0.25 is a sixteenth (in beats)
+- `note_ids`: For remove: Which notes, by their ids. For stretch: Which notes, by their ids; without it the selected ones, or else all
 - `factor`: How many times as long: 2 is twice, 0.5 half
 - `note`: A note's id in its clip (get_clips notes)
 - `at`: Where in the clip (in beats of the content)
@@ -512,6 +508,7 @@ Puts effects over a stretch of a MIDI clip's notes that change what plays and le
 | Action | What it does |
 | --- | --- |
 | `add clip kind start end [grid]` | adds a layer on top of the others; gives its index |
+| `write clip kind [note_ids] [grid] [strength] [ends] [pattern] [accent] [direction] [octaves] [gate] [gap] [glide] [spread] [ramp] [velocity] [pan] [pressure] [timbre] [seed]` | does to notes at once what a layer would |
 | `move clip layer start end` | has a layer cover another stretch |
 | `set clip layer [grid] [strength] [ends] [pattern] [accent] [direction] [octaves] [gate] [gap] [glide] [spread] [ramp] [velocity] [pan] [pressure] [timbre] [seed]` | changes what is given of a layer's settings; each says which kinds have it |
 | `toggle clip layer` | turns a layer off, or on again |
@@ -525,14 +522,14 @@ Puts effects over a stretch of a MIDI clip's notes that change what plays and le
 - `start`: Where it starts (in beats of the content)
 - `end`: Where it ends (in beats of the content)
 - `grid`: How far apart its steps are: 0.25 is a sixteenth (in beats)
-- `layer`: A layer's index in the clip (get_clips layers)
+- `note_ids`: Which notes, by their ids; without it the selected ones, or else all
 - `strength`: quantize: how far notes go to the grid
 - `ends`: quantize: the ends of notes too
 - `pattern`: quantize: where the grid's steps are
 - `accent`: quantize: how far velocities follow the pattern's accents
 - `direction`: arpeggiate and strum: the order of the notes
 - `octaves`: arpeggiate: over how many octaves
-- `gate`: arpeggiate: how much of a step a note lasts
+- `gate`: arpeggiate and slice: how much of a step a note lasts
 - `gap`: legato: between a note and the next (in beats)
 - `glide`: slide: how much of a note the slide takes
 - `spread`: strum: from one note to the next (in beats)
@@ -542,6 +539,7 @@ Puts effects over a stretch of a MIDI clip's notes that change what plays and le
 - `pressure`: humanize: how far pressure strays
 - `timbre`: humanize: how far timbre strays
 - `seed`: humanize: another number strays otherwise
+- `layer`: A layer's index in the clip (get_clips layers)
 - `place`: The index it goes to
 - `on`: On (true) or off (false)
 
@@ -1212,7 +1210,17 @@ Edits of the arrangement work on the time selection where there is one, which go
 - **Duplicate** puts copies right after it on the same tracks, moving nothing aside, and the selection goes on to them.
 - **Join** (Cmd+J in the arranger and the clip editor) makes the clips in it one of exactly that range on each of its tracks. Where none of the tracks has a clip there, each gets an empty MIDI clip; groups hold none, and a muted clip there is not covered up.
 
-In the note editor the pen shows, faintly, the note a click would draw where the pointer is over no note (on its row, from the grid step it is in, as long as the last note drawn or picked), and its right button erases as the eraser does: a right-click the note under it, a right-drag each note it crosses.
+In the note editor the pen shows, faintly, the note a click would draw where the pointer is over no note (on its row, from the grid step it is in, as long as the last note drawn or picked), and its right button erases as the eraser does: a right-click the note under it, a right-drag each note it crosses. The brush draws a note as long as a step of the grid in every step it is dragged over (sixteenths with the grid off), and erases with its right button too.
+
+Q (Quantize), A (Arpeggiate), L (Legato), S (Slide), T (Strum), H (Humanize) and C (Slice, which cuts notes into steps of a length) work on the picked notes, those in the selected time or all there are. The key opens how it is to be done, with what comes of it shown over the notes; the same key again, Enter or a click elsewhere writes it, Escape doesn't. It opens as it was last set. **Make It a Layer** there has a note layer do it instead, which changes what plays and leaves the notes as they are written; each kind of layer also has a shortcut of its own, to which no keys are assigned until you give it some.
+
+A clip clicked in the arranger while the editor shows it gives the editor its shortcuts, and the arranger those the editor has nothing to do with: Cmd+A picks every note, Delete deletes the picked notes or, with none picked, the clip. Notes copied or cut in one clip are pasted into another at the selected time, else at the playhead, else where the clip begins.
+
+Under the notes are the bars of their velocity or pan. A bar grabbed stays in hand until it is let go, wherever the pointer goes, and that of a picked note moves those of all picked notes by as much; a drag that starts beside the bars draws the values across them. With Shift held a drag goes over the notes of each chord: velocities ramp from the lowest note to the highest, and pans go apart, the low notes to one side and the high ones to the other. Where no notes picked start together it goes over them from the first to the last.
+
+Cmd+Shift-dragging a note of a chord sideways strums it, off the grid: the note follows the pointer, the one at the far end of the chord stays, and those between are spread out evenly. Several picked chords are strummed alike, and one that was strummed can be again. The notes end where they did. Both drags' keys can be changed in the shortcut list.
+
+Keys given to a shortcut are taken from the one that had them, where both would hear them. One without keys is told by its colour in the list.
 
 A in the arranger opens the automation lanes of every track that has some, the master's too, or closes them when all are open; a track's own **A** button does it for that track. Each is a step of the history.
 

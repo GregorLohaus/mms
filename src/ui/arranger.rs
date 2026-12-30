@@ -148,6 +148,8 @@ pub struct Arranger {
     map_grab: Option<(f64, f32)>,
     /// Mirrors Session::show_automation for the layout helpers that only see the project.
     lanes_shown: bool,
+    /// Whether it was in sight since its shortcuts were last listened to.
+    shown: bool,
 }
 
 impl Default for Arranger {
@@ -164,6 +166,7 @@ impl Default for Arranger {
             panning: false,
             map_grab: None,
             lanes_shown: true,
+            shown: false,
         }
     }
 }
@@ -854,9 +857,7 @@ impl Arranger {
 
         self.dropped_files(ui, content, &rows, project, session, video);
 
-        if session.focus == Focus::Arranger && !ui.ctx().wants_keyboard_input() {
-            self.keys(ui, project, session);
-        }
+        self.shown = true;
         if self.panning {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
@@ -1498,7 +1499,7 @@ impl Arranger {
                     }
                 }
                 Tool::Time if matches!(self.drag, Drag::None) => ui.ctx().set_cursor_icon(CursorIcon::Text),
-                Tool::Pen if matches!(self.drag, Drag::None) => ui.ctx().set_cursor_icon(CursorIcon::Alias),
+                Tool::Pen | Tool::Brush if matches!(self.drag, Drag::None) => ui.ctx().set_cursor_icon(CursorIcon::Alias),
                 Tool::Erase => ui.ctx().set_cursor_icon(CursorIcon::NoDrop),
                 _ => {}
             }
@@ -1521,7 +1522,7 @@ impl Arranger {
                         lanes: matches!(Self::row_at(rows, origin.y), Some(Row::Lane { .. })),
                     };
                 }
-                Tool::Pen => {
+                Tool::Pen | Tool::Brush => {
                     if self.hit_clip(project, rows, origin).is_none()
                         && let Some(Row::Track { index, .. }) = Self::row_at(rows, origin.y)
                         && !project.tracks[index].group
@@ -1577,7 +1578,7 @@ impl Arranger {
                         }
                     }
                 }
-                Tool::Pen => match hit {
+                Tool::Pen | Tool::Brush => match hit {
                     Some((id, _)) => {
                         session.selection.select_clip(id, shift);
                         if !shift {
@@ -1744,7 +1745,7 @@ impl Arranger {
             child.set_clip_rect(r);
             // In the arranger a lane's points move where they are; new ones are drawn with the pen.
             // A click with the select tool opens the lane in the automation editor instead.
-            let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane].points, &param, &self.axis, snap, color, &time.bars, session.tool != Tool::Time, session.tool == Tool::Pen);
+            let response = lane_editor(&mut child, lane_rect, id, &mut t.automation[lane].points, &param, &self.axis, snap, color, &time.bars, session.tool != Tool::Time, session.tool.draws());
             axis::click_locate(ui, &response, &self.axis, session);
             let track_id = track;
             if response.clicked() && session.tool == Tool::Pointer {
@@ -2235,9 +2236,14 @@ impl Arranger {
         response.on_hover_text("Overview · drag to navigate · double-click to show the whole song");
     }
 
-    fn keys(&mut self, ui: &mut Ui, project: &mut Project, session: &mut Session) {
+    /// The arranger's shortcuts, once all else that is in sight had its own: with a clip clicked, the editor
+    /// it is open in goes first (see `Focus::Clip`).
+    pub fn keys(&mut self, ctx: &egui::Context, project: &mut Project, session: &mut Session) {
+        if !std::mem::take(&mut self.shown) || !session.focus.arranges() || ctx.wants_keyboard_input() {
+            return;
+        }
         let ids: Vec<Uid> = session.selection.clips.iter().copied().collect();
-        let pressed = |action| ui.input_mut(|i| keymap::pressed(i, action));
+        let pressed = |action| ctx.input_mut(|i| keymap::pressed(i, action));
         let (ungroup, group) = (pressed(Action::Ungroup), pressed(Action::Group));
         for (action, bounce) in [(Action::BouncePostFx, Bounce::PostFx), (Action::Bounce, Bounce::PreFx)] {
             if pressed(action) {
@@ -2257,12 +2263,12 @@ impl Arranger {
             && let Some(board) = crate::ops::copy(project, &session.selection)
         {
             session.status = Some((format!("Copied {}", board.describe()), std::time::Instant::now()));
-            session.clipboard = Some(board);
+            session.keep_clips(board);
         }
         if pressed(Action::Cut)
             && let Some(board) = crate::ops::cut(project, &mut session.selection)
         {
-            session.clipboard = Some(board);
+            session.keep_clips(board);
             session.action_label = Some("Cut".into());
             return;
         }

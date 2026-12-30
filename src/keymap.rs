@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use crate::model::note_ops::LayerKind;
 use crate::ui::layout::View;
 
 use eframe::egui::{self, Event, InputState, Key, Modifiers};
@@ -72,6 +73,7 @@ pub enum Action {
     ToolPen,
     ToolErase,
     ToolSlice,
+    ToolBrush,
     Render,
     New,
     Open,
@@ -123,12 +125,10 @@ pub enum Action {
     OctaveDown,
     NoteEarlier,
     NoteLater,
-    NoteQuantize,
-    NoteArpeggiate,
-    NoteLegato,
-    NoteSlide,
-    NoteStrum,
-    NoteHumanize,
+    /// Does to the picked notes what a layer of this kind does, once it is said how.
+    EditNotes(LayerKind),
+    /// Puts a layer of this kind over them.
+    AddLayer(LayerKind),
     NoteFold,
     ExpressionEdit,
     PitchFineUp,
@@ -157,6 +157,10 @@ pub enum Action {
     /// A click on a slot of the Clip Launcher that opens its clip in the editor.
     SlotOpen,
     NoteStretch,
+    /// Dragging the bars of notes' velocity or pan: more the higher in its chord a note is.
+    NoteRamp,
+    /// Dragging a note of a chord sideways: strums the chord.
+    NoteStrum,
     SliceAll,
     SliceClip,
     SnapBypass,
@@ -345,6 +349,7 @@ pub fn specs() -> &'static [Spec] {
             key(Action::ToolPen, "tool.pen", "Pen", global, &[(none, Key::Num3)]),
             key(Action::ToolErase, "tool.erase", "Erase", global, &[(none, Key::Num4)]),
             key(Action::ToolSlice, "tool.slice", "Slice", global, &[(none, Key::Num5)]),
+            key(Action::ToolBrush, "tool.brush", "Brush", global, &[(none, Key::Num6)]),
             key(Action::Save, "save", "Save", global, &[(ctrl, Key::S)]),
             key(Action::SaveAs, "save-as", "Save As", global, &[(ctrl_shift, Key::S)]),
             key(Action::Open, "open", "Open", global, &[(ctrl, Key::O)]),
@@ -400,16 +405,17 @@ pub fn specs() -> &'static [Spec] {
             key(Action::PitchReset, "pitch.reset", "Reset Notes", sung, &[(none, Key::Delete), (none, Key::Backspace)]),
             key(Action::NoteEarlier, "note.earlier", "Earlier", notes, &[(none, Key::ArrowLeft)]),
             key(Action::NoteLater, "note.later", "Later", notes, &[(none, Key::ArrowRight)]),
-            key(Action::NoteQuantize, "note.quantize", "Quantize", notes, &[(none, Key::Q)]),
-            key(Action::NoteArpeggiate, "note.arpeggiate", "Arpeggiate", notes, &[(none, Key::A)]),
-            key(Action::NoteLegato, "note.legato", "Legato", notes, &[(none, Key::L)]),
-            key(Action::NoteSlide, "note.slide", "Slide", notes, &[(none, Key::S)]),
-            key(Action::NoteStrum, "note.strum", "Strum", notes, &[(none, Key::T)]),
-            key(Action::NoteHumanize, "note.humanize", "Humanize", notes, &[(none, Key::H)]),
+            key(Action::EditNotes(LayerKind::Quantize), "note.quantize", "Quantize", notes, &[(none, Key::Q)]),
+            key(Action::EditNotes(LayerKind::Arpeggiate), "note.arpeggiate", "Arpeggiate", notes, &[(none, Key::A)]),
+            key(Action::EditNotes(LayerKind::Legato), "note.legato", "Legato", notes, &[(none, Key::L)]),
+            key(Action::EditNotes(LayerKind::Slide), "note.slide", "Slide", notes, &[(none, Key::S)]),
+            key(Action::EditNotes(LayerKind::Strum), "note.strum", "Strum", notes, &[(none, Key::T)]),
+            key(Action::EditNotes(LayerKind::Humanize), "note.humanize", "Humanize", notes, &[(none, Key::H)]),
+            key(Action::EditNotes(LayerKind::Slice), "note.slice", "Slice Notes", notes, &[(none, Key::C)]),
             key(Action::NoteFold, "note.fold", "Fold", notes, &[(none, Key::F)]),
             key(Action::ExpressionEdit, "note.expression-edit", "Edit Note Expression", notes, &[(none, Key::E)]),
-            key(Action::RangeCopy, "time.copy", "Copy Time", editing, &[(ctrl, Key::C)]),
-            key(Action::RangeCut, "time.cut", "Cut Time", editing, &[(ctrl, Key::X)]),
+            key(Action::RangeCopy, "time.copy", "Copy", editing, &[(ctrl, Key::C)]),
+            key(Action::RangeCut, "time.cut", "Cut", editing, &[(ctrl, Key::X)]),
             key(Action::RangeCutSliced, "time.cut-sliced", "Cut Sliced", editing, &[(ctrl_shift, Key::X)]),
             key(Action::RangePaste, "time.paste", "Paste", editing, &[(ctrl, Key::V)]),
             key(Action::RangePasteSliced, "time.paste-sliced", "Paste Sliced", editing, &[(ctrl_shift, Key::V)]),
@@ -435,6 +441,8 @@ pub fn specs() -> &'static [Spec] {
             gesture(Action::ClipGain, "clip.gain", "Clip or Slice Gain", &[Scope::Arranger, Scope::AudioEditor, Scope::Timeline, Scope::Slices], "Drag Up/Down", ctrl_shift),
             gesture(Action::SlotOpen, "launcher.open", "Open in Editor", &[Scope::Slots], "Click", shift),
             gesture(Action::NoteStretch, "note.stretch", "Stretch Notes", notes, "Drag End", shift),
+            gesture(Action::NoteRamp, "note.ramp", "Ramp Over the Chord", notes, "Drag Velocity or Pan", shift),
+            gesture(Action::NoteStrum, "note.strum-drag", "Strum the Chord", notes, "Drag Note", ctrl_shift),
             gesture(Action::SliceAll, "slice-all", "Slice All Tracks", &[Scope::Arranger, Scope::AudioEditor, Scope::Timeline], "Click", shift),
             gesture(Action::SliceClip, "slice-clip", "Slice Only the Clip", notes, "Click", shift),
             gesture(Action::SnapBypass, "snap-bypass", "Free (No Snap)", TIMELINES, "Drag", alt),
@@ -448,6 +456,11 @@ pub fn specs() -> &'static [Spec] {
             key(Action::LauncherKeys, "launcher.keys", "Clip Launcher Keys", &[Scope::Global, Scope::Launcher, Scope::Slots], &[(ctrl_shift, Key::L)]),
         ];
         specs.extend(slots);
+        // Nor have layers: the keys do it to the notes at once.
+        specs.extend(LayerKind::ALL.into_iter().map(|kind| {
+            let id: &'static str = Box::leak(format!("note.{}-layer", kind.key()).into_boxed_str());
+            key(Action::AddLayer(kind), id, Box::leak(format!("{} Layer", kind.label()).into_boxed_str()), notes, &[])
+        }));
         // None has keys until the user gives it some.
         let window = |action, id: String, name: String| key(action, Box::leak(id.into_boxed_str()), Box::leak(format!("{name} Window").into_boxed_str()), &[Scope::Global], &[]);
         specs.extend(View::ALL.into_iter().map(|v| window(Action::PanelWindow(v), format!("window.{}", v.key()), v.label().into())));
@@ -573,19 +586,13 @@ fn conflicts(a: &Spec, b: &Spec) -> bool {
         && (a.scopes.contains(&Scope::Global) || b.scopes.contains(&Scope::Global) || a.scopes.iter().any(|s| b.scopes.contains(s)))
 }
 
+/// Gives `action` the keys, taking them from what has them where both would hear them.
 fn assign_in(s: &mut Keymap, action: Action, binding: Binding) {
-    let previous = current(s, action).first().copied();
     let mine = spec(action);
     for other in specs().iter().filter(|o| conflicts(mine, o)) {
         let list = current(s, other.action);
         if list.iter().any(|b| b.same(&binding)) {
-            let mut kept: Vec<Binding> = list.into_iter().filter(|b| !b.same(&binding)).collect();
-            if kept.is_empty()
-                && let Some(p) = previous
-            {
-                kept.push(p);
-            }
-            s.bindings.insert(other.action, kept);
+            s.bindings.insert(other.action, list.into_iter().filter(|b| !b.same(&binding)).collect());
         }
     }
     s.bindings.insert(action, vec![binding]);
@@ -595,6 +602,13 @@ fn assign_in(s: &mut Keymap, action: Action, binding: Binding) {
 pub fn assign(action: Action, binding: Binding) {
     let mut s = state();
     assign_in(&mut s, action, binding);
+    save(&s);
+}
+
+/// Leaves `action` without keys.
+pub fn unassign(action: Action) {
+    let mut s = state();
+    s.bindings.insert(action, Vec::new());
     save(&s);
 }
 
@@ -887,12 +901,12 @@ mod tests {
     }
 
     #[test]
-    fn ids_are_unique_and_every_action_but_the_windows_has_a_default() {
+    fn ids_are_unique_and_every_action_but_windows_and_layers_has_a_default() {
         let mut ids: Vec<&str> = specs().iter().map(|s| s.id).collect();
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), specs().len());
-        assert!(specs().iter().all(|s| s.defaults.is_empty() == matches!(s.action, Action::PanelWindow(_) | Action::TabbedWindow(_))));
+        assert!(specs().iter().all(|s| s.defaults.is_empty() == matches!(s.action, Action::PanelWindow(_) | Action::TabbedWindow(_) | Action::AddLayer(_))));
     }
 
     #[test]
@@ -907,18 +921,20 @@ mod tests {
     }
 
     #[test]
-    fn taking_a_used_shortcut_swaps_it() {
+    fn taking_a_used_shortcut_leaves_what_had_it_without() {
         let mut s = keymap(Taken::Nothing);
-        assign_in(&mut s, Action::Record, Binding::key(Modifiers::NONE, Key::Space));
-        assert!(current(&s, Action::Record)[0].same(&Binding::key(Modifiers::NONE, Key::Space)));
-        assert!(current(&s, Action::Play)[0].same(&Binding::key(Modifiers::NONE, Key::R)));
-        assign_in(&mut s, Action::ClipDuplicate, Binding::key(Modifiers::NONE, Key::Space));
-        assert!(current(&s, Action::Record)[0].same(&Binding::key(Modifiers::COMMAND, Key::D)));
-        assign_in(&mut s, Action::NoteDuplicate, Binding::key(Modifiers::NONE, Key::M));
-        assert!(current(&s, Action::ClipMute)[0].same(&Binding::key(Modifiers::NONE, Key::M)));
-        assign_in(&mut s, Action::Redo, Binding::key(Modifiers::COMMAND, Key::Z));
-        assert_eq!(current(&s, Action::Undo).len(), 1);
-        assert!(current(&s, Action::Undo)[0].same(&Binding::key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)));
+        let key = |mods, key| Binding::key(mods, key);
+        assign_in(&mut s, Action::Record, key(Modifiers::NONE, Key::Space));
+        assert_eq!(current(&s, Action::Record), [key(Modifiers::NONE, Key::Space)]);
+        assert!(current(&s, Action::Play).is_empty());
+        // What is never heard where it is keeps its own.
+        assign_in(&mut s, Action::EditNotes(LayerKind::Slice), key(Modifiers::NONE, Key::M));
+        assert_eq!(current(&s, Action::ClipMute), [key(Modifiers::NONE, Key::M)]);
+        // One of two is taken, the other stays.
+        assign_in(&mut s, Action::Undo, key(Modifiers::COMMAND, Key::Y));
+        assert_eq!(current(&s, Action::Redo), [key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)]);
+        assign_in(&mut s, Action::AddLayer(LayerKind::Quantize), key(Modifiers::NONE, Key::Q));
+        assert!(current(&s, Action::EditNotes(LayerKind::Quantize)).is_empty());
     }
 
     #[test]

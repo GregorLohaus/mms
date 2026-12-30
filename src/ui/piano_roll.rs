@@ -9,8 +9,8 @@ use super::axis::TimeAxis;
 use super::theme;
 use crate::model::note_ops::{self, LayerKind, LayerResult};
 use crate::model::{ExpressionKind, MidiData, Note, cut_note, fresh_note_id};
-use crate::session::{Snap, Tool};
-use crate::session::{Focus, Session};
+use crate::session::{NoteBoard, NoteLane, Snap, Tool};
+use crate::session::Session;
 use crate::keymap::{self, Action};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -56,6 +56,22 @@ enum Drag {
     Cut {
         origin: Pos2,
     },
+    /// The brush, from where it was last.
+    Brush {
+        last: Pos2,
+    },
+    /// Strums the chords of the notes that were, by the one at `grabbed`, from the beat it was held at.
+    Strum {
+        anchor_beat: f64,
+        grabbed: usize,
+        was: Vec<Note>,
+    },
+}
+
+/// The bars held in the lane under the notes, dragged together from what they were.
+struct Together {
+    from_y: f32,
+    was: Vec<Note>,
 }
 
 const HANDLE_R: f32 = 3.5;
@@ -69,13 +85,16 @@ pub struct PianoRoll {
     pub(super) panning: bool,
     pub(super) selected: BTreeSet<usize>,
     drag: Drag,
+    together: Option<Together>,
     last_length: f64,
     takes: super::takes_lane::TakesLane,
     slice_hint: Option<f64>,
     /// Where the slice tool would cut notes: x, top and bottom of each.
     cut_marks: Vec<(f32, f32, f32)>,
-    /// A note layer the user asked for (Q, A, L): its kind, span, grid and the notes it was made from.
-    pub(super) layer_request: Option<(LayerKind, f64, f64, f64, BTreeSet<u32>)>,
+    /// What the user asked to have done to notes (Q, A, L), at once or by a layer.
+    pub(super) asked: Option<super::note_layers::Asked>,
+    /// Where notes are pasted.
+    pub(super) paste_at: f64,
     /// The selected time range over the edited tracks, in the editor's beats. New layers span it.
     pub(super) time: Option<(f64, f64)>,
     hover: Option<Pos2>,
@@ -106,11 +125,13 @@ impl Default for PianoRoll {
             panning: false,
             selected: BTreeSet::new(),
             drag: Drag::None,
+            together: None,
             last_length: 1.0,
             takes: Default::default(),
             slice_hint: None,
             cut_marks: Vec::new(),
-            layer_request: None,
+            asked: None,
+            paste_at: 0.0,
             time: None,
             hover: None,
             ghost: None,
@@ -135,6 +156,14 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 /// the pointer: moved out of the stretch its take plays in a comp.
 fn still_there<'a>(notes: &'a mut [Note], items: &'a [Held]) -> impl Iterator<Item = (&'a mut Note, &'a Held)> {
     notes.iter_mut().filter_map(|n| items.iter().find(|i| i.id == n.id).map(|was| (n, was)))
+}
+
+/// How long a step of the grid is, in beats: a sixteenth with the grid off.
+fn steps(snap: Snap) -> f64 {
+    match snap {
+        Snap::Grid(g) => g,
+        Snap::Off => 0.25,
+    }
 }
 
 fn light(color: Color32) -> Color32 {
@@ -282,6 +311,32 @@ impl PianoRoll {
         Note::new(pitch, start, self.last_length, 0.8)
     }
 
+    /// The note the brush draws at `pos`: the step of the grid there, all of it. With the grid off, a
+    /// sixteenth.
+    fn brushed(&self, grid: Rect, pos: Pos2, snap: Snap) -> Note {
+        let step = steps(snap);
+        let pitch = self.y_pitch(grid, pos.y).clamp(0, 127) as u8;
+        Note::new(pitch, (self.axis.written(pos.x) / step + 1e-9).floor().max(0.0) * step, step, 0.8)
+    }
+
+    /// Draws a note in every step of the grid the brush crosses on its way, where none is on that pitch.
+    fn brush(&mut self, grid: Rect, notes: &mut Vec<Note>, from: Pos2, to: Pos2, snap: Snap) -> bool {
+        let count = notes.len();
+        // A look at least every step, and every row where it goes up or down steeply.
+        let step = (self.axis.px_per_beat * steps(snap) as f32).min(self.note_h).max(2.0) / 2.0;
+        let looks = ((to - from).length() / step).ceil().max(1.0) as usize;
+        for k in 0..=looks {
+            let note = self.brushed(grid, from + (to - from) * (k as f32 / looks as f32), snap);
+            if !notes.iter().any(|n| n.pitch == note.pitch && n.start < note.end() - 1e-6 && n.end() > note.start + 1e-6) {
+                notes.push(Note { id: fresh_note_id(notes), ..note });
+            }
+        }
+        if notes.len() > count {
+            self.selected.clear();
+        }
+        notes.len() > count
+    }
+
     /// The note the pen would draw where the pointer is, while it is over no note.
     pub(super) fn ghost(&self) -> Option<&Note> {
         self.ghost.as_ref()
@@ -301,6 +356,10 @@ impl PianoRoll {
     pub(super) fn rename(&mut self, renamed: impl Fn(u32) -> u32) {
         if let Drag::Move { items, .. } | Drag::Resize { items, .. } = &mut self.drag {
             items.iter_mut().for_each(|i| i.id = renamed(i.id));
+        }
+        let strummed = if let Drag::Strum { was, .. } = &mut self.drag { Some(was) } else { None };
+        for was in strummed.into_iter().chain(self.together.as_mut().map(|t| &mut t.was)) {
+            was.iter_mut().for_each(|n| n.id = renamed(n.id));
         }
     }
 
@@ -342,6 +401,22 @@ impl PianoRoll {
             }
         }
         let tool = session.tool;
+        if tool == Tool::Brush {
+            let from = match self.drag {
+                Drag::Brush { last } => Some(last),
+                _ if response.drag_started_by(egui::PointerButton::Primary) => ui.input(|i| i.pointer.press_origin()),
+                _ if response.clicked() => pointer,
+                _ => None,
+            };
+            if let (Some(from), Some(to)) = (from, pointer) {
+                if response.dragged_by(egui::PointerButton::Primary) {
+                    self.drag = Drag::Brush { last: to };
+                }
+                if self.brush(grid, notes, from, to, snap) {
+                    session.action_label = Some("Draw Notes".into());
+                }
+            }
+        }
         if tool != Tool::Pointer {
             if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(origin) = ui.input(|i| i.pointer.press_origin())
@@ -395,9 +470,9 @@ impl PianoRoll {
                     _ => {}
                 }
             }
-            // The pen's right button erases, as the eraser does: a click the note under it, a
+            // The pen's and the brush's right button erases, as the eraser does: a click the note under it, a
             // drag each note it crosses.
-            if tool == Tool::Pen {
+            if tool.draws() {
                 let erase = if response.drag_started_by(egui::PointerButton::Secondary) {
                     self.drag = Drag::Erase;
                     ui.input(|i| i.pointer.press_origin())
@@ -420,8 +495,18 @@ impl PianoRoll {
             && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            let (shift, copy) = (keymap::active(ui, Action::AddToSelection), keymap::active(ui, Action::CopyDrag));
+            let gesture = keymap::gesture_held(ui, &[Action::AddToSelection, Action::CopyDrag, Action::NoteStrum]);
+            let copy = gesture == Some(Action::CopyDrag);
+            let shift = keymap::active(ui, Action::AddToSelection);
             self.drag = match self.hit(grid, notes, origin) {
+                Some((index, _)) if gesture == Some(Action::NoteStrum) => {
+                    // The chord it is in, or those of all the notes picked with it.
+                    if self.selected.len() < 2 || !self.selected.contains(&index) {
+                        self.selected = note_ops::chord_of(notes, index);
+                    }
+                    let grabbed = self.selected.iter().position(|i| *i == index).unwrap_or(0);
+                    Drag::Strum { anchor_beat: self.axis.written(origin.x), grabbed, was: self.selected.iter().map(|i| notes[*i].clone()).collect() }
+                }
                 Some((index, edge)) => {
                     if !self.selected.contains(&index) {
                         if !shift {
@@ -529,7 +614,19 @@ impl PianoRoll {
                     }
                     self.selected = selected;
                 }
-                Drag::Cut { .. } | Drag::None => {}
+                // As far as it is dragged, off the grid: a strum is finer than its steps.
+                Drag::Strum { anchor_beat, grabbed, was } => {
+                    let mut strummed = was.clone();
+                    note_ops::strum_by(&mut strummed, *grabbed, self.axis.written(pos.x) - anchor_beat);
+                    for n in notes.iter_mut() {
+                        if let Some(s) = strummed.iter().find(|s| s.id == n.id) {
+                            (n.start, n.length) = (s.start, s.length);
+                        }
+                    }
+                    session.action_label = Some("Strum Notes".into());
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                }
+                Drag::Cut { .. } | Drag::Brush { .. } | Drag::None => {}
             }
         }
         if response.drag_stopped() {
@@ -605,7 +702,7 @@ impl PianoRoll {
                     }
                 }
                 Tool::Time => ui.ctx().set_cursor_icon(CursorIcon::Text),
-                Tool::Pen => ui.ctx().set_cursor_icon(CursorIcon::Alias),
+                Tool::Pen | Tool::Brush => ui.ctx().set_cursor_icon(CursorIcon::Alias),
                 Tool::Erase => ui.ctx().set_cursor_icon(CursorIcon::NoDrop),
                 Tool::Slice => ui.ctx().set_cursor_icon(CursorIcon::Cell),
             }
@@ -613,18 +710,18 @@ impl PianoRoll {
 
         // Over an empty spot, with no button down, the pen shows the note a click would draw.
         self.ghost = None;
-        if tool == Tool::Pen
+        if tool.draws()
             && matches!(self.drag, Drag::None)
             && !ui.input(|i| i.pointer.any_down())
             && let Some(pos) = response.hover_pos()
             && self.hit(grid, notes, pos).is_none()
         {
-            self.ghost = Some(self.drawn_note(grid, pos, snap, bypass));
+            self.ghost = Some(if tool == Tool::Brush { self.brushed(grid, pos, snap) } else { self.drawn_note(grid, pos, snap, bypass) });
         }
 
-        if session.focus == Focus::Editor
+        if session.focus.edits()
             && !ui.ctx().wants_keyboard_input()
-            && let Some(label) = self.keys(ui, notes, snap)
+            && let Some(label) = self.keys(ui, notes, snap, session)
         {
             session.action_label = Some(label.into());
         }
@@ -790,9 +887,10 @@ impl PianoRoll {
         match &self.drag {
             Drag::Move { primary, items, .. } => notes.iter().find(|n| n.id == items[*primary].id).map(of),
             Drag::Resize { primary, items } if tool == Tool::Pen => notes.iter().find(|n| n.id == items[*primary].id).map(of),
-            Drag::None if matches!(tool, Tool::Pointer | Tool::Pen) => match self.hit(grid, notes, pos) {
+            Drag::Brush { .. } => self.hit(grid, notes, pos).map(|(i, _)| of(&notes[i])),
+            Drag::None if tool == Tool::Pointer || tool.draws() => match self.hit(grid, notes, pos) {
                 Some((i, Edge::Body)) => Some(of(&notes[i])),
-                None if tool == Tool::Pen => Some(of(&self.drawn_note(grid, pos, Snap::Off, true))),
+                None if tool.draws() => Some(of(&self.drawn_note(grid, pos, Snap::Off, true))),
                 _ => None,
             },
             _ => None,
@@ -881,82 +979,91 @@ impl PianoRoll {
         painter.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0_f32, theme::separator()));
     }
 
-    /// The lane of each note's velocity, a bar up from the foot at its start, set by clicking or
-    /// dragging across the starts (only the selected notes' when some are), with the velocities
-    /// layers play as rings.
-    pub(super) fn velocity_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color_of: &dyn Fn(usize) -> Color32, results: &[(LayerResult, Color32)]) {
-        let response = ui.interact(rect, ui.id().with("velocity"), Sense::click_and_drag());
-        super::widgets::name_area(&response, "Velocity");
-        if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let value = ((rect.bottom() - 3.0 - pos.y) / (rect.height() - 6.0)).clamp(0.0, 1.0);
-            let restrict = !self.selected.is_empty();
-            for (i, n) in notes.iter_mut().enumerate() {
-                if restrict && !self.selected.contains(&i) {
-                    continue;
-                }
-                if (self.axis.x_written(n.start) - pos.x).abs() <= 4.0 {
-                    n.velocity = value;
-                }
-            }
-        }
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, theme::panel_dark());
-        painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
-        for (i, n) in notes.iter().enumerate() {
-            let x = self.axis.x_written(n.start);
-            if x < rect.left() - 4.0 || x > rect.right() + 4.0 {
-                continue;
-            }
-            let top = rect.bottom() - 3.0 - n.velocity * (rect.height() - 6.0);
-            let c = if self.selected.contains(&i) { theme::select() } else { color_of(i) };
-            painter.line_segment([pos2(x + 1.5, rect.bottom()), pos2(x + 1.5, top)], Stroke::new(3.0_f32, c.gamma_multiply(0.7)));
-            painter.circle_filled(pos2(x + 1.5, top), 3.0, c);
-        }
-        super::note_layers::paint_lane_results(&painter, rect, &self.axis, results, &|n| rect.bottom() - 3.0 - n.velocity * (rect.height() - 6.0));
-    }
-
-    /// The lane of each note's pan, a bar up or down from the middle at its start, set by clicking
-    /// or dragging across the starts (only the selected notes' when some are), with the pans layers
-    /// play as rings.
-    pub(super) fn pan_lane(&mut self, ui: &mut Ui, rect: Rect, notes: &mut [Note], color_of: &dyn Fn(usize) -> Color32, results: &[(LayerResult, Color32)]) -> Option<&'static str> {
-        let response = ui.interact(rect, ui.id().with("pan"), Sense::click_and_drag());
-        super::widgets::name_area(&response, "Pan");
-        let mid = rect.center().y;
-        let reach = rect.height() / 2.0 - 3.0;
+    /// The lane of what `lane` says each note has, a bar at its start: its velocity from the foot up, its
+    /// pan from the middle up or down. A bar grabbed is held until it is let go, wherever the pointer goes, and
+    /// that of a selected note takes the others selected along; dragging from beside the bars draws the
+    /// values across them, only of the selected notes when some are. With the shortcut held they go by how high in its chord each is (see `share`). What layers play shows as rings.
+    pub(super) fn value_lane(&mut self, ui: &mut Ui, rect: Rect, lane: NoteLane, notes: &mut [Note], color_of: &dyn Fn(usize) -> Color32, results: &[(LayerResult, Color32)]) -> Option<&'static str> {
+        let response = ui.interact(rect, ui.id().with(lane.key()), Sense::click_and_drag());
+        super::widgets::name_area(&response, lane.label());
+        let (zero, reach) = match lane {
+            NoteLane::Velocity => (rect.bottom() - 3.0, rect.height() - 6.0),
+            NoteLane::Pan => (rect.center().y, rect.height() / 2.0 - 3.0),
+        };
+        let y = |n: &Note| zero - lane.of(n) * reach;
         let mut changed = false;
-        if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
-            && let Some(pos) = response.interact_pointer_pos()
+        let mut set = |n: &mut Note, value: f32| {
+            let was = lane.of(n);
+            lane.set(n, value);
+            changed |= lane.of(n) != was;
+        };
+        let near = |axis: &TimeAxis, n: &Note, x: f32| (axis.x_written(n.start) - x).abs() <= 4.0;
+        let ramped = keymap::active(ui, Action::NoteRamp);
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            let value = ((mid - pos.y) / reach).clamp(-1.0, 1.0);
-            // Close to the middle is the middle.
-            let value = if value.abs() < 0.04 { 0.0 } else { value };
-            let restrict = !self.selected.is_empty();
-            for (i, n) in notes.iter_mut().enumerate() {
-                if (!restrict || self.selected.contains(&i)) && (self.axis.x_written(n.start) - pos.x).abs() <= 4.0 && n.pan != value {
-                    n.pan = value;
-                    changed = true;
+            // The bar whose end is nearest, one of a picked note first where there are several.
+            let off = |i: usize| (y(&notes[i]) - origin.y).abs();
+            let under = (0..notes.len()).filter(|i| near(&self.axis, &notes[*i], origin.x));
+            let grabbed = under.clone().min_by(|a, b| (!self.selected.contains(a), off(*a)).partial_cmp(&(!self.selected.contains(b), off(*b))).unwrap_or(std::cmp::Ordering::Equal));
+            let held: BTreeSet<usize> = match grabbed {
+                _ if ramped && self.selected.len() > 1 => self.selected.clone(),
+                Some(i) if ramped => note_ops::chord_of(notes, i),
+                Some(i) if self.selected.contains(&i) => self.selected.clone(),
+                // A chord's bars that end together are one to the eye.
+                Some(i) => under.filter(|k| (y(&notes[*k]) - y(&notes[i])).abs() < 1.0).collect(),
+                None => BTreeSet::new(),
+            };
+            self.together = (!held.is_empty()).then(|| Together { from_y: origin.y, was: held.iter().map(|i| notes[*i].clone()).collect() });
+        }
+        if response.dragged_by(egui::PointerButton::Primary)
+            && let (Some(together), Some(pos)) = (&self.together, response.interact_pointer_pos())
+        {
+            // Looked at all through the drag, so it can be pressed or let go on the way.
+            let by = (together.from_y - pos.y) / reach;
+            let ramp = if ramped { note_ops::ramp(&together.was) } else { Vec::new() };
+            for n in notes.iter_mut() {
+                if let Some(k) = together.was.iter().position(|w| w.id == n.id) {
+                    let share = if ramped { ramp[k].map_or(0.0, |place| lane.share(place)) } else { 1.0 };
+                    let value = lane.of(&together.was[k]) + by * share;
+                    set(n, if lane == NoteLane::Pan && value.abs() < 0.04 { 0.0 } else { value });
                 }
             }
+        } else if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let value = (zero - pos.y) / reach;
+            // Close to the middle is the middle.
+            let value = if lane == NoteLane::Pan && value.abs() < 0.04 { 0.0 } else { value };
+            for (i, n) in notes.iter_mut().enumerate() {
+                if (self.selected.is_empty() || self.selected.contains(&i)) && near(&self.axis, n, pos.x) {
+                    set(n, value);
+                }
+            }
+        }
+        if !response.dragged() {
+            self.together = None;
         }
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::panel_dark());
         painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, theme::separator()));
-        painter.hline(rect.x_range(), mid, Stroke::new(1.0_f32, theme::separator()));
+        if lane == NoteLane::Pan {
+            painter.hline(rect.x_range(), zero, Stroke::new(1.0_f32, theme::separator()));
+        }
+        let foot = if lane == NoteLane::Pan { zero } else { rect.bottom() };
         for (i, n) in notes.iter().enumerate() {
             let x = self.axis.x_written(n.start);
             if x < rect.left() - 4.0 || x > rect.right() + 4.0 {
                 continue;
             }
-            let tip = mid - n.pan * reach;
             let c = if self.selected.contains(&i) { theme::select() } else { color_of(i) };
-            painter.line_segment([pos2(x + 1.5, mid), pos2(x + 1.5, tip)], Stroke::new(3.0_f32, c.gamma_multiply(0.7)));
-            painter.circle_filled(pos2(x + 1.5, tip), 3.0, c);
+            painter.line_segment([pos2(x + 1.5, foot), pos2(x + 1.5, y(n))], Stroke::new(3.0_f32, c.gamma_multiply(0.7)));
+            painter.circle_filled(pos2(x + 1.5, y(n)), 3.0, c);
         }
-        super::note_layers::paint_lane_results(&painter, rect, &self.axis, results, &|n| mid - n.pan * reach);
-        if let Some(pos) = response.hover_pos()
-            && let Some(n) = notes.iter().find(|n| (self.axis.x_written(n.start) - pos.x).abs() <= 4.0)
+        super::note_layers::paint_lane_results(&painter, rect, &self.axis, results, &y);
+        if lane == NoteLane::Pan
+            && let Some(pos) = response.hover_pos()
+            && let Some(n) = notes.iter().find(|n| near(&self.axis, n, pos.x))
         {
             let text = match n.pan {
                 p if p.abs() < 1e-4 => "Centre".to_string(),
@@ -965,7 +1072,10 @@ impl PianoRoll {
             };
             painter.text(pos2(pos.x + 8.0, rect.top() + 3.0), Align2::LEFT_TOP, text, FontId::proportional(10.0), theme::text());
         }
-        changed.then_some("Note Pan")
+        changed.then_some(match lane {
+            NoteLane::Velocity => "Note Velocity",
+            NoteLane::Pan => "Note Pan",
+        })
     }
 
     /// Where a note's curve of `kind` goes: the rect the lane editor lays it out in. Pitch follows the
@@ -1163,51 +1273,61 @@ impl PianoRoll {
         }
     }
 
-    fn keys(&mut self, ui: &mut Ui, notes: &mut Vec<Note>, snap: crate::session::Snap) -> Option<&'static str> {
+    fn keys(&mut self, ui: &mut Ui, notes: &mut Vec<Note>, snap: crate::session::Snap, session: &mut Session) -> Option<&'static str> {
         let pressed = |action| ui.input_mut(|i| keymap::pressed(i, action));
         let selected: BTreeSet<u32> = self.selected.iter().filter_map(|i| notes.get(*i)).map(|n| n.id).collect();
-        let grid = match snap {
-            crate::session::Snap::Grid(g) => g,
-            crate::session::Snap::Off => 0.25,
-        };
-        // Q, A, L, S, T and H don't edit the notes: they ask for a layer over the selected notes (or
-        // all of them) that the track applies when it plays.
-        let kind = if pressed(Action::NoteQuantize) {
-            Some(LayerKind::Quantize)
-        } else if pressed(Action::NoteArpeggiate) {
-            Some(LayerKind::Arpeggiate)
-        } else if pressed(Action::NoteLegato) {
-            Some(LayerKind::Legato)
-        } else if pressed(Action::NoteSlide) {
-            Some(LayerKind::Slide)
-        } else if pressed(Action::NoteStrum) {
-            Some(LayerKind::Strum)
-        } else if pressed(Action::NoteHumanize) {
-            Some(LayerKind::Humanize)
-        } else {
-            None
-        };
+        let grid = steps(snap);
         if pressed(Action::NoteFold) {
             self.fold_toggle = true;
         }
-        if let Some(kind) = kind {
+        let asked = LayerKind::ALL.into_iter().find_map(|kind| {
+            let layer = pressed(Action::AddLayer(kind));
+            (layer || pressed(Action::EditNotes(kind))).then_some((kind, layer))
+        });
+        if let Some((kind, layer)) = asked {
             let inside = |n: &Note| self.time.is_none_or(|(a, b)| n.start >= a - 1e-9 && n.start < b - 1e-9);
             let chosen: Vec<&Note> = notes.iter().filter(|n| (selected.is_empty() || selected.contains(&n.id)) && inside(n)).collect();
-            let ids = chosen.iter().map(|n| n.id).collect();
-            match self.time {
-                // A selected time range is the layer's span, whatever notes are in it.
-                Some((a, b)) if b > a => self.layer_request = Some((kind, a.max(0.0), b, grid, ids)),
-                _ => {
-                    let start = chosen.iter().map(|n| n.start).fold(f64::MAX, f64::min);
-                    let end = chosen.iter().map(|n| n.end()).fold(f64::MIN, f64::max);
-                    if start < end {
-                        self.layer_request = Some((kind, (start / grid).floor() * grid, ((end / grid).ceil() * grid).max(start + grid), grid, ids));
-                    }
-                }
+            // A selected time range is the span, whatever notes are in it.
+            let span = self.time.filter(|(a, b)| b > a).map(|(a, b)| (a.max(0.0), b)).or_else(|| {
+                let start = chosen.iter().map(|n| n.start).fold(f64::MAX, f64::min);
+                let end = chosen.iter().map(|n| n.end()).fold(f64::MIN, f64::max);
+                (start < end).then(|| ((start / grid).floor() * grid, ((end / grid).ceil() * grid).max(start + grid)))
+            });
+            self.asked = span.map(|span| super::note_layers::Asked { kind, layer, span, grid, notes: chosen.iter().map(|n| n.id).collect(), picked: !selected.is_empty(), ranged: self.time.is_some() });
+            return None;
+        }
+        // What has nothing to work on here is left for the arranger (see `Focus::Clip`).
+        let picked = !self.selected.is_empty();
+        if picked && let Some(cut) = [(Action::RangeCopy, false), (Action::RangeCut, true)].into_iter().find(|(action, _)| pressed(*action)).map(|(_, cut)| cut) {
+            let mut copied: Vec<Note> = self.selected.iter().map(|i| notes[*i].clone()).collect();
+            let first = copied.iter().map(|n| n.start).fold(f64::MAX, f64::min);
+            let from = snap.floor(first + 1e-9, false);
+            copied.iter_mut().for_each(|n| n.start -= from);
+            let count = if copied.len() == 1 { "1 note".to_string() } else { format!("{} notes", copied.len()) };
+            session.status = Some((format!("{} {count}", if cut { "Cut" } else { "Copied" }), std::time::Instant::now()));
+            session.keep_notes(NoteBoard(copied));
+            if cut {
+                notes.retain(|n| !selected.contains(&n.id));
+                self.selected.clear();
+                return Some("Cut Notes");
             }
             return None;
         }
-        let (delete, all, dup, escape) = (pressed(Action::NoteDelete), pressed(Action::NoteSelectAll), pressed(Action::NoteDuplicate), pressed(Action::NoteDeselect));
+        if let Some(NoteBoard(copied)) = &session.note_clipboard
+            && pressed(Action::RangePaste)
+        {
+            let (at, base) = (snap.floor(self.paste_at + 1e-9, false).max(0.0), notes.len());
+            for n in copied {
+                notes.push(Note { id: fresh_note_id(notes), start: n.start + at, ..n.clone() });
+            }
+            self.selected = (base..notes.len()).collect();
+            if let Some(n) = notes.get(base) {
+                self.reveal(self.grid, n.pitch as f32);
+            }
+            return Some("Paste Notes");
+        }
+        let (delete, dup, escape) = (picked && pressed(Action::NoteDelete), picked && pressed(Action::NoteDuplicate), picked && pressed(Action::NoteDeselect));
+        let all = pressed(Action::NoteSelectAll);
         let (up, down, octave_up, octave_down, left, right) = (
             pressed(Action::NoteUp),
             pressed(Action::NoteDown),
@@ -1216,7 +1336,7 @@ impl PianoRoll {
             pressed(Action::NoteEarlier),
             pressed(Action::NoteLater),
         );
-        if delete && !self.selected.is_empty() {
+        if delete {
             let mut i = 0;
             notes.retain(|_| {
                 let keep = !self.selected.contains(&i);
@@ -1231,7 +1351,7 @@ impl PianoRoll {
         if escape {
             self.selected.clear();
         }
-        if dup && !self.selected.is_empty() {
+        if dup {
             let picked: Vec<Note> = self.selected.iter().map(|i| notes[*i].clone()).collect();
             let lo = picked.iter().map(|n| n.start).fold(f64::MAX, f64::min);
             let hi = picked.iter().map(|n| n.end()).fold(f64::MIN, f64::max);

@@ -174,7 +174,7 @@ impl PitchView {
 
     /// The keys pressed for the notes.
     pub fn keys(&mut self, ui: &Ui, project: &mut Project, session: &mut Session, id: Uid) {
-        if session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() {
+        if !session.focus.edits() || ui.ctx().wants_keyboard_input() {
             return;
         }
         let pressed = |action| ui.ctx().input_mut(|i| keymap::pressed(i, action));

@@ -10,6 +10,7 @@ use super::pitch_view::PitchView;
 use super::time_tools::{self, TimeOp};
 use super::{theme, widgets};
 use crate::keymap::{self, Action};
+use crate::model::note_ops::NoteLayer;
 use crate::session::NoteLane;
 use crate::media_cache::MediaCache;
 use crate::model::note_ops::LayerResult;
@@ -124,6 +125,8 @@ pub struct ClipEditor {
     /// Which pass of each looped clip is edited, by where it shows its content from: the one
     /// the pointer is over (every pass plays the same content), kept while a button is down.
     live_passes: HashMap<Uid, f64>,
+    /// What is being done to notes, while its settings are open.
+    edit: Option<note_layers::Edit>,
 }
 
 /// The clip whose sung notes the editor shows, on its own: an audio or video clip, where they are
@@ -405,6 +408,12 @@ fn lane_title(ui: &mut Ui, row: Rect, title: &str, folded: Option<bool>, id: egu
 }
 
 impl ClipEditor {
+    /// Where `beat` is on the row of `pitch`, as last shown.
+    #[cfg(test)]
+    pub fn place(&self, pitch: u8, beat: f64) -> egui::Pos2 {
+        pos2(self.roll.axis.x_written(beat), self.roll.y_at(self.roll.grid, pitch as f32))
+    }
+
     #[cfg(test)]
     pub fn axis(&self) -> &TimeAxis {
         &self.roll.axis
@@ -476,6 +485,7 @@ impl ClipEditor {
             self.rank.clear();
             self.roll.selected.clear();
             session.selection.notes.clear();
+            self.edit = None;
         }
 
         // Picked slices take their shortcuts first; they are only picked in clips shown here.
@@ -504,7 +514,7 @@ impl ClipEditor {
             && midi.is_empty()
             && session.selection.time.is_none()
             && session.slices.is_none()
-            && session.focus == Focus::Editor
+            && session.focus.edits()
             && !ui.ctx().wants_keyboard_input()
             && ui.ctx().input_mut(|i| keymap::pressed(i, duplicate))
         {
@@ -878,6 +888,7 @@ impl ClipEditor {
             self.roll.selected.clear();
             self.rank.clear();
             session.selection.notes.clear();
+            self.edit = None;
         }
         self.target = Some(target);
         let ids: Vec<Uid> = all.iter().copied().filter(|id| project.clip_track(*id).is_some_and(|t| t.id == target)).collect();
@@ -1047,10 +1058,20 @@ impl ClipEditor {
         }
         let before = combined.clone();
         self.roll.time = note_layers::time_range(session, target);
+        // Where a paste of a time goes too: at the time range, else the playhead, in the pass shown there. A
+        // clip on its own that the playhead isn't in takes it from its beginning.
+        self.roll.paste_at = match (self.roll.time, project.clip(ids[0])) {
+            (Some((a, _)), _) => a,
+            (None, Some(c)) if single => {
+                let beat = session.playhead_in(project, ids[0]);
+                sources[0].origin + content_at(c, beat, true).unwrap_or(c.visible_content().0)
+            }
+            _ => session.transport.playhead,
+        };
         self.slice_notes(ui, &response, project, session, ids, single, bypass);
         // Editing expression has the clicks on the notes: the notes themselves hold still, the
         // curve shown is edited. E switches it, Escape leaves it.
-        if session.focus == Focus::Editor && !ui.ctx().wants_keyboard_input() {
+        if session.focus.edits() && !ui.ctx().wants_keyboard_input() {
             let toggle = ui.input_mut(|i| keymap::pressed(i, Action::ExpressionEdit));
             let leave = session.expression_edit && ui.input_mut(|i| keymap::pressed(i, Action::NoteDeselect));
             if toggle || leave {
@@ -1066,9 +1087,40 @@ impl ClipEditor {
         if response.is_pointer_button_down_on() {
             session.slices = None;
         }
+        // Q and the like open the settings of what they do to notes; pressed again they do it, and so does
+        // another, before its own. Or they ask for a layer.
+        let mut layer = None;
+        let mut left = None;
+        if let Some(asked) = self.roll.asked.take() {
+            let again = self.edit.as_ref().is_some_and(|e| !asked.layer && e.kind() == asked.kind);
+            left = self.edit.take().map(|e| (e, note_layers::Done::Apply));
+            if asked.layer {
+                layer = Some(NoteLayer::new(Uid(0), asked.kind, asked.span.0, asked.span.1, asked.grid));
+            } else if !again {
+                let at = response.hover_pos().unwrap_or(grid.center());
+                self.edit = Some(note_layers::Edit::open(ui.ctx(), asked, at, session));
+            }
+        }
+        if left.is_none()
+            && let Some(mut edit) = self.edit.take().filter(|e| e.stands(&combined))
+        {
+            match edit.show(&response, session) {
+                Some(done) => left = Some((edit, done)),
+                None => self.edit = Some(edit),
+            }
+        }
+        match left {
+            Some((edit, note_layers::Done::Apply)) => {
+                let picked: BTreeSet<u32> = self.roll.selected.iter().filter_map(|i| combined.get(*i)).map(|n| n.id).collect();
+                let picked = edit.apply(&mut combined, session).unwrap_or(picked);
+                self.roll.selected = combined.iter().enumerate().filter(|(_, n)| picked.contains(&n.id)).map(|(i, _)| i).collect();
+            }
+            Some((edit, note_layers::Done::Layer)) => layer = Some(edit.layer()),
+            Some((_, note_layers::Done::Cancel)) | None => {}
+        }
         // A layer goes into the clip on the target track the range covers most, in its content.
-        if let Some((kind, start, end, layer_grid, _)) = self.roll.layer_request.take() {
-            let overlap = |c: &crate::model::Clip| (end.min(c.end()) - start.max(c.start)).max(0.0);
+        if let Some(layer) = layer {
+            let overlap = |c: &crate::model::Clip| (layer.end.min(c.end()) - layer.start.max(c.start)).max(0.0);
             let clip = ids
                 .iter()
                 .filter_map(|id| project.clip(*id).filter(|c| c.kind() == crate::model::ClipKind::Midi && project.clip_track(*id).is_some_and(|t| t.id == target)))
@@ -1079,9 +1131,9 @@ impl ClipEditor {
                 && let Some(c) = project.clip_mut(clip)
                 && let ClipContent::Midi(m) = &mut c.content
             {
-                m.layers.push(crate::model::note_ops::NoteLayer::new(id, kind, start - origin, end - origin, layer_grid));
                 session.show_layers = true;
-                session.action_label = Some(format!("{} Layer", kind.label()));
+                session.action_label = Some(format!("{} Layer", layer.kind.label()));
+                m.layers.push(NoteLayer { id, start: layer.start - origin, end: layer.end - origin, ..layer });
             }
         }
         time_tools::time_drag(ui, &response, &self.roll.axis, session, 0.0, &mut self.time_anchor, tracks_in);
@@ -1163,8 +1215,12 @@ impl ClipEditor {
                         }),
                 );
             }
-            note_layers::paint_results(&painter, grid, &self.roll, &results, session.show_expression.then_some(session.expression));
         }
+        // And what an edit being set would, in its place while that is so.
+        if let Some(edit) = &self.edit {
+            results = edit.results(&combined);
+        }
+        note_layers::paint_results(&painter, grid, &self.roll, &results, session.show_expression.then_some(session.expression));
         // What the track's Key Filters make of the notes, and of what the layers move.
         let played: Vec<(&Note, Color32)> = combined.iter().zip(colors.iter().copied()).chain(results.iter().filter(|r| r.0.moved).map(|(r, color)| (&r.note, *color))).collect();
         let filtered: Vec<(Note, Option<u8>, Color32)> = key_filtered(project, target, played.iter().map(|p| p.0)).into_iter().map(|(i, to)| (played[i].0.clone(), to, played[i].1)).collect();
@@ -1220,13 +1276,8 @@ impl ClipEditor {
             session.key_play = Some((Keyboard::Track(target), pitch, velocity));
         }
         let color_of = |i: usize| colors.get(i).copied().unwrap_or(theme::accent());
-        match session.note_lane {
-            NoteLane::Velocity => self.roll.velocity_lane(ui, velocity, &mut combined, &color_of, &results),
-            NoteLane::Pan => {
-                if let Some(done) = self.roll.pan_lane(ui, velocity, &mut combined, &color_of, &results) {
-                    session.action_label = Some(done.into());
-                }
-            }
+        if let Some(done) = self.roll.value_lane(ui, velocity, session.note_lane, &mut combined, &color_of, &results) {
+            session.action_label = Some(done.into());
         }
         let vcorner = Rect::from_min_max(pos2(area.left(), velocity.top()), pos2(velocity.left(), area.bottom()));
         lane_picker(ui, vcorner, session);

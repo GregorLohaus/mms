@@ -12,14 +12,14 @@ fn keys(action: Action) -> String {
         return if keymap::spec(action).gesture.is_some() { "Hold modifiers…".into() } else { "Press keys…".into() };
     }
     let keys = keymap::text(action);
-    if keys.is_empty() { "Unbound".into() } else { keys }
+    if keys.is_empty() { "Unassigned".into() } else { keys }
 }
 
 /// A shortcut's keys in a cell of their own: click to change it, right-click to reset it.
 pub fn keycap(ui: &mut Ui, action: Action) -> egui::Response {
     let spec = keymap::spec(action);
     let capturing = keymap::capturing() == Some(action);
-    let response = widgets::key_cell(ui, &format!("Change {}'s shortcut", spec.label), &keys(action), capturing);
+    let response = widgets::key_cell(ui, &format!("Change {}'s shortcut", spec.label), &keys(action), capturing, keymap::bindings(action).is_empty());
     if response.clicked() {
         if capturing {
             keymap::cancel_capture();
@@ -30,6 +30,10 @@ pub fn keycap(ui: &mut Ui, action: Action) -> egui::Response {
     response.context_menu(|ui| {
         if widgets::menu_item(ui, "Reset to Default").clicked() {
             keymap::reset(Some(action));
+            ui.close();
+        }
+        if !keymap::bindings(action).is_empty() && widgets::menu_item(ui, "Unassign").clicked() {
+            keymap::unassign(action);
             ui.close();
         }
     });
@@ -163,7 +167,7 @@ mod tests {
         for action in [Action::NoteDelete, Action::NoteDuplicate, Action::RangeCut, Action::RangePasteSliced, Action::Join, Action::Reverse, Action::Split, Action::LoopSelection, Action::Zoom] {
             assert!(bare.contains(&action), "{action:?} works on whatever clips are there");
         }
-        assert!(!bare.contains(&Action::NoteArpeggiate) && !bare.contains(&Action::ClipDelete));
+        assert!(!bare.contains(&Action::EditNotes(crate::model::note_ops::LayerKind::Arpeggiate)) && !bare.contains(&Action::ClipDelete));
         assert_eq!(notes[..bare.len()], bare);
         for s in keymap::specs().iter().filter(|s| s.scopes.contains(&Scope::NoteEditor)) {
             assert_eq!(notes.iter().filter(|a| **a == s.action).count(), 1, "{} once", s.id);

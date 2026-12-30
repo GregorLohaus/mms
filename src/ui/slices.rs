@@ -521,7 +521,7 @@ pub const CANT_JOIN: &str = "These don't play on from each other: select the tim
 
 fn slice_keys(ui: &Ui, project: &mut Project, session: &mut Session) -> Option<&'static str> {
     let (clip, ids) = session.slices.clone()?;
-    if ids.is_empty() || session.focus != Focus::Editor || ui.ctx().wants_keyboard_input() {
+    if ids.is_empty() || !session.focus.edits() || ui.ctx().wants_keyboard_input() {
         return None;
     }
     let pressed = |action| ui.ctx().input_mut(|i| keymap::pressed(i, action));

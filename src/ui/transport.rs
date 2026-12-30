@@ -279,11 +279,51 @@ fn controls(ui: &mut Ui, project: &mut Project, session: &mut Session, history: 
         grid_menu(ui, session);
     }
     if on(BarItem::Tools) {
-        let shortcuts = [Action::ToolSelect, Action::ToolTime, Action::ToolPen, Action::ToolErase, Action::ToolSlice];
-        for ((tool, label), shortcut) in Tool::ALL.into_iter().zip(shortcuts) {
-            if widgets::segment(ui, session.tool == tool, label).on_hover_text(format!("{label} tool ({})", keymap::text(shortcut))).clicked() {
+        for (tool, label) in Tool::ALL {
+            if widgets::icon_segment(ui, session.tool == tool, label, |painter, rect, color| draw_tool(painter, rect, color, tool)).on_hover_text(keymap::hint(tool.action())).clicked() {
                 session.tool = tool;
             }
+        }
+    }
+}
+
+/// The picture of a tool.
+fn draw_tool(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32, tool: Tool) {
+    use egui::{Shape, Stroke, pos2};
+    // In fourteenths of the square.
+    let at = |x: f32, y: f32| pos2(rect.left() + x * rect.width() / 14.0, rect.top() + y * rect.height() / 14.0);
+    let thin = Stroke::new(1.2_f32, color);
+    let line = |points: &[(f32, f32)]| painter.add(Shape::line(points.iter().map(|p| at(p.0, p.1)).collect(), thin));
+    let ring = |points: &[(f32, f32)]| painter.add(Shape::closed_line(points.iter().map(|p| at(p.0, p.1)).collect(), thin));
+    let fill = |points: &[(f32, f32)], color| painter.add(Shape::convex_polygon(points.iter().map(|p| at(p.0, p.1)).collect(), color, Stroke::NONE));
+    match tool {
+        Tool::Pointer => {
+            ring(&[(3.0, 1.0), (3.0, 11.5), (5.8, 9.0), (7.8, 13.2), (9.6, 12.4), (7.7, 8.4), (11.3, 8.2)]);
+        }
+        // A stretch between two ends.
+        Tool::Time => {
+            fill(&[(3.0, 3.5), (11.0, 3.5), (11.0, 10.5), (3.0, 10.5)], color.gamma_multiply(0.35));
+            line(&[(3.0, 1.0), (3.0, 13.0)]);
+            line(&[(11.0, 1.0), (11.0, 13.0)]);
+        }
+        Tool::Pen => {
+            ring(&[(1.5, 12.5), (2.4, 9.0), (10.0, 1.4), (12.6, 4.0), (5.0, 11.6)]);
+            line(&[(8.2, 3.2), (10.8, 5.8)]);
+        }
+        Tool::Erase => {
+            fill(&[(1.2, 8.8), (4.8, 5.2), (9.0, 9.4), (5.4, 13.0)], color.gamma_multiply(0.35));
+            ring(&[(1.2, 8.8), (8.8, 1.2), (13.0, 5.4), (5.4, 13.0)]);
+            line(&[(4.8, 5.2), (9.0, 9.4)]);
+        }
+        // A bar in two, and the cut.
+        Tool::Slice => {
+            ring(&[(0.8, 4.5), (6.4, 4.5), (4.8, 9.5), (0.8, 9.5)]);
+            ring(&[(9.2, 4.5), (13.2, 4.5), (13.2, 9.5), (7.6, 9.5)]);
+            line(&[(9.2, 1.0), (4.8, 13.0)]);
+        }
+        Tool::Brush => {
+            fill(&[(1.0, 13.0), (2.6, 8.8), (4.6, 7.8), (6.4, 9.6), (5.4, 11.8)], color);
+            ring(&[(5.6, 7.0), (11.4, 1.2), (12.8, 2.6), (7.2, 8.6)]);
         }
     }
 }

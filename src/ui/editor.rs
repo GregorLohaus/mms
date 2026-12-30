@@ -11,7 +11,7 @@ use crate::session::{ClipView, Session};
 
 #[derive(Default)]
 pub struct Editor {
-    clip: ClipEditor,
+    pub clip: ClipEditor,
     timeline: ClipEditor,
 }
 

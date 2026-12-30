@@ -104,12 +104,28 @@ fn left_after(samples: f64, decay: f64) -> f64 {
     10f64.powf(-3.0 * samples / decay)
 }
 
+#[inline(always)]
+fn step_on(at: &mut (usize, f64), by: f64) -> (usize, f64) {
+    at.1 -= by;
+    while at.1 < 0.0 {
+        at.1 += 1.0;
+        at.0 = at.0.wrapping_sub(1);
+    }
+    while at.1 >= 1.0 {
+        at.1 -= 1.0;
+        at.0 = at.0.wrapping_add(1);
+    }
+    *at
+}
+
 /// Mixes what comes out of the lines so that each goes back into all of them, none gained or lost: a
 /// Hadamard matrix.
 fn scatter(x: &mut [f64; LINES]) {
     for half in [1, 2, 4, 8] {
-        for i in (0..LINES).filter(|i| i & half == 0) {
-            (x[i], x[i + half]) = (x[i] + x[i + half], x[i] - x[i + half]);
+        for base in (0..LINES).step_by(2 * half) {
+            for i in base..base + half {
+                (x[i], x[i + half]) = (x[i] + x[i + half], x[i] - x[i + half]);
+            }
         }
     }
     for x in x {
@@ -194,6 +210,7 @@ struct Hall {
     damped: [f64; LINES],
     diffusers: [Vec<Allpass>; 2],
     early: [Line; 2],
+    reflected: [[(f64, f64); 14]; 2],
     blur: [Vec<Allpass>; 2],
     /// Where the last block left it; None before there was one.
     last: Option<(Room, Loops)>,
@@ -209,6 +226,7 @@ impl Hall {
             damped: [0.0; LINES],
             diffusers: DIFFUSERS.map(|side| allpasses(&side)),
             early: std::array::from_fn(|_| Line::new(0.13 * rate)),
+            reflected: EARLY.map(|side| side.map(|(ms, gain)| (ms / 1000.0 * rate, gain))),
             blur: BLUR.map(|side| allpasses(&side)),
             last: None,
         }
@@ -244,6 +262,13 @@ impl Hall {
             allpass.most = left_after(allpass.buffer.len() as f64, room.decay / 2.0);
         }
         let mut wet = [[0.0; SLICE]; 2];
+        let steady = from.size == room.size;
+        let fixed: [[(usize, f64); 14]; 2] = std::array::from_fn(|side| std::array::from_fn(|j| self.early[side].fixed(self.reflected[side][j].0 * room.size)));
+        let moving = self.lines.iter().enumerate().all(|(k, line)| {
+            [loops.delay[k], loops.delay[k] + delay[k] * len as f64, loops.along[k], loops.along[k] + along[k] * len as f64].iter().all(|d| line.reaches(*d))
+        });
+        let mut ends: [(usize, f64); LINES] = std::array::from_fn(|k| self.lines[k].fixed(loops.delay[k]));
+        let mut alongs: [(usize, f64); LINES] = std::array::from_fn(|k| self.lines[k].fixed(loops.along[k]));
         for i in 0..len {
             for k in 0..LINES {
                 loops.delay[k] += delay[k];
@@ -261,18 +286,29 @@ impl Hall {
                 let x = (fed[side][i] * 0.7 + fed[1 - side][i] * 0.3) * open * LEVEL;
                 spread[side] = self.diffusers[side].iter_mut().fold(x, |x, allpass| allpass.run(x, diffusion));
                 self.early[side].write(fed[side][i] * open);
-                let reflections: f64 = EARLY[side].iter().map(|(ms, gain)| self.early[side].glance(ms / 1000.0 * rate * size) * gain).sum();
+                let reflections: f64 = if steady {
+                    self.reflected[side].iter().zip(&fixed[side]).map(|((_, gain), at)| self.early[side].glance_fixed(*at) * gain).sum()
+                } else {
+                    self.reflected[side].iter().map(|(at, gain)| self.early[side].glance(at * size) * gain).sum()
+                };
                 wet[side][i] = self.blur[side].iter_mut().fold(reflections, |x, allpass| allpass.run(x, diffusion)) * early;
             }
             let mut x = [0.0; LINES];
+            let mut heard = [[0.0; 2]; 2];
             for (k, line) in self.lines.iter().enumerate() {
                 let side = k / (LINES / 2);
-                let end = line.read(loops.delay[k]);
-                wet[side][i] += end * OUT_OF[k];
-                wet[1 - side][i] += line.glance(loops.along[k]) * ALONG[k].signum();
+                let (end, across) = if moving {
+                    (line.read_fixed(step_on(&mut ends[k], delay[k])), line.glance_fixed(step_on(&mut alongs[k], along[k])))
+                } else {
+                    (line.read(loops.delay[k]), line.glance(loops.along[k]))
+                };
+                heard[side][0] += end * OUT_OF[k];
+                heard[side][1] += across * ALONG[k].signum();
                 self.damped[k] = end + (self.damped[k] - end) * loops.damp[k];
                 x[k] = self.damped[k] * loops.feedback[k];
             }
+            wet[0][i] += heard[0][0] + heard[1][1];
+            wet[1][i] += heard[1][0] + heard[0][1];
             scatter(&mut x);
             for (k, line) in self.lines.iter_mut().enumerate() {
                 line.write(x[k] + spread[k / (LINES / 2)] * INTO[k]);

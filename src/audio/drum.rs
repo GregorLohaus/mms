@@ -527,18 +527,31 @@ fn wave(phase: f64, triangle: bool) -> f64 {
     if triangle { crate::model::lfo::triangle(phase) } else { (TAU * phase).sin() }
 }
 
+struct Drive {
+    amount: f64,
+    drive: f64,
+    norm: f64,
+    steps: f64,
+}
+
+impl Drive {
+    fn new(kind: usize, amount: f64) -> Self {
+        let drive = 1.0 + amount * amount * 6.0;
+        // Fewer bits the harder: from 10 down to a bit and a half.
+        let steps = if kind == 3 { 2f64.powf(10.0 - 8.5 * amount) } else { 1.0 };
+        let norm = if kind == 1 || kind == 2 || kind == 3 { 1.0 } else { drive.tanh() };
+        Self { amount, drive, norm, steps }
+    }
+}
+
 /// What the drive does to `x` at `amount` (0 to 1), as loud as a clean hit at its loudest.
-fn driven(x: f64, kind: usize, amount: f64) -> f64 {
-    let drive = 1.0 + amount * amount * 6.0;
+fn driven_with(x: f64, kind: usize, d: &Drive) -> f64 {
+    let Drive { drive, norm, steps, .. } = *d;
     match kind {
         1 => (x * drive).clamp(-1.0, 1.0) * 0.8,
         2 => ((x * drive).clamp(-2.0, 2.0) * PI / 2.0).sin() * 0.8,
-        3 => {
-            // Fewer bits the harder: from 10 down to a bit and a half.
-            let steps = 2f64.powf(10.0 - 8.5 * amount);
-            ((x * 1.5).clamp(-1.0, 1.0) * steps).round() / steps * 0.8
-        }
-        _ => (x * drive).tanh() * 0.8 / drive.tanh(),
+        3 => ((x * 1.5).clamp(-1.0, 1.0) * steps).round() / steps * 0.8,
+        _ => (x * drive).tanh() * 0.8 / norm,
     }
 }
 
@@ -607,7 +620,11 @@ impl Instrument for DrumSynth {
         let sounds = |index: usize, fallback: f64| level_at(index, 0, fallback) > 0.0 || param(params, index, fallback) > 0.0;
         let (tone_on, noise_on, metal_on, click_on) = (sounds(drum::TONE_LEVEL, 65.0), sounds(drum::NOISE_LEVEL, 70.0), sounds(drum::METAL_LEVEL, 0.0), sounds(drum::CLICK_LEVEL, 35.0));
         let model_on = sounds(drum::MODEL_LEVEL, 0.0);
-        let output: [f64; super::dsp::SLICE] = std::array::from_fn(|i| db_to_gain(knobs.at(drum::OUTPUT, i.min(ctx.len - 1), 0.0)));
+        let output: [f64; super::dsp::SLICE] = if knobs.moved([drum::OUTPUT]) {
+            std::array::from_fn(|i| db_to_gain(knobs.at(drum::OUTPUT, i.min(ctx.len - 1), 0.0)))
+        } else {
+            [db_to_gain(knobs.at(drum::OUTPUT, 0, 0.0)); super::dsp::SLICE]
+        };
         let pinking = Pinking::at(rate);
         // Noise as loud per Hz at any rate: more samples a second, each a little louder.
         let loud = (rate / NOISE_RATE).sqrt();
@@ -659,6 +676,7 @@ impl Instrument for DrumSynth {
             let mut squares = squares_at(v.t);
             let body = &mut self.bodies[k];
             let drive_amount = |i: usize| (level_at(drum::DRIVE, i, 20.0) * v.drive_mul).clamp(0.0, 1.0);
+            let mut drive = Drive::new(s.drive_type, f64::NAN);
             for i in 0..ctx.len {
                 let t = v.t;
                 // A flam's main hit waits its turn.
@@ -791,6 +809,9 @@ impl Instrument for DrumSynth {
                 }
                 let level = output[i] * v.level_mul * v.gate.max(0.0) * v.fade.max(0.0);
                 let amount = drive_amount(i);
+                if amount != drive.amount {
+                    drive = Drive::new(s.drive_type, amount);
+                }
                 let hold = 1.0 + (amount * amount * 24.0).floor();
                 let take = hold == 1.0 || v.crush_left <= 0.0;
                 v.crush_left = if take { (v.crush_left + hold).min(hold) } else { v.crush_left } - crush_step;
@@ -809,7 +830,7 @@ impl Instrument for DrumSynth {
                     } else {
                         y
                     };
-                    let y = driven(y, s.drive_type, amount);
+                    let y = driven_with(y, s.drive_type, &drive);
                     out_side[i] += (y * level) as f32;
                 }
                 v.t += dt;

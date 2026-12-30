@@ -655,7 +655,7 @@ pub fn soft_clip(x: f32) -> f32 {
 }
 
 pub fn db_to_gain(db: f64) -> f64 {
-    10f64.powf(db / 20.0)
+    (db * (std::f64::consts::LN_10 / 20.0)).exp()
 }
 
 /// The correction that takes the step out of a naive saw or square where it jumps: `t` is where the

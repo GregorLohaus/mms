@@ -946,7 +946,8 @@ pub mod chorus {
     /// one to the other: the copies slide round to their new places.
     pub fn phase(phase: f64, voice: usize, voices: f64, side: usize, spread: f64) -> f64 {
         let voices = voices.max(1.0);
-        (phase + voice as f64 / voices + side as f64 * spread * 0.5 / voices).rem_euclid(1.0)
+        let at = phase + voice as f64 / voices + side as f64 * spread * 0.5 / voices;
+        at - at.floor()
     }
 
     /// How much of voice `voice` is heard with `voices` of them: between two counts, the one

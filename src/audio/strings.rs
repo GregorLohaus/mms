@@ -122,10 +122,12 @@ impl Line {
     /// What went in `delay` samples before what goes in next: kept to between 2 (for the four
     /// samples a cubic reads around it) and the line's length, whatever asks.
     pub(super) fn read(&self, delay: f64) -> f64 {
-        let len = self.buf.len();
+        let len = self.buf.len() as i64;
         let delay = if delay.is_finite() { delay.clamp(2.0, (len - 3) as f64) } else { 2.0 };
-        let whole = delay as usize;
-        hermite(self.back(whole - 1), self.back(whole), self.back(whole + 1), self.back(whole + 2), delay - whole as f64)
+        let whole = delay as i64;
+        let part = delay - whole as f64;
+        let whole = whole as usize;
+        hermite(self.back(whole - 1), self.back(whole), self.back(whole + 1), self.back(whole + 2), part)
     }
 
     /// What went in `k` samples before what goes in next (1 the last), `k` under the line's length.

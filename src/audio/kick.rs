@@ -334,37 +334,35 @@ fn push(amount: f64) -> f64 {
 
 /// Shapes `x`: a body at full comes out at full in every mode and at any amount, and an amount
 /// leaving 0 mixes the shaper in rather than stepping to it.
-fn drive(x: f64, mode: usize, amount: f64) -> f64 {
+fn drive_with(x: f64, mode: usize, amount: f64, g: f64, norm: f64) -> f64 {
     if amount <= 0.0 {
         return x;
     }
-    let g = push(amount);
     let shaped = match mode {
         1 => (x * g).clamp(-1.0, 1.0),
         kick::FOLD => (x * g * PI / 2.0).sin(),
-        _ => (x * g).tanh() / g.tanh(),
+        _ => (x * g).tanh() / norm,
     };
     x + (shaped - x) * (amount / SHAPED_IN).min(1.0)
 }
 
 /// What takes a hit at `level` (up to 1) back to it after the drive, which brings a soft one up to
 /// nearly a hard one's: what velocity takes off is heard, and a soft hit is still the cleaner one.
-fn undriven(level: f64, mode: usize, amount: f64) -> f64 {
+fn undriven(level: f64, mode: usize, amount: f64, g: f64, norm: f64) -> f64 {
     if level >= 1.0 || level <= 0.0 || amount <= 0.0 {
         return 1.0;
     }
     // A fold comes back from its top: a hit that gets there is as loud as the top.
-    let top = if mode == kick::FOLD { level.min(1.0 / push(amount)) } else { level };
-    level / drive(top, mode, amount)
+    let top = if mode == kick::FOLD { level.min(1.0 / g) } else { level };
+    level / drive_with(top, mode, amount, g, norm)
 }
 
 /// A sine bent toward a square by `amount`.
-fn shape(sine: f64, amount: f64) -> f64 {
+fn shape(sine: f64, amount: f64, g: f64, norm: f64) -> f64 {
     if amount <= 0.0 {
         return sine;
     }
-    let g = 1.0 + amount * 8.0;
-    sine + ((sine * g).tanh() / g.tanh() - sine) * (amount / SHAPED_IN).min(1.0)
+    sine + ((sine * g).tanh() / norm - sine) * (amount / SHAPED_IN).min(1.0)
 }
 
 impl Instrument for KickSynth {
@@ -502,6 +500,8 @@ impl Instrument for KickSynth {
         let level_at = |i: usize| db_to_gain(knobs.at(kick::OUTPUT, i, 0.0)) * 0.8;
         let gliding = knobs.moved([kick::TONE, kick::OUTPUT]);
         let (mut lp, mut level) = (lowpass_at(0), level_at(0));
+        let mut shaping = (f64::NAN, 0.0, 0.0);
+        let mut drives = [(f64::NAN, 0.0, 0.0, f64::NAN, 0.0); 2];
         for i in 0..ctx.len {
             // Each voice's hit, the sub, the knock and the click in the middle and the noise click
             // spread by the width, through its own drive: a hit cut off by a softer one keeps its.
@@ -544,7 +544,12 @@ impl Instrument for KickSynth {
                 let knock = if knocking { (TAU * v.knock_phase).sin() * (-t / s.knock_decay).exp() } else { 0.0 };
                 v.phase = (v.phase + freq * dt).fract();
                 let sine = (TAU * (v.phase + s.knock_fm * knock).fract()).sin();
-                let body = shape(sine, knobs.at(kick::SHAPE, i, 0.0) / 100.0);
+                let shape_amount = knobs.at(kick::SHAPE, i, 0.0) / 100.0;
+                if shape_amount != shaping.0 {
+                    let g = 1.0 + shape_amount * 8.0;
+                    shaping = (shape_amount, g, g.tanh());
+                }
+                let body = shape(sine, shape_amount, shaping.1, shaping.2);
                 let amp = amp_at(t, s.attack, s.hold, decay, s.curve);
                 let sub = body * amp * knobs.at(kick::SUB_LEVEL, i, 90.0) / 100.0;
                 let knock = knock * s.knock_level * knobs.at(kick::KNOCK_LEVEL, i, 0.0).min(100.0) / 100.0 * (t / s.attack.max(1e-4)).min(1.0);
@@ -602,10 +607,17 @@ impl Instrument for KickSynth {
                 let going = if v.fading { ease(v.fade) } else { 1.0 };
                 let gate = if v.closing { ease(v.gate) } else { 1.0 };
                 let level = v.gain * v.level_mul;
-                let after = undriven(level, s.drive_mode, amount) * punch * going;
+                let at = &mut drives[k];
+                if amount != at.0 || level != at.3 {
+                    let g = push(amount);
+                    let norm = g.tanh();
+                    *at = (amount, g, norm, level, undriven(level, s.drive_mode, amount, g, norm));
+                }
+                let (g, norm) = (at.1, at.2);
+                let after = at.4 * punch * going;
                 for side in 0..2 {
                     let x = (sub + knock + clicks[side] * click_level) * level * gate;
-                    driven[side] += drive(x, s.drive_mode, amount) * after;
+                    driven[side] += drive_with(x, s.drive_mode, amount, g, norm) * after;
                 }
                 over += amp * gate * going * v.gain;
                 v.t += dt;

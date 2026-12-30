@@ -303,7 +303,7 @@ impl TransientShaper {
         let mut sum = 0.0;
         self.sums[0] = 0.0;
         for k in 0..bins {
-            sum += self.heard[0][k].norm().max(self.heard[1][k].norm());
+            sum += self.heard[0][k].norm_sqr().max(self.heard[1][k].norm_sqr()).sqrt();
             self.sums[k + 1] = sum;
         }
         let slot = self.frame % self.hold;

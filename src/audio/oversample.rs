@@ -11,6 +11,7 @@ pub const DELAY: usize = 12;
 pub const FASTEST: usize = 4;
 
 /// 4-point cubic Hermite interpolation at `t` (0 to 1) between `x0` and `x1`.
+#[inline(always)]
 pub fn hermite(xm1: f64, x0: f64, x1: f64, x2: f64, t: f64) -> f64 {
     let c = (x1 - xm1) * 0.5;
     let v = x0 - x1;

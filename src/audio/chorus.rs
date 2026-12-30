@@ -10,6 +10,7 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use super::dsp::{Biquad, Block, Context, Effect, Glides, param, peak};
+use super::fm::sine;
 use crate::model::chorus as c;
 
 /// How long a change of the Delay, Depth, Spread or Shape takes to get most of the way, in seconds:
@@ -22,6 +23,16 @@ const SETTLE_MIX: f64 = 0.005;
 const REACH: f64 = 16.0;
 /// The poles of a fourth-order Butterworth filter, as the middle term of each half's s² + a s + 1.
 const BUTTERWORTH: [f64; 2] = [0.765_366_864_730_179_5, 1.847_759_065_022_573_5];
+const FOLDS_UNHEARD: f64 = 1.02;
+
+fn wave(phase: f64, shape: usize) -> f64 {
+    use crate::model::lfo::Wave;
+    match c::WAVES[shape.min(c::WAVES.len() - 1)] {
+        Wave::Sine => sine(phase),
+        Wave::Ensemble => (sine(phase) + sine(phase * 11.0) * 0.12) / 1.12,
+        other => other.at(phase, [0.0; 2]),
+    }
+}
 
 /// Half of a fourth-order filter: a state-variable section (Zavalishin's), which gives what is
 /// above and around its frequency from what goes in. What it holds doesn't depend on how much of
@@ -81,7 +92,7 @@ impl Chorus {
         let len = ((rate * c::LATEST_MS / 1000.0) as usize + 128).next_power_of_two();
         Self {
             rate,
-            lines: [vec![0.0; len], vec![0.0; len]],
+            lines: [vec![0.0; len + super::stretch::WINDOW], vec![0.0; len + super::stretch::WINDOW]],
             write: 0,
             phase: 0.0,
             pace: 0.0,
@@ -156,7 +167,10 @@ impl Effect for Chorus {
             (self.shelf, self.wet) = mixed(param(params, c::MIX, 50.0) / 100.0);
         }
         let [settle, settle_mix] = [SETTLE, SETTLE_MIX].map(|t| 1.0 - (-1.0 / (t * sr)).exp());
-        let len = self.lines[0].len();
+        let len = self.lines[0].len() - super::stretch::WINDOW;
+        let mix_moves = glide.moved([c::MIX]);
+        let steady_mix = mixed(glide.at(c::MIX, 0, 50.0) / 100.0);
+        let synced_rate = synced.then(|| 1.0 / crate::model::beats_to_seconds(crate::model::note_value(param(params, c::DIVISION, 5.0) as f32, param(params, c::FEEL, 0.0) as f32).max(1e-3), ctx.tempo));
         for i in 0..ctx.len {
             if i % 16 == 0 {
                 let end = (i + 16).min(ctx.len) - 1;
@@ -173,7 +187,7 @@ impl Effect for Chorus {
             let together = 1.0 / self.voices.sqrt();
             let sung = self.voices.ceil() as usize;
             let feedback = (glide.at(c::FEEDBACK, i, 0.0) / 100.0).clamp(0.0, 0.9);
-            let (shelf, wet) = mixed(glide.at(c::MIX, i, 50.0) / 100.0);
+            let (shelf, wet) = if mix_moves { mixed(glide.at(c::MIX, i, 50.0) / 100.0) } else { steady_mix };
             for (at, to) in self.shelf.iter_mut().zip(shelf) {
                 *at += (to - *at) * settle_mix;
             }
@@ -184,10 +198,13 @@ impl Effect for Chorus {
             for (side, x) in [buf.l[i] as f64, buf.r[i] as f64].into_iter().enumerate() {
                 let [dry, high] = self.split(x, side);
                 let mut sum = 0.0;
+                let apart = 1.0 / self.voices.max(1.0);
+                let turned = self.phase + side as f64 * self.spread * 0.5 * apart;
                 for voice in 0..sung {
-                    let at = c::phase(self.phase, voice, self.voices, side, self.spread);
+                    let at = turned + voice as f64 * apart;
+                    let at = at - at.floor();
                     // Going from one shape to another, a share of each.
-                    let at = self.shapes.iter().enumerate().filter(|(_, has)| **has > 1e-6).map(|(s, has)| c::wave(at, s) * has).sum();
+                    let at = self.shapes.iter().enumerate().filter(|(_, has)| **has > 1e-6).map(|(s, has)| wave(at, s) * has).sum();
                     let late = (c::late(self.delay, self.depth, voice, at) * ms).max(REACH + 1.0);
                     let was = &mut self.was[side][voice];
                     let speed = if *was < 0.0 { 1.0 } else { (1.0 - (late - *was)).abs() };
@@ -196,19 +213,36 @@ impl Effect for Chorus {
                     let read = self.write as f64 - late + len as f64;
                     // Moving fast the read reaches further, but not past what there is yet.
                     let speed = speed.min((late - 1.0) / REACH);
-                    sum += super::stretch::sinc(read, speed, |k| [line[k as usize & (len - 1)], 0.0])[0] * c::heard(voice, self.voices);
+                    let heard = if speed < FOLDS_UNHEARD {
+                        let i = read as usize;
+                        let frac = read - i as f64;
+                        if frac < 1e-9 {
+                            line[i & (len - 1)]
+                        } else {
+                            let start = (i + 1 + len - super::stretch::WINDOW / 2) & (len - 1);
+                            super::stretch::sinc_window(line[start..start + super::stretch::WINDOW].try_into().unwrap(), frac)
+                        }
+                    } else {
+                        super::stretch::sinc(read, speed, |k| [line[k as usize & (len - 1)]])[0]
+                    };
+                    sum += heard * c::heard(voice, self.voices);
                 }
                 let copies = self.high_cut.run(sum, side);
                 // Sent round again as they are on average, so however many there are it dies away.
-                self.lines[side][self.write] = high + copies / self.voices * feedback;
+                let fed = high + copies / self.voices * feedback;
+                self.lines[side][self.write] = fed;
+                if self.write < super::stretch::WINDOW {
+                    self.lines[side][len + self.write] = fed;
+                }
                 out[side] = dry + copies * together * wet;
             }
             buf.l[i] = out[0] as f32;
             buf.r[i] = out[1] as f32;
             self.write = (self.write + 1) & (len - 1);
-            let rate = if synced { 1.0 / crate::model::beats_to_seconds(crate::model::note_value(param(params, c::DIVISION, 5.0) as f32, param(params, c::FEEL, 0.0) as f32).max(1e-3), ctx.tempo) } else { glide.at(c::RATE, i, 0.6) };
+            let rate = synced_rate.unwrap_or_else(|| glide.at(c::RATE, i, 0.6));
             self.pace = rate / sr;
-            self.phase = (self.phase + self.pace).rem_euclid(1.0);
+            let phase = self.phase + self.pace;
+            self.phase = phase - phase.floor();
         }
         // Copies no longer sung start afresh when they are again.
         let sung = self.voices.ceil() as usize;

@@ -166,6 +166,7 @@ struct Settings {
     out: [f64; OPS],
     amounts: [[f64; OPS]; OPS],
     ops: [Op; OPS],
+    pans: [[(f64, f64); OPS]; UNISON],
 }
 
 impl Settings {
@@ -175,7 +176,7 @@ impl Settings {
         let share = |i: usize| value(i) / 100.0;
         let times = |base: usize| std::array::from_fn(|k| ms(value(base + k), sr));
         let levels = |base: usize| std::array::from_fn(|k| share(base + k));
-        Self {
+        let mut settings = Self {
             gain: LOUD * 10f64.powf(value(fm::VOLUME) / 20.0),
             brightness: 2f64.powf(share(fm::BRIGHTNESS) * BRIGHTNESS_POINTS / 8.0) * fm::FURTHEST,
             tune: value(fm::TUNE),
@@ -215,7 +216,14 @@ impl Settings {
                     env: EnvShape::points(times, levels(at(fm::LEVELS))),
                 }
             }),
+            pans: [[(0.0, 0.0); OPS]; UNISON],
+        };
+        for (u, (_, place)) in settings.unison.places.iter().enumerate() {
+            for (o, op) in settings.ops.iter().enumerate() {
+                settings.pans[u][o] = pan_gains(op.pan + place * settings.width);
+            }
         }
+        settings
     }
 }
 
@@ -396,6 +404,8 @@ pub struct FmSynth {
     middle: Biquad,
     /// How many samples no voice has sounded.
     quiet: usize,
+    held: Option<(Vec<f32>, Settings)>,
+    scratch: Box<[[[f64; MOST]; OPS]; 2]>,
 }
 
 impl FmSynth {
@@ -417,6 +427,8 @@ impl FmSynth {
             decimator: Decimator::default(),
             middle,
             quiet: usize::MAX,
+            held: None,
+            scratch: Box::new([[[0.0; MOST]; OPS]; 2]),
         }
     }
 }
@@ -512,13 +524,33 @@ impl Instrument for FmSynth {
         let routes = Routes::new(&self.routes);
         let scale = self.tuning.clone();
         let everywhere = self.keys.everywhere();
-        let (stepped, fast) = (&self.stepped, &mut self.fast);
+        let steady = !knobs.moved(0..params.len());
+        if steady && self.held.as_ref().is_none_or(|(held, _)| held.as_slice() != params) {
+            let stepped = &self.stepped;
+            let settings = Settings::read(&|k| if stepped.get(k).copied().unwrap_or(true) { param(params, k, 0.0) } else { knobs.at(k, ctx.len - 1, 0.0) }, sr);
+            match &mut self.held {
+                Some((held, at)) => {
+                    held.clear();
+                    held.extend_from_slice(params);
+                    *at = settings;
+                }
+                None => self.held = Some((params.to_vec(), settings)),
+            }
+        }
+        let (stepped, fast, held, scratch) = (&self.stepped, &mut self.fast, &self.held, &mut self.scratch);
         let mut i = 0;
         while sounding && i < ctx.len {
             let n = (ctx.len - i).min(STRETCH);
             // Where the knobs are by the end of this stretch.
             let knob = |k: usize| if stepped.get(k).copied().unwrap_or(true) { param(params, k, 0.0) } else { knobs.at(k, i + n - 1, 0.0) };
-            let shared = Settings::read(&knob, sr);
+            let fresh;
+            let shared = match held.as_ref().filter(|_| steady) {
+                Some((_, settings)) => settings,
+                None => {
+                    fresh = Settings::read(&knob, sr);
+                    &fresh
+                }
+            };
             let stretch = Stretch {
                 n,
                 m: n * os,
@@ -542,7 +574,7 @@ impl Instrument for FmSynth {
                 let own = shift.moved().then(|| Settings::read(&|k| shift.value(k, knob(k)), sr));
                 let [left, right] = &mut *fast;
                 let span = i * os..(i + n) * os;
-                v.play(own.as_ref().unwrap_or(&shared), &stretch, [&mut left[span.clone()], &mut right[span]]);
+                v.play(own.as_ref().unwrap_or(&shared), &stretch, [&mut left[span.clone()], &mut right[span]], scratch);
             }
             i += n;
         }
@@ -560,7 +592,7 @@ impl Instrument for FmSynth {
 
 impl Voice {
     /// A stretch of the note into `mix`.
-    fn play(&mut self, s: &Settings, stretch: &Stretch, mix: [&mut [f64]; 2]) {
+    fn play(&mut self, s: &Settings, stretch: &Stretch, mix: [&mut [f64]; 2], scratch: &mut [[[f64; MOST]; OPS]; 2]) {
         let Stretch { n, m, sr, fast, .. } = *stretch;
         // How long what moves has to get there: a voice starts where it is.
         let glide = self.note.begun.then_some(m);
@@ -581,12 +613,12 @@ impl Voice {
         let mut gains = [Ramp::default(); OPS];
         for (o, op) in s.ops.iter().enumerate() {
             // Twice as soon each octave up, at full.
-            let sooner = 2f64.powf(op.key_rate * (pitch - 60.0) / 12.0);
+            let sooner = if op.key_rate == 0.0 { 1.0 } else { 2f64.powf(op.key_rate * (pitch - 60.0) / 12.0) };
             let level = self.envs[o].advance(&op.env, n as f64 * sooner);
             let mut loud = 0.0;
             if op.on && level > 0.0 {
                 // Quieter the lower the LFO, and out where the rate can't hold it.
-                let lfo = 2f64.powf(-LFO_POINTS / 8.0 * s.lfo_level * op.follow * (0.5 - 0.5 * lfo));
+                let lfo = if s.lfo_level * op.follow == 0.0 { 1.0 } else { 2f64.powf(-LFO_POINTS / 8.0 * s.lfo_level * op.follow * (0.5 - 0.5 * lfo)) };
                 loud = op.loud(pitch, self.note.velocity) * fm::gain(level * 100.0) * lfo * ((0.45 - hz[o] / fast) / 0.05).clamp(0.0, 1.0);
             }
             // From nothing, however fast its attack: one that starts at its Start is no step.
@@ -622,14 +654,17 @@ impl Voice {
         // How often what goes round is looked at, in samples.
         let every = m / n * (sr / DX7).round().max(1.0) as usize;
         let [left, right] = mix;
-        for (u, (cents, place)) in s.unison.places.iter().enumerate() {
+        for (u, (cents, _)) in s.unison.places.iter().enumerate() {
             let strand = &mut self.strands[u];
             let apart = 2f64.powf(cents * s.detune / 12.0);
             let turns: [Ramp; OPS] = std::array::from_fn(|o| strand.turns[o].stretch(hz[o] / fast * if s.ops[o].hz.is_some() { 1.0 } else { apart }, glide));
-            let mut out = [[0f64; MOST]; OPS];
-            strand.run(&plan, m, &turns, &gains, &amounts, &waves, every, &mut out);
-            for (o, op) in s.ops.iter().enumerate() {
-                let (l, r) = pan_gains(op.pan + place * s.width);
+            let [out, phases] = &mut *scratch;
+            for row in out.iter_mut().chain(phases.iter_mut()) {
+                row[..m].fill(0.0);
+            }
+            strand.run(&plan, m, &turns, &gains, &amounts, &waves, every, out, phases);
+            for o in 0..OPS {
+                let (l, r) = s.pans[u][o];
                 let loud = s.unison.level(u, s.out[o] * level);
                 let sides = [strand.sides[o][0].stretch(l * across.0 * loud, glide), strand.sides[o][1].stretch(r * across.1 * loud, glide)];
                 if plan.heard & (1 << o) == 0 {
@@ -657,8 +692,7 @@ impl Voice {
 impl Strand {
     /// `m` samples of every operator in `plan` into `out`, each times its gain.
     #[allow(clippy::too_many_arguments)]
-    fn run(&mut self, plan: &Plan, m: usize, turns: &[Ramp; OPS], gains: &[Ramp; OPS], amounts: &[[Ramp; OPS]; OPS], waves: &[Wave; OPS], every: usize, out: &mut [[f64; MOST]; OPS]) {
-        let mut phases = [[0f64; MOST]; OPS];
+    fn run(&mut self, plan: &Plan, m: usize, turns: &[Ramp; OPS], gains: &[Ramp; OPS], amounts: &[[Ramp; OPS]; OPS], waves: &[Wave; OPS], every: usize, out: &mut [[f64; MOST]; OPS], phases: &mut [[f64; MOST]; OPS]) {
         for group in plan.groups() {
             let together = group.ops().fold(0u8, |all, o| all | 1 << o);
             for o in group.ops() {
@@ -685,7 +719,7 @@ impl Strand {
                 }
             }
             if group.round {
-                self.go_round(group, plan, m, gains, amounts, waves, every, &phases, out);
+                self.go_round(group, plan, m, gains, amounts, waves, every, phases, out);
             }
         }
         self.since = (self.since + m) % every;

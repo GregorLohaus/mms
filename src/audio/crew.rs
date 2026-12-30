@@ -288,6 +288,7 @@ struct Used {
     before: Option<(usize, f32)>,
     /// Seconds until others are tried, unless it hardly keeps up.
     settled: f32,
+    leaner: bool,
 }
 
 impl Used {
@@ -296,9 +297,10 @@ impl Used {
     const STAYS: f32 = 3.0;
     const ROOMY: f32 = 0.35;
     const TIGHT: f32 = 0.5;
+    const AIM: f32 = 0.1;
 
     fn of(most: usize) -> Self {
-        Self { now: most, most, since: 0.0, took: 0.0, worst: 0.0, before: None, settled: 0.0 }
+        Self { now: most, most, since: 0.0, took: 0.0, worst: 0.0, before: None, settled: 0.0, leaner: false }
     }
 
     /// With a quarter of them at least, until it shows how many it takes.
@@ -324,20 +326,22 @@ impl Used {
         let (load, worst) = (self.took / self.since, self.worst);
         (self.since, self.took, self.worst) = (0.0, 0.0, 0.0);
         if let Some((before, was)) = self.before.take() {
-            if load > was * if self.now < before { 1.08 } else { 0.92 } || (self.now < before && worst > Self::TIGHT) {
-                (self.now, self.settled) = (before, Self::STAYS);
+            let fewer = self.now < before;
+            let worse = if fewer { load > was * 1.08 || worst > Self::TIGHT || (load > Self::AIM && was <= Self::AIM) } else { load > was * 0.92 };
+            if worse {
+                (self.now, self.settled, self.leaner) = (before, Self::STAYS, !fewer);
             }
             return;
         }
         let fewer = self.now - (self.now / 4).max(1).min(self.now - 1);
-        let tries = if load < 0.3 && worst < Self::ROOMY {
+        let tries = if load < Self::AIM / 2.0 && worst < Self::ROOMY {
             self.now = fewer;
             return;
         } else if self.settled > 0.0 && worst <= Self::TIGHT {
             return;
-        } else if worst > Self::TIGHT && self.now < self.most {
+        } else if self.now < self.most && (worst > Self::TIGHT || (load > Self::AIM && !self.leaner)) {
             (self.now + (self.now / 4).max(1)).min(self.most)
-        } else if load * (self.now as f32) < 0.85 * fewer as f32 {
+        } else if fewer < self.now && load * (self.now as f32) < 0.85 * fewer as f32 {
             fewer
         } else {
             return;
@@ -509,7 +513,9 @@ mod tests {
         assert_eq!(used.now, 4);
         assert_eq!(settles(&mut used, 1.3, 0.5), 3, "more than that don't make it faster");
         used.starts();
-        assert_eq!(settles(&mut used, 0.5, 0.1), 1, "one keeps up");
+        assert_eq!(settles(&mut used, 0.05, 0.01), 1, "one keeps up");
+        used.starts();
+        assert_eq!(settles(&mut used, 0.5, 0.1), 5, "enough for a light load");
         assert!(settles(&mut used, 5.5, 0.1) >= 7, "with much to do");
         assert!(settles(&mut used, 9.0, 0.1) >= 12, "and all where it takes them");
     }

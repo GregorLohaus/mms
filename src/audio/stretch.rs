@@ -111,6 +111,17 @@ fn kernel64(table: &[f64], x: f64) -> f64 {
     table[i] + (table[i + 1] - table[i]) * (p - i as f64)
 }
 
+fn rows(table: &[f64], zeros: usize) -> Vec<f64> {
+    (0..=TABLE_RES)
+        .flat_map(|p| {
+            (0..2 * zeros).map(move |j| {
+                let at = ((j as i64 + 1 - zeros as i64) * TABLE_RES as i64 - p as i64).unsigned_abs() as usize;
+                if at + 1 < table.len() { table[at] } else { 0.0 }
+            })
+        })
+        .collect()
+}
+
 /// How far `near` reaches to either side, in zero crossings.
 const NEAR: usize = 8;
 
@@ -118,29 +129,69 @@ const NEAR: usize = 8;
 /// for devices: `at` gives both sides of sample `i`, or as many channels as there are. Moving `step` of its samples a sample, faster
 /// than its own rate, it is lowpassed below the new Nyquist frequency, so nothing folds back.
 pub fn sinc<const N: usize>(pos: f64, step: f64, at: impl Fn(i64) -> [f64; N]) -> [f64; N] {
-    between(kernel_table(), ZEROS, pos, step, at)
+    between(kernel_table(), kernel_rows(), ZEROS, pos, step, at)
+}
+
+fn kernel_rows() -> &'static [f64] {
+    static ROWS: OnceLock<Vec<f64>> = OnceLock::new();
+    ROWS.get_or_init(|| rows(kernel_table(), ZEROS))
+}
+
+pub const WINDOW: usize = 2 * ZEROS;
+
+pub fn sinc_window(window: &[f64; WINDOW], frac: f64) -> f64 {
+    let rows = kernel_rows();
+    let q = frac * TABLE_RES as f64;
+    let p = (q as usize).min(TABLE_RES - 1);
+    let t = q - p as f64;
+    let a: &[f64; WINDOW] = rows[p * WINDOW..][..WINDOW].try_into().unwrap();
+    let b: &[f64; WINDOW] = rows[(p + 1) * WINDOW..][..WINDOW].try_into().unwrap();
+    let mut sum = [0.0; 4];
+    for j in (0..WINDOW).step_by(4) {
+        for l in 0..4 {
+            sum[l] += window[j + l] * (a[j + l] + (b[j + l] - a[j + l]) * t);
+        }
+    }
+    (sum[0] + sum[1]) + (sum[2] + sum[3])
 }
 
 /// `sinc`, reaching half as far to either side, in half the time: for grains, whose fading over one
 /// another is louder than what that lets by.
 pub fn near(pos: f64, step: f64, at: impl Fn(i64) -> [f64; 2]) -> [f64; 2] {
-    static TABLE: OnceLock<Vec<f64>> = OnceLock::new();
-    let table = TABLE.get_or_init(|| {
+    static TABLE: OnceLock<(Vec<f64>, Vec<f64>)> = OnceLock::new();
+    let (table, rows) = TABLE.get_or_init(|| {
         let window = |t: f64| 0.42 + 0.5 * (std::f64::consts::PI * t).cos() + 0.08 * (2.0 * std::f64::consts::PI * t).cos();
         let sinc = |x: f64| if x == 0.0 { 1.0 } else { (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x) };
-        (0..NEAR * TABLE_RES + 2).map(|i| i as f64 / TABLE_RES as f64).map(|x| if x < NEAR as f64 { sinc(x) * window(x / NEAR as f64) } else { 0.0 }).collect()
+        let table: Vec<f64> = (0..NEAR * TABLE_RES + 2).map(|i| i as f64 / TABLE_RES as f64).map(|x| if x < NEAR as f64 { sinc(x) * window(x / NEAR as f64) } else { 0.0 }).collect();
+        let rows = rows(&table, NEAR);
+        (table, rows)
     });
-    between(table, NEAR, pos, step, at)
+    between(table, rows, NEAR, pos, step, at)
 }
 
 /// What a sound holds at `pos` through the kernel in `table`, `zeros` zero crossings to either side.
-fn between<const N: usize>(table: &[f64], zeros: usize, pos: f64, step: f64, at: impl Fn(i64) -> [f64; N]) -> [f64; N] {
+fn between<const N: usize>(table: &[f64], rows: &[f64], zeros: usize, pos: f64, step: f64, at: impl Fn(i64) -> [f64; N]) -> [f64; N] {
     let base = pos.floor();
     let frac = pos - base;
     let i = base as i64;
     let cutoff = (1.0 / step.max(1e-6)).min(1.0);
-    if frac < 1e-9 && cutoff == 1.0 {
-        return at(i);
+    if cutoff == 1.0 {
+        if frac < 1e-9 {
+            return at(i);
+        }
+        let q = frac * TABLE_RES as f64;
+        let p = (q as usize).min(TABLE_RES - 1);
+        let t = q - p as f64;
+        let width = 2 * zeros;
+        let (a, b) = (&rows[p * width..][..width], &rows[(p + 1) * width..][..width]);
+        let mut out = [0.0; N];
+        for (j, (a, b)) in a.iter().zip(b).enumerate() {
+            let w = a + (b - a) * t;
+            for (out, x) in out.iter_mut().zip(at(i + j as i64 + 1 - zeros as i64)) {
+                *out += x * w;
+            }
+        }
+        return out;
     }
     let half = ((zeros as f64 / cutoff).ceil() as i64).min(64);
     let mut out = [0.0; N];

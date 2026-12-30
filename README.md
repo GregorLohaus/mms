@@ -1003,15 +1003,15 @@ Shows parts of mms to the user. get_library layouts tells what layouts and panel
 | `editor_as as` | has the editor show a clip on its own or on the song's timeline |
 | `open_dialog dialog` | opens a dialog |
 | `close_dialog dialog` | closes it |
-| `report_problem [message]` | opens the box with which the user tells those who make mms what went wrong |
-| `window_size width height` | sets how large the window is |
-| `probe` | plays a few seconds without a sound for the devices' pictures to show something, for screenshots where there is no audio device |
+| `report_problem [message]` | opens the box in which the user tells mms's makers what went wrong |
+| `window_size width height` | sizes the window |
+| `probe` | plays a few seconds without a sound, for devices' pictures to show something where there is no audio device |
 
 - `view`: Which view
 - `layout`: A layout's name (get_library layouts)
-- `as`: The clip on its own, the notes sung in it, or where it is in the song
+- `as`: On its own, the notes sung in it, or where it is in the song
 - `dialog`: Which
-- `message`: What to write in it, for the user to send or not
+- `message`: What to write in it; the user sends it or not
 - `width`: How wide (in points)
 - `height`: How high (in points)
 
@@ -1024,8 +1024,8 @@ Arranges the panels of the window. What changes is the layout that is on.
 | `place panel place [x] [y]` | puts a panel somewhere |
 | `remove panel` | takes a panel out of the layout |
 | `show_window panel on` | shows a panel that is in a window of its own, or hides it, its window kept |
-| `pin_window panel on` | keeps a panel's window in sight when the user clicks another panel, which hides those not pinned |
-| `collapse_window panel on` | collapses a panel's window to its title bar, which stays when the user clicks another panel, or opens it again |
+| `pin_window panel on` | keeps a panel's window shown when another panel is clicked, which hides those not pinned |
+| `collapse_window panel on` | collapses a panel's window to its title bar, still shown, or opens it again |
 | `side_size side size` | sets how wide or high a side is |
 | `share panel share` | sets how much of its side a panel has |
 | `add_layout [name]` | copies the layout as a new one, and goes to it |
@@ -1036,7 +1036,7 @@ Arranges the panels of the window. What changes is the layout that is on.
 | `rename_tabbed name new_name` | renames a tabbed panel; gives its name |
 | `remove_tabbed name` | deletes a tabbed panel |
 
-- `panel`: A view (arranger, mixer, inspector, editor, devices, automation, paint, scope, meters, preview, browser, nebula, history, bank, launcher) or a tabbed panel's name
+- `panel`: A view, one of those for `views`, or a tabbed panel's name
 - `place`: The side of the window, its middle, or a window of its own
 - `x`: With place window: how far from the left (in points)
 - `y`: With place window: how far from the top (in points)
@@ -1051,28 +1051,26 @@ Arranges the panels of the window. What changes is the layout that is on.
 
 ### `meters`
 
-Sets up the Meters and Scope panels. Place them first (panels place); get_song meters and scope tell what they read.
+Sets up the Meters and Scope panels, once placed (panels place). get_song meters and scope tell what they read.
 
 | Action | What it does |
 | --- | --- |
 | `measure track` | sets what the meters measure |
-| `section section on` | shows a part of the Meters panel or hides it |
-| `resize section size` | sizes a part of the Meters panel, at the cost of the next |
+| `section section [on] [size]` | shows a part of the Meters panel, hides it, or sizes it |
 | `reset` | starts measuring loudness and peaks anew |
-| `scope_device device on` | shows a device in the Scope panel and its sum, or doesn't |
-| `scope [length] [show] [band] [level] [from] [to]` | sets what is given of the Scope panel |
+| `scope [length] [show] [band] [level] [from] [to] [device] [on]` | sets what is given of the Scope |
 
 - `track`: What they measure: a track's id, or the master track's
 - `section`: A part of the Meters panel
 - `on`: On (true) or off (false)
 - `size`: Its length along the panel (in points)
-- `device`: A device's id
 - `length`: How long a stretch it shows
 - `show`: The sounds together, each on its own, or both
 - `band`: What of them is drawn: low is under 150 Hz, high over 2 kHz
 - `level`: How many times larger the band is drawn: 1, 2, 4 or 8
-- `from`: A closer look: where in the length it starts (in beats)
+- `from`: A closer look: where it starts (in beats)
 - `to`: Where that ends (in beats)
+- `device`: A Scope to show and add to the sum, or not
 
 ### `settings`
 

@@ -87,7 +87,7 @@ fn color(args: &Args) -> Result<Option<[u8; 4]>, String> {
 const VIEW_NAME: Param = Param::new("view", Kind::Choice(views), "Which view").needed();
 const LAYOUT: Param = Param::new("layout", Kind::Text, "A layout's name (get_library layouts)").needed();
 const NEW_NAME: Param = Param::new("name", Kind::Text, "What it is called");
-const PANEL: Param = Param::new("panel", Kind::Text, "A view (arranger, mixer, inspector, editor, devices, automation, paint, scope, meters, preview, browser, nebula, history, bank, launcher) or a tabbed panel's name").needed();
+const PANEL: Param = Param::new("panel", Kind::Text, "A view, one of those for `views`, or a tabbed panel's name").needed();
 const DOCK: Param = Param::new("place", Kind::Choice(docks), "The side of the window, its middle, or a window of its own").needed();
 const X: Param = Param::new("x", Kind::from_zero("points"), "With place window: how far from the left");
 const Y: Param = Param::new("y", Kind::from_zero("points"), "With place window: how far from the top");
@@ -97,8 +97,8 @@ const SHARE: Param = Param::new("share", Kind::Number { least: 0.05, most: 100.0
 const WIDTH: Param = Param::new("width", Kind::Number { least: 900.0, most: 10000.0, unit: "points" }, "How wide").needed();
 const HEIGHT: Param = Param::new("height", Kind::Number { least: 560.0, most: 10000.0, unit: "points" }, "How high").needed();
 const DIALOG: Param = Param::new("dialog", Kind::Choice(|| vec!["settings", "audio", "render", "multiplayer"]), "Which").needed();
-const MESSAGE: Param = Param::new("message", Kind::Text, "What to write in it, for the user to send or not");
-const EDITOR_AS: Param = Param::new("as", Kind::Choice(|| vec!["clip", "pitch", "timeline"]), "The clip on its own, the notes sung in it, or where it is in the song").needed();
+const MESSAGE: Param = Param::new("message", Kind::Text, "What to write in it; the user sends it or not");
+const EDITOR_AS: Param = Param::new("as", Kind::Choice(|| vec!["clip", "pitch", "timeline"]), "On its own, the notes sung in it, or where it is in the song").needed();
 
 fn views() -> Vec<&'static str> {
     View::ALL.into_iter().map(View::key).collect()
@@ -139,15 +139,15 @@ pub static VIEW: Tool<Run> = Tool {
             *dialog(app, args)? = false;
             done()
         }),
-        changes("report_problem", "opens the box with which the user tells those who make mms what went wrong", &[MESSAGE], |app, ctx, args| {
+        changes("report_problem", "opens the box in which the user tells mms's makers what went wrong", &[MESSAGE], |app, ctx, args| {
             app.report_with(ctx, args.get("message").unwrap_or_default());
             done()
         }),
-        changes("window_size", "sets how large the window is", &[WIDTH, HEIGHT], |_, ctx, args| {
+        changes("window_size", "sizes the window", &[WIDTH, HEIGHT], |_, ctx, args| {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(args.need("width")?, args.need("height")?)));
             done()
         }),
-        changes("probe", "plays a few seconds without a sound for the devices' pictures to show something, for screenshots where there is no audio device", &[], probe),
+        changes("probe", "plays a few seconds without a sound, for devices' pictures to show something where there is no audio device", &[], probe),
     ],
 };
 
@@ -221,13 +221,13 @@ pub static PANELS: Tool<Run> = Tool {
             crate::ui::transport::apply_layout_request(&mut app.session, request, egui::Pos2::ZERO);
             done()
         }),
-        changes("pin_window", "keeps a panel's window in sight when the user clicks another panel, which hides those not pinned", &[PANEL, ON.needed()], |app, _, args| {
+        changes("pin_window", "keeps a panel's window shown when another panel is clicked, which hides those not pinned", &[PANEL, ON.needed()], |app, _, args| {
             let (panel, mut standing) = standing(app, args)?;
             standing.pinned = args.on("on");
             crate::ui::transport::apply_layout_request(&mut app.session, Request::Stand(panel, standing), egui::Pos2::ZERO);
             done()
         }),
-        changes("collapse_window", "collapses a panel's window to its title bar, which stays when the user clicks another panel, or opens it again", &[PANEL, ON.needed()], |app, _, args| {
+        changes("collapse_window", "collapses a panel's window to its title bar, still shown, or opens it again", &[PANEL, ON.needed()], |app, _, args| {
             let (panel, mut standing) = standing(app, args)?;
             standing.collapsed = args.on("on");
             crate::ui::transport::apply_layout_request(&mut app.session, Request::Stand(panel, standing), egui::Pos2::ZERO);
@@ -324,21 +324,22 @@ fn tab_views(args: &Args) -> Result<Vec<View>, String> {
 
 const METER_TRACK: Param = Param::new("track", Kind::Id, "What they measure: a track's id, or the master track's").needed();
 const SECTION: Param = Param::new("section", Kind::Choice(|| Section::ALL.into_iter().map(|s| s.key()).collect()), "A part of the Meters panel").needed();
-const LONG: Param = Param::new("size", Kind::Number { least: 1.0, most: 10000.0, unit: "points" }, "Its length along the panel").needed();
+const LONG: Param = Param::new("size", Kind::Number { least: 1.0, most: 10000.0, unit: "points" }, "Its length along the panel");
 /// What the Scope can show, as `scope::Show::ALL` has it.
 const SHOWS: [&str; scope::Show::ALL.len()] = ["sum", "layers", "both"];
 const SCOPE_LENGTH: Param = Param::new("length", Kind::Choice(|| scope::LENGTHS.iter().map(|(name, _)| *name).collect()), "How long a stretch it shows");
 const SCOPE_SHOW: Param = Param::new("show", Kind::Choice(|| SHOWS.to_vec()), "The sounds together, each on its own, or both");
 const SCOPE_BAND: Param = Param::new("band", Kind::Choice(|| Band::ALL.into_iter().map(|b| b.key()).collect()), "What of them is drawn: low is under 150 Hz, high over 2 kHz");
 const SCOPE_LEVEL: Param = Param::new("level", Kind::count(1, 8), "How many times larger the band is drawn: 1, 2, 4 or 8");
-const SCOPE_FROM: Param = Param::new("from", Kind::from_zero("beats"), "A closer look: where in the length it starts");
+const SCOPE_FROM: Param = Param::new("from", Kind::from_zero("beats"), "A closer look: where it starts");
 const SCOPE_TO: Param = Param::new("to", Kind::from_zero("beats"), "Where that ends");
-const SCOPE: &[Param] = &[SCOPE_LENGTH, SCOPE_SHOW, SCOPE_BAND, SCOPE_LEVEL, SCOPE_FROM, SCOPE_TO];
+const SCOPE_DEVICE: Param = Param::new("device", Kind::Id, "A Scope to show and add to the sum, or not");
+const SCOPE: &[Param] = &[SCOPE_LENGTH, SCOPE_SHOW, SCOPE_BAND, SCOPE_LEVEL, SCOPE_FROM, SCOPE_TO, SCOPE_DEVICE, ON];
 
 pub static METERS: Tool<Run> = Tool {
     name: "meters",
     title: "Meters and Scope",
-    about: "Sets up the Meters and Scope panels. Place them first (panels place); get_song meters and scope tell what they read.",
+    about: "Sets up the Meters and Scope panels, once placed (panels place). get_song meters and scope tell what they read.",
     open: false,
     actions: &[
         changes("measure", "sets what the meters measure", &[METER_TRACK], |app, _, args| {
@@ -346,31 +347,30 @@ pub static METERS: Tool<Run> = Tool {
             app.session.meters_panel.source = Some(id).filter(|id| *id != app.project.master.id);
             done()
         }),
-        changes("section", "shows a part of the Meters panel or hides it", &[SECTION, ON.needed()], |_, _, args| {
-            Section::from_key(&args.need::<String>("section")?).ok_or("no such section")?.set_shown(args.on("on"));
-            done()
-        }),
-        changes("resize", "sizes a part of the Meters panel, at the cost of the next", &[SECTION, LONG], |app, _, args| {
-            app.session.meters_panel.resize(Section::from_key(&args.need::<String>("section")?).ok_or("no such section")?, args.need("size")?)?;
+        changes("section", "shows a part of the Meters panel, hides it, or sizes it", &[SECTION, ON, LONG], |app, _, args| {
+            let section = Section::from_key(&args.need::<String>("section")?).ok_or("no such section")?;
+            match (args.get::<bool>("on"), args.get("size")) {
+                (Some(on), None) => section.set_shown(on),
+                (None, Some(size)) => app.session.meters_panel.resize(section, size)?,
+                _ => return Err("give `on`, or the `size` of one that shows".into()),
+            }
             done()
         }),
         changes("reset", "starts measuring loudness and peaks anew", &[], |app, _, _| {
             app.session.meters_panel.reset();
             done()
         }),
-        changes("scope_device", "shows a device in the Scope panel and its sum, or doesn't", &[super::DEVICE, ON.needed()], |app, _, args| {
-            let id = args.need::<crate::model::Uid>("device")?;
-            if !scope::devices(&app.project).iter().any(|d| d.0 == id) {
-                return Err("that is no Scope device that is on (get_song scope tells them)".into());
-            }
-            let hidden = &mut app.session.scope_panel.hidden;
-            if args.on("on") { hidden.remove(&id) } else { hidden.insert(id) };
-            done()
-        }),
-        changes("scope", "sets what is given of the Scope panel", SCOPE, |app, _, args| {
+        changes("scope", "sets what is given of the Scope", SCOPE, |app, _, args| {
             something(args, SCOPE)?;
             let project = &app.project;
             let panel = &mut app.session.scope_panel;
+            match (args.get::<crate::model::Uid>("device"), args.get::<bool>("on")) {
+                (None, None) => {}
+                (Some(id), Some(on)) if scope::devices(project).iter().any(|d| d.0 == id) => {
+                    if on { panel.hidden.remove(&id) } else { panel.hidden.insert(id) };
+                }
+                _ => return Err("a `device` is a Scope that is on (get_song scope tells them), and is given with `on`".into()),
+            }
             if let Some(length) = args.get::<String>("length") {
                 panel.set_length(scope::LENGTHS.iter().position(|(name, _)| *name == length).ok_or("no such length")?);
             }

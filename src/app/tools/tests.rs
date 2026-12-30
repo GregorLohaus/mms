@@ -418,10 +418,10 @@ fn an_agent_leaves_a_device_out_of_the_scope() {
     let mut add = |name: &str| mms.get("devices", json!({ "action": "add", "track": track, "name": name }))["device"].clone();
     let (scope, other) = (add("Scope"), add("Chorus"));
     for on in [false, true] {
-        mms.get("meters", json!({ "action": "scope_device", "device": scope, "on": on }));
+        mms.get("meters", json!({ "action": "scope", "device": scope, "on": on }));
         assert_eq!(mms.get("get_song", json!({ "action": "scope" }))["sounds"][0]["hidden"], json!(!on));
     }
-    assert!(mms.call("meters", json!({ "action": "scope_device", "device": other, "on": false })).is_err());
+    assert!(mms.call("meters", json!({ "action": "scope", "device": other, "on": false })).is_err());
 }
 
 #[test]

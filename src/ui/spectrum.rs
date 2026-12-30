@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Rgba, Stroke, Ui, pos2};
+use eframe::egui::{self, Color32, FontId, Rect, Rgba, Stroke, Ui, pos2};
 use eframe::egui_wgpu::{self, wgpu};
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};

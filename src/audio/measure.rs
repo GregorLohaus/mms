@@ -1,6 +1,8 @@
 //! Measures of a sound for the devices' tests, and voices to try them on.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
@@ -22,6 +24,32 @@ pub fn context(rate: f32, at: usize, len: usize) -> Context {
     let beats_per_sample = 2.0 / rate as f64;
     let beat = at as f64 * beats_per_sample;
     Context { sample_rate: rate, beat, position: beat, beats_per_sample, len, tempo: 120.0, playing: true, frame: at as u64, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }
+}
+
+/// What `each` makes of every one of `items`, as many at a time as there are cores.
+pub fn side_by_side<T: Sync, R: Send>(items: &[T], each: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let (next, made) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
+            s.spawn(|| {
+                while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let one = each(item);
+                    made.lock().unwrap().push(one);
+                }
+            });
+        }
+    });
+    made.into_inner().unwrap()
+}
+
+/// What `sampler` plays, its samples read.
+pub fn zones_of(sampler: &crate::model::sampler::Sampler) -> Arc<super::sampler::Set> {
+    let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
+    while super::sampler::waiting(sampler, &mut media) > 0 {
+        media.poll_audio();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    super::sampler::Set::new(Uid(1), sampler, &mut media)
 }
 
 /// How loud `hz` is in `x` (at `rate`), as the amplitude of a sine there.

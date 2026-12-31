@@ -22,6 +22,15 @@ impl Block {
         self.l = [0.0; SLICE];
         self.r = [0.0; SLICE];
     }
+
+    /// Silences what isn't a number: one of those would stay in the filters it goes through for good.
+    pub fn only_numbers(&mut self, len: usize) {
+        for x in self.l[..len].iter_mut().chain(&mut self.r[..len]) {
+            if !x.is_finite() {
+                *x = 0.0;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -657,9 +666,12 @@ pub fn white(state: &mut u32) -> f64 {
 }
 
 /// The output's last guard: as it is up to 0.9, then bent smoothly toward 1 rather than cut off there,
-/// so what goes over is softened instead of clipped hard.
+/// so what goes over is softened instead of clipped hard. What isn't a number is silence.
 pub fn soft_clip(x: f32) -> f32 {
     const KNEE: f32 = 0.9;
+    if x.is_nan() {
+        return 0.0;
+    }
     let a = x.abs();
     if a <= KNEE { x } else { x.signum() * (KNEE + (1.0 - KNEE) * ((a - KNEE) / (1.0 - KNEE)).tanh()) }
 }

@@ -218,18 +218,7 @@ mod tests {
 
     /// What is wrong with how each of `devices` sounds when it rests.
     fn wrong(devices: &[(String, Device)]) -> Vec<String> {
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let wrong = std::sync::Mutex::new(Vec::new());
-        std::thread::scope(|s| {
-            for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
-                s.spawn(|| {
-                    while let Some((name, device)) = devices.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                        wrong.lock().unwrap().extend(apart(name, device));
-                    }
-                });
-            }
-        });
-        wrong.into_inner().unwrap()
+        crate::audio::measure::side_by_side(devices, |(name, device)| apart(name, device)).into_iter().flatten().collect()
     }
 
     /// How `device` sounds other when it rests, if it does.

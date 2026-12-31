@@ -1109,16 +1109,6 @@ mod tests {
         }
     }
 
-    /// What `sampler` plays, its samples read.
-    fn zones_of(sampler: &Sampler) -> Arc<crate::audio::sampler::Set> {
-        let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
-        while crate::audio::sampler::waiting(sampler, &mut media) > 0 {
-            media.poll_audio();
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        crate::audio::sampler::Set::new(Uid(1), sampler, &mut media)
-    }
-
     /// What `script` reads of `samples`, once that is ready.
     fn read_by(script: &crate::model::Script, samples: &[Option<MediaRef>]) -> std::sync::Arc<crate::audio::sampler::Set> {
         let mut media = crate::media_cache::MediaCache::new(std::sync::Arc::new(|| {}));
@@ -1170,7 +1160,7 @@ mod tests {
                     synth.follow_zones(&read_by(script, &device.samples));
                 }
                 if let Some(sampler) = &device.sampler {
-                    synth.follow_zones(&zones_of(sampler));
+                    synth.follow_zones(&crate::audio::measure::zones_of(sampler));
                 }
                 for pitch in *chord {
                     synth.note_on(NoteOn::held(*pitch, 1.0), &params);

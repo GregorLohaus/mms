@@ -749,7 +749,7 @@ impl Effect for AudioScript {
         let knobs = &mut self.graph.wiring.knobs;
         let known = knobs.len().min(params.len());
         knobs[..known].copy_from_slice(&params[..known]);
-        on(buf, len, |x| x.map(|x| if x.is_finite() { x } else { 0.0 }));
+        buf.only_numbers(len);
         let fade = (FADE * self.rate) as usize;
         let fading = self.faded < fade;
         // How much of the new one there is at each sample; the one before gets what is left of the sound.

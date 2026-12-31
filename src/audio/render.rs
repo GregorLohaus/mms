@@ -800,6 +800,7 @@ impl Effects<'_> {
                 } else {
                     plugin.process(ctx, self.notes.as_slice(), &slot.values, block, slot.sidechain.map(|_| &slot.key))
                 }
+                block.only_numbers(len);
                 slot.rest.set_resting(plugin.resting());
             }
             _ => {}

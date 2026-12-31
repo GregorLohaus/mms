@@ -71,15 +71,18 @@ pub struct Design {
     a: [[[f64; MOST]; 3]; SECTIONS],
     /// How much the last section, in the band's middle, is damped.
     damping: [f64; MOST],
-    /// What the bands come out times, so each passes its middle as it is.
-    gain: [f64; MOST],
+    /// What goes into each section times, so each passes the band's middle as it is. One by one, not all
+    /// at the first: what a section holds is then as loud as the sound, however narrow the band, and
+    /// stays that when the bands move. Held at the level of a wide one, it rang on in a narrow one a
+    /// thousand times as loud.
+    gain: [[f64; MOST]; SECTIONS],
     /// Each band's root mean square of white noise of 1.
     pub noise: [f64; MOST],
 }
 
 impl Default for Design {
     fn default() -> Self {
-        Self { bands: 0, a: [[[0.0; MOST]; 3]; SECTIONS], damping: [0.0; MOST], gain: [0.0; MOST], noise: [0.0; MOST] }
+        Self { bands: 0, a: [[[0.0; MOST]; 3]; SECTIONS], damping: [0.0; MOST], gain: [[0.0; MOST]; SECTIONS], noise: [0.0; MOST] }
     }
 }
 
@@ -110,7 +113,6 @@ impl Design {
             let above = (pr + rr, pi + ri);
             let far = (above.0 * above.0 + above.1 * above.1).sqrt();
             let damping = -2.0 * above.0 / far;
-            let mut gain = 1.0;
             // The one in the middle last, so what is over and under its band comes out a quarter turn from
             // it either way and as loud.
             for (section, (place, damping)) in [(far, damping), (1.0 / far, damping), (1.0, b)].into_iter().enumerate() {
@@ -121,9 +123,8 @@ impl Design {
                 self.damping[k] = stage.k;
                 // How much the section passes of the middle (in the last, 1 over its damping).
                 let x = 1.0 / place;
-                gain *= ((1.0 - x * x).powi(2) + (damping * x).powi(2)).sqrt() / x;
+                self.gain[section][k] = if there { ((1.0 - x * x).powi(2) + (damping * x).powi(2)).sqrt() / x } else { 0.0 };
             }
-            self.gain[k] = if there { gain } else { 0.0 };
             // A Butterworth filter of the 3rd order lets as much noise by as a square one π/3 as wide.
             self.noise[k] = if there { (2.0 * (high - low) / rate * PI / 3.0).sqrt() } else { 1.0 };
         }
@@ -150,23 +151,21 @@ impl FilterBank {
     /// Takes the next sample: its bands into `out`, and turned into `turned`.
     pub fn run(&mut self, x: f64, design: &Design) {
         let n = design.bands.min(MOST);
-        let mut band = [0.0; MOST];
+        let mut band = [x; MOST];
         let mut turned = [0.0; MOST];
-        for (b, g) in band[..n].iter_mut().zip(&design.gain) {
-            *b = x * g;
-        }
-        for (held, a) in self.held.iter_mut().zip(&design.a) {
+        for ((held, a), gain) in self.held.iter_mut().zip(&design.a).zip(&design.gain) {
             let [s1, s2] = held;
             let [a1, a2, a3] = a;
             for k in 0..n {
-                let v = band[k] - s2[k];
+                let x = band[k] * gain[k];
+                let v = x - s2[k];
                 let b = a1[k] * s1[k] + a2[k] * v;
                 let l = s2[k] + a2[k] * s1[k] + a3[k] * v;
                 s1[k] = 2.0 * b - s1[k];
                 s2[k] = 2.0 * l - s2[k];
                 // Half its low less half its high, the input less the damped band and the low: as loud as
                 // the band in its middle, and next to that all over it.
-                turned[k] = l - 0.5 * (band[k] - design.damping[k] * b);
+                turned[k] = l - 0.5 * (x - design.damping[k] * b);
                 band[k] = b;
             }
         }
@@ -251,6 +250,25 @@ mod tests {
             assert!(layout.middle(k) < 7360.0 || *level < -200.0, "band {k}, over the rate, has {level:.1} dB");
         }
         assert!(passes(&layout, 16000.0, layout.middle(5))[5].abs() < 0.3);
+    }
+
+    /// Bands that move while a sound plays are no louder than it: from wide ones to narrow ones they were
+    /// a thousand times as loud.
+    #[test]
+    fn bands_that_move_ring_no_louder_than_the_sound() {
+        let layout = |bands, low, high, width| Layout { bands, low, high, width };
+        let layouts = [layout(8, 50.0, 18000.0, 2.0), layout(8, 1000.0, 2000.0, 0.5), layout(40, 50.0, 18000.0, 0.5), layout(40, 1000.0, 2000.0, 0.5)];
+        for (before, after) in layouts.iter().flat_map(|a| layouts.iter().map(move |b| (a, b))) {
+            let (mut design, mut bank, mut most) = (Design::default(), FilterBank::default(), 0f64);
+            for i in 0..9600 {
+                if i % 4800 == 0 {
+                    design.set(if i == 0 { before } else { after }, 48000.0);
+                }
+                bank.run((2.0 * PI * 1000.0 * i as f64 / 48000.0).sin(), &design);
+                most = bank.out[..design.bands].iter().fold(most, |most, x| most.max(x.abs()));
+            }
+            assert!(most < 4.0, "{most:.1} from {before:?} to {after:?}");
+        }
     }
 
     /// White noise is as loud in each band as `noise` says.

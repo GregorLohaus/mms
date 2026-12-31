@@ -8,6 +8,7 @@ use super::{Command, Meter, Shared};
 
 use crate::model::{Device, Project, Uid};
 
+mod extremes;
 mod master;
 mod scripts;
 mod sources;

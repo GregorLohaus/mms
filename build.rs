@@ -4,6 +4,7 @@ fn main() {
     built_in_themes();
     built_in_presets();
     editors_inside();
+    newer_frameworks();
     #[cfg(windows)]
     icon();
 }
@@ -13,6 +14,17 @@ fn editors_inside() {
     println!("cargo:rustc-check-cfg=cfg(editors_inside)");
     if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("windows" | "macos" | "linux")) {
         println!("cargo:rustc-cfg=editors_inside");
+    }
+}
+
+/// What only a newer macOS has is looked for as mms starts, and may be missing: mms asks for its classes before
+/// it uses any of it. Otherwise an older one wouldn't start mms at all.
+fn newer_frameworks() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // CoreAudio for its process taps, from 14.2; ScreenCaptureKit is from 12.3.
+        for framework in ["CoreAudio", "ScreenCaptureKit"] {
+            println!("cargo:rustc-link-arg=-Wl,-weak_framework,{framework}");
+        }
     }
 }
 

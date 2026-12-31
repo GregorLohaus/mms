@@ -18,11 +18,18 @@ mod win;
 #[cfg(windows)]
 use win as system;
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+use mac as system;
+#[cfg(target_os = "macos")]
+pub use mac::plain;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod system {
     use crate::model::TrackInput;
 
-    const ONLY: &str = "Screens and windows are recorded on Linux and Windows only, so far";
+    const ONLY: &str = "Screens and windows are recorded on Linux, macOS and Windows only";
 
     pub fn sources() -> Result<super::Sources, String> {
         Err(ONLY.into())

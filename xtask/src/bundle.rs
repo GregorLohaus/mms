@@ -87,7 +87,7 @@ fn info_plist(name: &str, id: &str, version: &str) -> String {
   <key>LSMinimumSystemVersion</key><string>{oldest}</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>To connect directly with people in your session who are on the same network.</string>
-  <key>NSAudioCaptureUsageDescription</key><string>To record what other programs play into a track whose input is System Audio.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>To record what other programs play into a track whose input is System Audio, a program, a screen or a window.</string>
   <key>NSMicrophoneUsageDescription</key><string>To record and monitor the audio input on tracks that take from it, and for plugins that use the microphone.</string>
   <key>NSDesktopFolderUsageDescription</key><string>To open and save the projects, sounds and videos you keep there.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>To open and save the projects, sounds and videos you keep there.</string>

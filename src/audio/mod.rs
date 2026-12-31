@@ -56,7 +56,10 @@ mod programs;
 #[cfg(windows)]
 #[path = "programs_win.rs"]
 mod programs;
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+#[path = "programs_mac.rs"]
+mod programs;
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 #[path = "no_programs.rs"]
 mod programs;
 mod device;
@@ -237,9 +240,10 @@ type Family = Option<(Vec<u32>, Vec<String>)>;
 
 type Taken = (crate::model::Playing, Vec<u32>, programs::Capture, input::Silence);
 
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos", windows)), allow(dead_code))]
 pub enum Whose {
     Named(String),
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Family { pids: Vec<u32>, names: Vec<String> },
     All,
 }

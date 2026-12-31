@@ -51,9 +51,9 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSDate", "NSError", "NSGeometry", "NSNotification", "NSRunLoop", "NSString", "NSURL", "NSUUID", "NSUserDefaults", "NSValue", "bitflags"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSRunLoop", "NSString", "NSURL", "NSUUID", "NSUserDefaults", "NSValue", "bitflags"] }
 # Recording what the computer plays (src/audio/system_mac.rs): a Core Audio process tap. cpal brings these.
-objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-foundation", "objc2-core-audio-types"] }
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "block2", "dispatch2", "objc2", "objc2-foundation", "objc2-core-audio-types"] }
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-core-foundation = "0.3.1"
 # Hosting Audio Units (src/plugin/au_host.rs). cpal and objc2-core-audio bring these too.
@@ -62,7 +62,11 @@ block2 = "0.6"
 dispatch2 = "0.3"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSBitmapImageRep", "NSCursor", "NSGraphics", "NSImage", "NSImageRep", "NSLayoutConstraint", "NSResponder", "NSView", "NSViewController", "NSWindow", "NSEvent", "NSMenu", "NSRunningApplication", "NSWorkspace", "block2", "libc", "objc2-core-foundation", "objc2-quartz-core"] }
 # What is over a plugin's editor is masked out of it (src/plugin/window/cocoa_inside.rs).
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGPath"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDirectDisplay", "CGError", "CGPath", "CGWindow"] }
+# Recording screens and windows (src/screen/mac.rs). Newer than the oldest macOS mms runs on: see build.rs.
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCShareableContent", "SCStream", "block2", "dispatch2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMBase", "CMSampleBuffer", "CMTime", "objc2", "objc2-core-video"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn", "objc2"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAShapeLayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

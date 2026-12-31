@@ -12,8 +12,8 @@ use super::stereo;
 use crate::audio_data::AudioBuffer;
 use crate::model::drum_machine::{self as dm, Kit, LEVELS, MAX_STEPS, PADS, PATTERNS, Source};
 
-/// Room for the most parameters a pad's sound has: the Drum Synth's 65.
-const VALUES: usize = 72;
+/// Room for the most parameters a pad's sound has: the Kick Synth's 91.
+pub const VALUES: usize = 96;
 /// How long a sample choked or struck again takes to fade out, as the synths' hits do.
 const FADE: f64 = 0.004;
 /// How long a hit that starts inside its sample takes to come in, and one whose sample ends while

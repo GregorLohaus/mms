@@ -662,58 +662,6 @@ pub mod duck {
     }
 }
 
-pub mod kick {
-    pub const CLICK_TYPE: usize = 0;
-    pub const CLICK_LEVEL: usize = 1;
-    pub const CLICK_DECAY: usize = 2;
-    pub const CLICK_TONE: usize = 3;
-    pub const SUB_LEVEL: usize = 4;
-    pub const PITCH: usize = 5;
-    pub const KEY_TRACK: usize = 6;
-    pub const SWEEP: usize = 7;
-    pub const SWEEP_TIME: usize = 8;
-    pub const SWEEP_CURVE: usize = 9;
-    pub const SHAPE: usize = 10;
-    pub const ATTACK: usize = 11;
-    pub const HOLD: usize = 12;
-    pub const DECAY: usize = 13;
-    pub const CURVE: usize = 14;
-    pub const DRIVE_MODE: usize = 15;
-    pub const DRIVE: usize = 16;
-    pub const CRUSH: usize = 17;
-    pub const TONE: usize = 18;
-    pub const VELOCITY: usize = 19;
-    pub const OUTPUT: usize = 20;
-    /// A second pitch stage under the sweep; the knock, a second oscillator at a ratio of the
-    /// body with its own decay, bending the body's wave too.
-    pub const BEND: usize = 21;
-    pub const BEND_TIME: usize = 22;
-    pub const KNOCK_LEVEL: usize = 23;
-    pub const KNOCK_RATIO: usize = 24;
-    pub const KNOCK_DECAY: usize = 25;
-    pub const KNOCK_FM: usize = 26;
-    /// What velocity moves besides the level, and how far every hit wanders from the last.
-    pub const VEL_SWEEP: usize = 27;
-    pub const VEL_CLICK: usize = 28;
-    pub const VEL_DRIVE: usize = 29;
-    pub const VEL_DECAY: usize = 30;
-    pub const VARIATION: usize = 31;
-    pub const GATE: usize = 32;
-    pub const RELEASE: usize = 33;
-    pub const GLIDE: usize = 34;
-    pub const RUMBLE_LEVEL: usize = 35;
-    pub const RUMBLE_DECAY: usize = 36;
-    pub const RUMBLE_TONE: usize = 37;
-    pub const PUNCH: usize = 38;
-    pub const LOW_CUT: usize = 39;
-    pub const WIDTH: usize = 40;
-    pub const CLICKS: [&str; 5] = ["Noise", "Impulse", "Tok", "Zap", "Sample"];
-    /// The click type that plays the loaded sample (sample slot 0).
-    pub const SAMPLE_CLICK: usize = 4;
-    pub const DRIVES: [&str; 3] = ["Soft", "Hard", "Fold"];
-    pub const FOLD: usize = 2;
-}
-
 /// The Acid Synth's parameters. Its sequencer is off (notes play it, a note held over the next
 /// sliding into it), runs with the song (held notes transpose it), or runs while a note is held,
 /// from its first step, transposed by the note. Either way C3 plays the pattern as written.
@@ -2319,7 +2267,7 @@ impl Device {
         let (kind, params) = match name {
             "Polysynth" => (DeviceKind::Instrument, polysynth_params()),
             "FM Synth" => (DeviceKind::Instrument, fm::params()),
-            "Kick Synth" => (DeviceKind::Instrument, kick_params()),
+            "Kick Synth" => (DeviceKind::Instrument, super::kick::params()),
             "Drum Synth" => (DeviceKind::Instrument, drum_params()),
             "Acid Synth" => (DeviceKind::Instrument, acid_params()),
             "String Synth" => (DeviceKind::Instrument, string_params()),
@@ -2822,52 +2770,6 @@ fn wind_params() -> Vec<Param> {
         Param::choice("Mute", &winds::MUTES, winds::OPEN),
         Param::choice("Voices", &winds::VOICE_MODES, winds::POLY),
         Param::with_curve("Glide", 0.0, 500.0, 30.0, "ms", Curve::Square),
-    ]
-}
-
-fn kick_params() -> Vec<Param> {
-    vec![
-        Param::choice("Click Type", &kick::CLICKS, 1),
-        Param::new("Click Level", 0.0, 100.0, 45.0, "%"),
-        Param::with_curve("Click Decay", 1.0, 200.0, 12.0, "ms", Curve::Square),
-        Param::with_curve("Click Tone", 200.0, 16000.0, 4000.0, "Hz", Curve::Log),
-        Param::new("Sub Level", 0.0, 100.0, 90.0, "%"),
-        Param::with_curve("Pitch", 25.0, 150.0, 48.0, "Hz", Curve::Log),
-        Param::choice("Key Track", &["Off", "On"], 0),
-        Param::new("Sweep", 0.0, 48.0, 30.0, "st"),
-        Param::with_curve("Sweep Time", 2.0, 400.0, 45.0, "ms", Curve::Square),
-        Param::new("Sweep Curve", -100.0, 100.0, 40.0, "%"),
-        Param::new("Shape", 0.0, 100.0, 0.0, "%"),
-        Param::with_curve("Attack", 0.0, 50.0, 0.5, "ms", Curve::Square),
-        Param::with_curve("Hold", 0.0, 500.0, 40.0, "ms", Curve::Square),
-        Param::with_curve("Decay", 10.0, 3000.0, 380.0, "ms", Curve::Square),
-        Param::new("Curve", -100.0, 100.0, 30.0, "%"),
-        Param::choice("Drive Mode", &kick::DRIVES, 0),
-        Param::new("Drive", 0.0, 100.0, 20.0, "%"),
-        Param::new("Crush", 0.0, 100.0, 0.0, "%"),
-        Param::with_curve("Tone", 200.0, 20000.0, 20000.0, "Hz", Curve::Log),
-        Param::new("Velocity", 0.0, 100.0, 60.0, "%"),
-        Param::new("Output", -24.0, 6.0, 0.0, "dB"),
-        Param::new("Bend", -36.0, 36.0, 0.0, "st"),
-        Param::with_curve("Bend Time", 5.0, 1000.0, 150.0, "ms", Curve::Square),
-        Param::new("Knock Level", 0.0, 100.0, 0.0, "%"),
-        Param::with_curve("Knock Ratio", 1.0, 8.0, 2.5, "×", Curve::Log),
-        Param::with_curve("Knock Decay", 2.0, 300.0, 30.0, "ms", Curve::Square),
-        Param::new("Knock FM", 0.0, 100.0, 0.0, "%"),
-        Param::new("Vel Sweep", 0.0, 100.0, 0.0, "%"),
-        Param::new("Vel Click", 0.0, 100.0, 0.0, "%"),
-        Param::new("Vel Drive", 0.0, 100.0, 0.0, "%"),
-        Param::new("Vel Decay", 0.0, 100.0, 0.0, "%"),
-        Param::new("Variation", 0.0, 100.0, 0.0, "%"),
-        Param::choice("Gate", &["Off", "On"], 0),
-        Param::with_curve("Release", 5.0, 1000.0, 60.0, "ms", Curve::Square),
-        Param::with_curve("Glide", 0.0, 500.0, 0.0, "ms", Curve::Square),
-        Param::new("Rumble Level", 0.0, 100.0, 0.0, "%"),
-        Param::with_curve("Rumble Decay", 50.0, 2000.0, 800.0, "ms", Curve::Square),
-        Param::with_curve("Rumble Tone", 60.0, 2000.0, 250.0, "Hz", Curve::Log),
-        Param::new("Punch", 0.0, 100.0, 0.0, "%"),
-        Param::with_curve("Low Cut", 10.0, 120.0, 10.0, "Hz", Curve::Log),
-        Param::new("Width", 0.0, 100.0, 0.0, "%"),
     ]
 }
 

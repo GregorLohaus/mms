@@ -31,6 +31,7 @@ pub mod lfo;
 pub mod mask;
 pub mod melody;
 mod meter;
+pub mod kick;
 pub mod organ;
 mod modulator;
 mod output_mix;
@@ -61,7 +62,7 @@ pub use launcher::{MIN_ROWS as MIN_LAUNCHER_ROWS, Slot, lap, looped};
 pub use launcher::fill as launcher_fill;
 pub use automation::{AutomationLane, AutomationPoint, AutomationShape, DEFAULT_HANDLES, ParamTarget, insert as insert_point, segment as automation_segment, sort as sort_points, value_at as automation_value, value_from as automation_from};
 pub use clip::{comp, Sung, AudioTake, Clip, ClipContent, ClipKind, CompSegment, MediaRef, MidiData, Note, Shared, Take, PictureMode, StretchMode, WarpMarker, Curve, file_tempo, fit_tempo, format_tempo, named_tempo, tempo_of, ExpressionKind, curve_at, cut_note, fade_curve, fresh_note_id, simplify_curve, warp_source, write_curve_part, saved_markers};
-pub use device::{Curve as ParamCurve, fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, de_esser, delay, distortion, drum, duck, dynamic_eq, eq, gate, glow, key, kick, layer, limiter, lookahead, makeup, multiband, pitch_correct, pitch_shifter, poly, reverb, saturator, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, utility, vocoder, winds};
+pub use device::{Curve as ParamCurve, fits, Branch, ChainKind, Cycle, Device, Tuning, DeviceKind, Param, ParamScale, PluginFormat, PluginRef, VideoInput, Extra, ExtraCurve, acid, chorus, compressor, de_esser, delay, distortion, drum, duck, dynamic_eq, eq, gate, glow, key, layer, limiter, lookahead, makeup, multiband, pitch_correct, pitch_shifter, poly, reverb, saturator, note_value, seconds_per_beat, tempo_from_beat, beats_to_seconds, seconds_to_beats, split, strings, time, transient, utility, vocoder, winds};
 pub use device_board::DeviceBoard;
 pub use script::Script;
 pub use melody::{Correction, Heard, Melody, PitchEdit, PitchEdits, PitchNote};
@@ -1439,7 +1440,7 @@ impl Project {
         let four: Vec<Note> = (0..4).map(|b| Note::new(36, b as f64, 0.25, 0.95)).collect();
         let mut push: Vec<Note> = (0..16).map(|b| Note::new(36, b as f64, 0.25, 0.95)).collect();
         push.push(Note::new(36, 15.5, 0.25, 0.6));
-        device(&mut p, kick, "Kick Synth", &[(kick::PITCH, 47.0), (kick::SWEEP, 30.0), (kick::SWEEP_TIME, 40.0), (kick::HOLD, 50.0), (kick::DECAY, 320.0), (kick::CURVE, 35.0), (kick::CLICK_TYPE, 0.0), (kick::CLICK_LEVEL, 55.0), (kick::CLICK_DECAY, 9.0), (kick::CLICK_TONE, 3200.0), (kick::DRIVE, 30.0), (kick::OUTPUT, -3.0)]);
+        device(&mut p, kick, "Kick Synth", &[(kick::PITCH, 47.0), (kick::LENGTH, 400.0), (kick::DRIVE, 40.0), (kick::LIMIT, 4.0), (kick::OUTPUT, -3.0)]);
         let parts = [
             clip(&mut p, ClipKind::Midi, "Kick", 0.0, 32.0, 4.0, &four),
             clip(&mut p, ClipKind::Midi, "Kick Push", 32.0, 64.0, 16.0, &push),

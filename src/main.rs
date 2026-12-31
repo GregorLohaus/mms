@@ -37,6 +37,8 @@ mod render;
 mod report;
 mod sampling;
 mod sandbox;
+#[cfg(windows)]
+mod processes;
 mod screen;
 mod script;
 mod session;

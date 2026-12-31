@@ -89,9 +89,15 @@ fn read_pad(el: &Element) -> Result<Pad, String> {
     let mut pad = Pad::new(el.get("name").unwrap_or_default(), el.parse::<u8>("note")?.min(127), source);
     pad.choke = el.parse_or("choke", 0u8)?.min(CHOKES.len() as u8 - 1);
     pad.preset = el.get("preset").map(str::to_string);
+    let written = el.all("param").map(read_param).collect::<Result<Vec<_>, _>>()?;
     let mut params = pad.params(source);
-    for p in el.all("param") {
-        let (name, value) = read_param(p)?;
+    if source == Source::Kick
+        && let Some(kick) = crate::model::kick::old::from_written(&written)
+    {
+        pad.set_params(source, &kick);
+        return Ok(pad);
+    }
+    for (name, value) in written {
         if let Some(param) = params.iter_mut().find(|x| x.name == name) {
             param.value = param.read(value).unwrap_or(param.default);
         }
@@ -167,7 +173,14 @@ fn from_element(root: &Element) -> Result<Preset, String> {
         group: String::new(),
         extras: el.all("extra").map(super::read_extra).collect::<Result<_, _>>()?,
         description: el.get("description").unwrap_or_default().to_string(),
-        params: el.all("param").map(|p| read_param(p).map(|(name, value)| (name.to_string(), value.to_string()))).collect::<Result<_, _>>()?,
+        params: {
+            let written = el.all("param").map(read_param).collect::<Result<Vec<_>, _>>()?;
+            let kick = (el.get("device") == Some("Kick Synth")).then(|| crate::model::kick::old::from_written(&written)).flatten();
+            match kick {
+                Some(kick) => kick.iter().map(|p| (p.name.clone(), p.written())).collect(),
+                None => written.into_iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+            }
+        },
         samples: el.all("sample").map(|s| Ok((s.parse("slot")?, Sample { id: s.get("media").map(str::to_string), file: PathBuf::from(s.req("file")?) }))).collect::<Result<_, String>>()?,
         cycle: el.find("cycle").map(super::read_cycle).transpose()?,
         shapes: {

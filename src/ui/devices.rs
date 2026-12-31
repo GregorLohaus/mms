@@ -222,7 +222,7 @@ pub fn card_params(device: &Device) -> Vec<usize> {
     }
     if device.plugin.is_none() && device.name == "Kick Synth" {
         use crate::model::kick;
-        return vec![kick::PITCH, kick::DECAY, kick::SWEEP, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
+        return vec![kick::PITCH, kick::LENGTH, kick::PITCH_START, kick::CLICK_LEVEL, kick::DRIVE, kick::OUTPUT];
     }
     if device.plugin.is_none() && device.name == "Frequency Shifter" {
         use crate::model::frequency_shifter as f;

@@ -114,6 +114,8 @@ fn short(name: &str) -> &str {
         "Overtone Level" => "Ring",
         "Noise Filter" => "Filter",
         "Drive Mode" => "Mode",
+        "Sub Drive Type" | "Drive Type" => "Type",
+        "Pitch Start" => "From",
         "Click Type" => "Type",
         _ => ["Tone ", "Noise ", "Metal ", "Model ", "Click "].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name),
     }
@@ -130,10 +132,10 @@ fn groups(source: Source) -> Vec<(&'static str, Vec<usize>)> {
             ("Click and output", vec![drum::CLICK_LEVEL, drum::CLICK_TONE, drum::TUNE, drum::LENGTH, drum::DRIVE, drum::GATE, drum::RELEASE, drum::VELOCITY, drum::OUTPUT]),
         ],
         Source::Kick => vec![
-            ("Click", vec![kick::CLICK_TYPE, kick::CLICK_LEVEL, kick::CLICK_DECAY, kick::CLICK_TONE]),
-            ("Body", vec![kick::SUB_LEVEL, kick::PITCH, kick::SWEEP, kick::SWEEP_TIME, kick::SWEEP_CURVE, kick::SHAPE]),
-            ("Envelope", vec![kick::ATTACK, kick::HOLD, kick::DECAY, kick::CURVE]),
-            ("Output", vec![kick::DRIVE_MODE, kick::DRIVE, kick::CRUSH, kick::TONE, kick::VELOCITY, kick::OUTPUT]),
+            ("Click", vec![kick::CLICK_TYPE, kick::CLICK_LEVEL, kick::CLICK_DECAY, kick::CLICK_TONE, kick::CLICK_KNOCK, kick::CLICK_TAIL]),
+            ("Body", vec![kick::SUB_LEVEL, kick::LENGTH, kick::PITCH_START, kick::PITCH, kick::PITCH_TIME, kick::HARMONICS]),
+            ("Drive", vec![kick::SUB_DRIVE_TYPE, kick::SUB_DRIVE, kick::SUB_MIX, kick::DRIVE_TYPE, kick::DRIVE, kick::DRIVE_MIX]),
+            ("Output", vec![kick::TONE, kick::LOW_CUT, kick::LIMIT, kick::VELOCITY, kick::OUTPUT]),
         ],
         Source::Sample => vec![("Sample", vec![dm::sample::GAIN, dm::sample::TUNE, dm::sample::START, dm::sample::DECAY, dm::sample::VELOCITY])],
     }

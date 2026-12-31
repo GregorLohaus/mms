@@ -10,6 +10,7 @@ use eframe::egui::Color32;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::model::kick;
 use crate::model::shaper;
 use crate::model::drum_machine::{DrumPattern, LINE, PADS, PATTERNS, Source};
 use crate::model::{
@@ -309,6 +310,11 @@ fn read_extra(x: &Element) -> Result<crate::model::Extra, String> {
     })
 }
 
+/// Whether it is a Kick Synth saved before it was made anew, with the parameters it had then.
+fn is_old_kick(d: &Element) -> bool {
+    d.get("type") == Some("Kick Synth") && d.all("param").any(|p| p.get("name") == Some(kick::old::TELLS))
+}
+
 fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<Option<Device>, String> {
     let id = ids.read(d)?;
     let mut inputs = Vec::new();
@@ -367,7 +373,10 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
                 pad.source = el.get("source").and_then(Source::from_key).ok_or("a pad plays synth, kick or sample")?;
                 pad.choke = el.parse_or("choke", 0u8)?.min(4);
                 values(el, "synth", &mut pad.synth);
-                values(el, "kick", &mut pad.kick);
+                match el.get("kick").map(|v| v.split_whitespace().filter_map(|v| v.parse().ok()).collect::<Vec<f32>>()) {
+                    Some(was) if was.len() == kick::old::params().len() => pad.kick = kick::old::from_values(&was),
+                    _ => values(el, "kick", &mut pad.kick),
+                }
                 values(el, "sample", &mut pad.sample);
                 pad.preset = el.get("preset").map(str::to_string);
             }
@@ -388,6 +397,15 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             if let Some(param) = device.params.iter_mut().find(|x| x.name == name) {
                 param.value = p.parse::<f32>("value")?.clamp(0.0, 1.0);
             }
+        }
+        if is_old_kick(d) {
+            let mut was = kick::old::params();
+            for p in d.all("param") {
+                if let Some(param) = was.iter_mut().find(|x| Some(x.name.as_str()) == p.get("name")) {
+                    param.value = p.parse::<f32>("value")?.clamp(0.0, 1.0);
+                }
+            }
+            device.params = kick::old::converted(&was);
         }
         for sample in d.all("sample") {
             let slot: usize = sample.parse("slot")?;
@@ -1009,6 +1027,9 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             track.devices.push(device);
         }
     }
+    // What moves the pitch of a Kick Synth saved with another range has it where it was.
+    let old_kicks: Vec<Uid> = el.nested("devices", "device").filter(|d| is_old_kick(d)).filter_map(|d| d.parse("id").ok().map(Uid)).collect();
+    let old_pitch = |target: &ParamTarget| matches!(target, ParamTarget::Device { device, param: kick::PITCH } if old_kicks.contains(device));
     // Modulators can move parameters of any device on the track, so they are read once all are.
     for d in el.nested("devices", "device") {
         let id = Uid(d.parse("id")?);
@@ -1027,7 +1048,9 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
             crate::model::sort_points(&mut modulator.points);
             for t in m.all("target") {
                 if let Some(target) = read_target(t, &track)? {
-                    modulator.targets.push(crate::model::Modulation { target, amount: t.parse::<f32>("amount")?.clamp(-1.0, 1.0) });
+                    let amount = t.parse::<f32>("amount")?.clamp(-1.0, 1.0);
+                    let amount = if old_pitch(&target) { kick::old::pitch_reach(amount) } else { amount };
+                    modulator.targets.push(crate::model::Modulation { target, amount });
                 }
             }
             modulators.push(modulator);
@@ -1038,8 +1061,12 @@ fn read_track(el: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
     }
     for l in el.nested("automation", "lane") {
         let Some(target) = read_target(l, &track)? else { continue };
+        let moved = old_pitch(&target);
         let mut lane = AutomationLane::new(target);
         lane.points = l.all("point").map(read_point).collect::<Result<_, _>>()?;
+        if moved {
+            lane.points.iter_mut().for_each(|p| p.value = kick::old::pitch_at(p.value));
+        }
         lane.sort();
         track.automation.push(lane);
     }

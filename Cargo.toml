@@ -74,6 +74,31 @@ x11rb = { version = "0.13", features = ["composite", "cursor", "randr", "render"
 cpal = { version = "0.18", features = ["realtime"] }
 # What cpal uses for ASIO: for the drivers' own windows.
 asio-sys = { version = "0.4", optional = true }
+# Recording screens and windows (src/screen/win.rs) and what one program plays (src/audio/programs_win.rs):
+# what windows-sys hasn't, being COM and WinRT. cpal brings it.
+# What `windows`'s own macro writes names it.
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

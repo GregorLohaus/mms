@@ -13,12 +13,16 @@ use crate::model::{Monitor, Project, TrackInput, Uid};
 mod x11;
 #[cfg(target_os = "linux")]
 use x11 as system;
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win as system;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 mod system {
     use crate::model::TrackInput;
 
-    const ONLY: &str = "Screens and windows are recorded on Linux only, so far";
+    const ONLY: &str = "Screens and windows are recorded on Linux and Windows only, so far";
 
     pub fn sources() -> Result<super::Sources, String> {
         Err(ONLY.into())
@@ -374,6 +378,12 @@ impl Tape {
         command.args(crate::ffmpeg::h264(20, "veryfast", crate::ffmpeg::Picture { width: ow as u32, height: oh as u32, fps: fps as f64 }));
         command.args(["-g", &(fps * 2).to_string(), "-f", "matroska"]).arg(path);
         command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
+            command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        }
         #[cfg(target_os = "linux")]
         unsafe {
             use std::os::unix::process::CommandExt;

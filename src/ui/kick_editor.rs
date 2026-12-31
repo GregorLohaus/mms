@@ -1,24 +1,23 @@
-//! The Kick Synth's editor: the hit drawn with its amplitude envelope and pitch curve over it, their
-//! handles to drag; the click and the gate beside it; then a row of cards for the pitch, the knock,
-//! what velocity moves, the effects and the rumble.
+//! The Kick Synth's editor: the hit drawn with its level and its pitch over it, each a line through points
+//! to drag, bend, add and take away, over a time that has more room for its start; the click and the gate
+//! beside it; then a row of cards for the partials, the drives, what velocity moves and the rumble.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
-
-use std::path::PathBuf;
 
 use super::fx_editor::set;
 use super::synth_editor::{choice, knob, load_row, toggle, value};
 use super::theme;
 use super::widgets::{self, Handle, Table};
-use crate::audio::kick::{amp_at, pitch_at, preview};
+use crate::audio::kick::preview;
 use crate::audio_data::AudioBuffer;
 use crate::media_cache::MediaCache;
-use crate::model::{ClipKind, MediaRef, Track, Uid, kick};
+use crate::model::kick::{self, BEND, Line, POINTS, TIME, VALUE};
+use crate::model::{ClipKind, MediaRef, Track, Uid};
 use crate::session::Session;
 
-const T_MAX: f32 = 3.6;
 const RATE: f32 = 48000.0;
 /// A knob's cell, less the line it shares with the next. The whole editor stands on ten of them, so that
 /// its knobs and its blocks line up from top to bottom: seven under the hit and three beside it, and two
@@ -26,49 +25,105 @@ const RATE: f32 = 48000.0;
 const KNOB: f32 = 93.0;
 const WIDTH: f32 = KNOB * 10.0 + 1.0;
 const GRAPH_W: f32 = KNOB * 7.0 + 1.0;
-const GRAPH_H: f32 = 240.0;
-const SWEEP_MAX: f32 = 48.0;
+const GRAPH_H: f32 = 280.0;
+/// The pitches at the graph's bottom and top, as their logarithms to 2.
+const LOW: f64 = 4.321928;
+const HIGH: f64 = 14.287712;
 
-struct Envelope {
-    attack: f32,
-    hold: f32,
-    decay: f32,
-    curve: f32,
-    sweep: f32,
-    sweep_time: f32,
-    sweep_curve: f32,
-    bend: f32,
-    bend_time: f32,
+/// One of the two lines of the graph.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Which {
+    Amp,
+    Pitch,
 }
 
-impl Envelope {
-    fn pitch(&self, t: f32) -> f32 {
-        pitch_at(t as f64, self.sweep as f64, self.sweep_time as f64, self.sweep_curve as f64, self.bend as f64, self.bend_time as f64) as f32
+/// What is taken hold of: a line's `k`th point, its start the first, or the bend of the way to it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Grip {
+    Point(Which, usize),
+    Bend(Which, usize),
+}
+
+impl Which {
+    fn count(self) -> usize {
+        if self == Which::Amp { kick::AMP_POINTS } else { kick::PITCH_POINTS }
+    }
+
+    /// The first parameter of its point `k`, counted from the first after its start.
+    fn point(self, k: usize) -> usize {
+        if self == Which::Amp { kick::amp(k) } else { kick::pitch(k) }
+    }
+
+    /// The parameters of its point `k`, its start the first, of `points` in all: when it is, where, and how
+    /// the way to it bends, none for what can't be moved.
+    fn sets(self, k: usize, points: usize) -> [Option<usize>; 3] {
+        match (self, k) {
+            (Which::Amp, 0) => [None, Some(kick::AMP_START), None],
+            (Which::Pitch, 0) => [None, Some(kick::PITCH_START), None],
+            (Which::Amp, k) if k + 1 == points => [None, None, Some(kick::AMP_CURVE)],
+            (Which::Pitch, k) if k + 1 == points => [Some(kick::PITCH_TIME), Some(kick::PITCH), Some(kick::PITCH_CURVE)],
+            (_, k) => [TIME, VALUE, BEND].map(|part| Some(self.point(k - 1) + part)),
+        }
+    }
+
+    /// A value of the line's as its parameters have it, and how far up the graph that is.
+    fn real(self, value: f64) -> f32 {
+        (if self == Which::Amp { value * 100.0 } else { value.exp2() }) as f32
+    }
+
+    fn up(self, value: f64) -> f32 {
+        (if self == Which::Amp { value } else { (value - LOW) / (HIGH - LOW) }).clamp(0.0, 1.0) as f32
+    }
+
+    fn value(self, up: f32) -> f64 {
+        if self == Which::Amp { up as f64 } else { LOW + up as f64 * (HIGH - LOW) }
+    }
+
+    fn line(self, params: &[f32]) -> Line {
+        let p = |i: usize| params.get(i).copied().unwrap_or_default() as f64;
+        if self == Which::Amp { Line::amp(p) } else { Line::pitch(p) }
+    }
+
+    fn color(self) -> Color32 {
+        if self == Which::Amp { theme::accent() } else { theme::clip_loop() }
     }
 }
 
-fn read(track: &Track, device: Uid, playhead: f64) -> Envelope {
-    let v = |i| value(track, device, i, playhead);
-    Envelope {
-        attack: v(kick::ATTACK) / 1000.0,
-        hold: v(kick::HOLD) / 1000.0,
-        decay: v(kick::DECAY) / 1000.0,
-        curve: v(kick::CURVE) / 100.0,
-        sweep: v(kick::SWEEP),
-        sweep_time: v(kick::SWEEP_TIME) / 1000.0,
-        sweep_curve: v(kick::SWEEP_CURVE) / 100.0,
-        bend: v(kick::BEND),
-        bend_time: v(kick::BEND_TIME) / 1000.0,
+/// A line's points between its start and its end with one more at `x`, where the line is, or without the
+/// `k`th; none where there can be no more.
+fn with_point(line: &Line, x: f64) -> Option<Vec<[f64; 3]>> {
+    let all = line.points();
+    let mut inner = all[1..all.len() - 1].to_vec();
+    if inner.len() >= POINTS || x >= all[all.len() - 1][0] {
+        return None;
     }
+    let at = inner.partition_point(|p| p[0] <= x);
+    inner.insert(at, [x, line.at(x), 0.0]);
+    Some(inner)
 }
 
-fn curve_for(level: f32) -> f32 {
-    let level = level.clamp(0.01, 0.99);
-    ((level.ln() / 0.5f32.ln()).log2() / 3.0).clamp(-1.0, 1.0)
+fn without_point(line: &Line, k: usize) -> Option<Vec<[f64; 3]>> {
+    let all = line.points();
+    (k > 0 && k + 1 < all.len()).then(|| {
+        let mut inner = all[1..all.len() - 1].to_vec();
+        inner.remove(k - 1);
+        inner
+    })
 }
 
-fn values(track: &Track, device: Uid) -> Vec<f32> {
-    track.devices.iter().find(|d| d.id == device).map_or_else(Vec::new, |d| d.params.iter().map(|p| p.denormalize(p.value)).collect())
+fn put(track: &mut Track, device: Uid, which: Which, points: &[[f64; 3]]) {
+    for (k, [t, v, c]) in points.iter().enumerate() {
+        for (part, real) in [(TIME, *t as f32 * 100.0), (VALUE, which.real(*v)), (BEND, *c as f32 * 100.0)] {
+            set(track, device, which.point(k) + part, real);
+        }
+    }
+    set(track, device, which.count(), points.len() as f32);
+}
+
+/// The parameters as they are at the playhead.
+fn values(track: &Track, device: Uid, playhead: f64) -> Vec<f32> {
+    let count = track.devices.iter().find(|d| d.id == device).map_or(0, |d| d.params.len());
+    (0..count).map(|i| value(track, device, i, playhead)).collect()
 }
 
 /// The kick rendered for display, kept until a parameter or the click sample changes.
@@ -99,109 +154,132 @@ fn graph(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Se
     let playhead = session.transport.playhead;
     let (painter, response) = table.graph("Hit", GRAPH_H, Sense::click_and_drag());
     let (ui, rect) = (table.ui(), response.rect);
-    let plot = rect.shrink2(vec2(10.0, 14.0));
-    let s = read(track, device, playhead);
-    let natural = {
-        let params = values(track, device);
-        let click = params.get(kick::CLICK_DECAY).copied().unwrap_or(10.0) / 1000.0 * 6.0;
-        let rumble = if params.get(kick::RUMBLE_LEVEL).is_some_and(|l| *l > 0.0) { params.get(kick::RUMBLE_DECAY).copied().unwrap_or(0.0) / 1000.0 } else { 0.0 };
-        let need = (s.attack + s.hold + s.decay).max(s.sweep_time).max(s.bend_time).max(click).max(rumble).max(0.05) * 1.3;
-        [0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0].into_iter().find(|v| *v >= need).unwrap_or(T_MAX)
-    };
-    let span_key = ui.id().with(("kick_span", device));
-    let span = if response.dragged() || response.drag_stopped() { ui.data(|d| d.get_temp::<f32>(span_key)).unwrap_or(natural) } else { natural };
-    ui.data_mut(|d| d.insert_temp(span_key, span));
-    let x = |t: f32| plot.left() + (t.max(0.0) / span).sqrt().min(1.0) * plot.width();
-    let t_at = |px: f32| ((px - plot.left()) / plot.width()).clamp(0.0, 1.0).powi(2) * span;
-    let amp_y = |v: f32| plot.bottom() - v * plot.height();
-    // The pitch's rise over its base, bends down included: the base a third of the way up.
-    let pitch_y = |semis: f32| plot.bottom() - ((semis + SWEEP_MAX * 0.5) / (SWEEP_MAX * 1.5)).clamp(0.0, 1.0) * plot.height();
-    let end = s.attack + s.hold + s.decay;
-    let curve_t = s.attack + s.hold + s.decay * 0.5;
-    let sweep_mid = s.sweep_time * 0.5;
-    let bend_mid = s.bend_time * 0.5;
-    for ms in [5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 3000.0].into_iter().filter(|ms| *ms / 1000.0 < span * 0.98) {
-        let gx = x(ms / 1000.0);
+    // Under a line of its own for what is pointed at.
+    let plot = egui::Rect::from_min_max(rect.min + vec2(10.0, 24.0), rect.max - vec2(10.0, 14.0));
+    let params = values(track, device, playhead);
+    let length = params.get(kick::LENGTH).copied().unwrap_or(500.0) as f64 / 1000.0;
+    // Time as the lines have it, along a logarithm: straight between two points is straight here.
+    let x = |share: f64| plot.left() + kick::along(share) as f32 * plot.width();
+    let share_at = |px: f32| kick::share(((px - plot.left()) / plot.width()) as f64);
+    let y = |up: f32| plot.bottom() - up * plot.height();
+    for ms in [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0].into_iter().filter(|ms| *ms / 1000.0 < length * 0.96) {
+        let gx = x(ms / 1000.0 / length);
         painter.line_segment([pos2(gx, plot.top()), pos2(gx, plot.bottom())], Stroke::new(1.0_f32, theme::grid_sub()));
         let label = if ms >= 1000.0 { format!("{}s", ms / 1000.0) } else { format!("{ms}ms") };
         painter.text(pos2(gx + 3.0, rect.bottom() - 7.0), Align2::LEFT_CENTER, label, FontId::proportional(9.0), theme::text_dim().gamma_multiply(0.7));
     }
-    // The base pitch's line, which the sweep rises over and a bend down goes under.
-    painter.line_segment([pos2(plot.left(), pitch_y(0.0)), pos2(plot.right(), pitch_y(0.0))], Stroke::new(1.0_f32, theme::clip_loop().gamma_multiply(0.3)));
+    for (hz, label) in [(50.0f64, "50"), (100.0, "100"), (1000.0, "1k"), (10000.0, "10k")] {
+        let gy = y(Which::Pitch.up(hz.log2()));
+        painter.line_segment([pos2(plot.left(), gy), pos2(plot.right(), gy)], Stroke::new(1.0_f32, theme::clip_loop().gamma_multiply(0.15)));
+        painter.text(pos2(plot.right() - 2.0, gy - 5.0), Align2::RIGHT_CENTER, label, FontId::proportional(9.0), theme::clip_loop().gamma_multiply(0.6));
+    }
     painter.line_segment([pos2(plot.left(), plot.bottom()), pos2(plot.right(), plot.bottom())], Stroke::new(1.0_f32, theme::grid_beat()));
 
-    let wave = cached_wave(ui, "kick_wave", device, &values(track, device), samples, span);
-    super::preview::paint_samples(&painter, plot, &wave, &|px| (t_at(px) * RATE) as f64, 0.0, track.color.gamma_multiply(0.55));
+    let wave = cached_wave(ui, "kick_wave", device, &params, samples, length as f32);
+    super::preview::paint_samples(&painter, plot, &wave, &|px| share_at(px) * length * RATE as f64, 0.0, track.color.gamma_multiply(0.55));
 
-    let steps = 220;
-    let amp: Vec<Pos2> = (0..=steps)
-        .map(|i| {
-            let px = plot.left() + i as f32 / steps as f32 * plot.width();
-            let t = t_at(px);
-            pos2(px, amp_y(amp_at(t as f64, s.attack as f64, s.hold as f64, s.decay as f64, s.curve as f64) as f32))
-        })
-        .collect();
-    super::waveform::under(&painter, &amp, plot.bottom(), theme::accent());
-    painter.add(Shape::line(amp, Stroke::new(2.0_f32, theme::accent())));
-    let pitch: Vec<Pos2> = (0..=steps)
-        .map(|i| {
-            let px = plot.left() + i as f32 / steps as f32 * plot.width();
-            pos2(px, pitch_y(s.pitch(t_at(px))))
-        })
-        .collect();
-    painter.add(Shape::dashed_line(&pitch, Stroke::new(1.6_f32, theme::clip_loop()), 6.0, 4.0));
-
-    let (amp, sweep, bend) = (theme::accent(), theme::clip_loop(), theme::violet());
-    let curve_y = amp_y(amp_at(curve_t as f64, s.attack as f64, s.hold as f64, s.decay as f64, s.curve as f64) as f32);
-    let held = widgets::handles(&painter, &response, &[
-        Handle::new(kick::ATTACK, "Attack", pos2(x(s.attack), amp_y(1.0)), amp),
-        Handle::new(kick::HOLD, "Hold", pos2(x(s.attack + s.hold), amp_y(1.0)), amp),
-        Handle::new(kick::DECAY, "Decay length", pos2(x(end), amp_y(0.0)), amp),
-        Handle::new(kick::CURVE, "Decay curve", pos2(x(curve_t), curve_y), amp).bends(),
-        Handle::new(kick::SWEEP, "Pitch sweep depth", pos2(plot.left(), pitch_y(s.sweep + s.bend)), sweep),
-        Handle::new(kick::SWEEP_TIME, "Pitch sweep time", pos2(x(s.sweep_time), pitch_y(s.pitch(s.sweep_time)) - 6.0), sweep),
-        Handle::new(kick::SWEEP_CURVE, "Pitch sweep curve", pos2(x(sweep_mid), pitch_y(s.pitch(sweep_mid))), sweep).bends(),
-        Handle::new(kick::BEND, "Bend depth, the second stage", pos2(x(bend_mid), pitch_y(s.pitch(bend_mid))), bend).bends(),
-        Handle::new(kick::BEND_TIME, "Bend time", pos2(x(s.bend_time), pitch_y(0.0)), bend),
-    ]);
-    if let Some((index, pos)) = held.dragged() {
-        let ms = t_at(pos.x) * 1000.0;
-        let semis = (plot.bottom() - pos.y) / plot.height() * SWEEP_MAX * 1.5 - SWEEP_MAX * 0.5;
-        let part = |at: f32, time: f32, curve: f32| crate::audio::kick::sweep_at(at as f64, time as f64, curve as f64) as f32;
-        let real = match index {
-            kick::HOLD => Some(ms - s.attack * 1000.0),
-            kick::DECAY => Some(ms - (s.attack + s.hold) * 1000.0),
-            kick::CURVE => Some(curve_for((plot.bottom() - pos.y) / plot.height()) * 100.0),
-            kick::SWEEP => Some(semis - s.bend),
-            // Without a sweep it has no shape.
-            kick::SWEEP_CURVE => (s.sweep > 0.1).then(|| curve_for((semis - s.bend * part(sweep_mid, s.bend_time, 0.6)) / s.sweep) * 100.0),
-            kick::BEND => Some((semis - s.sweep * part(bend_mid, s.sweep_time, s.sweep_curve)) / part(bend_mid, s.bend_time, 0.6).max(0.05)),
-            _ => Some(ms),
+    let lines = [(Which::Amp, Which::Amp.line(&params)), (Which::Pitch, Which::Pitch.line(&params))];
+    let steps = 260;
+    for (which, line) in &lines {
+        let drawn: Vec<Pos2> = (0..=steps)
+            .map(|i| {
+                let px = plot.left() + i as f32 / steps as f32 * plot.width();
+                pos2(px, y(which.up(line.at(share_at(px)))))
+            })
+            .collect();
+        if *which == Which::Amp {
+            super::waveform::under(&painter, &drawn, plot.bottom(), which.color());
+        }
+        painter.add(Shape::line(drawn, Stroke::new(2.0_f32, which.color())));
+    }
+    let mut handles = Vec::new();
+    for (which, line) in &lines {
+        let (points, color) = (line.points(), which.color());
+        for (k, p) in points.iter().enumerate() {
+            let [_, value, bend] = which.sets(k, points.len());
+            if value.is_some() {
+                let name = if *which == Which::Amp { "Level" } else { "Pitch" };
+                handles.push(Handle::new(Grip::Point(*which, k), name, pos2(x(p[0]), y(which.up(p[1]))), color));
+            }
+            // A way too short or flat to be bent has no handle for it.
+            if bend.is_some() && k > 0 && (x(p[0]) - x(points[k - 1][0])) > 24.0 && (which.up(p[1]) - which.up(points[k - 1][1])).abs() > 0.02 {
+                let middle = kick::share((kick::along(points[k - 1][0]) + kick::along(p[0])) * 0.5);
+                let name = if *which == Which::Amp { "Level's bend" } else { "Pitch's bend" };
+                handles.push(Handle::new(Grip::Bend(*which, k), name, pos2(x(middle), y(which.up(line.at(middle)))), color).bends());
+            }
+        }
+    }
+    let held = widgets::handles(&painter, &response, &handles);
+    let line_of = |which: Which| if which == Which::Amp { &lines[0].1 } else { &lines[1].1 };
+    if let Some((grip, pos)) = held.dragged() {
+        let up = ((plot.bottom() - pos.y) / plot.height()).clamp(0.0, 1.0);
+        match grip {
+            Grip::Point(which, k) => {
+                let points = line_of(which).points();
+                let [time, value, _] = which.sets(k, points.len());
+                if let Some(time) = time {
+                    let before = points[k - 1][0];
+                    let after = points.get(k + 1).map_or(1.0, |p| p[0]);
+                    set(track, device, time, share_at(pos.x).clamp(before, after) as f32 * 100.0);
+                }
+                if let Some(value) = value {
+                    set(track, device, value, which.real(which.value(up)));
+                }
+            }
+            Grip::Bend(which, k) => {
+                let line = line_of(which);
+                if let Some(bend) = which.sets(k, line.points().len())[2] {
+                    set(track, device, bend, line.bend_through(k, which.value(up)) as f32 * 100.0);
+                }
+            }
+        }
+    } else if response.double_clicked()
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        let changed = match held.on.map(|h| h.sets) {
+            Some(Grip::Point(which, k)) => without_point(line_of(which), k).map(|p| (which, p)),
+            Some(Grip::Bend(which, k)) => {
+                if let Some(bend) = which.sets(k, line_of(which).points().len())[2] {
+                    set(track, device, bend, 0.0);
+                }
+                None
+            }
+            None => {
+                let far = |which: Which| (y(which.up(line_of(which).at(share_at(at.x)))) - at.y).abs();
+                let which = if far(Which::Amp) <= far(Which::Pitch) { Which::Amp } else { Which::Pitch };
+                with_point(line_of(which), share_at(at.x)).map(|p| (which, p))
+            }
         };
-        if let Some(real) = real {
-            set(track, device, index, real);
+        if let Some((which, points)) = changed {
+            put(track, device, which, &points);
+            session.action_label = Some("Edit Kick Points".into());
         }
     }
     let mut right = rect.right_top() + vec2(-10.0, 8.0);
-    for (label, color) in [("BEND", theme::violet()), ("PITCH", theme::clip_loop()), ("AMP", theme::accent())] {
-        let w = painter.text(right, Align2::RIGHT_TOP, label, FontId::proportional(10.0), color).width();
+    for (label, which) in [("PITCH", Which::Pitch), ("LEVEL", Which::Amp)] {
+        let w = painter.text(right, Align2::RIGHT_TOP, label, FontId::proportional(10.0), which.color()).width();
         right.x -= w + 8.0;
     }
-    let tip = held.on.map_or("Drag the handles to shape the hit", |h| h.name);
-    painter.text(rect.right_top() + vec2(-10.0, 24.0), Align2::RIGHT_TOP, tip, FontId::proportional(10.0), theme::text_dim());
+    let tip = match held.on.map(|h| (h.name, h.sets)) {
+        Some((name, Grip::Point(which, k))) => {
+            let [t, v, _] = line_of(which).points()[k];
+            let unit = if which == Which::Amp { "%" } else { "Hz" };
+            format!("{name}: {:.0} {unit} at {:.1} ms", which.real(v), t * length * 1000.0)
+        }
+        Some((name, Grip::Bend(which, k))) => format!("{name}: {:.0} %", line_of(which).points()[k][2] * 100.0),
+        None => "Drag the points and the rings between them; double-click to add a point or take one away".to_string(),
+    };
+    painter.text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, tip, FontId::proportional(10.0), theme::text_dim());
 }
 
 fn click_preview(table: &mut Table<'_>, track: &Track, device: Uid, samples: &[Option<Arc<AudioBuffer>>]) {
     let (painter, graph) = table.graph("Click", 56.0, Sense::hover());
     let rect = graph.rect;
-    let mut params = values(track, device);
-    if params.len() > kick::WIDTH {
-        params[kick::SUB_LEVEL] = 0.0;
-        params[kick::CLICK_LEVEL] = 100.0;
-        params[kick::DRIVE] = 0.0;
-        params[kick::KNOCK_LEVEL] = 0.0;
-        params[kick::RUMBLE_LEVEL] = 0.0;
-        params[kick::PUNCH] = 0.0;
+    let mut params = values(track, device, 0.0);
+    if params.len() > kick::OUTPUT {
+        for (i, v) in [(kick::SUB_LEVEL, 0.0), (kick::CLICK_LEVEL, 100.0), (kick::DRIVE_MIX, 0.0), (kick::RUMBLE_LEVEL, 0.0), (kick::LIMIT, 0.0)] {
+            params[i] = v;
+        }
     }
     let span = if params.get(kick::CLICK_TYPE).is_some_and(|v| v.round() as usize == kick::SAMPLE_CLICK) { 0.25 } else { 0.05 };
     let wave = cached_wave(table.ui(), "kick_click", device, &params, samples, span);
@@ -253,12 +331,12 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
     let click = track.devices.iter().find(|d| d.id == device).and_then(|d| d.samples.first().cloned().flatten());
     let samples = vec![click.as_ref().and_then(|m| m.path.as_deref()).and_then(|p| media.audio(p))];
     let playhead = session.transport.playhead;
-    let (amp, pitch, bend, knock, fx, rumble, play) = (theme::accent(), theme::clip_loop(), theme::violet(), theme::solo(), theme::violet(), theme::clip_loop(), theme::text_dim());
+    let (amp, pitch, tone, fx, rumble, play) = (theme::accent(), theme::clip_loop(), theme::solo(), theme::violet(), theme::clip_loop(), theme::text_dim());
     table.blocks(2, |row| {
         row.block_of(GRAPH_W, |table| {
-            table.title("Hit", "the sub's envelope, its pitch and the bend under it");
+            table.title("Hit", "the body's level and its pitch, through points over its length");
             graph(table, track, device, session, &samples);
-            knobs(table, track, device, session, &[(kick::SUB_LEVEL, "Level", amp), (kick::PITCH, "Pitch", amp), (kick::SHAPE, "Shape", amp), (kick::ATTACK, "Attack", amp), (kick::HOLD, "Hold", amp), (kick::DECAY, "Decay", amp), (kick::CURVE, "Curve", amp)]);
+            knobs(table, track, device, session, &[(kick::LENGTH, "Length", amp), (kick::SUB_LEVEL, "Level", amp), (kick::PITCH_START, "From", pitch), (kick::PITCH, "Pitch", pitch), (kick::PITCH_TIME, "Settles", pitch), (kick::HARMONICS, "Partials", tone), (kick::OUTPUT, "Output", play)]);
         });
         row.block(|table| {
             let mut loaded = None;
@@ -266,51 +344,101 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
                 table.heading("Click");
                 table.line(|ui| click_choice(ui, track, device, click.is_some(), session));
                 click_preview(table, track, device, &samples);
-                if value(track, device, kick::CLICK_TYPE, playhead).round() as usize == kick::SAMPLE_CLICK {
+                let kind = value(track, device, kick::CLICK_TYPE, playhead).round() as usize;
+                if kind == kick::SAMPLE_CLICK {
                     loaded = load_row(table, LOAD, "An audio file for the click, or drop one here", click.as_ref());
                 }
-                knobs(table, track, device, session, &[(kick::CLICK_LEVEL, "Level", theme::arm()), (kick::CLICK_DECAY, "Decay", theme::arm()), (kick::CLICK_TONE, "Tone", theme::arm())]);
+                let click = theme::arm();
+                if kind == kick::SAMPLE_CLICK {
+                    knobs(table, track, device, session, &[(kick::CLICK_LEVEL, "Level", click), (kick::CLICK_DECAY, "Decay", click), (kick::CLICK_TONE, "Tone", click)]);
+                } else {
+                    knobs(table, track, device, session, &[(kick::CLICK_LEVEL, "Level", click), (kick::CLICK_ATTACK, "Attack", click), (kick::CLICK_DECAY, "Decay", click), (kick::CLICK_TONE, "Tone", click), (kick::CLICK_FOCUS, "Focus", click), (kick::WIDTH, "Width", play), (kick::CLICK_KNOCK, "Knock", tone), (kick::KNOCK_PITCH, "Knock pitch", tone), (kick::KNOCK_DECAY, "Knock decay", tone), (kick::CLICK_TAIL, "Tail", rumble), (kick::TAIL_DECAY, "Tail decay", rumble), (kick::VARIATION, "Variation", play)]);
+                }
             });
             if let Some(path) = loaded.or(widgets::file_drop(&part.response, theme::arm())) {
                 load_click(track, device, path);
                 session.action_label = Some("Load Click Sample".into());
             }
+        });
+    });
+    let columns = |n: f32| KNOB * n + 1.0;
+    table.blocks(4, |row| {
+        row.block_of(columns(3.0), |table| {
+            table.heading("Partials");
+            for k in 0..kick::PARTIALS {
+                let names = [["2 Level", "2 Ratio", "2 Decay"], ["3 Level", "3 Ratio", "3 Decay"], ["4 Level", "4 Ratio", "4 Decay"]][k];
+                let of: Vec<(usize, &str, Color32)> = [kick::LEVEL, kick::RATIO, kick::DECAY].into_iter().zip(names).map(|(part, name)| (kick::partial(k) + part, name, tone)).collect();
+                knobs(table, track, device, session, &of);
+            }
+            table.explain("Waves over the body at a ratio of its pitch, as loud as Partials over the graph has them, each dying away sooner the higher its Decay: a beater's knock, or a body that is heard on small speakers");
+        });
+        row.block_of(columns(2.0), |table| {
+            table.part(|table| {
+                table.heading("Body's drive");
+                table.line(|ui| choice(ui, track, device, kick::SUB_DRIVE_TYPE, &kick::DRIVES, fx));
+                knobs(table, track, device, session, &[(kick::SUB_DRIVE, "Drive", fx), (kick::SUB_MIX, "Mix", fx)]);
+                table.explain("Before the click is on it, so that it stays clean");
+            });
             table.part(|table| {
                 table.heading_with("Gate", |ui| choice(ui, track, device, kick::GATE, &["Off", "On"], amp));
-                knobs(table, track, device, session, &[(kick::RELEASE, "Release", amp), (kick::VELOCITY, "Velocity", play), (kick::VARIATION, "Variation", play)]);
-                table.explain("Gated, a hit ends Release after its note, so a note's length cuts a long kick. Velocity is how much a soft hit loses in level; Variation wanders every hit in pitch, level and click");
+                knobs(table, track, device, session, &[(kick::RELEASE, "Release", amp), (kick::GLIDE, "Glide", play)]);
+                table.row("Key track", |ui| {
+                    toggle(ui, track, device, kick::KEY_TRACK, "K", pitch);
+                    widgets::caption_cell(ui, "from C1");
+                });
+                table.explain("Gated, a hit ends Release after its note, so a note's length cuts a long kick. Key-tracked, a note over one that isn't over yet slides into it over the Glide");
+            });
+        });
+        row.block_of(columns(2.0), |table| {
+            table.heading("Drive");
+            table.line(|ui| choice(ui, track, device, kick::DRIVE_TYPE, &kick::DRIVES, fx));
+            knobs(table, track, device, session, &[(kick::DRIVE, "Drive", fx), (kick::DRIVE_MIX, "Mix", fx), (kick::TONE, "Tone", fx), (kick::LOW_CUT, "Low Cut", fx), (kick::LIMIT, "Limit", fx)]);
+            table.explain("On the body and the click. Low Cut takes out what the system can't play; Limit brings the hit up against its ceiling");
+        });
+        row.block(|table| {
+            table.part(|table| {
+                table.heading("Velocity to");
+                knobs(table, track, device, session, &[(kick::VELOCITY, "Level", play), (kick::VEL_PITCH, "Pitch", pitch), (kick::VEL_CLICK, "Click", theme::arm()), (kick::VEL_DRIVE, "Drive", fx), (kick::VEL_DECAY, "Length", amp)]);
+                table.explain("What a soft hit loses: its level, how far its pitch falls, its click, its drives and its length");
+            });
+            table.part(|table| {
+                table.heading("Rumble");
+                knobs(table, track, device, session, &[(kick::RUMBLE_LEVEL, "Level", rumble), (kick::RUMBLE_DECAY, "Decay", rumble), (kick::RUMBLE_TONE, "Tone", rumble)]);
+                table.explain("A dark tail that comes up as the hit dies away, fed back and rounded off. The click's Width spreads it too; the low end stays in the middle");
             });
         });
     });
-    table.blocks(5, |row| {
-        row.block(|table| {
-            table.heading("Pitch");
-            knobs(table, track, device, session, &[(kick::SWEEP, "Sweep", pitch), (kick::SWEEP_TIME, "Time", pitch), (kick::SWEEP_CURVE, "Curve", pitch), (kick::BEND, "Bend", bend), (kick::BEND_TIME, "Bend Time", bend), (kick::GLIDE, "Glide", play)]);
-            table.row("Key track", |ui| {
-                toggle(ui, track, device, kick::KEY_TRACK, "K", amp);
-                widgets::caption_cell(ui, "from C1");
-            });
-            table.explain("The sweep is the knock's fall, the bend a slower one under it, up or down. Key-tracked, a note over one that isn't over yet slides into it over the Glide");
-        });
-        row.block(|table| {
-            table.heading("Knock");
-            knobs(table, track, device, session, &[(kick::KNOCK_LEVEL, "Level", knock), (kick::KNOCK_RATIO, "Ratio", knock), (kick::KNOCK_DECAY, "Decay", knock), (kick::KNOCK_FM, "FM", knock)]);
-            table.explain("The beater's own tone: a second wave at a ratio of the body, dying sooner; FM lets it bend the body's wave");
-        });
-        row.block(|table| {
-            table.heading("Velocity to");
-            knobs(table, track, device, session, &[(kick::VEL_SWEEP, "Sweep", pitch), (kick::VEL_CLICK, "Click", theme::arm()), (kick::VEL_DRIVE, "Drive", fx), (kick::VEL_DECAY, "Decay", amp)]);
-            table.explain("What a soft hit loses besides its level: its pitch sweep, its click, its drive and its length");
-        });
-        row.block(|table| {
-            table.heading_with("Drive", |ui| choice(ui, track, device, kick::DRIVE_MODE, &kick::DRIVES, fx));
-            knobs(table, track, device, session, &[(kick::PUNCH, "Punch", fx), (kick::DRIVE, "Drive", fx), (kick::CRUSH, "Crush", fx), (kick::TONE, "Tone", fx), (kick::LOW_CUT, "Low Cut", fx)]);
-            table.explain("Punch is a short push of the first moments, over the drive; Low Cut takes out what the system can't play");
-        });
-        row.block(|table| {
-            table.heading("Rumble");
-            knobs(table, track, device, session, &[(kick::RUMBLE_LEVEL, "Level", rumble), (kick::RUMBLE_DECAY, "Decay", rumble), (kick::RUMBLE_TONE, "Tone", rumble), (kick::WIDTH, "Width", play), (kick::OUTPUT, "Output", play)]);
-            table.explain("A dark tail that comes up as the hit dies away, fed back and rounded off. Width spreads the noise click and the rumble; the low end stays in the middle");
-        });
-    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_point_added_leaves_the_line_and_taken_away_leaves_the_rest() {
+        let line = Line::new(&[[0.0, 1.0, 0.0], [0.2, 0.6, 0.0], [1.0, 0.0, 0.0]]);
+        let more = with_point(&line, 0.5).unwrap();
+        assert_eq!(more.iter().map(|p| p[0]).collect::<Vec<_>>(), [0.2, 0.5]);
+        let whole = Line::new(&[&[[0.0, 1.0, 0.0]], &more[..], &[[1.0, 0.0, 0.0]]].concat());
+        for x in [0.05, 0.3, 0.5, 0.7, 0.9] {
+            assert!((whole.at(x) - line.at(x)).abs() < 1e-9, "at {x}");
+        }
+        assert_eq!(without_point(&whole, 2).unwrap(), vec![[0.2, 0.6, 0.0]]);
+        assert!(without_point(&whole, 0).is_none() && without_point(&whole, 3).is_none(), "its ends stay");
+        let full = Line::new(&(0..POINTS + 2).map(|k| [k as f64 / 7.0, 0.5, 0.0]).collect::<Vec<_>>());
+        assert!(with_point(&full, 0.5).is_none());
+    }
+
+    #[test]
+    fn each_point_of_the_graph_sets_its_own_parameters() {
+        let mut track = Track::new(Uid(1), "Kick", Color32::RED);
+        track.devices.push(crate::model::Device::create("Kick Synth", Uid(2)).unwrap());
+        put(&mut track, Uid(2), Which::Pitch, &[[0.01, 400f64.log2(), 0.5], [0.1, 90f64.log2(), -0.25]]);
+        let line = Which::Pitch.line(&values(&track, Uid(2), 0.0));
+        assert_eq!(line.points().len(), 4);
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3);
+        assert!(near(line.points()[1], [0.01, 400f64.log2(), 0.5]) && near(line.points()[2], [0.1, 90f64.log2(), -0.25]), "{:?}", line.points());
+        assert_eq!(Which::Pitch.sets(3, 4), [Some(kick::PITCH_TIME), Some(kick::PITCH), Some(kick::PITCH_CURVE)]);
+        assert_eq!(Which::Amp.sets(0, 4), [None, Some(kick::AMP_START), None]);
+    }
 }

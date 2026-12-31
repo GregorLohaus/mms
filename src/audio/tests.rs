@@ -567,7 +567,8 @@ fn a_devices_outputs_are_muted_and_soloed_with_chains_on_them_or_none() {
             track.insert_in_chain(Device::create("EQ", eq).unwrap(), Some(Branch { source: id, output: 0 }), 0);
         }
         let mut live = LiveRig::new(&project, Some(drums), false);
-        live.note(note, 1.0);
+        // Soft, so that two layers of a kick stay under full scale.
+        live.note(note, 0.25);
         rms(&capture(&mut live.rig, 0.2))
     };
     let near = |a: f32, b: f32, what: &str| assert!((a / b - 1.0).abs() < 0.02, "{what}: {a} against {b}");
@@ -2372,10 +2373,10 @@ fn a_utility_turns_a_track_down_and_pans_it_as_its_own_fader_does() {
 fn a_duplicated_track_inverted_cancels_the_original() {
     use crate::model::{drum, kick, poly};
     let cases: [(&str, Vec<(usize, f32)>, u8); 4] = [
-        // A noise click, crushed.
-        ("Kick Synth", vec![(kick::CLICK_TYPE, 0.0), (kick::CLICK_LEVEL, 80.0), (kick::CRUSH, 40.0)], 36),
-        // A silent zap click, folded and crushed.
-        ("Kick Synth", vec![(kick::CLICK_TYPE, 3.0), (kick::CLICK_LEVEL, 0.0), (kick::SWEEP, 24.0), (kick::DRIVE_MODE, 2.0), (kick::DRIVE, 30.0), (kick::CRUSH, 45.0)], 36),
+        // A noise click.
+        ("Kick Synth", vec![(kick::CLICK_TYPE, 0.0), (kick::CLICK_LEVEL, 80.0), (kick::VARIATION, 0.0)], 36),
+        // A silent zap click, partials and both drives.
+        ("Kick Synth", vec![(kick::CLICK_TYPE, 3.0), (kick::CLICK_LEVEL, 0.0), (kick::HARMONICS, 60.0), (kick::SUB_DRIVE_TYPE, 2.0), (kick::SUB_MIX, 50.0), (kick::DRIVE_TYPE, 3.0), (kick::DRIVE, 45.0)], 36),
         ("Drum Synth", vec![(drum::NOISE_LEVEL, 80.0), (drum::WIDTH, 60.0)], 38),
         // Unison phases and the chorus.
         ("Polysynth", vec![(poly::osc(0, poly::UNISON), 4.0), (poly::CHORUS, 60.0)], 60),

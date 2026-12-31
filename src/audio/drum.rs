@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use super::dsp::{Block, Context, Glides, Instrument, NoteOn, db_to_gain, param, white};
 use super::filter::{Stage, Svf, warped};
-use super::kick::{amp_at, sweep_at};
 use super::modal::{Body, Shape, Strike};
 use super::synth::{Level, band_limited_square, square_level};
 use crate::audio_data::AudioBuffer;
@@ -83,6 +82,38 @@ const METAL_DULLS: f64 = 0.6;
 /// How hard the wash's noise drives the model at full, and where the tone tilt turns.
 const WASH: f64 = 0.02;
 const TILT_HZ: f64 = 1000.0;
+
+/// How long the end of a fall is eased out over, in seconds: one that falls late is still loud there.
+const EASE: f64 = 0.004;
+
+/// A level that rises over `attack`, stays for `hold` and falls over `decay`, bent by `curve`.
+fn amp_at(t: f64, attack: f64, hold: f64, decay: f64, curve: f64) -> f64 {
+    if t < attack {
+        return t / attack.max(1e-6);
+    }
+    let t = t - attack;
+    if t < hold {
+        return 1.0;
+    }
+    let x = (t - hold) / decay.max(1e-6);
+    if x >= 1.0 {
+        return 0.0;
+    }
+    let left = 1.0 - x;
+    left.powf(2f64.powf(curve.clamp(-1.0, 1.0) * 3.0)) * ease(left * decay / EASE.min(decay * 0.5))
+}
+
+/// How much of a fall in pitch over `time` is left `t` into it.
+fn sweep_at(t: f64, time: f64, curve: f64) -> f64 {
+    let x = (t / time.max(1e-6)).min(1.0);
+    (1.0 - x).powf(2f64.powf(curve.clamp(-1.0, 1.0) * 3.0))
+}
+
+/// From 0 to 1 with no corner at either end.
+fn ease(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
 
 #[derive(Clone, Copy)]
 struct Settings {

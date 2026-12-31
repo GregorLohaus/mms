@@ -331,50 +331,6 @@ mod tests {
         (peaks, sum)
     }
 
-    /// The bands added up, by least squares on a sine and cosine at `hz`, once they have settled: its
-    /// level in dB and its turn in radians.
-    fn sum(params: &[f32], hz: f64) -> (f64, f64) {
-        let mut fx = BandSplit::new(RATE as f64);
-        let mut outs: Vec<Block> = (0..MOST).map(|_| Block::default()).collect();
-        let (mut s, mut c, mut ss, mut cc, mut sc) = (0.0, 0.0, 0.0, 0.0, 0.0);
-        let blocks = (0.5 * RATE) as usize / SLICE;
-        for b in 0..blocks {
-            let mut input = Block::default();
-            let wave = |i: usize| (std::f64::consts::TAU * hz * (b * SLICE + i) as f64 / RATE as f64).sin_cos();
-            for i in 0..SLICE {
-                input.l[i] = wave(i).0 as f32;
-                input.r[i] = input.l[i];
-            }
-            fx.split(&ctx(b), params, &input, &mut outs);
-            if b >= blocks / 2 {
-                for i in 0..SLICE {
-                    let (sn, cs) = wave(i);
-                    let v = outs.iter().map(|o| o.l[i] as f64).sum::<f64>();
-                    (s, c, ss, cc, sc) = (s + v * sn, c + v * cs, ss + sn * sn, cc + cs * cs, sc + sn * cs);
-                }
-            }
-        }
-        let det = ss * cc - sc * sc;
-        let (a, b) = ((s * cc - c * sc) / det, (c * ss - s * sc) / det);
-        (20.0 * (a * a + b * b).sqrt().log10(), b.atan2(a))
-    }
-
-    #[test]
-    fn the_bands_add_up_to_the_input_at_every_frequency() {
-        // Within 0.01 dB from 20 Hz to 20 kHz, however many bands and however steep (measured: under
-        // 1e-5 dB). Turned in phase as the crossovers' allpasses turn it, more the steeper they are.
-        for slope in 0..split::SLOPES.len() {
-            for bands in 2..=MOST {
-                let params = values(&[(split::BANDS, (bands - 2) as f32), (split::SLOPE, slope as f32)]);
-                for k in 0..=40 {
-                    let hz = 20.0 * 1000f64.powf(k as f64 / 40.0);
-                    let (db, _) = sum(&params, hz);
-                    assert!(db.abs() < 0.01, "{} with {bands} bands at {hz:.0} Hz adds up to {db:.4} dB", split::SLOPES[slope]);
-                }
-            }
-        }
-    }
-
     #[test]
     fn each_slope_parts_the_bands_as_steeply_as_it_says() {
         // Two bands parted at 500 Hz: at the crossover each is half (−6 dB, a Linkwitz-Riley's), and

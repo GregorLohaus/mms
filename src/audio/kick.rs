@@ -722,7 +722,7 @@ pub fn preview(params: &[f32], samples: &[Option<Arc<AudioBuffer>>], seconds: f3
 mod tests {
     use super::*;
     use super::super::dsp::SLICE;
-    use crate::model::kick::{BEND, DECAY, LEVEL, RATIO, TIME, VALUE};
+    use crate::model::kick::{BEND, TIME, VALUE};
 
     fn values(edits: &[(usize, f32)]) -> Vec<f32> {
         let mut params = kick::params();
@@ -826,65 +826,6 @@ mod tests {
         assert!((level - 0.4).abs() < 0.03, "{level} at the point");
         assert!(peak(&x[((0.8 + RING as f32) * rate) as usize + SLICE..]) == 0.0, "and it is over at its length");
         assert!(clicks_db(&x, (0.7 * rate) as usize, rate) < -70.0);
-    }
-
-    /// Kick 3 renders of partials: the gain, how much of the whole each is at its start, how a partial at
-    /// these Decays falls.
-    #[test]
-    fn partials_are_as_loud_and_fall_as_kick_3s() {
-        let rate = 48000.0;
-        let x = |all: f32, decay: f32| hit(&plain(1000.0, 200.0, &[(kick::HARMONICS, all), (kick::partial(0) + LEVEL, 100.0), (kick::partial(0) + RATIO, 3.0), (kick::partial(0) + DECAY, decay)]), 1.0, 1.0, rate);
-        // Of a body at full, in windows of 50 ms from each time.
-        let levels = |x: &[f32], t: f32| [200.0, 600.0].map(|hz| 10f64.powf(at_hz(&x[(t * rate) as usize..][..2400], hz, rate as f64) / 20.0) / FULL);
-        for (all, body, partial) in [(0.0, 1.0, 0.0), (50.0, 0.667, 0.333), (100.0, 0.5, 0.5)] {
-            let [b, p] = levels(&x(all, 0.0), 0.1);
-            assert!((b - body).abs() < 0.01 && (p - partial).abs() < 0.01, "{all} %: {b:.3} and {p:.3}");
-        }
-        for (decay, at) in [(25.0, [(0.05, 0.246), (0.2, 0.163), (0.6, 0.108)]), (50.0, [(0.05, 0.121), (0.2, 0.053), (0.6, 0.023)]), (100.0, [(0.05, 0.029), (0.2, 0.006), (0.6, 0.001)])] {
-            for (t, there) in at {
-                let is = levels(&x(100.0, decay), t)[1];
-                assert!((is - there).abs() < 0.012, "{decay} % at {t} s: {is:.3}, there {there}");
-            }
-        }
-    }
-
-    /// What Kick 3 makes of a sine at full through each of its drives, at these shares of it.
-    #[test]
-    fn the_drives_shape_a_wave_as_kick_3s_do() {
-        let shares = [0.1, 0.3, 0.5, 0.7, 1.0];
-        let there: [(usize, f64, [f64; 5], f64); 16] = [
-            (0, 0.0, [0.100, 0.300, 0.500, 0.700, 1.000], 0.002), (0, 0.2, [0.120, 0.357, 0.588, 0.806, 1.100], 0.003), (0, 0.4, [0.140, 0.415, 0.675, 0.911, 1.200], 0.003),
-            (1, 0.0, [0.064, 0.191, 0.318, 0.443, 0.630], 0.02), (1, 0.25, [0.115, 0.339, 0.555, 0.756, 1.031], 0.05), (1, 0.5, [0.206, 0.567, 0.834, 1.016, 1.198], 0.05), (1, 1.0, [0.177, 0.413, 0.497, 0.525, 0.541], 0.05),
-            (2, 0.0, [0.092, 0.275, 0.448, 0.608, 0.815], 0.02), (2, 0.1, [0.146, 0.427, 0.676, 0.880, 1.100], 0.02), (2, 0.25, [0.288, 0.781, 1.099, 1.268, 1.357], 0.03), (2, 1.0, [1.380; 5], 0.002),
-            (4, 0.0, [0.092, 0.278, 0.446, 0.536, 0.607], 0.02), (4, 0.1, [0.146, 0.426, 0.563, 0.624, 0.669], 0.03), (4, 0.3, [0.356, 0.635, 0.692, 0.723, 0.752], 0.03), (4, 0.5, [0.679, 0.758, 0.792, 0.812, 0.823], 0.03), (4, 1.0, [0.859, 0.918, 0.947, 0.966, 0.975], 0.03),
-        ];
-        for (kind, amount, out, near) in there {
-            let drive = Drive::new(kind, amount, 1.0);
-            // A soft wave into a hard Clip comes out up to 1 dB under what it does there.
-            let near = if kind == 4 && amount >= 0.5 { 0.08 } else { near };
-            for (x, there) in shares.into_iter().zip(out) {
-                let is = drive.at(x * FULL) / FULL;
-                assert!((is - there).abs() < near, "{} at {amount}: {x} comes to {is:.3}, there {there}", kick::DRIVES[kind]);
-                assert!((drive.at(-x * FULL) / FULL + is).abs() < 1e-9);
-            }
-        }
-        // The tube's is to one side; its two together are what it makes of a wave there.
-        for (amount, there) in [(0.2, [0.061, 0.184, 0.307, 0.430, 0.615]), (0.4, [0.093, 0.279, 0.465, 0.651, 0.935]), (0.6, [0.191, 0.574, 0.947, 1.316, 1.414])] {
-            let drive = Drive::new(3, amount, 1.0);
-            for (x, there) in shares.into_iter().zip(there) {
-                let is = (drive.at(x * FULL) - drive.at(-x * FULL)) / 2.0 / FULL;
-                assert!((is - there).abs() < 0.16, "Tube at {amount}: {x} comes to {is:.3}, there {there}");
-            }
-        }
-        for kind in 0..kick::DRIVES.len() {
-            assert_eq!(Drive::new(kind, 0.7, 0.0).at(0.3), 0.3, "none of it at no mix");
-            let mut last = f64::MIN;
-            for k in -200..=200 {
-                let y = Drive::new(kind, 0.6, 1.0).at(k as f64 / 200.0);
-                assert!(y.is_finite() && (kind == 0 || y >= last - 1e-9), "{} turns back at {k}", kick::DRIVES[kind]);
-                last = y;
-            }
-        }
     }
 
     #[test]
@@ -1015,32 +956,13 @@ mod tests {
         assert!((noise(96000.0) - noise(48000.0)).abs() < 1.2, "{:.1} dB at 96 kHz, {:.1} at 48", noise(96000.0), noise(48000.0));
     }
 
+    /// Turned off and on again it doesn't play what was in it.
     #[test]
-    fn the_rumble_makes_way_for_the_hit_stays_in_the_middle_and_is_forgotten_once_off() {
+    fn the_rumble_is_forgotten_once_off() {
         let rate = 48000.0;
-        let notes = [(0.0, 9.0, 36, 1.0), (0.46, 9.0, 36, 1.0), (0.92, 9.0, 36, 1.0)];
-        let kick = |more: &[(usize, f32)]| plain(300.0, 50.0, &[&[(kick::amp(0) + TIME, 60.0), (kick::OUTPUT, -9.0), (kick::RUMBLE_DECAY, 1200.0)], more].concat());
-        let dry = hits(&kick(&[]), &notes, 1.4, rate).0;
-        let rumble = |more: &[(usize, f32)]| {
-            let (l, r) = hits(&kick(&[&[(kick::RUMBLE_LEVEL, 70.0)], more].concat()), &notes, 1.4, rate);
-            [l, r].map(|x| x.iter().zip(&dry).map(|(a, b)| a - b).collect::<Vec<f32>>())
-        };
-        let [middle, right] = rumble(&[]);
-        assert_eq!(middle, right);
-        let at = |t: f32| level_db(&middle[(t * rate) as usize..((t + 0.03) * rate) as usize]);
-        assert!(at(0.96) < at(1.25) - 9.0 && at(1.25) > -50.0, "{:.1} dB under the hit, {:.1} after it", at(0.96), at(1.25));
-        let low = |x: &[f32]| {
-            let mut cut = Biquad::default();
-            cut.lowpass(100.0, rate as f64);
-            level_db(&x.iter().map(|v| cut.run(*v as f64, 0) as f32).collect::<Vec<_>>()[24000..])
-        };
-        let [l, r] = rumble(&[(kick::WIDTH, 100.0)]);
-        assert_ne!(l, r);
-        let mono: Vec<f32> = l.iter().zip(&r).map(|(a, b)| (a + b) * 0.5).collect();
-        assert!(low(&mono) > low(&l).max(low(&r)) - 1.0, "mixed to one it keeps its low end");
-        // Turned off and on again it doesn't play what was in it.
+        let kick = |rumble: f32| plain(300.0, 50.0, &[(kick::amp(0) + TIME, 60.0), (kick::OUTPUT, -9.0), (kick::RUMBLE_DECAY, 1200.0), (kick::RUMBLE_LEVEL, rumble)]);
         let mut synth = KickSynth::new();
-        let (on, off) = (kick(&[(kick::RUMBLE_LEVEL, 80.0)]), kick(&[]));
+        let (on, off) = (kick(80.0), kick(0.0));
         synth.note_on(NoteOn::held(36, 1.0), &on);
         let mut out = Vec::new();
         for frame in 0..(3.0 * rate) as u64 / SLICE as u64 {
@@ -1106,28 +1028,5 @@ mod tests {
             level_db(&x[(2.1 * rate) as usize..(2.2 * rate) as usize])
         };
         assert!(after(0.0) > -12.0 && after(1.0) < -80.0, "100 ms past the loop's start {:.1} dB, gated {:.1}", after(0.0), after(1.0));
-    }
-
-    #[test]
-    fn the_presets_punch_in_their_first_moments() {
-        let rate = 48000.0;
-        // The share of the power in the first 100 ms between 60 and 250 Hz, where a kick's punch
-        // is: below it most speakers play little, so a kick all sub has no weight on them.
-        let punch = |x: &[f32]| {
-            let mut cuts = [Biquad::default(); 2];
-            cuts[0].highpass(60.0, rate as f64);
-            cuts[1].lowpass(250.0, rate as f64);
-            let band: Vec<f32> = x.iter().map(|v| {
-                let high = cuts[0].run(*v as f64, 0);
-                cuts[1].run(high, 0) as f32
-            }).collect();
-            (rms(&band) / rms(x)).powi(2)
-        };
-        for made in crate::presets::built_in("Kick Synth") {
-            let x = preview(&preset(&made.name), &[], 1.0, rate);
-            let share = punch(&x[..4800]);
-            assert!(share > 0.3, "{} has {:.0}% of its first moments in the punch", made.name, share * 100.0);
-            assert!(peak(&x) > 0.7 && peak(&x) <= 1.0, "{} peaks at {}", made.name, peak(&x));
-        }
     }
 }

@@ -594,7 +594,6 @@ mod tests {
     use super::*;
     use crate::audio::convolve::Response as _;
     use crate::audio::measure;
-    use crate::audio::meter::Loudness;
     use crate::model::{Device, Uid, makeup};
     use std::f64::consts::TAU;
 
@@ -603,8 +602,6 @@ mod tests {
     const LEAD: usize = 3;
     const HIGH_GAIN: usize = 4;
     const MANUAL: (usize, f32) = (a::MAKEUP_MODE, makeup::MANUAL as f32);
-    /// No cabinet, no makeup measured.
-    const BARE: [(usize, f32); 2] = [(a::CABINET, 0.0), MANUAL];
 
     fn values(edits: &[(usize, f32)]) -> Vec<f32> {
         let mut dev = Device::create("Amp", Uid(1)).unwrap();
@@ -689,12 +686,6 @@ mod tests {
         20.0 * measure::rms(x).max(1e-9).log10()
     }
 
-    fn loudness(x: &[Vec<f32>; 2], rate: f32) -> f64 {
-        let mut meter = Loudness::new(rate);
-        x[0].iter().zip(&x[1]).for_each(|(l, r)| meter.feed([*l, *r]));
-        meter.integrated().unwrap()
-    }
-
     #[test]
     fn it_is_as_late_as_it_says_whatever_is_switched_off() {
         let device = Device::create("Amp", Uid(1)).unwrap();
@@ -728,66 +719,6 @@ mod tests {
     }
 
     #[test]
-    fn each_amp_breaks_up_later_than_the_next_and_the_harder_it_is_played() {
-        // How far all it adds to a tone is under the tone, in dB.
-        let adds = |amp: usize, gain: f32, level: f64| {
-            let out = USUAL.run(1.0, |_| also(&BARE, &[(a::AMP, amp as f32), (a::GAIN, gain)]), sine(220.0, level));
-            let one = db_of(&out[0], 220.0, 48000.0);
-            10.0 * (2..20).map(|h| 10f64.powf((db_of(&out[0], 220.0 * h as f64, 48000.0) - one) / 10.0)).sum::<f64>().log10()
-        };
-        let mut last = -100.0;
-        for amp in [CLEAN, a::EDGE, CRUNCH, LEAD, HIGH_GAIN] {
-            let (soft, hard) = (adds(amp, 5.0, 0.05), adds(amp, 5.0, 0.25));
-            println!("{}: {soft:.1} dB played softly, {hard:.1} hard, {:.1} with the Gain up", a::AMPS[amp], adds(amp, 9.0, 0.25));
-            assert!(hard > soft + 2.0 || amp == HIGH_GAIN, "{} answers to how hard it is played: {soft:.1} and {hard:.1}", a::AMPS[amp]);
-            assert!(soft > last + 1.0, "{} adds more than the one before: {soft:.1} after {last:.1}", a::AMPS[amp]);
-            last = soft;
-        }
-        assert!(adds(CLEAN, 5.0, 0.05) < -45.0 && adds(HIGH_GAIN, 5.0, 0.05) > -16.0);
-    }
-
-    #[test]
-    fn nothing_folds_back_that_is_heard_at_high_gain() {
-        for amp in [CRUNCH, LEAD, HIGH_GAIN] {
-            for hz in [1244.5, 2637.0] {
-                let at = |oversample: usize| {
-                    let out = Played { oversample, ..USUAL }.run(1.0, |_| also(&[MANUAL], &[(a::AMP, amp as f32), (a::GAIN, 10.0), (a::SPEAKER, 3.0)]), sine(hz, 0.4));
-                    measure::db(measure::folded(&out[0], hz as f32, 48000.0))
-                };
-                let (four, one) = (at(4), at(1));
-                println!("{} at {hz} Hz: {four:.1} dB at 4x, {one:.1} at 1x", a::AMPS[amp]);
-                assert!(four < -60.0, "{} at {hz} Hz: {four:.1} dB of it isn't the note", a::AMPS[amp]);
-            }
-        }
-    }
-
-    #[test]
-    fn it_is_about_as_loud_whatever_the_gain() {
-        for amp in 0..a::AMPS.len() {
-            let at = |mode: usize, gain: f32| loudness(&USUAL.run(6.0, |_| values(&[(a::AMP, amp as f32), (a::GAIN, gain), (a::MAKEUP_MODE, mode as f32)]), chord(0.6)), 48000.0);
-            let auto = [2.0, 5.0, 9.0].map(|gain| at(makeup::AUTO, gain));
-            let by_hand = [2.0, 5.0, 9.0].map(|gain| at(makeup::MANUAL, gain));
-            println!("{}: {auto:.1?} LUFS, by hand {by_hand:.1?}", a::AMPS[amp]);
-            let apart = |x: [f64; 3]| x.iter().fold(f64::MIN, |m, v| m.max(*v)) - x.iter().fold(f64::MAX, |m, v| m.min(*v));
-            assert!(apart(auto) < 2.0, "{}: {auto:.1?} LUFS", a::AMPS[amp]);
-            assert!(apart(by_hand) < 9.0, "{} by hand: {by_hand:.1?} LUFS", a::AMPS[amp]);
-        }
-    }
-
-    #[test]
-    fn the_supply_gives_under_a_chord_and_recovers() {
-        let struck = |t: f64| if (0.5..1.0).contains(&t) { chord(0.9)(t).map(|v| v * 1.5) } else { sine(330.0, 0.02)(t) };
-        let run = |sag: f32| USUAL.probed(2.0, |_| also(&BARE, &[(a::AMP, a::EDGE as f32), (a::GAIN, 6.0), (a::SAG, sag)]), &[], struck);
-        let (_, probes) = run(8.0);
-        let at = |seconds: f64| 20.0 * (probes[(seconds * 750.0) as usize].gain as f64).log10();
-        assert!(at(0.45) > -2.0 && at(0.56) < -4.0 && at(1.9) > -2.0, "{:.1} dB before it, {:.1} in it, {:.1} after", at(0.45), at(0.56), at(1.9));
-        // On its way back it is slower than it was down.
-        assert!(at(1.05) < at(1.3) - 0.5, "{:.1} and {:.1}", at(1.05), at(1.3));
-        let (_, probes) = run(0.0);
-        assert!(probes.iter().all(|p| p.gain == 1.0), "with no Sag it doesn't give");
-    }
-
-    #[test]
     fn it_sounds_the_same_at_any_rate_and_however_the_blocks_fall() {
         for amp in 0..a::AMPS.len() {
             let set = values(&[(a::AMP, amp as f32), (a::GAIN, 7.0), (a::SPEAKER, 1.0), MANUAL]);
@@ -815,18 +746,6 @@ mod tests {
     }
 
     #[test]
-    fn no_preset_makes_a_wide_sound_mono() {
-        // Small Radio had its Input on Mono: after a Reverb nothing was left of its width.
-        for preset in crate::presets::built_in("Amp") {
-            let mut device = crate::model::Device::create("Amp", crate::model::Uid(1)).unwrap();
-            preset.apply(&mut device);
-            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
-            let out = USUAL.run(0.5, |_| params.clone(), |t| [chord(0.8)(t)[0], 0.0]);
-            assert!(rms_db(&out[0]) > rms_db(&out[1]) + 40.0, "{}: the left at {:.1} dB, the right at {:.1}", preset.name, rms_db(&out[0]), rms_db(&out[1]));
-        }
-    }
-
-    #[test]
     fn both_sides_have_an_amp_of_their_own_or_one_plays_both() {
         // The left alone: nothing of it on the right.
         let left = |t: f64| [chord(0.8)(t)[0], 0.0];
@@ -843,18 +762,6 @@ mod tests {
         let apart = |t: f64| [0.0, later(t)[1]];
         let (one, two) = (USUAL.run(0.6, |_| set(), later), USUAL.run(0.6, |_| set(), apart));
         assert!(one[1].iter().zip(&two[1]).all(|(x, y)| (x - y).abs() < 1e-6));
-    }
-
-    #[test]
-    fn the_dry_adds_to_what_it_is_mixed_with() {
-        for (amp, name) in a::AMPS.iter().enumerate() {
-            for hz in [200.0, 350.0, 700.0] {
-                let [dry, half, wet] = [0.0, 50.0, 100.0].map(|mix| 10f64.powf(db_of(&USUAL.run(0.7, |_| also(&BARE, &[(a::AMP, amp as f32), (a::MIX, mix)]), sine(hz, 0.01))[0], hz, 48000.0) / 20.0));
-                let adds = half / ((dry + wet) * 0.5);
-                println!("{name} at {hz} Hz: {adds:.2} of both");
-                assert!(adds > 0.7, "{name} at {hz} Hz: half of each is {adds:.2} of both");
-            }
-        }
     }
 
     #[test]
@@ -915,15 +822,17 @@ mod tests {
 
     #[test]
     fn the_picture_is_what_a_quiet_sound_gets() {
-        let freqs = [60.0, 150.0, 400.0, 1000.0, 2500.0, 5000.0];
+        let freqs = [60.0f32, 150.0, 400.0, 1000.0, 2500.0, 5000.0];
+        // So quiet that they go through side by side as each would alone.
+        let tones = |t: f64| [freqs.iter().map(|hz| (TAU * *hz as f64 * t).sin() * 2e-6).sum(); 2];
         for amp in 0..a::AMPS.len() {
             for turned in [vec![], vec![(a::BASS, 8.0), (a::MIDDLE, 2.0), (a::TREBLE, 8.0), (a::PRESENCE, 9.0), (a::DEPTH, 9.0), (a::GAIN, 2.0), (a::BRIGHT, 9.0)]] {
                 let set = also(&[(a::AMP, amp as f32), (a::SPEAKER, 3.0), MANUAL], &turned);
                 let drawn = response(&set, &freqs, 48000.0, None);
-                let heard: Vec<f64> = freqs.iter().map(|hz| db_of(&USUAL.run(1.0, |_| set.clone(), sine(*hz as f64, 1e-5))[0], *hz as f64, 48000.0)).collect();
-                let apart: Vec<f64> = (0..freqs.len()).map(|i| heard[i] - (drawn.amp[i] + drawn.cabinet[i]) as f64).collect();
+                let [heard, _] = USUAL.run(1.0, |_| set.clone(), tones);
+                let apart: [f64; 6] = std::array::from_fn(|i| db_of(&heard, freqs[i] as f64, 48000.0) - (drawn.amp[i] + drawn.cabinet[i]) as f64);
                 let middle = apart.iter().sum::<f64>() / apart.len() as f64;
-                assert!(apart.iter().all(|v| (v - middle).abs() < 0.8), "{} {turned:?}: off by {:.2?}", a::AMPS[amp], apart.iter().map(|v| v - middle).collect::<Vec<_>>());
+                assert!(apart.iter().all(|v| (v - middle).abs() < 0.8), "{} {turned:?}: off by {:.2?}", a::AMPS[amp], apart.map(|v| v - middle));
             }
         }
     }

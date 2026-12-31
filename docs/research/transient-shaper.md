@@ -2,8 +2,7 @@
 
 The paper behind how mms's Transient Shaper (`src/audio/transient.rs`) finds a hit's attack and its
 tail, what was taken from it and what wasn't, and what that changed, measured. The numbers are mms's
-own, at 48 kHz, from the tests in `src/audio/transient.rs` (`tests`) and from a scratch probe run
-against the device as it was before.
+own, at 48 kHz, measured on the device as it is and as it was before.
 
 ## The paper
 

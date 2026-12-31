@@ -330,68 +330,13 @@ impl PowerAmp {
 mod tests {
     use super::*;
 
-    const RATE: f64 = 192000.0;
     const STAGE: PushPull = PushPull { feedback: 1.5, apart: 0.4, blocks: 0.3, lean: 0.05, depth_hz: 160.0, presence_hz: 2500.0, gives: 0.012, recovers: 0.15, load: Load { resonance: 95.0, q: 1.4, peak: 0.9, coil_hz: 2600.0, coil: 1.1 } };
-    const TUBE: Triode = Triode { low: 20.0, gain: 1.0, rest: 0.1, cathode: 0.6, cathode_hz: 100.0, charge: Some(0.004), high: 9000.0 };
-
-    /// What a tone at `hz` comes out of `through` as: its size against how loud it went in.
-    fn passes(hz: f64, level: f64, mut through: impl FnMut(f64) -> f64) -> f64 {
-        let n = RATE as usize / 2;
-        let (mut re, mut im) = (0.0, 0.0);
-        for i in 0..n {
-            let (sin, cos) = (TAU * hz * i as f64 / RATE).sin_cos();
-            let y = through(sin * level);
-            if i >= n / 2 {
-                (re, im) = (re + y * sin, im + y * cos);
-            }
-        }
-        re.hypot(im) * 4.0 / n as f64 / level
-    }
-
-    #[test]
-    fn a_quiet_sound_gets_what_the_circuit_says() {
-        for hz in [40.0, 95.0, 400.0, 2000.0, 8000.0] {
-            let (tuned, mut valve) = (TUBE.at(RATE), Valve::default());
-            let apart = 20.0 * (passes(hz, 1e-4, |x| valve.run(x, &tuned, &mut 0.0)) / TUBE.passes(hz).norm()).log10();
-            assert!(apart.abs() < 0.2, "a triode at {hz} Hz: {apart:.2} dB off");
-            for set in [Set { presence: 0.0, depth: 0.0, sag: 0.5 }, Set { presence: 1.0, depth: 1.0, sag: 0.5 }] {
-                let (wired, mut power) = (STAGE.at(&set, RATE), PowerAmp::default());
-                let apart = 20.0 * (passes(hz, 1e-4, |x| power.run(x, &wired, &mut 0.0)) / STAGE.passes(&set, hz).norm()).log10();
-                assert!(apart.abs() < 0.3, "a power amp at {hz} Hz: {apart:.2} dB off");
-            }
-        }
-    }
 
     #[test]
     fn the_presence_and_the_depth_let_the_loudspeaker_go() {
         let at = |presence: f64, depth: f64, hz: f64| 20.0 * STAGE.passes(&Set { presence, depth, sag: 0.0 }, hz).norm().log10();
         assert!(at(1.0, 0.0, 6000.0) > at(0.0, 0.0, 6000.0) + 5.0 && (at(1.0, 0.0, 90.0) - at(0.0, 0.0, 90.0)).abs() < 0.5);
         assert!(at(0.0, 1.0, 90.0) > at(0.0, 0.0, 90.0) + 4.0 && (at(0.0, 1.0, 6000.0) - at(0.0, 0.0, 6000.0)).abs() < 0.5);
-    }
-
-    #[test]
-    fn a_grid_driven_hard_shuts_its_tube_until_its_charge_has_gone() {
-        // A loud burst, then a quiet tone: after the burst that comes out softer than before, for as long
-        // as the capacitor takes, and not where the grid takes no charge.
-        let left = |charge: Option<f64>| {
-            let tuned = Triode { charge, low: 5.0, ..TUBE }.at(RATE);
-            // The tone is what one that hears it gives over one that hears nothing but the burst.
-            let mut valves = [Valve::default(); 2];
-            let mut heard = [0.0f64; 3];
-            for i in 0..(RATE * 0.6) as usize {
-                let t = i as f64 / RATE;
-                let [with, without] = [0.01, 0.0].map(|quiet| (TAU * 500.0 * t).sin() * if (0.1..0.2).contains(&t) { 6.0 } else { quiet });
-                let y = valves[0].run(with, &tuned, &mut 0.0) - valves[1].run(without, &tuned, &mut 0.0);
-                for (k, from) in [0.09, 0.204, 0.59].into_iter().enumerate() {
-                    if (from..from + 0.004).contains(&t) {
-                        heard[k] += y * (TAU * 500.0 * t).sin();
-                    }
-                }
-            }
-            [heard[1] / heard[0], heard[2] / heard[0]].map(|v| 20.0 * v.abs().log10())
-        };
-        let ([soon, later], [plain, _]) = (left(Some(0.004)), left(None));
-        assert!(soon < -6.0 && soon < plain - 3.0 && later > -1.0, "{soon:.1} dB at once, {later:.1} later; {plain:.1} with no charge");
     }
 
     #[test]

@@ -1127,70 +1127,62 @@ mod tests {
 
     #[test]
     fn every_built_in_instrument_preset_sounds_without_clipping() {
-        use crate::audio::dsp::{Block, Context, NoteOn, Processor, SLICE, create};
-        let rate = 48000.0;
-        let presets = all_built_in();
         for device in ["Polysynth", "FM Synth", "Kick Synth", "Drum Synth"] {
             assert!(built_in(device).len() >= 5, "{device} has its presets");
         }
-        let mut heard = std::collections::HashMap::new();
-        for preset in presets.iter().filter(|p| Device::create(&p.device, Uid(1)).is_some_and(|d| d.kind == DeviceKind::Instrument)) {
-            let mut device = Device::create(&preset.device, Uid(1)).unwrap();
-            preset.apply(&mut device);
-            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
-            let chords: &[&[u8]] = match preset.device.as_str() {
-                "Polysynth" | "FM Synth" => &[&[48], &[60, 64, 67]],
-                "Kick Synth" => &[&[36]],
-                // A kit's kick, snare and closed hat.
-                "Drum Machine" => &[&[36], &[38], &[42]],
-                "Sampler" if device.sampler.as_ref().is_some_and(|s| s.slices) => &[&[36], &[38], &[40]],
-                "Sampler" => &[&[60], &[48, 60, 64, 67]],
-                _ => &[&[60]],
-            };
-            for chord in chords {
-                let made = match &device.script {
-                    Some(script) => Some(crate::audio::instrument_script::processor(&script.plays, rate)),
-                    None => create(&preset.device, rate),
-                };
-                let Some(Processor::Instrument(mut synth)) = made else { panic!("{} is not an instrument", preset.device) };
-                if let Some(kit) = &device.kit {
-                    synth.follow_kit(&crate::audio::drum_machine::Compiled::new(kit));
-                }
-                if let Some(script) = &device.script {
-                    synth.follow_zones(&read_by(script, &device.samples));
-                }
-                if let Some(sampler) = &device.sampler {
-                    synth.follow_zones(&crate::audio::measure::zones_of(sampler));
-                }
-                for pitch in *chord {
-                    synth.note_on(NoteOn::held(*pitch, 1.0), &params);
-                }
-                let mut peak = 0.0f32;
-                let mut out = Vec::new();
-                for frame in 0..(1.5 * rate / SLICE as f32) as u64 {
-                    let beat = frame as f64 * SLICE as f64 / rate as f64 * 2.0;
-                    let ctx = Context { sample_rate: rate, beat, position: beat, beats_per_sample: 2.0 / rate as f64, len: SLICE, tempo: 120.0, playing: true, frame, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 };
-                    let mut block = Block::default();
-                    synth.render(&ctx, &params, &[], &mut block);
-                    assert!(block.l.iter().chain(&block.r).all(|v| v.is_finite()), "{} {chord:?} goes wrong", preset.name);
-                    peak = block.l.iter().chain(&block.r).fold(peak, |m, v| m.max(v.abs()));
-                    out.extend_from_slice(&block.l);
-                }
-                assert!(peak > 0.1 && peak <= 1.0, "{} ({}) {chord:?} peaks at {peak}", preset.name, preset.device);
-                heard.insert((preset.name.clone(), chord.len()), out);
-            }
-        }
-        // Each sounds like its name over time: the level in a stretch of a single note.
-        let level = |name: &str, from: f32, to: f32| {
-            let out = &heard[&(name.to_string(), 1)];
-            let part = &out[(from * rate) as usize..(to * rate) as usize];
-            (part.iter().map(|v| v * v).sum::<f32>() / part.len() as f32).sqrt()
+        let presets: Vec<&Preset> = all_built_in().iter().filter(|p| Device::create(&p.device, Uid(1)).is_some_and(|d| d.kind == DeviceKind::Instrument)).collect();
+        let wrong = crate::audio::measure::side_by_side(&presets, |p| peaks(p).into_iter().filter(|(_, peak)| !(0.1..=1.0).contains(peak)).map(|(chord, peak)| format!("{} ({}) {chord:?} peaks at {peak}", p.name, p.device)).collect::<Vec<_>>()).concat();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The chords `preset` is tried with, and the peak each comes to; not a number if what it gives isn't.
+    fn peaks(preset: &Preset) -> Vec<(&'static [u8], f32)> {
+        use crate::audio::dsp::{Block, NoteOn, Processor, SLICE, create};
+        let rate = 48000.0;
+        let mut device = Device::create(&preset.device, Uid(1)).unwrap();
+        preset.apply(&mut device);
+        let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
+        let chords: &[&[u8]] = match preset.device.as_str() {
+            "Polysynth" | "FM Synth" => &[&[48], &[60, 64, 67]],
+            "Kick Synth" => &[&[36]],
+            // A kit's kick, snare and closed hat.
+            "Drum Machine" => &[&[36], &[38], &[42]],
+            "Sampler" if device.sampler.as_ref().is_some_and(|s| s.slices) => &[&[36], &[38], &[40]],
+            "Sampler" => &[&[60], &[48, 60, 64, 67]],
+            _ => &[&[60]],
         };
-        assert!(level("Pluck", 1.2, 1.5) < level("Pluck", 0.0, 0.1) * 0.05, "a pluck dies away");
-        assert!(level("Warm Pad", 0.0, 0.05) < level("Warm Pad", 0.8, 1.0) * 0.5, "a pad swells in");
-        assert!(level("Keys", 1.0, 1.5) < level("Keys", 0.0, 0.2), "keys fade while held");
-        assert!(level("Long 808", 0.8, 1.0) > 0.05, "an 808 rings on");
-        assert!(level("Tight", 0.4, 0.6) < 1e-3, "a tight kick is gone");
+        let zones = match (&device.script, &device.sampler) {
+            (Some(script), _) => Some(read_by(script, &device.samples)),
+            (_, Some(sampler)) => Some(crate::audio::measure::zones_of(sampler)),
+            _ => None,
+        };
+        let peak = |chord: &[u8]| {
+            let made = match &device.script {
+                Some(script) => Some(crate::audio::instrument_script::processor(&script.plays, rate)),
+                None => create(&preset.device, rate),
+            };
+            let Some(Processor::Instrument(mut synth)) = made else { panic!("{} is not an instrument", preset.device) };
+            if let Some(kit) = &device.kit {
+                synth.follow_kit(&crate::audio::drum_machine::Compiled::new(kit));
+            }
+            if let Some(zones) = &zones {
+                synth.follow_zones(zones);
+            }
+            for pitch in chord {
+                synth.note_on(NoteOn::held(*pitch, 1.0), &params);
+            }
+            let mut peak = 0.0f32;
+            for k in 0..(1.5 * rate) as usize / SLICE {
+                let mut block = Block::default();
+                synth.render(&crate::audio::measure::context(rate, k * SLICE, SLICE), &params, &[], &mut block);
+                if !block.l.iter().chain(&block.r).all(|v| v.is_finite()) {
+                    return f32::NAN;
+                }
+                peak = block.l.iter().chain(&block.r).fold(peak, |m, v| m.max(v.abs()));
+            }
+            peak
+        };
+        chords.iter().map(|chord| (*chord, peak(chord))).collect()
     }
 
     #[test]

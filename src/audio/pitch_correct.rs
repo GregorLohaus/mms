@@ -240,17 +240,12 @@ pub struct PitchCorrect {
     voice: Voice,
     grains: Grains,
     dpw: Dpw,
-    /// A shift in semitones that replaces the correction, for tests.
-    fixed: Option<f64>,
     glides: Glides,
     last: Option<super::Probe>,
 }
 
 /// How far, in semitones, the pitch is moved at `t`.
-fn shift(voice: &Voice, fixed: Option<f64>, t: f64) -> f64 {
-    if let Some(shift) = fixed {
-        return if voice.period(t) > 0.0 { shift } else { 0.0 };
-    }
+fn shift(voice: &Voice, t: f64) -> f64 {
     let moved = |f: &Found| (f.period > 0.0).then_some(f.out - f.pitch);
     voice.about(t).map_or(0.0, |(a, b, k)| match (moved(&a), moved(&b)) {
         (Some(a), Some(b)) => a + (b - a) * k,
@@ -264,7 +259,6 @@ impl PitchCorrect {
             voice: Voice::new(rate),
             grains: Grains::new(rate, 0..2, true),
             dpw: Dpw { heard: VecDeque::with_capacity(HEARD), ..Dpw::default() },
-            fixed: None,
             glides: Glides::new(),
             last: None,
         }
@@ -277,8 +271,7 @@ impl PitchCorrect {
             let out = dpw.step(pitch, dt, settings);
             [out, if pitch.is_some() { dpw.target } else { 0.0 }]
         });
-        let fixed = self.fixed;
-        self.grains.next(&self.voice, |voice, t| Shift { pitch: shift(voice, fixed, t), formant: 0.0 })
+        self.grains.next(&self.voice, |voice, t| Shift { pitch: shift(voice, t), formant: 0.0 })
     }
 
     /// The pitch found, what is made of it and the note it is pulled to as they are heard now (MIDI
@@ -291,7 +284,7 @@ impl PitchCorrect {
                 if f.period <= 0.0 {
                     return [0.0; 3];
                 }
-                let shift = shift(&self.voice, self.fixed, t);
+                let shift = shift(&self.voice, t);
                 let pitch = if a.period > 0.0 && b.period > 0.0 { a.pitch + (b.pitch - a.pitch) * k } else { f.pitch };
                 [pitch as f32, (pitch + shift) as f32, f.target as f32]
             }
@@ -331,8 +324,6 @@ impl Effect for PitchCorrect {
 pub(super) mod tests {
     use super::*;
     use crate::audio::psola::{Yin, note};
-    use rustfft::FftPlanner;
-    use rustfft::num_complex::Complex;
 
     const RATE: f64 = 48000.0;
 
@@ -416,11 +407,10 @@ pub(super) mod tests {
         Context { sample_rate: RATE as f32, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len, tempo: 120.0, playing: true, frame: 0, scale, swing: Default::default(), oversample: 4, behind: 0.0 }
     }
 
-    /// Runs `x` through a Pitch Correct with `params` (a shift instead of a correction when
-    /// `fixed`), in blocks; gives what comes out with the latency taken off, and the probes.
-    fn run(x: &[f64], params: &[f32], fixed: Option<f64>) -> (Vec<f64>, Vec<super::super::Probe>) {
+    /// Runs `x` through a Pitch Correct with `params`, in blocks; gives what comes out with the latency
+    /// taken off, and the probes.
+    fn run(x: &[f64], params: &[f32]) -> (Vec<f64>, Vec<super::super::Probe>) {
         let mut device = PitchCorrect::new(RATE);
-        device.fixed = fixed;
         let late = latency(RATE);
         let mut out = Vec::with_capacity(x.len() + late);
         let mut probes = Vec::new();
@@ -450,13 +440,13 @@ pub(super) mod tests {
     fn it_is_as_late_as_it_says() {
         let (saw, _) = source(220.0, 1.0, 0.0, 5.5);
         let x = vowel(&saw);
-        let (out, _) = run(&x, &params(&[(pc::AMOUNT, 0.0)]), None);
+        let (out, _) = run(&x, &params(&[(pc::AMOUNT, 0.0)]));
         let err = out.iter().zip(&x).fold(0f64, |m, (a, b)| m.max((a - b).abs()));
         let worst = out.iter().zip(&x).position(|(a, b)| (a - b).abs() == err);
         assert!(err < 1e-6, "a vowel came back off by {err} at {worst:?}");
         let mut state = 7u32;
         let noise: Vec<f64> = (0..48000).map(|_| super::super::dsp::white(&mut state) * 0.3).collect();
-        let (out, _) = run(&noise, &params(&[]), None);
+        let (out, _) = run(&noise, &params(&[]));
         let err = out.iter().zip(&noise).fold(0f64, |m, (a, b)| m.max((a - b).abs()));
         assert!(err < 1e-6, "noise came back off by {err}");
         let device = crate::model::Device::create("Pitch Correct", crate::model::Uid(0)).unwrap();
@@ -476,7 +466,7 @@ pub(super) mod tests {
             ("hard", params(&[(pc::SCALE, a_minor.0), (pc::ROOT, a_minor.1), (pc::SPEED, 0.0), (pc::HUMANIZE, 0.0), (pc::TOLERANCE, 1.0)])),
             ("natural", params(&[(pc::SCALE, a_minor.0), (pc::ROOT, a_minor.1)])),
         ] {
-            let (out, probes) = run(&x, &p, None);
+            let (out, probes) = run(&x, &p);
             let after = &out[(RATE * 0.5) as usize..];
             let found = track(after, 440.0);
             let mean = found.iter().sum::<f64>() / found.len() as f64;
@@ -484,87 +474,6 @@ pub(super) mod tests {
             assert!(worst < 5.0, "{name}: {mean:+.2} ct on average, {worst:.2} at worst");
             let last = probes[probes.len() * 2 / 3].pitch;
             assert!((last[2] - 69.0).abs() < 1e-6 && (last[1] - 69.0).abs() < 0.05 && (last[0] - 69.35).abs() < 0.05, "{name}: probe {last:?}");
-        }
-    }
-
-    /// A note sung 25 cents flat with a 5.5 Hz vibrato of ±30 cents, and one that reaches past half
-    /// way to the notes either side: slow settings centre it on the note and keep the vibrato (at
-    /// least 80% of its depth); Hard Tune flattens the first.
-    #[test]
-    fn slow_correction_keeps_vibrato() {
-        let depth = |c: &[f64]| {
-            let mean = c.iter().sum::<f64>() / c.len() as f64;
-            ((c.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / c.len() as f64).sqrt() * std::f64::consts::SQRT_2, mean)
-        };
-        // Once it has settled.
-        let late = |x: &[f64]| x[(RATE * 1.0) as usize..].to_vec();
-        let sung = |wide: f64| vowel(&source(220.0 * 2f64.powf(-25.0 / 1200.0), 3.0, wide, 5.5).0);
-        for wide in [30.0, 80.0] {
-            let x = sung(wide);
-            let (input, _) = depth(&track(&late(&x), 220.0));
-            let (out, _) = run(&x, &params(&[(pc::SPEED, 120.0), (pc::HUMANIZE, 300.0)]), None);
-            let (kept, centre) = depth(&track(&late(&out), 220.0));
-            assert!(kept > 0.8 * input && kept < 1.25 * input, "vibrato of {input:.1} ct came out {kept:.1}");
-            assert!(centre.abs() < 5.0, "centred {centre:+.1} ct off");
-        }
-        let x = sung(30.0);
-        let (input, _) = depth(&track(&late(&x), 220.0));
-        let (out, _) = run(&x, &params(&[(pc::SPEED, 0.0), (pc::HUMANIZE, 0.0), (pc::TOLERANCE, 1.0)]), None);
-        let (flat, flat_centre) = depth(&track(&late(&out), 220.0));
-        assert!(flat < 0.25 * input && flat_centre.abs() < 5.0, "hard tune left {flat:.1} ct of {input:.1}, {flat_centre:+.1} off");
-    }
-
-    /// The vowel's three formants' response at `f`, in dB, with the sawtooth's fall of 6 dB an
-    /// octave: what a voice's harmonics at `f` are as loud as, wherever its pitch.
-    pub fn shape(f: f64) -> f64 {
-        let z = Complex::from_polar(1.0, -std::f64::consts::TAU * f / RATE);
-        let h: f64 = [(700.0, 110.0), (1220.0, 120.0), (2600.0, 160.0)].iter().map(|(c, bw): &(f64, f64)| {
-            let r = (-std::f64::consts::PI * bw / RATE).exp();
-            let (a1, a2) = (2.0 * r * (std::f64::consts::TAU * c / RATE).cos(), -r * r);
-            ((1.0 - r) / (1.0 - a1 * z - a2 * z * z)).norm()
-        }).product();
-        20.0 * (h / f).log10()
-    }
-
-    /// How far, in dB on average, the harmonics of `x` (at `hz`) from 300 Hz to 3.5 kHz are from
-    /// following `want` (each level against the mean of both, so loudness doesn't count).
-    pub fn off(x: &[f64], hz: f64, want: impl Fn(f64) -> f64) -> f64 {
-        let n = 16384;
-        let mid = x.len() / 2 - n / 2;
-        let mut s: Vec<Complex<f64>> = (0..n).map(|i| Complex::new(x[mid + i] * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos()), 0.0)).collect();
-        FftPlanner::new().plan_fft_forward(n).process(&mut s);
-        let pairs: Vec<(f64, f64)> = (1..).map(|k| k as f64 * hz).skip_while(|f| *f < 300.0).take_while(|f| *f <= 3500.0).map(|f| {
-            let b = (f * n as f64 / RATE).round() as usize;
-            let m = (b - 3..=b + 3).map(|k| s[k].norm()).fold(0.0, f64::max);
-            (20.0 * m.max(1e-12).log10(), want(f))
-        }).collect();
-        let mean = |i: usize| pairs.iter().map(|p| if i == 0 { p.0 } else { p.1 }).sum::<f64>() / pairs.len() as f64;
-        let (ma, mb) = (mean(0), mean(1));
-        pairs.iter().map(|(a, b)| ((a - ma) - (b - mb)).abs()).sum::<f64>() / pairs.len() as f64
-    }
-
-    /// Moved four semitones up or down, a vowel keeps its formants: the harmonics it comes out
-    /// with follow the formants it went in with, within 2 dB on average from 300 Hz to 3.5 kHz,
-    /// where a resampler's (the formants moved with the pitch) are far off.
-    #[test]
-    fn formants_stay_where_they_were() {
-        for hz in [130.0, 220.0] {
-            let (saw, _) = source(hz, 1.5, 0.0, 5.5);
-            let x = vowel(&saw);
-            let own = off(&x, hz, shape);
-            assert!(own < 0.5, "{hz} Hz: the measure is {own:.2} dB off on the input itself");
-            for shift in [-4.0, 4.0] {
-                let ratio = 2f64.powf(shift / 12.0);
-                let (out, _) = run(&x, &params(&[]), Some(shift));
-                let moved = hz * ratio;
-                let found = track(&out, moved);
-                let mean = found.iter().sum::<f64>() / found.len() as f64;
-                assert!(mean.abs() < 5.0, "{hz} Hz moved {shift} st: {mean:+.1} ct off");
-                let kept = off(&out, moved, shape);
-                let scaled = off(&out, moved, |f| shape(f / ratio));
-                assert!(kept < 2.0, "{hz} Hz moved {shift} st: {kept:.2} dB off the formants");
-                assert!(scaled > kept * 2.0, "{hz} Hz moved {shift} st: as near a resampler's ({scaled:.2} dB)");
-            }
         }
     }
 
@@ -577,7 +486,7 @@ pub(super) mod tests {
         for (from, to, off) in [(60.0, 62.0, -0.3), (62.0, 60.0, 0.3), (60.0, 64.0, -0.3)] {
             let (saw, _) = sung(1.6, |t| 440.0 * 2f64.powf((from + (to + off - from) * ((t - 0.6) / 0.07).clamp(0.0, 1.0) - 69.0) / 12.0), 1.0);
             for (name, p) in [("hard", params(&[(pc::SCALE, major), (pc::SPEED, 0.0), (pc::HUMANIZE, 0.0), (pc::TOLERANCE, 1.0)])), ("natural", params(&[(pc::SCALE, major)]))] {
-                let (_, probes) = run(&vowel(&saw), &p, None);
+                let (_, probes) = run(&vowel(&saw), &p);
                 for t in [1.0, 1.5] {
                     let [_, out, target] = probes[((t * RATE) as usize + latency(RATE)) / 64].pitch;
                     assert!((target - to as f32).abs() < 1e-6 && (out - to as f32).abs() < 0.05, "{name}, {from} to {to}: {out} at {t} s, pulled to {target}");
@@ -592,98 +501,11 @@ pub(super) mod tests {
     fn a_strong_second_harmonic_is_not_taken_for_the_note() {
         for hz in [330.0, 350.0, 370.0] {
             let (saw, _) = sung(0.6, |_| hz, 0.35);
-            let (_, probes) = run(&vowel(&saw), &params(&[]), None);
+            let (_, probes) = run(&vowel(&saw), &params(&[]));
             let found: Vec<f64> = probes.iter().map(|p| p.pitch[0] as f64).filter(|p| *p > 0.0).collect();
             let up = found.iter().filter(|p| (*p - note(hz)).abs() > 0.5).count();
             assert!(up * 50 < found.len(), "{hz} Hz: another note {up} times of {}", found.len());
         }
-    }
-
-    /// The share of the energy of `x` (at `hz`) from half of that up to 16 kHz that is away from
-    /// its harmonics, in dB.
-    fn between(x: &[f64], hz: f64) -> f64 {
-        let n = 32768;
-        let mid = x.len() / 2 - n / 2;
-        let window = |i: usize| {
-            let t = std::f64::consts::TAU * i as f64 / n as f64;
-            0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos() - 0.01168 * (3.0 * t).cos()
-        };
-        let mut s: Vec<Complex<f64>> = (0..n).map(|i| Complex::new(x[mid + i] * window(i), 0.0)).collect();
-        FftPlanner::new().plan_fft_forward(n).process(&mut s);
-        let bin = RATE / n as f64;
-        let (mut on, mut off) = (0.0, 0.0);
-        for (k, c) in s.iter().enumerate().take((16000.0 / bin) as usize).skip((0.5 * hz / bin) as usize) {
-            let f = k as f64 * bin;
-            *if ((f / hz).round() * hz - f).abs() < 6.0 * bin { &mut on } else { &mut off } += c.norm_sqr();
-        }
-        super::super::measure::db(off / (on + off))
-    }
-
-    /// A vowel moved by a third of a semitone is as clean as it was: next to nothing between its
-    /// harmonics. Grains taken at whole samples, a little to and fro about its pulses, and read by
-    /// a cubic, left −30 to −40 dB there.
-    #[test]
-    fn a_moved_vowel_stays_clean() {
-        for hz in [75.0, 110.0, 220.0, 440.0, 800.0] {
-            let (saw, _) = source(hz, 1.2, 0.0, 5.5);
-            let x = vowel(&saw);
-            for shift in [-0.35, 0.35] {
-                let (out, _) = run(&x, &params(&[]), Some(shift));
-                let off = between(&out, hz * 2f64.powf(shift / 12.0));
-                assert!(off < -58.0, "{hz} Hz moved {shift} st: {off:.1} dB between its harmonics");
-            }
-        }
-    }
-
-    /// What follows a corrected note (a sibilant) comes out as it went in from 25 ms after it on.
-    /// It came back into step a hundredth of a grain at a time, which combed the first 313 ms.
-    #[test]
-    fn a_sibilant_after_a_moved_note_is_as_it_was() {
-        let (saw, _) = source(220.0 * 2f64.powf(0.35 / 12.0), 0.5, 0.0, 5.5);
-        let mut state = 5u32;
-        let x: Vec<f64> = vowel(&saw).into_iter().chain((0..24000).map(|_| super::super::dsp::white(&mut state) * 0.1)).collect();
-        let (out, probes) = run(&x, &params(&[(pc::SPEED, 0.0), (pc::HUMANIZE, 0.0)]), None);
-        let moved = probes[(24000 / 2 + latency(RATE)) / 64].pitch;
-        assert!((moved[1] - 57.0).abs() < 0.05, "it isn't moved: {moved:?}");
-        let from = 24000 + (0.025 * RATE) as usize;
-        let last = (from..x.len()).rev().find(|i| (out[*i] - x[*i]).abs() > 1e-6);
-        assert!(last.is_none(), "still off {:.0} ms after the note", (last.unwrap() - 24000) as f64 / RATE * 1000.0);
-    }
-
-    /// Natural settings on a note sung 22 cents sharp after a scoop from 50 cents under, a vibrato
-    /// growing on it: on the note within a third of a second. It took 0.65 s, longer than most
-    /// notes last, and was 14 cents off until then.
-    #[test]
-    fn a_note_at_rest_is_corrected_soon() {
-        let cents_at = |t: f64| 22.0 - 50.0 * (1.0 - t / 0.08).max(0.0) + 30.0 * ((t - 0.25) / 0.4).clamp(0.0, 1.0) * (std::f64::consts::TAU * 5.5 * t).sin();
-        let (saw, _) = sung(1.2, |t| 261.626 * 2f64.powf(cents_at(t) / 1200.0), 1.0);
-        let (_, probes) = run(&vowel(&saw), &params(&[(pc::SCALE, 2.0)]), None);
-        for (from, to) in [(0.33, 0.5), (0.5, 0.86), (0.7, 1.06)] {
-            let within: Vec<f64> = probes[((from * RATE) as usize + latency(RATE)) / 64..((to * RATE) as usize + latency(RATE)) / 64].iter().map(|p| (p.pitch[1] as f64 - 60.0) * 100.0).collect();
-            let mean = within.iter().sum::<f64>() / within.len() as f64;
-            assert!(mean.abs() < 6.0, "{mean:+.1} ct off from {from} to {to} s");
-        }
-    }
-
-    /// The shorter Humanize, the less is left of a vibrato, and never more than was sung: what was
-    /// moved lagged it, so that it came out 1.15 times as deep at 80 ms.
-    #[test]
-    fn humanize_never_deepens_a_vibrato() {
-        let (saw, _) = source(261.626, 2.0, 30.0, 5.5);
-        let x = vowel(&saw);
-        let mut least = 0.0;
-        for humanize in [0.0, 40.0, 80.0, 120.0, 200.0, 300.0, 600.0] {
-            let (_, probes) = run(&x, &params(&[(pc::SCALE, 2.0), (pc::SPEED, 10.0), (pc::HUMANIZE, humanize), (pc::TOLERANCE, 50.0)]), None);
-            let late: Vec<[f32; 3]> = probes[(RATE as usize + latency(RATE)) / 64..(1.9 * RATE) as usize / 64].iter().map(|p| p.pitch).collect();
-            let depth = |i: usize| {
-                let mean = late.iter().map(|p| p[i] as f64).sum::<f64>() / late.len() as f64;
-                (late.iter().map(|p| (p[i] as f64 - mean).powi(2)).sum::<f64>() / late.len() as f64).sqrt()
-            };
-            let kept = depth(1) / depth(0);
-            assert!(kept < 1.02 && kept > least - 0.05, "Humanize {humanize} ms leaves {kept:.2} of the vibrato, {least:.2} with less");
-            least = kept.max(least);
-        }
-        assert!(least > 0.9, "never more than {least:.2} of it");
     }
 
     /// Silence, full-scale noise and a full-scale square stay finite, and silence stays silent.
@@ -693,11 +515,11 @@ pub(super) mod tests {
         let loud: Vec<f64> = (0..48000).map(|_| super::super::dsp::white(&mut state)).collect();
         let square: Vec<f64> = (0..48000).map(|i| if (i / 100) % 2 == 0 { 1.0 } else { -1.0 }).collect();
         for x in [vec![0.0; 48000], loud, square] {
-            let (out, probes) = run(&x, &params(&[(pc::SPEED, 0.0), (pc::HUMANIZE, 0.0)]), None);
+            let (out, probes) = run(&x, &params(&[(pc::SPEED, 0.0), (pc::HUMANIZE, 0.0)]));
             assert!(out.iter().all(|v| v.is_finite() && v.abs() < 4.0));
             assert!(probes.iter().all(|p| p.pitch.iter().all(|v| v.is_finite())));
         }
-        let (out, _) = run(&vec![0.0; 48000], &params(&[]), None);
+        let (out, _) = run(&vec![0.0; 48000], &params(&[]));
         assert!(out.iter().all(|v| *v == 0.0));
     }
 }

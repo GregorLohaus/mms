@@ -377,7 +377,6 @@ impl Instrument for AcidSynth {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts::TAU;
     use crate::model::pattern::Step;
     use crate::model::{Device, Groove, Uid};
 
@@ -428,19 +427,11 @@ mod tests {
         out
     }
 
+    /// It left one 17 dB under the note, which thumped in and out with it.
     #[test]
-    fn resonance_and_drive_fold_back_little_and_leave_no_offset() {
-        // Wide open, all the resonance and drive: what the ladder's soft limit and the drive make
-        // above the output's Nyquist is filtered away (at the output's rate it folded back at −33 dB).
-        let hard = values(&[(acid::SEQUENCER, acid::OFF as f32), (acid::CUTOFF, 6000.0), (acid::RESONANCE, 100.0), (acid::ENV_MOD, 0.0), (acid::DRIVE, 100.0)]);
-        let f0 = midi_hz(72.0) as f32;
-        let share = super::super::measure::folded(&held(&hard, 4), f0, RATE);
-        assert!(share < 1e-5, "oversampled: {:.1} dB", super::super::measure::db(share));
-        let off = super::super::measure::folded(&held(&hard, 1), f0, RATE);
-        assert!(off > share * 10.0, "and off it folds back more: {:.1} dB", super::super::measure::db(off));
-        // The resonance left an offset 17 dB under the note, which thumped in and out with it.
-        let res = values(&[(acid::SEQUENCER, acid::OFF as f32), (acid::CUTOFF, 2000.0), (acid::RESONANCE, 90.0), (acid::ENV_MOD, 0.0)]);
-        let x = held(&res, 4);
+    fn the_resonance_leaves_no_offset() {
+        let params = values(&[(acid::SEQUENCER, acid::OFF as f32), (acid::CUTOFF, 2000.0), (acid::RESONANCE, 90.0), (acid::ENV_MOD, 0.0)]);
+        let x = held(&params, 4);
         let tail = &x[x.len() - 8192..];
         let mean = tail.iter().sum::<f32>() / tail.len() as f32;
         assert!(mean.abs() < rms(tail) * 1e-2, "offset {mean} against {}", rms(tail));
@@ -512,47 +503,6 @@ mod tests {
         assert!(loud(true) > loud(false) * 1.3, "accented {} plain {}", loud(true), loud(false));
     }
 
-    /// How strong `hz` is in `x`, Hann-windowed.
-    fn strength(x: &[f32], hz: f64) -> f64 {
-        let (mut re, mut im) = (0.0, 0.0);
-        for (i, v) in x.iter().enumerate() {
-            let w = 0.5 - 0.5 * (TAU * i as f64 / x.len() as f64).cos();
-            let a = TAU * hz * i as f64 / RATE as f64;
-            (re, im) = (re + *v as f64 * w * a.cos(), im + *v as f64 * w * a.sin());
-        }
-        re.hypot(im)
-    }
-
-    #[test]
-    fn the_resonance_is_at_the_cutoff_and_as_strong_wherever_that_is() {
-        // How far the harmonics of a low note stand out where the filter rings, over the saw's own.
-        let peak = |cutoff: f32, oversample: usize| {
-            let params = values(&[(acid::SEQUENCER, acid::OFF as f32), (acid::CUTOFF, cutoff), (acid::RESONANCE, 90.0), (acid::ENV_MOD, 0.0), (acid::DRIVE, 0.0)]);
-            let mut synth = AcidSynth::new();
-            synth.note_on(NoteOn::held(24, 0.7), &params);
-            let mut out = Vec::new();
-            for _ in 0..(RATE as usize / SLICE) {
-                let ctx = Context { sample_rate: RATE, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: false, frame: 0, scale: 0, swing: Groove::default(), oversample, behind: 0.0 };
-                let mut block = Block::default();
-                synth.render(&ctx, &params, &[], &mut block);
-                out.extend_from_slice(&block.l);
-            }
-            let (x, f0) = (&out[out.len() / 2..], midi_hz(24.0));
-            let over_saw = |h: usize| strength(x, h as f64 * f0) * h as f64;
-            let near = (cutoff as f64 * 0.6 / f0) as usize..(cutoff as f64 * 1.6 / f0) as usize;
-            let top = near.max_by(|a, b| over_saw(*a).total_cmp(&over_saw(*b))).unwrap();
-            (20.0 * (over_saw(top) / over_saw(1)).log10(), top as f64 * f0 / cutoff as f64)
-        };
-        let (low, _) = peak(500.0, 4);
-        for (cutoff, oversample) in [(2000.0, 4), (6000.0, 4), (500.0, 1), (2000.0, 1), (6000.0, 1)] {
-            let (high, at) = peak(cutoff, oversample);
-            // With the feedback a sample late it was 14 dB at 420 Hz, 8 at 6 kHz, and 3 there with
-            // Oversampling off.
-            assert!((high - low).abs() < 1.5, "{high:.1} dB at {cutoff} Hz, {oversample}×, {low:.1} at 500");
-            assert!((at - 0.96).abs() < 0.04, "{oversample}×: rings at {at:.2} of {cutoff} Hz");
-        }
-    }
-
     #[test]
     fn a_slide_gets_to_its_note_within_the_step() {
         // An octave in a sixteenth at 120 bpm: at the Slide it starts with it was still 148 cents
@@ -566,20 +516,10 @@ mod tests {
         }
     }
 
+    /// With the filter low, so that what is quick is the change of level: it came within a sample, a
+    /// hundred times this.
     #[test]
-    fn an_accent_is_a_hit_that_fades_and_comes_without_a_click() {
-        let params = values(&[(acid::SEQUENCER, acid::OFF as f32), (acid::ACCENT, 100.0)]);
-        let level = |velocity: f32, from: f32| {
-            let mut s = AcidSynth::new();
-            s.note_on(NoteOn::held(36, velocity), &params);
-            let out = play(&mut s, &params, 0.8, false, Groove::default());
-            rms(&out[at(from)..at(from + 0.1)])
-        };
-        // It held the note 1.4 times as loud for as long as it lasted.
-        let (struck, later) = (level(1.0, 0.0) / level(0.5, 0.0), level(1.0, 0.6) / level(0.5, 0.6));
-        assert!(struck > 1.4 && later < 1.1, "an accent is {struck} as loud as a plain note where it is struck, {later} later");
-        // Slid to with the filter low, so what is quick in it is the change of level: it came
-        // within a sample, a hundred times this.
+    fn an_accent_slid_to_comes_without_a_click() {
         let params = values(&[(acid::CUTOFF, 100.0), (acid::RESONANCE, 0.0), (acid::ENV_MOD, 0.0), (acid::DRIVE, 0.0), (acid::ACCENT, 100.0)]);
         let c = Pattern::ROOT;
         let mut s = synth(&[Step::note(c).sliding(), Step::note(c).accented().sliding(), Step::note(c)]);

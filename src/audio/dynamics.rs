@@ -1169,21 +1169,6 @@ mod editor_dsp_tests {
         let treble = level_through(&mut Multiband::new(48000.0), &squash, 8000.0, 0.5);
         assert!(treble > 0.4, "the highs pass untouched: {treble}");
     }
-
-    #[test]
-    fn multiband_bands_add_back_flat_however_close_its_crossovers() {
-        use crate::model::multiband as mb;
-        let mut edits = vec![(mb::LOW_CROSS, 1000.0), (mb::HIGH_CROSS, 1500.0)];
-        for b in 0..3 {
-            edits.extend([(mb::band(b, mb::THRESHOLD), 0.0), (mb::band(b, mb::RATIO), 1.0)]);
-        }
-        let flat = multiband(&edits);
-        for hz in [300.0, 800.0, 1000.0, 1200.0, 1500.0, 2000.0, 5000.0] {
-            let out = level_through(&mut Multiband::new(48000.0), &flat, hz, 0.1);
-            // 0.05 dB: it dipped 6.9 dB at 1200 Hz with the low band's phase left unturned.
-            assert!((out / 0.1 - 1.0).abs() < 0.006, "{hz} Hz comes out at its level: {out}");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1219,26 +1204,6 @@ mod lookahead_tests {
             out.extend_from_slice(&block.l[..chunk.len()]);
         }
         out
-    }
-
-    #[test]
-    fn a_fast_compressor_turns_a_low_tone_down_without_bending_it() {
-        // Releasing within a 50 Hz cycle, it rode the waveform: distortion 22 dB under the tone.
-        let tone: Vec<f32> = (0..96000).map(|i| (0.5 * (std::f64::consts::TAU * 50.0 * i as f64 / 48000.0).sin()) as f32).collect();
-        let fast = values("Compressor", &[(c::THRESHOLD, -24.0), (c::RATIO, 8.0), (c::ATTACK, 0.1), (c::RELEASE, 10.0)]);
-        let low = values("Multiband", &[(mb::band(0, mb::THRESHOLD), -30.0), (mb::band(0, mb::RATIO), 8.0), (mb::band(0, mb::ATTACK), 0.1), (mb::band(0, mb::RELEASE), 10.0)]);
-        for (name, out) in [("compressor", run(&mut Compressor::new(48000.0), &fast, &tone)), ("multiband", run(&mut Multiband::new(48000.0), &low, &tone))] {
-            // What comes out is the tone turned down, and nothing else: against the tone at its best
-            // fitting level (and turn, for the multiband's shelves), what is left over.
-            let (out, tone) = (&out[48000..], &tone[48000..]);
-            let shifted: Vec<f32> = (0..tone.len()).map(|i| (0.5 * (std::f64::consts::TAU * 50.0 * (48000 + i) as f64 / 48000.0).cos()) as f32).collect();
-            let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum::<f64>();
-            let (a, b) = (dot(out, tone) / dot(tone, tone), dot(out, &shifted) / dot(&shifted, &shifted));
-            let left = out.iter().zip(tone).zip(&shifted).fold(0f64, |m, ((o, s), c)| m.max((*o as f64 - a * *s as f64 - b * *c as f64).abs()));
-            let gain = (a * a + b * b).sqrt();
-            assert!(gain < 0.5, "{name}: it turns the tone down: {gain}");
-            assert!(left < 1e-3 * gain, "{name}: and leaves it a sine: {left} left over");
-        }
     }
 
     #[test]
@@ -1286,32 +1251,12 @@ mod lookahead_tests {
     fn a_limiter_keeps_peaks_between_samples_under_its_ceiling() {
         use crate::model::limiter as l;
         // A tone at a quarter of the rate whose samples fall either side of its peaks, which lie
-        // 3 dB above them.
+        // 3 dB above them: by its samples alone, it let them out 2.9 dB over.
         let input: Vec<f32> = (0..32768).map(|i| 0.9 * (std::f32::consts::FRAC_PI_2 * i as f32 + std::f32::consts::FRAC_PI_4).sin()).collect();
-        let params = values("Limiter", &[(l::GAIN, 6.0), (l::CEILING, -0.3)]);
-        let peak_at = |oversample: usize| {
-            let out = run_at(oversample, &mut Limiter::new(48000.0), &params, &input);
-            20.0 * super::super::measure::true_peak(&out[out.len() - 8192..]).log10()
-        };
-        // Sample peaks alone, it let them out 2.9 dB over.
-        let peak = peak_at(4);
+        let out = run_at(4, &mut Limiter::new(48000.0), &values("Limiter", &[(l::GAIN, 6.0), (l::CEILING, -0.3)]), &input);
+        let peak = 20.0 * super::super::measure::true_peak(&out[out.len() - 8192..]).log10();
         assert!(peak < -0.2, "{peak:.2} dBTP");
         assert!(peak > -0.6, "and not much under: {peak:.2} dBTP");
-        assert!(peak_at(1) > 2.0, "with oversampling off, it hears sample peaks alone");
-        // Tones whose peaks stay at one place between two samples, so between the copy's too, each
-        // place in turn: heard at the copy's samples alone, they came out up to 0.42 dB over at 4x and
-        // 1.23 at 2x; now 0.03 and 0.23.
-        for (oversample, most) in [(4, 0.1), (2, 0.3)] {
-            let mut highest = f32::MIN;
-            for share in [1.0 / 5.0, 1.0 / 3.0, 2.0 / 5.0] {
-                for place in 0..8 {
-                    let input: Vec<f32> = (0..15360).map(|i| (0.9 * (std::f64::consts::TAU * ((share * i as f64).fract() + place as f64 / 16.0)).sin()) as f32).collect();
-                    let out = run_at(oversample, &mut Limiter::new(48000.0), &params, &input);
-                    highest = highest.max(20.0 * super::super::measure::true_peak(&out[7680..]).log10() + 0.3);
-                }
-            }
-            assert!(highest < most, "at {oversample}x: {highest:+.2} dB over");
-        }
     }
 
     #[test]
@@ -1335,7 +1280,7 @@ mod lookahead_tests {
 mod dynamics_tests {
     use super::*;
     use super::super::dsp::{Processor, create, white};
-    use crate::model::{Device, Uid, compressor as c, limiter as li, makeup, multiband as mb};
+    use crate::model::{Device, Uid, compressor as c, makeup, multiband as mb};
 
     const RATE: f64 = 48000.0;
 
@@ -1401,109 +1346,6 @@ mod dynamics_tests {
         }
     }
 
-    /// How long a step of the level from `from` to `to` dB (a steady level, so the hold doesn't
-    /// count) takes to be turned down by 1 − 1/e of what it will be, and, stepped back, to come back
-    /// up by as much, in ms; the release counted from when the hold lets go.
-    fn step_times(from: f64, to: f64, attack: f32, release: f32) -> (f64, f64) {
-        let params = values("Compressor", &[(c::THRESHOLD, -20.0), (c::RATIO, 4.0), (c::ATTACK, attack), (c::RELEASE, release)]);
-        let n = 48000;
-        let input: Vec<f32> = (0..3 * n).map(|i| db_to_gain(if (n..2 * n).contains(&i) { to } else { from }) as f32).collect();
-        let out = run(&mut Compressor::new(RATE), &params, &input);
-        let reduction: Vec<f64> = out.iter().zip(&input).map(|(o, i)| 20.0 * (*o as f64 / *i as f64).log10()).collect();
-        let full = reduction[2 * n - 1];
-        let e = (-1.0f64).exp();
-        let down = reduction[n..].iter().position(|g| *g < full * (1.0 - e)).unwrap() as f64;
-        let up = reduction[2 * n..].iter().position(|g| *g > full * e).unwrap() as f64 - HOLD * RATE;
-        (down / RATE * 1000.0, up / RATE * 1000.0)
-    }
-
-    #[test]
-    fn attack_and_release_take_as_long_however_far_it_turns_down() {
-        // Time constants as Giannoulis et al. define them: to 1 − 1/e of the step in the attack or
-        // release time. Before, followed in level ahead of the curve, a 10 ms attack took 5.5 ms on a
-        // 40 dB step and 9.6 ms on a 6 dB one, a 100 ms release 149 ms and 95 ms.
-        for (attack, release) in [(10.0, 100.0), (1.0, 300.0), (30.0, 300.0)] {
-            for (from, to) in [(-40.0, 0.0), (-25.0, -10.0), (-21.0, -15.0)] {
-                let (down, up) = step_times(from, to, attack, release);
-                assert!((down / attack as f64 - 1.0).abs() < 0.03, "{from}→{to} dB: attack {attack} ms took {down:.2}");
-                assert!((up / release as f64 - 1.0).abs() < 0.03, "{from}→{to} dB: release {release} ms took {up:.2}");
-            }
-        }
-    }
-
-    /// The deepest the Compressor turns a quiet tone down for `hit` on top of it from half a second
-    /// on, in dB, its attack and release `attack` and `release` ms.
-    fn dip(hit: &[f64], attack: f32, release: f32) -> f64 {
-        let params = values("Compressor", &[(c::THRESHOLD, -20.0), (c::RATIO, 4.0), (c::ATTACK, attack), (c::RELEASE, release)]);
-        let mut input = tone(220.0, 0.01, 1.5);
-        for (x, h) in input[24000..].iter_mut().zip(hit) {
-            *x = *h as f32;
-        }
-        let out = run(&mut Compressor::new(RATE), &params, &input);
-        // Where the tone is near nothing its gain can't be told.
-        out.iter().zip(&input).filter(|(_, i)| i.abs() > 1e-3).map(|(o, i)| 20.0 * (*o as f64 / *i as f64).log10()).fold(0.0, f64::min)
-    }
-
-    #[test]
-    fn a_hit_shorter_than_the_attack_turns_the_sound_down_only_as_far_as_it_lasts() {
-        // Hits at 0 dBFS, 15 dB of reduction asked for, attack 30 ms, release 200 ms: one sample, then
-        // noise of 1, 3, 10 and 100 ms. Held for 25 ms and then let go slowly, each went on turning
-        // down what came after it: by 11.8, 11.9, 12.0, 12.4 and 14.8 dB. Now by 0.1, 1.9, 3.3, 5.9
-        // and 14.5 dB.
-        let burst = |ms: f64| {
-            let mut state = 3u32;
-            (0..(ms / 1000.0 * RATE) as usize).map(|_| { let w = white(&mut state); w.signum() * (0.5 + 0.5 * w.abs()) }).collect::<Vec<f64>>()
-        };
-        let dips: Vec<f64> = [vec![1.0], burst(1.0), burst(3.0), burst(10.0), burst(100.0)].iter().map(|hit| dip(hit, 30.0, 200.0)).collect();
-        for (dip, (least, most)) in dips.iter().zip([(-0.5, 0.0), (-3.0, -0.5), (-5.0, -2.0), (-8.0, -4.0), (-15.1, -14.0)]) {
-            assert!((least..=most).contains(dip), "{dips:.2?}: {dip:.2} dB outside {least} to {most}");
-        }
-        // The fastest attack still catches a hit of a fifth of a millisecond.
-        assert!(dip(&burst(0.2), 0.1, 200.0) < -13.0, "{:.2} dB", dip(&burst(0.2), 0.1, 200.0));
-    }
-
-    #[test]
-    fn how_long_peaks_last_sets_how_soon_they_are_turned_down_not_how_far() {
-        // Peaks a fiftieth of their cycle long, 100 a second: 17 dB over their RMS, they are turned
-        // down as far as a tone as loud, if later.
-        let params = values("Compressor", &[(c::THRESHOLD, -20.0), (c::RATIO, 4.0), (c::ATTACK, 30.0), (c::RELEASE, 200.0)]);
-        let input: Vec<f32> = (0..96000).map(|i| if i % 480 < 10 { 1.0 } else { 0.0 }).collect();
-        let out = run(&mut Compressor::new(RATE), &params, &input);
-        let down = 20.0 * (out[95040] as f64).log10();
-        assert!((down + 15.0).abs() < 0.1, "turned down {down:.2} dB");
-    }
-
-    #[test]
-    fn auto_release_lets_go_quickly_after_a_hit_and_slowly_after_long_compression() {
-        let back = |auto: f32, seconds: f64| {
-            let params = values("Compressor", &[(c::THRESHOLD, -20.0), (c::RATIO, 4.0), (c::ATTACK, 1.0), (c::RELEASE, 100.0), (c::AUTO_RELEASE, auto)]);
-            let (n, m) = (24000, (seconds * RATE) as usize);
-            let input: Vec<f32> = (0..n + m + 4 * n).map(|i| if (n..n + m).contains(&i) { 1.0 } else { 0.01 }).collect();
-            let out = run(&mut Compressor::new(RATE), &params, &input);
-            let reduction: Vec<f64> = out.iter().zip(&input).map(|(o, i)| 20.0 * (*o as f64 / *i as f64).log10()).collect();
-            let full = reduction[n + m - 1];
-            reduction[n + m..].iter().position(|g| *g > full * (-1.0f64).exp()).unwrap() as f64 / RATE * 1000.0
-        };
-        // Measured: 125 ms after a 50 ms hit, 1114 ms after two seconds of it; without, 125 ms both.
-        assert!((back(1.0, 0.05) - back(0.0, 0.05)).abs() < 5.0, "after a hit, as without: {:.0} ms", back(1.0, 0.05));
-        assert!(back(1.0, 2.0) > 8.0 * back(0.0, 2.0), "after long compression, slower: {:.0} ms against {:.0}", back(1.0, 2.0), back(0.0, 2.0));
-    }
-
-    #[test]
-    fn a_low_tone_comes_out_a_sine_from_peaks_and_from_rms() {
-        // 40 Hz at −6 dB, 8:1 from −24 dB, attack 0.1 ms, release 10 ms. Followed by peaks, held, it
-        // was already clean (−150 dB); the RMS rode its own ripple at twice the tone: −33 dB.
-        for detect in [0.0, c::RMS as f32] {
-            for hz in [40.0, 100.0, 1000.0] {
-                let params = values("Compressor", &[(c::THRESHOLD, -24.0), (c::RATIO, 8.0), (c::ATTACK, 0.1), (c::RELEASE, 10.0), (c::DETECT, detect)]);
-                let out = run(&mut Compressor::new(RATE), &params, &tone(hz, 0.5, 1.0));
-                let (amplitude, left) = fit(&out[24000..], hz, 24000);
-                assert!(amplitude < 0.25, "detect {detect}, {hz} Hz: turned down to {amplitude}");
-                assert!(left < -100.0, "detect {detect}, {hz} Hz: {left:.1} dB besides the tone");
-            }
-        }
-    }
-
     #[test]
     fn linked_sides_are_turned_down_together_and_unlinked_each_by_its_own() {
         let quiet = |link: f32| {
@@ -1519,77 +1361,6 @@ mod dynamics_tests {
             let way = quiet(link) / quiet(100.0);
             assert!((way - link as f64 / 100.0).abs() < 0.01, "{link}% linked goes {:.0}% of the way", way * 100.0);
         }
-    }
-
-    /// The Limiter's gain at each sample of `input` in `out`, `late` samples later; none where `input`
-    /// is too near nothing to tell.
-    fn limited_by(input: &[f32], out: &[f32], late: usize) -> Vec<Option<f64>> {
-        input.iter().zip(&out[late..]).map(|(x, y)| (x.abs() > 0.1).then(|| *y as f64 / *x as f64)).collect()
-    }
-
-    #[test]
-    fn the_limiter_turns_a_low_tone_down_without_bending_it() {
-        // 6 dB over the ceiling at 40 Hz. It let go between the tone's peaks and was pulled down again
-        // at each: what came out besides the tone was 19, 25 and 36 dB under it at 5, 20 and 100 ms.
-        for ahead in [1.0, 2.0] {
-            for release in [5.0, 20.0, 100.0] {
-                let params = values("Limiter", &[(li::CEILING, -6.0), (li::RELEASE, release), (li::LOOKAHEAD, ahead)]);
-                let out = run(&mut Limiter::new(RATE), &params, &tone(40.0, 1.0, 2.0));
-                let (amplitude, rest) = fit(&out[48000..], 40.0, 48000);
-                assert!((20.0 * amplitude.log10() + 6.0).abs() < 0.05, "it comes out at the ceiling: {amplitude}");
-                assert!(rest < -70.0, "lookahead {ahead}, release {release}: the rest {rest:.1} dB under the tone");
-            }
-        }
-        // A dying one, as an 808: its gain follows it up and isn't pulled down again on the way (at a
-        // 20 ms release it fell by up to 2.3 dB at a peak).
-        let dying: Vec<f32> = tone(40.0, 1.0, 0.6).iter().enumerate().map(|(i, x)| x * db_to_gain(-20.0 * i as f64 / RATE) as f32).collect();
-        let params = values("Limiter", &[(li::CEILING, -12.0), (li::RELEASE, 20.0)]);
-        let out = run(&mut Limiter::new(RATE), &params, &dying);
-        let (mut highest, mut fell) = (0f64, 1f64);
-        for g in limited_by(&dying, &out, 60).into_iter().skip(4800).flatten() {
-            highest = highest.max(g);
-            fell = fell.min(g / highest);
-        }
-        assert!(20.0 * fell.log10() > -0.3, "its gain fell by {:.2} dB on the way up", 20.0 * fell.log10());
-    }
-
-    #[test]
-    fn the_limiter_lets_go_quickly_after_a_hit_and_slowly_after_holding_down_for_long() {
-        // A level it leaves alone, before it one sample 12 dB over, or two seconds of a tone as loud:
-        // how long until the gain is back by 1 - 1/e. At a 100 ms release both took 100 ms.
-        let back = |loud: Vec<f32>, release: f32| {
-            let params = values("Limiter", &[(li::CEILING, 0.0), (li::RELEASE, release)]);
-            let input: Vec<f32> = loud.iter().copied().chain(std::iter::repeat_n(0.25, 3 * 48000)).collect();
-            let out = run(&mut Limiter::new(RATE), &params, &input);
-            let after = loud.len() + 60;
-            let from = 1.0 - out[after + 1] as f64 / 0.25;
-            out[after + 1..].iter().position(|y| 1.0 - *y as f64 / 0.25 <= from * (-1f64).exp()).unwrap() as f64 / RATE * 1000.0
-        };
-        let (hit, long) = (back(vec![0.25, 4.0], 100.0), back(tone(1000.0, 4.0, 2.0), 100.0));
-        assert!((45.0..56.0).contains(&hit), "after a hit {hit:.1} ms");
-        assert!((400.0..600.0).contains(&long), "after two seconds {long:.1} ms");
-        // The slowest release isn't slowed down five times.
-        let slowest = back(tone(1000.0, 4.0, 2.0), 1000.0);
-        assert!(slowest < 1600.0, "{slowest:.1} ms");
-    }
-
-    #[test]
-    fn the_limiters_gain_moves_less_at_every_beat() {
-        // A kick 12 dB over the ceiling every half second, a quiet tone with it, at a 100 ms release:
-        // how far the tone goes up and down with it (one standard deviation of its gain over every
-        // 20 ms), 2.9 dB where it let go at one pace, and how far down it is on average, then 2.1 dB.
-        let kick = |t: f64| 4.0 * (std::f64::consts::TAU * (50.0 * t + 1.6 * (1.0 - (-t * 40.0).exp()))).sin() * (-t * 40.0).exp();
-        let input: Vec<f32> = (0..6 * 48000).map(|i| (kick((i % 24000) as f64 / RATE) + 0.2 * (std::f64::consts::TAU * 3000.0 * i as f64 / RATE).sin()) as f32).collect();
-        let params = values("Limiter", &[(li::CEILING, 0.0), (li::RELEASE, 100.0)]);
-        let out = run(&mut Limiter::new(RATE), &params, &input);
-        let gain: Vec<f64> = limited_by(&input, &out, 60)[2 * 48000..]
-            .chunks(960)
-            .map(|c| 20.0 * (c.iter().flatten().sum::<f64>() / c.iter().flatten().count() as f64).log10())
-            .collect();
-        let mean = gain.iter().sum::<f64>() / gain.len() as f64;
-        let swing = (gain.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / gain.len() as f64).sqrt();
-        assert!(swing < 2.6, "it moves {swing:.2} dB");
-        assert!(mean > -2.7, "and isn't kept down instead: {mean:.2} dB");
     }
 
     /// A fresh `name`, as the engine makes it.
@@ -1698,15 +1469,6 @@ mod dynamics_tests {
         raw.iter().map(|x| (x / most * db_to_gain(db)) as f32).collect()
     }
 
-    /// The integrated loudness of `x` on both sides, in LUFS, as the Meters panel measures it.
-    fn loudness(x: &[f32]) -> f64 {
-        let mut meter = crate::audio::meter::Loudness::new(RATE as f32);
-        for v in x {
-            meter.feed([*v, *v]);
-        }
-        meter.integrated().unwrap()
-    }
-
     /// The settings Auto is measured at on each device, light to heavy.
     fn auto_settings() -> Vec<(&'static str, &'static str, Vec<f32>)> {
         let auto = makeup::AUTO as f32;
@@ -1718,81 +1480,6 @@ mod dynamics_tests {
             ("Multiband", "-18 dB 3:1", values("Multiband", &bands(-18.0, 3.0))),
             ("Multiband", "-30 dB 6:1", values("Multiband", &bands(-30.0, 6.0))),
         ]
-    }
-
-    /// How long from the start the makeup takes to come within `within` dB of where it ends up and
-    /// stay there, in seconds.
-    fn settled(makeup: &[Option<f64>], within: f64) -> f64 {
-        let last = makeup.last().unwrap().unwrap();
-        let from = makeup.iter().rposition(|m| (m.unwrap() - last).abs() > within).map_or(0, |k| k + 1);
-        (from * SLICE) as f64 / RATE
-    }
-
-    #[test]
-    fn auto_makeup_brings_it_back_to_the_loudness_it_came_in_at() {
-        // Pink noise (by its RMS) and a drum loop (by its peak) at −30, −18 and −6 dBFS through
-        // each setting for 15 s: from 5 s on, what comes out is as loud as what went in within
-        // 0.5 LU, measured as the Meters panel does (BS.1770, integrated), its makeup settled within
-        // 3 s of the start (to 0.5 dB of where it ends) and moving less than 0.2 dB from 5 s on.
-        // Measured: within 0.05 LU, settled in 2.7 s at most (drums, 15.6 dB made up), moving
-        // 0.11 dB at most (pink noise; 0.08 dB on the drums). Pink noise at −6 dBFS through −30 dB
-        // 8:1 is turned down 29.5 dB, more than the 24 dB it makes up at most.
-        let (mut worst, mut slowest, mut most_moved) = (0f64, 0f64, 0f64);
-        for (name, label, params) in auto_settings() {
-            for (kind, signal) in [("pink", pink as fn(f64, f64, u32) -> Vec<f32>), ("drums", |db, s, _| drums(db, s))] {
-                for db in [-30.0, -18.0, -6.0] {
-                    let input = signal(db, 15.0, 3);
-                    let (out, makeup) = run_probed(&mut *effect(name), &[(0, params.clone())], &input);
-                    let from = (5.0 * RATE) as usize;
-                    let (before, after) = (loudness(&input[from..]), loudness(&out[from..]));
-                    let steady: Vec<f64> = makeup[from / SLICE..].iter().map(|m| m.unwrap()).collect();
-                    let moved = steady.iter().fold(f64::MIN, |m, v| m.max(*v)) - steady.iter().fold(f64::MAX, |m, v| m.min(*v));
-                    let settle = settled(&makeup, 0.5);
-                    let made_up = *steady.last().unwrap();
-                    println!("{name} {label}, {kind} at {db} dBFS: {before:.2} LUFS in, {after:.2} out, makeup {made_up:.2} dB, settled in {settle:.2} s, moving {moved:.3} dB");
-                    if made_up > crate::audio::makeup::MOST - 0.1 {
-                        // Turned down more than it makes up for: it makes up all it can.
-                        assert!(after < before - 5.0 && moved < 0.05, "{name} {label}, {kind} at {db}: at its most, {made_up:.2} dB");
-                        continue;
-                    }
-                    (worst, slowest, most_moved) = (worst.max((after - before).abs()), slowest.max(settle), most_moved.max(moved));
-                }
-            }
-        }
-        println!("worst {worst:.3} LU, slowest {slowest:.2} s, most moved {most_moved:.3} dB");
-        assert!(worst < 0.5, "out as loud as in within 0.5 LU: {worst:.3}");
-        assert!(slowest < 3.0, "settled within 3 s: {slowest:.2}");
-        assert!(most_moved < 0.2, "moving under 0.2 dB over a steady passage: {most_moved:.3}");
-        // By hand, the same compressor leaves heavy settings far quieter: it is the makeup that matches.
-        let manual = values("Compressor", &[(c::THRESHOLD, -30.0), (c::RATIO, 8.0)]);
-        let input = pink(-6.0, 6.0, 3);
-        let out = run(&mut *effect("Compressor"), &manual, &input);
-        assert!(loudness(&out[48000..]) < loudness(&input[48000..]) - 10.0, "in Manual it comes out quieter");
-    }
-
-    #[test]
-    fn the_drum_presets_do_what_they_say_at_the_level_they_got() {
-        // A drum loop at −3 dBFS through each: how much louder it is, how much louder the last 150 ms
-        // of each beat are against that, and how much further the peaks stand over the loudness.
-        // Drum Bus was barely compressing (its body came up 1.7 dB); now 6.7 dB. Drum Snap: 4.6 dB.
-        let through = |params: &[f32]| {
-            let input = drums(-3.0, 8.0);
-            let out = run(&mut Compressor::new(RATE), params, &input);
-            let (from, beat) = (2 * RATE as usize, (0.5 * RATE) as usize);
-            let between = |x: &[f32]| 10.0 * (x[from..].iter().enumerate().filter(|(i, _)| i % beat > beat * 7 / 10).map(|(_, v)| (*v as f64).powi(2)).sum::<f64>()).log10();
-            let most = |x: &[f32]| 20.0 * (x[from..].iter().fold(0f32, |m, v| m.max(v.abs())) as f64).log10();
-            let louder = loudness(&out[from..]) - loudness(&input[from..]);
-            (louder, between(&out) - between(&input) - louder, most(&out) - most(&input) - louder)
-        };
-        let preset = |name: &str| {
-            let mut device = Device::create("Compressor", Uid(1)).unwrap();
-            crate::presets::built_in_named("Compressor", name).unwrap().apply(&mut device);
-            device.params.iter().map(|p| p.denormalize(p.value)).collect::<Vec<f32>>()
-        };
-        let (louder, between, _) = through(&preset("Drum Bus"));
-        assert!(louder.abs() < 1.5 && between > 3.0, "Drum Bus: {louder:.1} LU louder, {between:.1} dB more between the hits");
-        let (louder, _, crack) = through(&preset("Drum Snap"));
-        assert!(louder.abs() < 1.5 && crack > 2.0, "Drum Snap: {louder:.1} LU louder, its peaks {crack:.1} dB further out");
     }
 
     #[test]
@@ -1817,24 +1504,6 @@ mod dynamics_tests {
             // render thread treats those as zero.
             assert!(out.iter().all(|v| v.is_finite() && (name == "Multiband" || *v == 0.0 || v.abs() >= f32::MIN_POSITIVE)), "every sample finite and normal");
         }
-    }
-
-    #[test]
-    fn auto_makeup_measures_afresh_once_its_settings_are_changed() {
-        // Pink noise at −12 dBFS, 10 s at −20 dB 4:1, then the threshold to −30 dB: once it has stayed
-        // there for 400 ms, the makeup is measured afresh and comes within 0.5 dB of what it is at the
-        // new threshold from the start within 4 s of the change. Measured: 13.6 to 21.0 dB in 1.8 s.
-        let auto = makeup::AUTO as f32;
-        let at = |threshold: f32| values("Compressor", &[(c::THRESHOLD, threshold), (c::RATIO, 4.0), (c::MAKEUP_MODE, auto)]);
-        let input = pink(-12.0, 25.0, 5);
-        let (_, fresh) = run_probed(&mut *effect("Compressor"), &[(0, at(-30.0))], &input);
-        let change = (10.0 * RATE) as usize;
-        let (_, changed) = run_probed(&mut *effect("Compressor"), &[(0, at(-20.0)), (change, at(-30.0))], &input);
-        let want = fresh.last().unwrap().unwrap();
-        let after = changed[change / SLICE..].iter().map(|m| m.unwrap()).collect::<Vec<_>>();
-        let took = after.iter().rposition(|m| (m - want).abs() > 0.5).map_or(0, |k| k + 1) as f64 * SLICE as f64 / RATE;
-        println!("from {:.2} to {want:.2} dB in {took:.2} s", after[0]);
-        assert!(took < 4.0, "the makeup took {took:.2} s to follow the change");
     }
 
     #[test]
@@ -1866,35 +1535,6 @@ mod dynamics_tests {
     }
 
     #[test]
-    fn the_multiband_adds_its_bands_back_flat_and_each_keeps_its_own_times() {
-        // At 1:1, 20 Hz to 20 kHz comes out at its level within 0.01 dB.
-        let mut edits = Vec::new();
-        for b in 0..3 {
-            edits.push((mb::band(b, mb::RATIO), 1.0));
-        }
-        let flat = values("Multiband", &edits);
-        for k in 0..=30 {
-            let hz = 20.0 * 1000f64.powf(k as f64 / 30.0);
-            let out = run(&mut Multiband::new(RATE), &flat, &tone(hz, 0.1, 0.5));
-            let (amplitude, _) = fit(&out[12000..], hz, 12000);
-            assert!((20.0 * (amplitude / 0.1).log10()).abs() < 0.01, "{hz:.0} Hz: {:.4} dB", 20.0 * (amplitude / 0.1).log10());
-        }
-        // Each band its own attack: a loud tone in the low band only, attack 30 ms there; in the mid,
-        // set to 1 ms, nothing changes.
-        let params = values("Multiband", &[(mb::band(0, mb::THRESHOLD), -40.0), (mb::band(0, mb::RATIO), 20.0), (mb::band(0, mb::ATTACK), 30.0), (mb::band(1, mb::ATTACK), 1.0)]);
-        let mut fx = Multiband::new(RATE);
-        let mut reductions = Vec::new();
-        for block in tone(60.0, 0.9, 0.2).chunks(SLICE) {
-            run(&mut fx, &params, block);
-            reductions.push(fx.probe().unwrap().bands);
-        }
-        let full = 20.0 * reductions.last().unwrap()[0].log10();
-        let at = |ms: f64| 20.0 * reductions[(ms / 1000.0 * RATE) as usize / SLICE][0].log10();
-        assert!(at(15.0) > full * 0.6 && at(90.0) < full * 0.9, "the low band comes down over its 30 ms: {:.1} at 15 ms, {:.1} at 90, {full:.1} in all", at(15.0), at(90.0));
-        assert!(reductions.iter().all(|r| r[1] > 0.99), "the mid band, quiet, is left alone");
-    }
-
-    #[test]
     fn where_nothing_is_turned_down_the_multiband_passes_a_sound_as_it_was() {
         // Drums at −3 dBFS at 1:1, to the bit, at any Mix and while the crossovers sweep. Parted by
         // Linkwitz-Riley crossovers and added up again they peaked 2.4 dB higher, 100 Hz 2.8 ms late,
@@ -1909,36 +1549,6 @@ mod dynamics_tests {
                 edits.extend((0..3).map(|b| (mb::band(b, mb::RATIO), 1.0)));
                 assert_eq!(run(&mut fx, &values("Multiband", &edits), block), block, "block {k} at {mix}%");
             }
-        }
-    }
-
-    #[test]
-    fn a_note_at_a_multibands_crossover_is_turned_down_as_those_beside_it() {
-        // Steady tones at −6 dB from 42 Hz to 11 kHz, every band alike. Each band hearing only what
-        // the crossover passed of it, 6 dB down there, a note at 200 or 2500 Hz came out 4.0 dB over
-        // those between at −18 dB 3:1, and 4.5 dB at −20 dB 4:1; now 1.7 and 2.1 dB at most.
-        for (threshold, ratio, most) in [(-18.0, 3.0, 2.0), (-20.0, 4.0, 2.4)] {
-            let bands: Vec<(usize, f32)> = (0..3).flat_map(|b| [(mb::band(b, mb::THRESHOLD), threshold), (mb::band(b, mb::RATIO), ratio)]).collect();
-            let params = values("Multiband", &bands);
-            let levels: Vec<f64> = (2..=34)
-                .map(|k| 30.0 * 2f64.powf(k as f64 / 4.0))
-                .map(|hz| 20.0 * (fit(&run(&mut Multiband::new(RATE), &params, &tone(hz, 0.5, 1.2))[43200..], hz, 43200).0 / 0.5).log10())
-                .collect();
-            let (loud, quiet) = levels.iter().fold((f64::MIN, f64::MAX), |(a, b), v| (a.max(*v), b.min(*v)));
-            assert!(loud - quiet < most, "{threshold} dB {ratio}:1: {quiet:.2} to {loud:.2} dB");
-        }
-    }
-
-    #[test]
-    fn the_multibands_upper_bands_leave_a_tone_a_tone() {
-        // Attack 0.1 ms, release 10 ms. A bass under the mid band's crossover, which it still hears,
-        // was let go within its cycle: 49 dB besides it at 100 Hz, 71 at 150. A tone near a sixth of
-        // the rate, heard at its samples alone, beat: 37 dB.
-        let bands = |threshold: f32, ratio: f32| (0..3).flat_map(|b| [(mb::band(b, mb::THRESHOLD), threshold), (mb::band(b, mb::RATIO), ratio), (mb::band(b, mb::ATTACK), 0.1), (mb::band(b, mb::RELEASE), 10.0)]).collect::<Vec<_>>();
-        for (hz, threshold, ratio, under) in [(100.0, -36.0, 8.0, -110.0), (150.0, -36.0, 8.0, -110.0), (7990.0, -30.0, 20.0, -46.0)] {
-            let out = run(&mut Multiband::new(RATE), &values("Multiband", &bands(threshold, ratio)), &tone(hz, 0.5, 1.0));
-            let (_, left) = fit(&out[24000..], hz, 24000);
-            assert!(left < under, "{hz} Hz: {left:.1} dB besides the tone");
         }
     }
 

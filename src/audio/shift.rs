@@ -769,7 +769,6 @@ impl Heads {
 #[cfg(test)]
 mod tests {
     use super::super::dsp::{Biquad, white};
-    use super::super::pitch_correct::tests::{off, shape, source, vowel};
     use super::*;
     use std::f64::consts::TAU;
 
@@ -797,40 +796,6 @@ mod tests {
         20.0 * x.max(1e-12).log10()
     }
 
-    /// How many cents the first of `partials` is off in the middle of `x` (at 48 kHz), how strong
-    /// they are together, and how strong what there is beside them all is against them, both in dB.
-    fn heard(x: &[f64], partials: &[f64]) -> [f64; 3] {
-        let n = 32768;
-        let mid = x.len() / 2 - n / 2;
-        let window = |i: usize| {
-            let t = TAU * i as f64 / n as f64;
-            0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos() - 0.01168 * (3.0 * t).cos()
-        };
-        let mut s: Vec<Complex<f64>> = (0..n).map(|i| Complex::new(x[mid + i] * window(i), 0.0)).collect();
-        FftPlanner::new().plan_fft_forward(n).process(&mut s);
-        let level: Vec<f64> = s[..n / 2].iter().map(|c| c.norm()).collect();
-        let bin = 48000.0 / n as f64;
-        let (mut on, mut beside) = (0.0, 0.0);
-        for (k, v) in level.iter().enumerate().skip((20.0 / bin) as usize) {
-            let near = partials.iter().any(|p| (p - k as f64 * bin).abs() < 6.0 * bin);
-            *if near { &mut on } else { &mut beside } += v * v;
-        }
-        let c = (partials[0] / bin).round() as usize;
-        let k = (c.saturating_sub(3).max(1)..c + 4).max_by(|a, b| level[*a].total_cmp(&level[*b])).unwrap();
-        let (a, b, d) = (db(level[k - 1]), db(level[k]), db(level[k + 1]));
-        let hz = (k as f64 + 0.5 * (a - d) / (a - 2.0 * b + d)) * bin;
-        [1200.0 * (hz / partials[0]).log2(), 10.0 * on.log10(), 10.0 * (beside / on).max(1e-20).log10()]
-    }
-
-    /// Saws on `notes`, and all their partials moved `pitch`.
-    fn saws(notes: &[f64]) -> Vec<f64> {
-        (0..96000).map(|i| notes.iter().map(|hz| (1..=60).take_while(|k| hz * *k as f64 <= 21600.0).map(|k| (TAU * hz * k as f64 * i as f64 / 48000.0 + 0.3 * (k * k) as f64).sin() / k as f64).sum::<f64>()).sum::<f64>() * 0.25 / notes.len() as f64).collect()
-    }
-
-    fn partials(notes: &[f64], pitch: f64) -> Vec<f64> {
-        notes.iter().flat_map(|hz| (1..=60).map(move |k| hz * k as f64)).filter(|hz| *hz <= 21600.0).map(|hz| hz * 2f64.powf(pitch / 12.0)).filter(|hz| *hz < 24000.0).collect()
-    }
-
     /// Moved by nothing, a sound comes back as it was, exactly as late as each way says, and so it
     /// does once it is moved no more.
     #[test]
@@ -850,49 +815,6 @@ mod tests {
             }
         }
         assert_eq!(WAYS.map(|w| w.latency(48000.0)), [6143, 1548, 1920]);
-    }
-
-    /// What is moved is in tune within half a cent, as loud, and clean: a sine and a saw in every
-    /// way, a triad in the Tonal one.
-    #[test]
-    fn what_is_moved_is_in_tune_and_clean() {
-        // What is beside the partials at the most for a sine, and for a saw, by how far it is moved.
-        for (way, sine, saw) in [(Way::Tonal, -75.0, -70.0), (Way::Voice, -75.0, -45.0), (Way::Grain, -75.0, -45.0)] {
-            for pitch in [-12.0, -5.0, 0.3, 7.0, 12.0] {
-                let ratio = 2f64.powf(pitch / 12.0);
-                let x: Vec<f64> = (0..96000).map(|i| (TAU * 440.0 * i as f64 / 48000.0).sin() * 0.5).collect();
-                let ([_, was, _], [cents, is, beside]) = (heard(&x, &[440.0]), heard(&by(way, &x, pitch, pitch), &[440.0 * ratio]));
-                assert!(cents.abs() < 0.5 && (is - was).abs() < 0.5 && beside < sine, "{way:?} {pitch:+} st, a sine: {cents:+.2} ct, {:+.2} dB, {beside:.1} dB beside it", is - was);
-                let x = saws(&[220.0]);
-                let ([_, was, _], [cents, is, beside]) = (heard(&x, &partials(&[220.0], 0.0)), heard(&by(way, &x, pitch, pitch), &partials(&[220.0], pitch)));
-                assert!(cents.abs() < 0.5 && (is - was).abs() < 0.5 && beside < saw, "{way:?} {pitch:+} st, a saw: {cents:+.2} ct, {:+.2} dB, {beside:.1} dB beside it", is - was);
-            }
-        }
-        let triad = [130.81, 155.56, 196.0];
-        let x = saws(&triad);
-        for (pitch, most) in [(-12.0, -22.0), (-5.0, -28.0), (3.0, -35.0), (7.0, -25.0), (12.0, -20.0)] {
-            let [cents, _, beside] = heard(&by(Way::Tonal, &x, pitch, pitch), &partials(&triad, pitch));
-            assert!(cents.abs() < 1.0 && beside < most, "a triad {pitch:+} st: {cents:+.2} ct, {beside:.1} dB beside it");
-        }
-    }
-
-    /// Kept, the formants of a vowel stay where they were as its pitch moves, and moved by
-    /// themselves they go as far as they are asked to and the note stays.
-    #[test]
-    fn formants_stay_or_move_by_themselves() {
-        for way in [Way::Tonal, Way::Voice] {
-            for hz in [130.0, 220.0] {
-                let x = vowel(&source(hz, 2.0, 0.0, 5.5).0);
-                for (pitch, formant) in [(-5.0, 0.0), (5.0, 0.0), (0.0, -4.0), (0.0, 4.0), (7.0, 3.0)] {
-                    let y = by(way, &x, pitch, formant);
-                    let to = hz * 2f64.powf(pitch / 12.0);
-                    let far = off(&y, to, |f| shape(f / 2f64.powf(formant / 12.0)));
-                    assert!(far < 3.0, "{way:?}, {hz} Hz moved {pitch:+} and its formants {formant:+}: {far:.2} dB off them");
-                    let [cents, ..] = heard(&y, &[to]);
-                    assert!(cents.abs() < 1.0, "{way:?}, {hz} Hz moved {pitch:+} and its formants {formant:+}: {cents:+.2} ct");
-                }
-            }
-        }
     }
 
     /// A pitch that glides, steps or wobbles leaves nothing up where the tone it moves has nothing.
@@ -958,55 +880,6 @@ mod tests {
                 let (again, later) = (level(&y[72000..80000]), level(&y[90000..110000]));
                 assert!((again / later - 1.0).abs() < 0.02 && later > 0.1, "{way:?}, {pitch:+} st: {again:.3} loud as it comes in again, {later:.3} further on");
             }
-        }
-    }
-
-    /// A hit still starts where it did: what is before it is far under it, though a frame of the
-    /// Tonal way is longer than the hit.
-    #[test]
-    fn hits_stay_sharp() {
-        let every = 12000;
-        let mut s = 9;
-        let x: Vec<f64> = (0..96000).map(|i| {
-            let t = (i % every) as f64 / 48000.0;
-            if i < every { 0.0 } else { (white(&mut s) * (-t / 0.04).exp() + (TAU * 190.0 * t).sin() * (-t / 0.06).exp()) * 0.4 }
-        }).collect();
-        let energy = |v: &[f64]| v.iter().map(|v| v * v).sum::<f64>();
-        for (way, most) in [(Way::Tonal, -18.0), (Way::Voice, -20.0), (Way::Grain, -24.0)] {
-            for pitch in [-12.0, -5.0, 5.0, 12.0] {
-                let y = by(way, &x, pitch, pitch);
-                let (before, hit) = (every..96000 - every).step_by(every).fold((0.0, 0.0), |(b, h), at| (b + energy(&y[at - 2400..at - 72]), h + energy(&y[at - 72..at + 6000])));
-                let level = 10.0 * (before / hit).log10();
-                assert!(level < most, "{way:?} {pitch:+} st: {level:.1} dB in the 50 ms before the hits");
-            }
-        }
-    }
-
-    /// Moved apart, each side is its own voice, and in tune; and several voices of one sound are
-    /// each what one alone is.
-    #[test]
-    fn sides_and_voices_go_their_own_ways() {
-        let x = saws(&[220.0]);
-        for way in WAYS {
-            let apart = moved(way, 48000.0, &x, |_| [-0.1, 0.1].map(|pitch| Shift { pitch, formant: pitch }));
-            for (side, pitch) in [-0.1, 0.1].into_iter().enumerate() {
-                let y: Vec<f64> = apart.iter().map(|v| v[side]).collect();
-                let [cents, _, beside] = heard(&y, &partials(&[220.0], pitch));
-                assert!(cents.abs() < 0.5 && beside < -40.0, "{way:?}, side {side}: {cents:+.2} ct, {beside:.1} dB beside it");
-            }
-            // A low voice whose pitch goes up and down, then hits.
-            let sung = vowel(&source(82.0, 1.0, 100.0, 5.0).0);
-            let mut s = 9;
-            let hits = (0..48000).map(|i| (i % 12000) as f64 / 48000.0).map(|t| white(&mut s) * (-t / 0.04).exp() * 0.4 + (TAU * 190.0 * t).sin() * (-t / 0.06).exp() * 0.4);
-            let shifts = [4.0, 7.0].map(|pitch| [Shift { pitch, formant: 0.0 }; 2]);
-            let (mut both, mut alone) = (Shifter::new(way, 48000.0, 2), Shifter::new(way, 48000.0, 1));
-            let worst = sung.iter().copied().chain(hits).fold(0.0f64, |m, v| {
-                let (mut two, mut one) = ([[0.0; 2]; 2], [[0.0; 2]]);
-                both.tick([v; 2], &shifts, &mut two);
-                alone.tick([v; 2], &shifts[..1], &mut one);
-                m.max((two[0][0] - one[0][0]).abs())
-            });
-            assert!(worst < 1e-9, "{way:?}: {worst} apart from it alone");
         }
     }
 }

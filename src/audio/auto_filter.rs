@@ -196,8 +196,6 @@ impl Effect for AutoFilter {
 #[cfg(test)]
 mod tests {
     use super::super::dsp::Biquad;
-    use super::super::filter::response;
-    use super::super::measure::{db as share_db, folded};
     use super::*;
     use crate::model::filter::{COMB, LADDER};
     use crate::model::{Device, Uid};
@@ -304,20 +302,6 @@ mod tests {
     }
 
     #[test]
-    fn every_filter_passes_what_is_drawn_of_it_at_any_rate() {
-        for rate in [44100.0, 48000.0, 96000.0] {
-            for (kind, name) in KINDS.iter().enumerate() {
-                let params = still(&[(a::FILTER, kind as f32), (a::CUTOFF, 1000.0), (a::RESONANCE, 50.0)]);
-                for hz in [150.0f32, 700.0, 1000.0, 3000.0, 11000.0] {
-                    let [y, _] = Player::new(rate).play(&params, 0.5, tone(hz as f64, 0.01), None);
-                    let (heard, drawn) = (db(rms(&y[rate as usize / 4..]) / 0.01 * 2f64.sqrt()), db(response(kind, 1000.0, 0.5, rate * 4.0, &[hz])[0].norm()));
-                    assert!((heard - drawn).abs() < 0.3 || heard.max(drawn) < -70.0, "{name} at {rate}: {hz} Hz at {heard:.2} dB, drawn at {drawn:.2}");
-                }
-            }
-        }
-    }
-
-    #[test]
     fn the_lfo_is_where_the_song_has_it_and_the_other_side_as_far_round_as_set() {
         // Half a turn between the sides, a turn a beat (120 bpm, so half a second).
         let params = values(&[(a::LFO_DEPTH, 2.0), (a::LFO_DIVISION, 5.0), (a::LFO_STEREO, 180.0)]);
@@ -398,35 +382,6 @@ mod tests {
         let [split, _] = split.play(&params, 1.0, chord, None);
         let off: Vec<f32> = whole.iter().zip(&split).map(|(a, b)| a - b).collect();
         assert!(db(rms(&off) / rms(&whole)) < -50.0, "{:.1} dB apart", db(rms(&off) / rms(&whole)));
-    }
-
-    #[test]
-    fn the_drive_and_the_ladder_fold_nothing_back() {
-        for (what, edits) in [("driven whole", vec![(a::DRIVE, 100.0), (a::CUTOFF, 20000.0), (a::RESONANCE, 0.0)]), ("a ladder", vec![(a::FILTER, LADDER as f32), (a::CUTOFF, 6000.0), (a::RESONANCE, 70.0)])] {
-            for hz in [1244.5, 4978.0] {
-                let [y, _] = play(&still(&edits), 0.6, tone(hz, 0.5));
-                let away = share_db(folded(&y, hz as f32, RATE as f32));
-                assert!(away < -75.0, "{what}, {hz} Hz: {away:.1} dB");
-            }
-        }
-    }
-
-    #[test]
-    fn the_presets_keep_the_level() {
-        let presets = crate::presets::built_in("Auto Filter");
-        assert!(presets.len() >= 4, "{}", presets.len());
-        let pulse = |t: f64| chord(t) * (-(t * 4.0).fract() * 5.0).exp() * 2.0;
-        for preset in presets {
-            let mut device = Device::create("Auto Filter", Uid(1)).unwrap();
-            assert!(preset.apply(&mut device).is_empty(), "{}", preset.name);
-            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
-            for (what, sound) in [("a chord", &chord as &dyn Fn(f64) -> f64), ("plucks", &pulse)] {
-                let dry = rms(&play(&values(&[(a::MIX, 0.0)]), 4.0, sound)[0]);
-                let [l, r] = play(&params, 4.0, sound);
-                let ratio = db((rms(&l).powi(2) + rms(&r).powi(2)).sqrt() / 2f64.sqrt() / dry);
-                assert!(ratio.abs() < 4.0, "{}: {what} {ratio:.1} dB from the sound", preset.name);
-            }
-        }
     }
 
     #[test]

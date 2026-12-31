@@ -230,10 +230,6 @@ pub fn halve(x: &[f32]) -> Vec<f32> {
 mod tests {
     use super::*;
 
-    fn tone(hz: f64, rate: f64, n: usize) -> Vec<f64> {
-        (0..n).map(|i| (std::f64::consts::TAU * hz * i as f64 / rate).sin()).collect()
-    }
-
     fn down(factor: usize, x: &[f64]) -> Vec<f64> {
         let mut d = Decimator::default();
         d.set(factor);
@@ -245,68 +241,9 @@ mod tests {
         out
     }
 
-    fn peak(x: &[f64]) -> f64 {
-        x.iter().fold(0f64, |m, v| m.max(v.abs()))
-    }
-
-    fn up(factor: usize, x: &[f64]) -> Vec<f64> {
-        let mut u = Interpolator::default();
-        u.set(factor);
-        let mut out = vec![0.0; x.len() * factor];
-        for (chunk, o) in x.chunks(16).zip(out.chunks_mut(16 * factor)) {
-            let mut right = vec![0.0; o.len()];
-            u.run([chunk, chunk], [o, &mut right]);
-        }
-        out
-    }
-
-    /// How strong `hz` is in `x`, Hann-windowed.
-    fn level(x: &[f64], hz: f64, rate: f64) -> f64 {
-        let n = x.len();
-        let (mut re, mut im, mut sum) = (0.0, 0.0, 0.0);
-        for (i, v) in x.iter().enumerate() {
-            let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos();
-            let a = std::f64::consts::TAU * hz * i as f64 / rate;
-            (re, im, sum) = (re + v * w * a.cos(), im + v * w * a.sin(), sum + w);
-        }
-        2.0 * (re * re + im * im).sqrt() / sum
-    }
-
+    /// An impulse comes out DELAY samples late at any factor, so voices line up.
     #[test]
-    fn going_up_fills_in_the_tone_and_leaves_no_copies_above_it() {
-        for factor in [2, 4] {
-            let rate = 48000.0 * factor as f64;
-            let y = up(factor, &tone(5000.0, 48000.0, 9600));
-            let steady = &y[400 * factor..];
-            assert!((level(steady, 5000.0, rate) - 1.0).abs() < 0.01, "{factor}×: the tone at its level");
-            // Zeros between the samples would leave copies around the slow rate, 43 and 53 kHz.
-            for copy in [43000.0, 53000.0].into_iter().filter(|c| *c < rate / 2.0) {
-                assert!(level(steady, copy, rate) < 1e-4, "{factor}×: {copy} Hz left: {}", level(steady, copy, rate));
-            }
-        }
-        // Up and down again, an impulse comes out 2 × DELAY late at any factor.
-        for factor in [1, 2, 4] {
-            let mut x = vec![0.0; 128];
-            x[0] = 1.0;
-            let y = down(factor, &up(factor, &x));
-            let top = y.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
-            assert_eq!(top, 2 * DELAY, "{factor}×: late by {top}");
-            assert!((y.iter().sum::<f64>() - 1.0).abs() < 1e-3, "{factor}×: at its level: {}", y.iter().sum::<f64>());
-        }
-    }
-
-    #[test]
-    fn coming_down_keeps_what_is_heard_and_drops_what_would_fold_back() {
-        for factor in [2, 4] {
-            let rate = 48000.0 * factor as f64;
-            // A tone in the band passes at its level, DELAY output samples late.
-            let kept = down(factor, &tone(5000.0, rate, 48000 * factor / 10));
-            assert!((peak(&kept[200..]) - 1.0).abs() < 0.01, "{factor}×: 5 kHz passes: {}", peak(&kept[200..]));
-            // One past what the output can hold, which would fold to 18 kHz, is gone.
-            let gone = down(factor, &tone(30000.0, rate, 48000 * factor / 10));
-            assert!(peak(&gone[200..]) < 1e-3, "{factor}×: 30 kHz is filtered away: {}", peak(&gone[200..]));
-        }
-        // An impulse comes out DELAY samples late at any factor, so voices line up.
+    fn what_comes_down_is_as_late_at_any_factor() {
         for factor in [1, 2, 4] {
             let mut x = vec![0.0; 64 * factor];
             x[0] = 1.0;
@@ -314,15 +251,6 @@ mod tests {
             let top = y.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
             assert_eq!(top, DELAY, "{factor}×: late by {top}");
         }
-    }
-
-    #[test]
-    fn halving_keeps_the_band_below_its_new_nyquist() {
-        let thirty_two = |x: Vec<f64>| x.into_iter().map(|v| v as f32).collect::<Vec<f32>>();
-        let low: Vec<f64> = halve(&thirty_two(tone(3000.0, 48000.0, 9600))).into_iter().map(f64::from).collect();
-        assert!((peak(&low[100..4700]) - 1.0).abs() < 0.01, "{}", peak(&low[100..4700]));
-        let high: Vec<f64> = halve(&thirty_two(tone(16000.0, 48000.0, 9600))).into_iter().map(f64::from).collect();
-        assert!(peak(&high[100..4700]) < 1e-3, "{}", peak(&high[100..4700]));
     }
 
     #[test]

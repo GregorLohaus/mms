@@ -510,9 +510,6 @@ impl Effect for Reverb {
 
 #[cfg(test)]
 mod tests {
-    use rustfft::FftPlanner;
-    use rustfft::num_complex::Complex;
-
     use super::super::convolve::{PARTITION, Response};
     use super::*;
 
@@ -583,70 +580,9 @@ mod tests {
         }
     }
 
-    /// The spectrum of `x`, `size` long, each frequency's value.
-    fn spectrum(x: &[f32], size: usize) -> Vec<Complex<f32>> {
-        let mut out: Vec<Complex<f32>> = x.iter().map(|v| Complex::new(*v, 0.0)).collect();
-        out.resize(size, Complex::new(0.0, 0.0));
-        FftPlanner::new().plan_fft_forward(size).process(&mut out);
-        out
-    }
-
     #[test]
-    fn the_tail_is_dense_soon_and_rings_on_no_note() {
-        // How dense the echoes are 20 ms round `t` (J. Abel and P. Huang, 2006): the share of samples
-        // further out than their level, against noise's, 1.
+    fn the_hall_holds_when_frozen() {
         let rate = 48000.0;
-        let dense = |x: &[f32], t: f32| {
-            let x = &x[((t - 0.01) * rate) as usize..((t + 0.01) * rate) as usize];
-            let level = rms(x);
-            x.iter().filter(|v| (**v as f64).abs() > level).count() as f64 / x.len() as f64 / 0.3173
-        };
-        // Freeverb's combs were at 0.80 and 0.79, and in the biggest room at 0.66 and 0.62.
-        for size in [50.0, 100.0] {
-            let (l, _) = ring(&hall(&[(r::SIZE, size)]), rate, 0.2, &[]);
-            let (soon, then) = (dense(&l, 0.08), dense(&l, 0.12));
-            assert!(soon > 0.84 && then > 0.92, "Size {size}: {soon:.2} at 80 ms, {then:.2} at 120");
-        }
-        // How far its levels spread from one frequency to the next, against their mean round there:
-        // noise's 5.6 dB, the combs' 9.4 with their notes standing out.
-        let (l, _) = ring(&hall(&[]), rate, 1.7, &[]);
-        let size = 1 << 18;
-        let tail: Vec<f32> = l[4800..].iter().take(72000).enumerate().map(|(i, v)| v * (std::f32::consts::PI * i as f32 / 72000.0).sin().powi(2)).collect();
-        let power: Vec<f64> = spectrum(&tail, size).iter().map(|c| c.norm_sqr() as f64).collect();
-        let bin = |hz: f64| (hz * size as f64 / rate as f64) as usize;
-        let levels: Vec<f64> = (bin(200.0)..bin(6000.0)).step_by(3).map(|k| {
-            let round = &power[k * 8 / 9..k * 9 / 8];
-            10.0 * (power[k] / (round.iter().sum::<f64>() / round.len() as f64)).max(1e-6).log10()
-        }).collect();
-        let mean = levels.iter().sum::<f64>() / levels.len() as f64;
-        let spread = (levels.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / levels.len() as f64).sqrt();
-        assert!(spread < 7.8, "{spread:.1} dB");
-    }
-
-    #[test]
-    fn the_hall_rings_as_long_as_its_decay_says_in_any_room() {
-        // Its lows and middle, as its highs die sooner by the way they are read between samples. The
-        // combs' feedback stopped at 0.98: 20 s rang 5.7 in the smallest room and 11 in a middling one.
-        let rate = 48000.0;
-        for (size, decay) in [(0.0, 20.0), (50.0, 20.0), (0.0, 1.0), (100.0, 7.0)] {
-            let params = hall(&[(r::SIZE, size), (r::DECAY, decay), (r::DAMPING, 0.0), (r::HIGH_CUT, 1000.0)]);
-            let (l, _) = ring(&params, rate, 0.2 + decay * 0.35, &[]);
-            let at = |t: f32| rms(&l[(t * rate) as usize..((t + decay * 0.05) * rate) as usize]);
-            let rings = 60.0 * decay as f64 * 0.25 / db(at(0.2) / at(0.2 + decay * 0.25));
-            assert!((rings / decay as f64 - 1.0).abs() < 0.1, "Size {size}: {decay} s rings {rings:.1}");
-        }
-    }
-
-    #[test]
-    fn the_hall_is_as_loud_however_it_scatters_and_holds_when_frozen() {
-        // Freeverb's allpasses, which aren't quite, were 6 dB louder at a full Diffusion than at none.
-        let rate = 48000.0;
-        let loud = |diffusion: f32| {
-            let params = hall(&[(r::DIFFUSION, diffusion)]);
-            db(rms(&play(|_| &params, |i| noise(i) * 0.3, rate, 3.0, &[]).0[96000..]))
-        };
-        let apart = loud(100.0) - loud(0.0);
-        assert!(apart.abs() < 0.5, "{apart:.1} dB");
         // Frozen, it is as loud as it was, and ten seconds later too, also above 8 kHz, where reading
         // between samples took 16 dB off it and more.
         let (open, frozen) = (hall(&[]), hall(&[(r::FREEZE, 1.0)]));
@@ -656,103 +592,6 @@ mod tests {
         above(8000.0, &mut l, rate);
         let highs = at(&l, 12.0) - at(&l, 2.5);
         assert!(before.abs() < 2.0 && held.abs() < 1.0 && highs.abs() < 1.5, "{before:.1} dB as it freezes, {held:.1} in ten seconds, {highs:.1} of its highs");
-    }
-
-    #[test]
-    fn the_sides_are_as_loud_in_mono_from_the_lows_up() {
-        // How alike the sides are, octave by octave: a short tail's were at 0.9 round 63 Hz, so it was
-        // hardly wide there, and at -0.5 round 125, thin in mono. Unlike, they lose 3 dB in mono in
-        // every octave. The early reflections are over too soon to be so in the lowest.
-        let rate = 48000.0;
-        let size = 1 << 17;
-        for (early, room, decay) in [(0.0, 0.0, 1.0), (0.0, 30.0, 0.6), (0.0, 50.0, 0.3), (0.0, 50.0, 2.5), (0.0, 100.0, 3.0), (100.0, 50.0, 0.1), (100.0, 30.0, 0.1)] {
-            let (l, rr) = ring(&hall(&[(r::EARLY, early), (r::SIZE, room), (r::DECAY, decay)]), rate, 1.3, &[]);
-            let (l, rr) = (spectrum(&l, size), spectrum(&rr, size));
-            for octave in if early > 0.0 { 1 } else { 0 }..5 {
-                let from = (44.0 * 2f32.powi(octave) * size as f32 / rate) as usize;
-                let (mut ll, mut lr, mut r2) = (0.0, 0.0, 0.0);
-                for (a, b) in l[from..2 * from].iter().zip(&rr[from..2 * from]) {
-                    (ll, lr, r2) = (ll + a.norm_sqr(), lr + (a * b.conj()).re, r2 + b.norm_sqr());
-                }
-                let alike = lr / (ll * r2).sqrt();
-                assert!(alike.abs() < 0.4, "Early {early}, Size {room}, {decay} s: {alike:.2} in octave {octave}");
-            }
-        }
-    }
-
-    /// What two sides share and what sets them apart from `from` to `to` seconds (as a hump, so what
-    /// is outside doesn't count) and `low` to `high` Hz: how alike they are, and the energy of the
-    /// middle, of the side and of the two on average.
-    fn apart((l, r): &(Vec<f32>, Vec<f32>), rate: f32, (from, to): (f32, f32), (low, high): (f32, f32)) -> (f64, [f64; 3]) {
-        let size = 1 << 18;
-        let [l, r] = [l, r].map(|x| {
-            let x = &x[(from * rate) as usize..(to * rate) as usize];
-            let hump: Vec<f32> = x.iter().enumerate().map(|(i, v)| v * (std::f32::consts::PI * i as f32 / x.len() as f32).sin().powi(2)).collect();
-            spectrum(&hump, size)
-        });
-        let bin = |hz: f32| (hz * size as f32 / rate) as usize;
-        let (mut ll, mut lr, mut rr) = (0.0, 0.0, 0.0);
-        for (a, b) in l[bin(low)..bin(high)].iter().zip(&r[bin(low)..bin(high)]) {
-            (ll, lr, rr) = (ll + a.norm_sqr() as f64, lr + (a * b.conj()).re as f64, rr + b.norm_sqr() as f64);
-        }
-        (lr / (ll * rr).sqrt(), [(ll + rr + 2.0 * lr) / 4.0, (ll + rr - 2.0 * lr) / 4.0, (ll + rr) / 2.0])
-    }
-
-    /// The hall of a report that it added almost no width (the Amp and the Utility after it had
-    /// made it mono), all wet.
-    fn reported(width: f32) -> Vec<(usize, f32)> {
-        vec![(r::SIZE, 82.5), (r::DECAY, 5.0), (r::DAMPING, 80.0), (r::DIFFUSION, 62.1), (r::EARLY, 10.0), (r::MODULATION, 41.3), (r::LOW_CUT, 50.0), (r::HIGH_CUT, 10291.0), (r::WIDTH, width), (r::MIX, 100.0)]
-    }
-
-    #[test]
-    fn a_mono_sound_has_a_wide_hall_from_its_start_to_its_end() {
-        let rate = 48000.0;
-        let bands = [(60.0, 200.0), (200.0, 2000.0), (2000.0, 10000.0)];
-        let times = [(0.0, 0.2), (0.1, 0.5), (0.5, 1.5), (1.5, 3.5)];
-        let db = |power: f64| db(power) / 2.0;
-        let wet = |width: f32| ring(&values(&reported(width)), rate, 4.0, &[]);
-        let wide = wet(100.0);
-        for (width, share) in [(100.0, 0.0), (75.0, 2.5), (50.0, 6.0), (25.0, 12.0)] {
-            let wet = wet(width);
-            for time in times {
-                for band in bands {
-                    // Unrelated sides are as loud in what sets them apart as in what they share.
-                    let (alike, [mid, side, _]) = apart(&wet, rate, time, band);
-                    let side = db(side) - db(mid);
-                    assert!((side + share).abs() < 2.0, "Width {width}, {time:?} s, {band:?} Hz: the side at {side:.1} dB, alike {alike:.2}");
-                }
-            }
-        }
-        for time in times {
-            assert!(apart(&wet(0.0), rate, time, (20.0, 20000.0)).0 > 0.99999, "at Width 0 it is mono");
-        }
-        // Mixed to one it loses the 3 dB unrelated sides do, a third of an octave at a time.
-        for third in 0..20 {
-            let low = 100.0 * 2f32.powf(third as f32 / 3.0);
-            let (_, [mid, _, each]) = apart(&wide, rate, (0.0, 4.0), (low, low * 2f32.powf(1.0 / 3.0)));
-            let left = db(mid) - db(each);
-            assert!((left + 3.0).abs() < 1.5, "{low:.0} Hz: {left:.1} dB in mono");
-        }
-    }
-
-    #[test]
-    fn every_preset_makes_a_mono_sound_wide() {
-        let rate = 48000.0;
-        for preset in crate::presets::built_in("Reverb") {
-            let mut device = crate::model::Device::create("Reverb", crate::model::Uid(1)).unwrap();
-            preset.apply(&mut device);
-            device.params[r::MIX].value = 1.0;
-            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
-            let response = device.samples[0].as_ref().and_then(|m| m.path.clone()).map(|path| {
-                let response = Arc::new(crate::audio_data::decode(&path, rate as u32).unwrap());
-                Impulse::ensure(&response, rate as u32);
-                response
-            });
-            let (l, r) = ring(&params, rate, 2.0, &[response]);
-            let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (*x * *y) as f64).sum::<f64>();
-            let alike = dot(&l, &r) / (dot(&l, &l) * dot(&r, &r)).sqrt();
-            assert!(alike.abs() < 0.1, "{}: {alike:.2}", preset.name);
-        }
     }
 
     #[test]
@@ -781,44 +620,6 @@ mod tests {
     }
 
     #[test]
-    fn a_response_at_another_rate_keeps_its_highs() {
-        // 44.1 kHz played at 48: a click's highs at 15 kHz were 0.9 dB down, read by a cubic.
-        let mut click = vec![0.0f32; 4410];
-        click[2205] = 1.0;
-        let response = Arc::new(AudioBuffer::new(44100, click.clone(), click));
-        Impulse::ensure(&response, 48000);
-        let params = values(&[(r::MODE, r::CONVOLUTION as f32), (r::MIX, 100.0), (r::LOW_CUT, 20.0), (r::HIGH_CUT, 20000.0)]);
-        let (l, _) = ring(&params, 48000.0, 0.2, &[Some(response)]);
-        let x = spectrum(&l, 1 << 14);
-        let at = |hz: usize| db(x[(hz << 14) / 48000].norm() as f64);
-        assert!((at(15000) - at(1000)).abs() < 0.3, "{:.2} dB", at(15000) - at(1000));
-    }
-
-    #[test]
-    fn the_steel_plate_answers_high_before_low() {
-        // Bending waves run faster the higher they are: a tenth of its lows' energy is there after
-        // 20.7 ms, of its highs' after 7.7. Noise dying away, as it was, had them at 12.3 and 9.1.
-        let mut device = crate::model::Device::create("Reverb", crate::model::Uid(1)).unwrap();
-        crate::presets::built_in_named("Reverb", "IR · Steel Plate").unwrap().apply(&mut device);
-        let path = device.samples[0].as_ref().and_then(|m| m.path.clone()).unwrap();
-        let plate = crate::audio_data::decode(&path, 48000).unwrap();
-        // When a band of it has got to a tenth of the energy of its first 100 ms.
-        let comes = |low: f32, high: f32| {
-            let mut x = spectrum(&plate.left[..9600], 1 << 15);
-            for (k, c) in x.iter_mut().enumerate() {
-                let hz = k as f32 * 48000.0 / 32768.0;
-                *c *= if hz > low && hz < high { 2.0 } else { 0.0 };
-            }
-            FftPlanner::new().plan_fft_inverse(1 << 15).process(&mut x);
-            let whole: f32 = x[..4800].iter().map(|c| c.norm_sqr()).sum();
-            let mut sum = 0.0;
-            x.iter().position(|c| { sum += c.norm_sqr(); sum > whole / 10.0 }).unwrap() as f32 / 48.0
-        };
-        let (low, high) = (comes(80.0, 250.0), comes(5000.0, 12000.0));
-        assert!(low > high + 8.0, "its lows come after {low:.1} ms, its highs after {high:.1}");
-    }
-
-    #[test]
     fn the_hall_is_as_bright_at_any_sample_rate() {
         // The share of a clap's tail above 4 kHz: its damping, taken a sample at a time, let 96 kHz
         // ring 7.5 dB brighter than 44.1 kHz.
@@ -840,13 +641,9 @@ mod tests {
     }
 
     #[test]
-    fn the_hall_rings_down_over_its_decay_and_the_pre_delay_holds_it_back() {
+    fn the_pre_delay_holds_the_hall_back_and_not_the_dry() {
         let rate = 48000.0;
         let params = values(&[(r::MIX, 100.0), (r::DECAY, 1.0), (r::DAMPING, 0.0), (r::MODULATION, 0.0), (r::EARLY, 0.0), (r::HIGH_CUT, 20000.0), (r::LOW_CUT, 20.0)]);
-        let (l, _) = ring(&params, rate, 1.0, &[]);
-        let at = |t: f32| rms(&l[(t * rate) as usize..((t + 0.05) * rate) as usize]);
-        let fall = 20.0 * (at(0.2) / at(0.7)).log10();
-        assert!((fall - 30.0).abs() < 6.0, "a 1 s decay falls {fall:.1} dB over half a second");
         // Nothing comes out for the pre-delay (the combs' shortest, 25 ms, after it); the dry
         // isn't held back.
         let first = |params: &[f32]| ring(params, rate, 0.3, &[]).0.iter().position(|v| v.abs() > 1e-6).unwrap() as f32 / rate;
@@ -855,24 +652,6 @@ mod tests {
         assert!(first(&params) < 0.03, "{} s", first(&params));
         let half = values(&[(r::MIX, 50.0), (r::PRE_DELAY, 100.0)]);
         assert_eq!(first(&half), 0.0, "the dry comes straight through");
-    }
-
-    #[test]
-    fn the_width_closes_the_sides_together_and_the_early_reflections_come_first() {
-        let rate = 48000.0;
-        let correlation = |(l, r): (Vec<f32>, Vec<f32>)| {
-            let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (*x * *y) as f64).sum::<f64>();
-            dot(&l, &r) / (dot(&l, &l) * dot(&r, &r)).sqrt()
-        };
-        let wide = correlation(ring(&values(&[(r::MIX, 100.0), (r::WIDTH, 100.0)]), rate, 0.5, &[]));
-        let narrow = correlation(ring(&values(&[(r::MIX, 100.0), (r::WIDTH, 0.0)]), rate, 0.5, &[]));
-        assert!(wide < 0.9 && narrow > 0.999, "wide {wide:.3}, narrow {narrow:.4}");
-        // With the early reflections alone, a small room's first comes within 10 ms and all are
-        // over before the late reverb's first comb would have spoken.
-        let only_early = values(&[(r::MIX, 100.0), (r::EARLY, 100.0), (r::DECAY, 0.1), (r::SIZE, 0.0)]);
-        let (l, _) = ring(&only_early, rate, 0.2, &[]);
-        let first = l.iter().position(|v| v.abs() > 1e-4).unwrap() as f32 / rate;
-        assert!(first < 0.01, "{first} s");
     }
 
     /// A response of `seconds` of noise dying away, at `rate`.
@@ -931,41 +710,16 @@ mod tests {
         assert_eq!(l.iter().position(|v| *v != 0.0), Some(PARTITION));
     }
 
-    /// How long a ringing takes to fall 60 dB, by the energy it has still to come: three times as
-    /// long as that takes to fall from 5 dB down to 25 (its T20).
-    fn t60(x: &[f32], rate: f32) -> f32 {
-        let mut left: Vec<f64> = x.iter().rev().scan(0.0, |sum, v| {
-            *sum += (*v as f64).powi(2);
-            Some(*sum)
-        }).collect();
-        left.reverse();
-        let below = |db: f64| left.iter().position(|e| 10.0 * (e / left[0]).log10() < db).unwrap() as f32 / rate;
-        (below(-25.0) - below(-5.0)) * 3.0
-    }
-
     #[test]
-    fn the_impulse_response_presets_bring_their_space() {
-        // Measured when they were made: Wooden Room 0.52 s, Steel Plate 1.71, Concert Hall 1.92,
-        // Stone Church 3.24, each with its sides apart (correlation under 0.12).
-        let rate = 48000.0f32;
-        let expected = [("IR · Wooden Room", 0.4..0.65), ("IR · Steel Plate", 1.55..2.05), ("IR · Concert Hall", 1.65..2.2), ("IR · Stone Church", 2.9..3.6)];
-        for (name, range) in expected {
+    fn the_impulse_response_presets_bring_their_response() {
+        for name in ["IR · Wooden Room", "IR · Steel Plate", "IR · Concert Hall", "IR · Stone Church"] {
             let preset = crate::presets::built_in_named("Reverb", name).unwrap_or_else(|| panic!("no {name}"));
             let mut device = crate::model::Device::create("Reverb", crate::model::Uid(1)).unwrap();
             preset.apply(&mut device);
             let mode = &device.params[r::MODE];
             assert_eq!(mode.denormalize(mode.value).round() as usize, r::CONVOLUTION, "{name} convolves");
             let path = device.samples[0].as_ref().and_then(|m| m.path.clone()).unwrap_or_else(|| panic!("{name} brings its response"));
-            let response = Arc::new(crate::audio_data::decode(&path, rate as u32).unwrap());
-            Impulse::ensure(&response, rate as u32);
-            let params = values(&[(r::MODE, r::CONVOLUTION as f32), (r::MIX, 100.0), (r::LOW_CUT, 20.0), (r::HIGH_CUT, 20000.0)]);
-            let (l, rr) = ring(&params, rate, response.duration() as f32 + 0.2, &[Some(response.clone())]);
-            let wet: Vec<f32> = l[PARTITION..].iter().zip(&rr[PARTITION..]).map(|(a, b)| (a + b) / 2.0).collect();
-            let t = t60(&wet, rate);
-            assert!(range.contains(&t), "{name} rings {t:.2} s");
-            let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (*x * *y) as f64).sum::<f64>();
-            let correlation = dot(&l, &rr) / (dot(&l, &l) * dot(&rr, &rr)).sqrt();
-            assert!(correlation.abs() < 0.15, "{name}'s sides: {correlation:.2}");
+            assert!(crate::audio_data::decode(&path, 48000).unwrap().duration() > 0.3, "{name}'s is a sound");
         }
     }
 

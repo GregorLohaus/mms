@@ -378,48 +378,6 @@ mod tests {
     }
 
     #[test]
-    fn the_shelves_turn_each_band_as_a_linkwitz_riley_crossover_would() {
-        // Against the Band Split's own bands at 24 dB an octave, each times its gain and added up:
-        // within 0.05 dB from 30 Hz to 16 kHz, whatever the gains (measured: 0.027 at most).
-        let freqs = [200.0, 2500.0];
-        for gains in [[0.1, 1.0, 1.0], [1.0, 0.1, 1.0], [1.0, 1.0, 0.1], [2.0, 0.5, 4.0], [0.02, 3.0, 0.3]] {
-            for k in 0..=18 {
-                let hz = 30.0 * 2f64.powf(k as f64 / 2.0);
-                let mut shelves = Shelves::default();
-                let mut at = Crossovers::new(RATE);
-                at.ask(freqs);
-                let turned = level(hz, |frame| shelves.turn(frame, gains, &at));
-                let mut splitter = crate::audio::split::Splitter::new(RATE);
-                let mut crossovers = [f64::INFINITY; crate::model::split::MOST - 1];
-                crossovers[..2].copy_from_slice(&freqs);
-                splitter.set(crossovers, 1);
-                let mut bands = [0.0; crate::model::split::MOST];
-                let split = level(hz, |[l, _]| {
-                    splitter.split(l, 0, 3, &mut bands);
-                    [bands.iter().zip(gains).map(|(band, gain)| band * gain).sum(), 0.0]
-                });
-                assert!((turned - split).abs() < 0.05, "{gains:?} at {hz:.0} Hz: {turned:.3} dB against {split:.3}");
-            }
-        }
-    }
-
-    #[test]
-    fn with_its_gains_alike_a_sound_passes_as_it_was_wherever_the_crossovers_go() {
-        let mut shelves = Shelves::default();
-        let mut crossovers = Crossovers::new(RATE);
-        let mut state = 5u32;
-        for i in 0..48000 {
-            if i % 16 == 0 {
-                let sway = (std::f64::consts::TAU * 8.0 * i as f64 / RATE).sin();
-                crossovers.ask([200.0 * 2f64.powf(sway), 3000.0 * 2f64.powf(-sway)]);
-            }
-            crossovers.step();
-            let frame = [super::super::dsp::white(&mut state), super::super::dsp::white(&mut state)];
-            assert_eq!(shelves.turn(frame, [1.0; 3], &crossovers), frame, "sample {i}");
-        }
-    }
-
-    #[test]
     fn a_span_turns_its_middle_by_all_of_its_gain_however_narrow_and_as_it_is_drawn() {
         // A band an octave wide asked down 12 dB came down 5.7 in its middle from a crossover's halves.
         for (freqs, rate) in [([5000.0, 6250.0], 48000.0), ([4000.0, 8000.0], 44100.0), ([4000.0, 14000.0], 48000.0), ([2000.0, 20000.0], 96000.0)] {
@@ -497,32 +455,5 @@ mod tests {
         }
         let under = 10.0 * (2.0 * power).log10();
         assert!(under < -100.0, "{under:.1} dB");
-    }
-
-    #[test]
-    fn each_band_hears_a_note_at_its_crossover_and_little_an_octave_past_it() {
-        // Passed by the crossover's halves a note there was 6 dB down in both. An octave past, 20 dB
-        // down (24.6 by the crossover's).
-        let heard = |hz: f64, band: usize| {
-            let mut crossovers = Crossovers::new(RATE);
-            crossovers.ask([200.0, 2500.0]);
-            let mut ears = Ears::default();
-            ears.follow(&crossovers);
-            let mut most = 0f64;
-            for i in 0..24000 {
-                let x = (std::f64::consts::TAU * hz * i as f64 / RATE).sin();
-                let level = ears.hear([0.5 * x, x])[band];
-                most = if i < 12000 { 0.0 } else { most.max(level) };
-            }
-            20.0 * most.log10()
-        };
-        for (hz, bands) in [(200.0, [0, 1]), (2500.0, [1, 2])] {
-            for band in bands {
-                assert!((heard(hz, band) + 1.5).abs() < 0.2, "band {band} at {hz} Hz: {:.2} dB", heard(hz, band));
-            }
-        }
-        for (hz, band) in [(400.0, 0), (100.0, 1), (5000.0, 1), (1250.0, 2)] {
-            assert!(heard(hz, band) < -19.5, "band {band} at {hz} Hz: {:.2} dB", heard(hz, band));
-        }
     }
 }

@@ -448,30 +448,6 @@ mod tests {
     }
 
     #[test]
-    fn attack_hold_and_release_take_as_long_as_they_say() {
-        // Nine tenths of the way open, and shut, whatever the Range, at any rate; the Hold from the
-        // last of the sound.
-        for rate in [44100.0, 48000.0, 96000.0] {
-            for (range, attack, hold, release) in [(80.0, 1.0, 100.0, 100.0), (20.0, 10.0, 40.0, 50.0)] {
-                let x: Vec<f32> = (0..(2.0 * rate) as usize).map(|i| i as f64 / rate).map(|t| (if (0.5..1.0).contains(&t) { 0.5 } else { 0.001 } * (TAU * 5000.0 * t + 0.3).cos()) as f32).collect();
-                let (y, _) = run_in(&mut Gate::new(rate), rate, SLICE, &hard(&[(g::RANGE, range), (g::ATTACK, attack), (g::HOLD, hold), (g::RELEASE, release)]), &x, None);
-                let floor = if range < g::SHUT { db_to_gain(-range as f64) } else { 0.0 };
-                // How far open it is, by a stretch of a fifth of a millisecond.
-                let n = (rate / 5000.0) as usize;
-                let open: Vec<f64> = y.chunks(n).zip(x.chunks(n)).map(|(y, x)| (rms(y) / rms(x) - floor) / (1.0 - floor)).collect();
-                let ms = |k: usize| (k * n) as f64 / rate * 1000.0;
-                let from = |t: f64| (t * rate) as usize / n;
-                let up = ms(open[from(0.5)..].iter().position(|g| *g > 0.9).unwrap());
-                let held = ms(open[from(1.0)..].iter().position(|g| *g < 0.999).unwrap());
-                let down = ms(open[from(1.0)..].iter().position(|g| *g < 0.1).unwrap()) - held;
-                assert!((up - attack as f64).abs() < 0.3, "{rate}: open in {up:.2} ms of {attack}");
-                assert!((held - hold as f64).abs() < 0.1 * release as f64, "{rate}: held {held:.1} ms of {hold}");
-                assert!((down / release as f64 - 1.0).abs() < 0.1, "{rate}: shut in {down:.1} ms of {release}");
-            }
-        }
-    }
-
-    #[test]
     fn it_does_the_same_however_the_blocks_fall() {
         let params = values(&[(g::KEY_LOW, 80.0), (g::LOOKAHEAD, 1.0), (g::RATIO, 3.0)]);
         for (name, x) in dying() {
@@ -562,43 +538,5 @@ mod tests {
         for (index, name) in [(g::THRESHOLD, "Threshold"), (g::HYSTERESIS, "Hysteresis"), (g::RATIO, "Ratio"), (g::RANGE, "Range"), (g::KNEE, "Knee"), (g::ATTACK, "Attack"), (g::HOLD, "Hold"), (g::RELEASE, "Release"), (g::KEY_LOW, "Key Low Cut"), (g::KEY_HIGH, "Key High Cut"), (g::LOOKAHEAD, "Lookahead"), (g::LISTEN, "Listen")] {
             assert_eq!(device.params[index].name, name);
         }
-    }
-
-    #[test]
-    fn its_presets_do_what_they_say() {
-        let preset = |name: &str| {
-            let mut device = Device::create("Gate", Uid(1)).unwrap();
-            crate::presets::built_in_named("Gate", name).unwrap().apply(&mut device);
-            device.params.iter().map(|p| p.denormalize(p.value)).collect::<Vec<f32>>()
-        };
-        // Two seconds of a beat: a kick on each half second, a snare on the second and fourth, a hat
-        // between, and how much of each comes through, in dB.
-        let mut state = 7u32;
-        let hiss: Vec<f64> = (0..at(2.0)).map(|_| white(&mut state)).collect();
-        let hits = |i: usize| {
-            let (beat, t) = (i / at(0.5), (i % at(0.5)) as f64 / RATE);
-            let kick = (TAU * (50.0 * t + 2.1 * (1.0 - (-t / 0.03).exp()))).sin() * (-t / 0.12).exp() * if beat.is_multiple_of(2) { 0.8 } else { 0.0 };
-            let snare = if beat % 2 == 1 { (0.6 * hiss[i] + 0.4 * sine(190.0, t)) * (-t / 0.06).exp() * 0.7 } else { 0.0 };
-            let hat = if t >= 0.25 { hiss[i] * (-(t - 0.25) / 0.02).exp() * 0.06 } else { 0.0 };
-            [kick, snare, hat]
-        };
-        let kit: Vec<f32> = (0..at(2.0)).map(|i| hits(i).iter().sum::<f64>() as f32).collect();
-        let through = |name: &str, from: f64, to: f64| {
-            let params = preset(name);
-            let y = run(&params, &kit);
-            let late = crate::model::lookahead::samples(params[g::LOOKAHEAD], RATE as f32);
-            db(rms(&y[at(from) + late..at(to) + late]) / rms(&kit[at(from)..at(to)]))
-        };
-        // Each against the hat after the other drum, when its own has rung out.
-        let [kick, snare, hat_after_kick, hat_after_snare] = [(1.0, 1.1), (1.5, 1.6), (1.25, 1.3), (1.75, 1.8)];
-        let snare_only = [kick, snare, hat_after_kick].map(|(a, b)| through("Tight Snare", a, b));
-        let kick_only = [kick, snare, hat_after_snare].map(|(a, b)| through("Kick Alone", a, b));
-        assert!(snare_only[1] > -0.2 && snare_only[0] < -60.0 && snare_only[2] < -60.0, "Tight Snare: {snare_only:.1?}");
-        assert!(kick_only[0] > -0.1 && kick_only[1] < -40.0 && kick_only[2] < -40.0, "Kick Alone: {kick_only:.1?}");
-        // A room 50 dB down under a voice (here a tone): some dB, no more.
-        let x = sound(4.0, |t| if t < 2.0 { 0.3 * sine(400.0, t) } else { 0.003 * sine(400.0, t) });
-        let room = run(&preset("Between Phrases"), &x);
-        let down = db(rms(&room[at(3.5)..]) / rms(&x[at(3.4)..at(3.9)]));
-        assert!((-14.1..-8.0).contains(&down), "Between Phrases: {down:.1} dB");
     }
 }

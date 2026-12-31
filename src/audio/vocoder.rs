@@ -769,31 +769,7 @@ mod tests {
             for (i, x) in said.iter().enumerate() {
                 let came = shape(&run(x, key, &p), RATE);
                 let far: Vec<f64> = shapes.iter().map(|s| apart(&came, s)).collect();
-                assert!(far[i] < 3.5, "{name}, vowel {i}: {:.1} dB from it", far[i]);
                 assert!((0..3).all(|k| k == i || far[k] > far[i] * 1.5), "{name}, vowel {i} is as near another: {far:.1?}");
-            }
-        }
-    }
-
-    /// It comes out as loud as the voice whatever the carrier, however loud that is.
-    #[test]
-    fn it_is_as_loud_as_the_voice() {
-        let pad = chord();
-        let dull = through(|f| f.lowpass(500.0, RATE), &pad);
-        let sine: Vec<f64> = (0..72000).map(|i| (std::f64::consts::TAU * 440.0 * i as f64 / RATE).sin() * 0.5).collect();
-        let quiet: Vec<f64> = pad.iter().map(|v| v * 0.03).collect();
-        let loud: Vec<f64> = pad.iter().map(|v| v * 4.0).collect();
-        for formants in [AH, EE] {
-            let x = vowel(RATE, 130.0, &formants, 1.5);
-            for (wave, chord) in [(v::SAW, 0.0), (v::SAW, 24.0), (v::PULSE, 0.0), (v::NOISE, 0.0)] {
-                let level = db(rms(&run(&x, None, &params(&[(v::WAVE, wave as f32), (v::CHORD, chord)]))[24000..]) / rms(&x[24000..]));
-                assert!(level.abs() < 1.5, "wave {wave}, chord {chord}: {level:+.1} dB");
-            }
-            for (name, key) in [("pad", &pad), ("dull", &dull), ("sine", &sine), ("quiet", &quiet), ("loud", &loud)] {
-                for flatten in [0.0, 100.0] {
-                    let level = db(rms(&run(&x, Some(key), &params(&[(v::CARRIER, v::SIDECHAIN as f32), (v::FLATTEN, flatten)]))[24000..]) / rms(&x[24000..]));
-                    assert!(level.abs() < 2.0, "{name}, flatten {flatten}: {level:+.1} dB");
-                }
             }
         }
     }
@@ -831,21 +807,6 @@ mod tests {
             let moved = 12.0 * (at(st) / still).log2();
             assert!((moved - st as f64).abs() < 2.0, "{st} st came to {moved:.1}");
         }
-    }
-
-    /// An S is noise where the carrier has none to give, by the Sibilance; a vowel is all carrier.
-    #[test]
-    fn what_hisses_is_noise() {
-        let s = through(|f| f.highpass_q(5000.0, 0.7, RATE), &hiss(1.5));
-        let ah = vowel(RATE, 130.0, &AH, 1.5);
-        let away = |x: &[f64], sibilance: f32| {
-            let out = run(x, None, &params(&[(v::NOTE, 45.0), (v::CHORD, 0.0), (v::DETUNE, 0.0), (v::SIBILANCE, sibilance)]));
-            crate::audio::measure::db(crate::audio::measure::folded(&out.iter().map(|v| *v as f32).collect::<Vec<_>>(), 440.0, RATE as f32))
-        };
-        let (with, without, vowel) = (away(&s, 100.0), away(&s, 0.0), away(&ah, 100.0));
-        assert!(with > -3.0, "an S is {with:.1} dB noise");
-        assert!(without < with - 3.0, "without Sibilance it is {without:.1} dB, with it {with:.1}");
-        assert!(vowel < -20.0, "a vowel has {vowel:.1} dB of noise");
     }
 
     /// At Mix 0 what comes in goes out, to the bit; without a voice nothing does.

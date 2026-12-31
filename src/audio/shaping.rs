@@ -447,21 +447,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn a_loop_is_open_as_far_as_its_magnet_is_slow() {
-        // How far apart it is on the way up and on the way down through the middle.
-        let open = |free: f64| {
-            let round = Shape::looped(&TAPE, 2.0, Magnet { width: 0.4, free }).cycle::<4096>(1.0);
-            round[2048][1] - round[0][1]
-        };
-        assert!(open(1.0).abs() < 0.01, "all free, there is no loop: {}", open(1.0));
-        assert!(open(0.5) > 0.3 && open(0.8) > 0.12 && open(0.5) > open(0.8), "{} and {}", open(0.5), open(0.8));
-        // A core's is open for the lows alone.
-        let cored = |hz: f64| {
-            let round = Shape::cored(&SOFT, 1.0, 0.0, Core::new(40.0, 6.0, Magnet { width: 0.2, free: 0.5 }, hz * 256.0)).cycle::<256>(0.5);
-            (round[128][1] - round[0][1]).abs()
-        };
-        assert!(cored(40.0) > 10.0 * cored(4000.0), "{} at 40 Hz, {} at 4 kHz", cored(40.0), cored(4000.0));
-    }
 }

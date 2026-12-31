@@ -420,30 +420,4 @@ mod tests {
         let half = 10f32.powf(-0.3);
         assert!(span(&made.buffer, 0.1, 0.9).iter().zip(span(&x, 0.1, 0.9)).all(|(a, b)| (a - b * half).abs() < 1e-6));
     }
-
-    #[test]
-    #[ignore = "a measurement, for listening: MMS_PITCH_OUT a folder, MMS_PITCH_IN a WAV"]
-    fn a_voice_moved_and_how_long_it_takes() {
-        let path = std::path::PathBuf::from(std::env::var("MMS_PITCH_IN").unwrap());
-        let x = crate::audio_data::decode(&path, 48000).unwrap();
-        let started = std::time::Instant::now();
-        let melody = melody::find(&x);
-        println!("{:.1} s of sound gone through in {:?}: {} notes", x.duration(), started.elapsed(), melody.notes.len());
-        melody.notes.iter().for_each(|n| println!("  {:.3} to {:.3}: {:.2}", n.start, n.end, n.pitch));
-        let all: Vec<f64> = melody.notes.iter().map(|n| n.start).collect();
-        for (name, edit) in [("up4", PitchEdit { shift: 4.0, ..Default::default() }), ("down5", PitchEdit { shift: -5.0, ..Default::default() }), ("flat", PitchEdit { drift: 0.0, vibrato: 0.0, ..Default::default() })] {
-            let mut edits = PitchEdits::default();
-            edits.change(&melody.notes, &all, |n| n.edit = edit);
-            let started = std::time::Instant::now();
-            let made = render(&x, &melody, &edits, None);
-            println!("{name} made in {:?}", started.elapsed());
-            let (mut off, heard) = (Vec::new(), melody::find(&made.buffer));
-            for (want, got) in curve(&melody, &edits, 0.0, x.duration()).iter().zip(&heard.curve).filter(|(w, g)| w.pitch > 0.0 && g.pitch > 0.0) {
-                off.push((want.pitch - got.pitch).abs() * 100.0);
-            }
-            off.sort_by(f64::total_cmp);
-            println!("  off by {:.1} ct in the middle, {:.1} for nine in ten", off[off.len() / 2], off[off.len() * 9 / 10]);
-            crate::audio_data::write_wav(&std::path::PathBuf::from(std::env::var("MMS_PITCH_OUT").unwrap()).join(format!("{name}.wav")), 48000, &made.buffer.left, &made.buffer.right).unwrap();
-        }
-    }
 }

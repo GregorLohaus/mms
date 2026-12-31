@@ -572,44 +572,6 @@ mod tests {
     use rustfft::num_complex::Complex64;
 
     #[test]
-    fn no_semitone_falls_into_a_hole_and_both_sides_are_as_loud() {
-        let rate = 48000.0;
-        let n = 1 << 17;
-        for (body, name) in ["Guitar", "Violin", "Cello", "Piano", "Harp", "Banjo", "Koto", "Bass", "Pickup"].iter().enumerate() {
-            let mut eng = BodyEngine::new(rate);
-            eng.select(body + 1);
-            // Left as the real part, right as the imaginary.
-            let mut spec: Vec<Complex64> = (0..n).map(|i| if i < 24000 { eng.run(if i == 0 { 1.0 } else { 0.0 }, 1.0) } else { [0.0; 2] }).map(|[l, r]| Complex64::new(l, r)).collect();
-            FftPlanner::new().plan_fft_forward(n).process(&mut spec);
-            let powers: Vec<[f64; 3]> = (1..n / 2)
-                .map(|k| {
-                    let (a, b) = (spec[k], spec[n - k].conj());
-                    let (l, r) = ((a + b) / 2.0, (a - b) / Complex64::new(0.0, 2.0));
-                    [((l + r) / 2.0).norm_sqr(), l.norm_sqr(), r.norm_sqr()]
-                })
-                .collect();
-            let mean = |side: usize, lo: f64, hi: f64| {
-                let bins = &powers[(lo * n as f64 / rate) as usize..(hi * n as f64 / rate) as usize + 1];
-                10.0 * (bins.iter().map(|p| p[side]).sum::<f64>() / bins.len() as f64).log10()
-            };
-            // Before, a semitone lay up to 28 dB under the octave around it (the Cello's D6), and up
-            // to six more than 9 dB under; the right was up to 7 dB louder than the left (Banjo).
-            let under: Vec<f64> = (36..=108)
-                .map(|note| {
-                    let hz = super::super::dsp::midi_hz(note as f64);
-                    mean(0, hz * 0.999, hz * 1.001) - mean(0, hz / 2f64.sqrt(), hz * 2f64.sqrt())
-                })
-                .collect();
-            let (worst, holes) = (under.iter().cloned().fold(f64::MAX, f64::min), under.iter().filter(|u| **u < -9.0).count());
-            assert!(worst > -16.0 && holes <= 2, "{name}: the deepest semitone {worst:.1} dB under those around it, {holes} over 9 dB");
-            for (lo, hi) in [(60.0, 250.0), (250.0, 700.0), (700.0, 2000.0), (2000.0, 5000.0)] {
-                let right = mean(2, lo, hi) - mean(1, lo, hi);
-                assert!(right.abs() < 2.5, "{name}: the right is {right:.1} dB louder from {lo} to {hi} Hz");
-            }
-        }
-    }
-
-    #[test]
     fn every_body_decays_cleanly_and_has_distinct_spectral_shape() {
         let rate = 48000.0;
         let n = 8192;

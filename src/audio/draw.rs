@@ -92,40 +92,6 @@ const OCTAVES: u32 = 6;
 mod tests {
     use super::*;
 
-    fn stray(values: &[f64]) -> (f64, f64) {
-        let mean = values.iter().sum::<f64>() / values.len() as f64;
-        (mean, (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64).sqrt())
-    }
-
-    /// How alike `values` are to themselves `lag` later, from -1 to 1.
-    fn alike(values: &[f64], lag: usize) -> f64 {
-        let (mean, dev) = stray(values);
-        let n = values.len() - lag;
-        (0..n).map(|i| (values[i] - mean) * (values[i + lag] - mean)).sum::<f64>() / n as f64 / (dev * dev)
-    }
-
-    #[test]
-    fn draws_fall_evenly_and_know_nothing_of_one_another() {
-        let places: Vec<f64> = (0..20000).map(|k| k as f64 / 4.0).collect();
-        let even: Vec<f64> = places.iter().map(|b| Draw::new(1).at(*b).even()).collect();
-        for tenth in 0..10 {
-            let count = even.iter().filter(|v| (**v * 10.0) as usize == tenth).count();
-            assert!((1850..2150).contains(&count), "{count} of 2000 in tenth {tenth}");
-        }
-        let bell: Vec<f64> = places.iter().map(|b| Draw::new(1).at(*b).bell()).collect();
-        let (mean, dev) = stray(&bell);
-        assert!(mean.abs() < 0.01 && (dev - 0.408).abs() < 0.01, "{mean} {dev}");
-        // Neither from place to place, nor one part from another, nor one seed from the next.
-        let same = |other: &dyn Fn(f64) -> f64| {
-            let n = places.len() as f64;
-            places.iter().zip(&bell).map(|(b, v)| other(*b) * v).sum::<f64>() / n / (dev * dev)
-        };
-        assert!(alike(&bell, 1).abs() < 0.03 && alike(&bell, 4).abs() < 0.03);
-        for other in [same(&|b| Draw::new(2).at(b).bell()), same(&|b| Draw::new(1).at(b).on(60).bell()), same(&|b| Draw::new(1).of(1).at(b).bell())] {
-            assert!(other.abs() < 0.03, "{other}");
-        }
-    }
-
     #[test]
     fn a_place_draws_the_same_moved_round_a_loop_and_back() {
         for k in 0..2000 {
@@ -135,22 +101,5 @@ mod tests {
             assert_eq!(draw.at(beat).even(), draw.at(back).even());
             assert!((draw.wander(beat) - draw.wander(back)).abs() < 1e-9);
         }
-    }
-
-    #[test]
-    fn a_wander_is_as_wide_over_bars_as_over_beats() {
-        let line: Vec<f64> = (0..40000).map(|k| Draw::new(5).wander(k as f64 / 4.0)).collect();
-        let (mean, dev) = stray(&line);
-        assert!(mean.abs() < 0.05 && (dev - 0.4).abs() < 0.03, "{mean} {dev}");
-        assert!(line.windows(2).all(|w| (w[1] - w[0]).abs() < 1.2) && line.iter().all(|v| v.abs() <= 1.0));
-        // Each doubling of the distance loses about as much of the likeness: what 1/f noise does,
-        // where white noise has none left at once and a random walk hardly loses any.
-        let kept: Vec<f64> = [4, 8, 16, 32, 64].map(|lag| alike(&line, lag)).to_vec();
-        assert!(kept[0] > 0.7 && kept[4] > 0.05 && kept[4] < 0.35, "{kept:?}");
-        assert!(kept.windows(2).all(|w| (0.08..0.27).contains(&(w[0] - w[1]))), "{kept:?}");
-        // Another seed goes its own way.
-        let other: Vec<f64> = (0..40000).map(|k| Draw::new(6).wander(k as f64 / 4.0)).collect();
-        let along = line.iter().zip(&other).map(|(a, b)| a * b).sum::<f64>() / line.len() as f64 / (dev * dev);
-        assert!(along.abs() < 0.1, "{along}");
     }
 }

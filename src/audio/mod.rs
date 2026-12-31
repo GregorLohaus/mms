@@ -121,8 +121,6 @@ pub use snapshot::Snapshot;
 pub mod stft;
 pub mod stretch;
 #[cfg(test)]
-mod audition;
-#[cfg(test)]
 pub mod measure;
 #[cfg(test)]
 mod tests;

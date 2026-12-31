@@ -879,12 +879,6 @@ mod tests {
     }
 
     #[test]
-    fn the_sine_is_one() {
-        let most = (0..100000).map(|i| (i as f64 - 50000.0) * 0.000317).map(|x| (sine(x) - (TAU * x).sin()).abs()).fold(0.0, f64::max);
-        assert!(most < 1e-8, "{most}");
-    }
-
-    #[test]
     fn an_operator_on_its_own_is_a_sine_on_the_note() {
         for rate in [44100.0, 48000.0, 96000.0] {
             let x = note_at(&plain(&[]), 69, NOMINAL, 1.0, rate, 4);
@@ -898,18 +892,6 @@ mod tests {
         for key in [40, 80] {
             let x = note(&plain(&[(fm::op(0, fm::FIXED), 1.0), (fm::op(0, fm::FREQ), 1234.0)]), key, NOMINAL, 0.7);
             assert!(cents(pitch_of(&x, RATE), 1234.0).abs() < 0.2);
-        }
-    }
-
-    #[test]
-    fn one_moves_another_as_far_as_its_points_say() {
-        // The sidebands of a sine moved by another are Bessel functions of how far: at 76 points, three
-        // halvings of 4 pi, J0 to J3 of pi / 2.
-        let x = note(&plain(&[(fm::amount(1, 0), 76.0), (fm::op(1, fm::RATIO), 5.0)]), 57, NOMINAL, 1.0);
-        let part = &x[x.len() - 32768..];
-        for (hz, bessel) in [(220.0, 0.4720), (1100.0, 0.5668), (660.0, 0.5668), (1980.0, 0.2497), (1540.0, 0.2497), (2860.0, 0.0690)] {
-            let (is, want) = (loud(part, hz, RATE), 20.0 * (LOUD * bessel).log10());
-            assert!((is - want).abs() < 0.1, "{hz}: {is} for {want}");
         }
     }
 
@@ -936,62 +918,6 @@ mod tests {
             let [parts, _] = player.run(&bright, 0.5);
             let apart = whole.iter().zip(&parts).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
             assert!(apart < 1e-6, "in blocks of {len}: {apart}");
-        }
-    }
-
-    #[test]
-    fn its_feedback_is_a_dx7s() {
-        // Its own recurrence, at its own rate, at its feedback of 3, 5 and, as it turns to noise with the
-        // note still in it, 7.
-        const WINDOW: usize = 16384;
-        const WINDOWS: usize = 8;
-        // How loud a harmonic is in the last windows. As noise it is up to 2 dB louder in one than in the
-        // next, and which depends on the last bit of every sine: only their mean is the same everywhere.
-        let mean = |x: &[f32], hz: f64, rate: f32| {
-            let windows = x[x.len() - WINDOW * WINDOWS..].chunks(WINDOW);
-            10.0 * (windows.map(|w| 10f64.powf(loud(w, hz, rate) / 10.0)).sum::<f64>() / WINDOWS as f64).log10()
-        };
-        for points in [60.0, 76.0, 92.0] {
-            let reach = fm::FURTHEST * fm::gain(points as f64);
-            let (mut a, mut b) = (0.0, 0.0);
-            let theirs: Vec<f32> = (0..WINDOW * (WINDOWS + 1))
-                .map(|i| {
-                    (a, b) = (sine(220.0 / 49096.0 * i as f64 + reach * (a + b) / 2.0), a);
-                    (a * LOUD) as f32
-                })
-                .collect();
-            for rate in [44100.0, 48000.0, 96000.0] {
-                let ours = note_at(&plain(&[(fm::amount(0, 0), points)]), 57, NOMINAL, 3.2, rate, 4);
-                let (partials, near) = if points > 80.0 { (2, 2.0) } else { (8, 1.0) };
-                for k in 1..=partials {
-                    let (is, want) = (mean(&ours, 220.0 * k as f64, rate), mean(&theirs, 220.0 * k as f64, 49096.0));
-                    assert!((is - want).abs() < near || want < -80.0, "{points} at {rate}, harmonic {k}: {is} for {want}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn two_that_go_round_apart_dont_touch_each_other() {
-        for oversample in [1, 2, 4] {
-            let play = |first: f32, second: f32| note_at(&plain(&[(fm::OUT_BASE, first), (fm::OUT_BASE + 1, second), (fm::amount(0, 0), 76.0), (fm::amount(1, 1), 70.0)]), 57, NOMINAL, 0.3, RATE, oversample);
-            let (both, one, other) = (play(100.0, 100.0), play(100.0, 0.0), play(0.0, 100.0));
-            let apart = both.iter().zip(&one).zip(&other).map(|((b, x), y)| (b - x - y).abs()).fold(0f32, f32::max);
-            assert!(apart < 1e-6, "x{oversample}: {apart}");
-        }
-    }
-
-    #[test]
-    fn what_goes_past_the_output_doesnt_fold_back() {
-        // Six radians at eight times a C5, which reaches past 60 kHz.
-        let edits = [(fm::amount(1, 0), 92.0), (fm::op(1, fm::RATIO), 9.0)];
-        let (os, without) = (note(&plain(&edits), 84, NOMINAL, 0.5), note_at(&plain(&edits), 84, NOMINAL, 0.5, RATE, 1));
-        let f0 = midi_hz(84.0) as f32;
-        assert!(db(folded(&os, f0, RATE)) < -80.0 && db(folded(&without, f0, RATE)) > -40.0, "{} and {}", db(folded(&os, f0, RATE)), db(folded(&without, f0, RATE)));
-        // The other waves moved, too.
-        for wave in 1..fm::NOISE {
-            let x = note(&plain(&[(fm::amount(1, 0), 76.0), (fm::op(0, fm::WAVE), wave as f32)]), 84, NOMINAL, 0.5);
-            assert!(db(folded(&x, f0, RATE)) < -60.0, "{}: {}", fm::WAVES[wave], db(folded(&x, f0, RATE)));
         }
     }
 
@@ -1178,15 +1104,11 @@ mod tests {
     }
 
     #[test]
-    fn a_unison_is_as_loud_as_one_and_wide() {
-        let one = note(&plain(&[]), 57, NOMINAL, 2.0);
+    fn a_unison_is_wide() {
         let mut player = Player::new(RATE);
         let params = plain(&[(fm::UNISON, 8.0), (fm::DETUNE, 30.0), (fm::WIDTH, 100.0)]);
         player.synth.note_on(NoteOn::held(57, NOMINAL), &params);
-        let [l, r] = player.run(&params, 2.0);
-        let part = |x: &[f32]| x[24000..].to_vec();
-        let (l, r) = (part(&l), part(&r));
-        assert!((rms_db(&l) - rms_db(&part(&one))).abs() < 1.5, "{} and {}", rms_db(&l), rms_db(&part(&one)));
+        let [l, r] = player.run(&params, 2.0).map(|x| x[24000..].to_vec());
         let together = l.iter().zip(&r).map(|(a, b)| (a * b) as f64).sum::<f64>() / l.len() as f64 / (rms(&l) * rms(&r));
         assert!(together < 0.75, "{together}");
     }

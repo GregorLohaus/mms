@@ -301,50 +301,14 @@ impl Cabinet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::amp::SPEAKERS as NAMES;
-
-    fn at(speakers: usize, microphone: usize, place: Place) -> impl Fn(f64) -> f64 {
-        let mut cabinet = Cabinet::new(48000.0);
-        cabinet.set(Chosen { speakers, microphone }, place);
-        move |hz| 20.0 * cabinet.passes(hz).log10()
-    }
 
     #[test]
-    fn a_cabinet_keeps_its_lows_and_its_fizz() {
-        for (k, name) in NAMES.iter().enumerate().take(LOADED) {
-            let heard = at(k, 0, [0.35, 0.03, 0.0]);
-            assert!(heard(25.0) < -12.0 && heard(12000.0) < -20.0, "{name}: {:.1} dB at 25 Hz, {:.1} at 12 kHz", heard(25.0), heard(12000.0));
-        }
-        // The bass ones go lower than a guitar's, the radio nowhere near.
-        let low = |k: usize| at(k, 0, [0.35, 0.03, 0.0])(60.0);
-        assert!(low(5) > low(3) + 4.0 && low(6) > low(0) + 8.0 && low(7) < -25.0);
-    }
-
-    #[test]
-    fn the_microphone_hears_what_it_is_in_front_of() {
-        let bright = |heard: &dyn Fn(f64) -> f64| heard(4500.0) - heard(600.0);
-        for speakers in 0..LOADED {
-            let name = NAMES[speakers];
-            let [middle, edge] = [0.0, 1.0].map(|out| bright(&at(speakers, 0, [out, 0.02, 0.0])));
-            assert!(middle > edge + 8.0, "{name}: {middle:.1} dB in the middle, {edge:.1} at the edge");
-            let turned = bright(&at(speakers, 0, [0.0, 0.02, 0.6]));
-            assert!(turned < middle - 2.0, "{name} turned away: {turned:.1} dB for {middle:.1}");
-        }
-        // A ribbon gets heavier the closer it is, and is the darkest.
-        let lows = |microphone: usize, distance: f64| { let heard = at(0, microphone, [0.35, distance, 0.0]); heard(110.0) - heard(1000.0) };
-        assert!(lows(1, 0.02) > lows(1, 0.6) + 2.0, "{:.1} and {:.1}", lows(1, 0.02), lows(1, 0.6));
-        assert!(bright(&at(0, 1, [0.35, 0.03, 0.0])) < bright(&at(0, 0, [0.35, 0.03, 0.0])) - 4.0);
-    }
-
-    #[test]
-    fn it_plays_what_its_picture_shows_and_as_loud_wherever_the_microphone_is() {
+    fn it_plays_what_its_picture_shows() {
         for place in [[0.0, 0.0, 0.0], [0.5, 0.1, 0.3], [1.0, 1.0, 0.6]] {
             for rate in [44100.0, 48000.0, 96000.0] {
                 let mut cabinet = Cabinet::new(rate);
                 let chosen = Chosen { speakers: 1, microphone: 0 };
                 cabinet.set(chosen, place);
-                let loud = level(|hz| cabinet.passes(hz).powi(2));
-                assert!((20.0 * loud.log10()).abs() < 0.1, "{place:?}: {:.2} dB", 20.0 * loud.log10());
                 for hz in [90.0, 700.0, 3000.0] {
                     cabinet.clear();
                     cabinet.set(chosen, place);

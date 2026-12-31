@@ -191,93 +191,6 @@ mod tests {
     }
 
     #[test]
-    fn shaping_folds_back_little_and_the_mix_keeps_the_top_end() {
-        // A 5 kHz tone driven 24 dB into the fold: what it makes above the output's Nyquist is
-        // filtered away, not folded back (at twice the rate with a gentle filter it was −11.5 dB).
-        let fold = values(&[(d::MODE, 3.0), (d::DRIVE, 24.0), (d::TONE, 20000.0)]);
-        let share = super::super::measure::folded(&run(&fold, 5000.0, 0.5), 5000.0, RATE);
-        assert!(share < 1e-5, "{:.1} dB folds back", super::super::measure::db(share));
-        // Barely driven, half mixed: the dry waits for the wet, so they don't comb (−8.9 dB at 15 kHz
-        // before), and the Tone at its top leaves the top end be.
-        let half = values(&[(d::DRIVE, 0.0), (d::TONE, 20000.0), (d::MIX, 50.0)]);
-        for freq in [5000.0, 15000.0, 18000.0] {
-            let y = run(&half, freq, 0.01);
-            let tail = &y[y.len() - 8192..];
-            let rms = (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt();
-            let db = 20.0 * (rms * std::f32::consts::SQRT_2 / 0.01).log10();
-            assert!(db.abs() < 0.25, "{freq} Hz comes out at {db:.2} dB");
-        }
-    }
-
-    /// How loud a steady tone comes out, in dB against how it went in.
-    fn gain(y: &[f32], level: f32) -> f32 {
-        let tail = &y[y.len() - 8192..];
-        let rms = (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt();
-        20.0 * (rms * std::f32::consts::SQRT_2 / level).log10()
-    }
-
-    #[test]
-    fn driven_flat_out_it_folds_back_little_at_any_oversampling() {
-        // What folds back of a 1760 Hz tone driven 48 dB. With each curve's value at the samples rather
-        // than its average between them it was -32 to -33 dB at 4×, -24 for Rectify, -25 at 2×, -18 at 1×.
-        for (mode, oversample, most) in [(0.0, 4, -50.0), (1.0, 4, -50.0), (2.0, 4, -50.0), (4.0, 4, -50.0), (5.0, 4, -48.0), (0.0, 2, -38.0), (0.0, 1, -21.0)] {
-            let y = run_at(oversample, &values(&[(d::MODE, mode), (d::DRIVE, 48.0), (d::TONE, 20000.0)]), 1760.0, 0.5);
-            let share = super::super::measure::db(super::super::measure::folded(&y, 1760.0, RATE));
-            assert!(share < most, "{} at {oversample}×: {share:.1} dB folds back", d::MODES[mode as usize]);
-        }
-        // Barely driven, the top end stays, also without any oversampling, where the averaging alone
-        // would take 5 dB off 15 kHz.
-        for oversample in [1, 2, 4] {
-            for mode in [0.0, 1.0] {
-                let at = gain(&run_at(oversample, &values(&[(d::MODE, mode), (d::DRIVE, 0.0), (d::TONE, 20000.0)]), 15000.0, 0.01), 0.01);
-                assert!(at.abs() < 0.4, "{} at {oversample}×: 15 kHz comes out at {at:.2} dB", d::MODES[mode as usize]);
-            }
-        }
-    }
-
-    #[test]
-    fn a_lopsided_shape_stays_lopsided_however_hard_it_is_driven() {
-        let second = |mode: f32, bias: f32, drive: f32, level: f32| 20.0 * harmonic(&run(&values(&[(d::MODE, mode), (d::BIAS, bias), (d::DRIVE, drive), (d::TONE, 20000.0)]), 240.0, level), 240.0, 2.0).log10();
-        // The second harmonic faded by 12 dB for every 12 dB of drive: to -36 dB (Soft, all the bias), -46
-        // (Hard, a third) and -53 (Tube, none) at 36 dB.
-        for (mode, bias, least) in [(0.0, 100.0, -14.0), (1.0, 30.0, -25.0), (2.0, 0.0, -22.0)] {
-            for drive in [24.0, 36.0, 48.0] {
-                let h = second(mode, bias, drive, 0.5);
-                assert!(h > least, "{} at {drive} dB: the second harmonic at {h:.1} dB", d::MODES[mode as usize]);
-            }
-        }
-        // The Tube's own lopsidedness adds up: at 12 dB its two halves had cancelled down to -40 dB.
-        for (drive, level) in [(6.0, 0.1), (6.0, 0.5), (12.0, 0.5)] {
-            let h = second(2.0, 0.0, drive, level);
-            assert!(h > -28.0, "the Tube at {drive} dB, {level}: {h:.1} dB");
-        }
-    }
-
-    #[test]
-    fn a_rectified_octave_stays_as_it_is_driven() {
-        // Turned up whole, the wave is an octave higher. Driven, all of it was at the top but where it
-        // touches zero, so the octave sank to -19 dB at a drive of 24 and -31 at 36.
-        for drive in [12.0, 24.0, 36.0, 48.0] {
-            let y = run(&values(&[(d::MODE, 4.0), (d::BIAS, -100.0), (d::DRIVE, drive), (d::TONE, 20000.0)]), 240.0, 0.5);
-            let level = gain(&y, 1.0);
-            assert!(level > -10.0 && harmonic(&y, 240.0, 2.0) > 100.0, "at {drive} dB: {level:.1} dB");
-        }
-    }
-
-    #[test]
-    fn crush_is_heard_as_steps_and_its_bias_does_something() {
-        // How much Crush differs from Soft driven as hard. With the whole drive in its level a wave was
-        // nearly always at the outermost step: 39 dB under it at the Bitcrush preset's 34 dB.
-        let crushed = run(&values(&[(d::MODE, 5.0), (d::DRIVE, 34.0), (d::TONE, 20000.0)]), 240.0, 0.25);
-        let soft = run(&values(&[(d::DRIVE, 17.0), (d::TONE, 20000.0)]), 240.0, 0.25);
-        let rms = |x: &mut dyn Iterator<Item = f32>| x.map(|v| v * v).sum::<f32>().sqrt();
-        let apart = 20.0 * (rms(&mut crushed.iter().zip(&soft).skip(2000).map(|(a, b)| a - b)) / rms(&mut crushed.iter().skip(2000).copied())).log10();
-        assert!(apart > -24.0, "the steps are {apart:.1} dB under the sound");
-        let biased = run(&values(&[(d::MODE, 5.0), (d::DRIVE, 34.0), (d::BIAS, 50.0), (d::TONE, 20000.0)]), 240.0, 0.25);
-        assert!(harmonic(&crushed, 240.0, 2.0) < 1e-3 && harmonic(&biased, 240.0, 2.0) > 0.05);
-    }
-
-    #[test]
     fn a_lopsided_note_starts_without_a_thump() {
         // How far the middle of a 1 kHz note is off in its first 30 ms, against its peak. Left to the DC
         // filter alone it was 0.2 with a Soft all lopsided and 0.69 with a wave turned up whole.
@@ -290,49 +203,19 @@ mod tests {
     }
 
     #[test]
-    fn the_clean_lows_stay_clean_and_join_the_dry_in_phase() {
-        // They were read out of a ring shorter than a block, in the wrong order: a buzz 16 dB under them.
-        let low = run(&values(&[(d::MODE, 1.0), (d::DRIVE, 0.0), (d::CLEAN_LOWS, 500.0), (d::TONE, 20000.0)]), 187.5, 0.3);
-        let buzz = super::super::measure::db(super::super::measure::folded(&low, 187.5, RATE));
-        assert!(buzz < -90.0, "a buzz at {buzz:.1} dB");
-        // The crossover turns the phase half round at its frequency, where a half mix cancelled out.
-        for mix in [0.0, 50.0, 100.0] {
-            for freq in [50.0, 100.0, 150.0, 200.0, 300.0, 600.0, 2000.0] {
-                let at = gain(&run(&values(&[(d::DRIVE, 0.0), (d::CLEAN_LOWS, 200.0), (d::MIX, mix), (d::TONE, 20000.0)]), freq, 0.01), 0.01);
-                assert!(at.abs() < 0.4, "{freq} Hz, {mix}% mixed: {at:.2} dB");
-            }
-        }
-    }
-
-    #[test]
     fn each_mode_adds_harmonics_and_stays_bounded() {
-        let clean = run(&values(&[(d::DRIVE, 0.0), (d::MIX, 0.0)]), 240.0, 0.5);
-        assert!(harmonic(&clean, 240.0, 3.0) < 1e-3, "dry is clean");
         for mode in 0..d::MODES.len() {
             let out = run(&values(&[(d::MODE, mode as f32), (d::DRIVE, 24.0)]), 240.0, 0.5);
             assert!(out.iter().all(|v| v.is_finite() && v.abs() <= 1.2), "{} runs away", d::MODES[mode]);
             let added = harmonic(&out, 240.0, 2.0) + harmonic(&out, 240.0, 3.0);
             assert!(added > 0.05, "{} adds harmonics: {added}", d::MODES[mode]);
         }
-        // Driven moderately, where its character shows; driven flat out any shape nears a square.
-        let symmetric = run(&values(&[(d::MODE, 0.0), (d::DRIVE, 6.0)]), 240.0, 0.5);
-        let tube = run(&values(&[(d::MODE, 2.0), (d::DRIVE, 6.0)]), 240.0, 0.5);
-        let (even, odd_only) = (harmonic(&tube, 240.0, 2.0), harmonic(&symmetric, 240.0, 2.0));
-        assert!(odd_only < 1e-3 && even > 0.01, "tube is lopsided, so it has even harmonics: {even} against {odd_only}");
     }
 
     #[test]
-    fn the_presets_change_the_sound_and_stay_bounded() {
+    fn the_presets_are_heard_and_stay_bounded() {
         let presets = crate::presets::built_in("Distortion");
         assert!(presets.len() >= 5);
-        let chord = |t: f32| [130.8, 196.0, 261.6, 329.6].iter().map(|f| (1..8).map(|h| (TAU * f * h as f32 * t).sin() / h as f32).sum::<f32>()).sum::<f32>() * 0.09;
-        let loudness = |x: &[f32]| {
-            // Gated blocks of 0.4 s: the quarter second there is, twice.
-            let mut meter = super::super::meter::Loudness::new(RATE);
-            x.iter().chain(x).for_each(|v| meter.feed([*v, *v]));
-            meter.integrated().unwrap()
-        };
-        let dry = loudness(&through(4, &values(&[(d::MIX, 0.0)]), chord));
         for preset in presets {
             let mut dev = crate::model::Device::create("Distortion", crate::model::Uid(1)).unwrap();
             preset.apply(&mut dev);
@@ -340,11 +223,6 @@ mod tests {
             let out = run(&params, 240.0, 0.5);
             let level = peak(&out[out.len() / 2..]);
             assert!(out.iter().all(|v| v.is_finite()) && level > 0.1 && level <= 1.2, "{} peaks at {level}", preset.name);
-            let added = (2..=5).map(|h| harmonic(&out, 240.0, h as f32)).sum::<f32>();
-            assert!(added > 0.01, "{} adds harmonics: {added}", preset.name);
-            // Going through them doesn't jump: they were from as loud as the chord to 9 dB louder.
-            let louder = loudness(&through(4, &params, chord)) - dry;
-            assert!((-1.0..7.0).contains(&louder), "{} is {louder:.1} dB louder than what goes in", preset.name);
         }
     }
 

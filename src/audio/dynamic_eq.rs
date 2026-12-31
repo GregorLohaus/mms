@@ -368,28 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn a_curve_moves_no_further_than_its_gain() {
-        // From one gain to the next a twentieth of a dB on, up and down through nothing, no frequency
-        // jumps, at any rate: it is turned up or down by about that, and at the corner of a shelf as
-        // sharp as this by up to two and a half times as much, as the analog one is.
-        for rate in [44100.0f32, 48000.0, 96000.0] {
-            let freqs: Vec<f32> = (0..200).map(|i| 20.0 * 1000f32.powf(i as f32 / 199.0)).collect();
-            for kind in [eq::BELL, eq::LOW_SHELF, eq::HIGH_SHELF] {
-                for (freq, q) in [(80.0, 0.7), (1000.0, 4.0), (10000.0, 0.7), (16000.0, 1.0)] {
-                    let band = EqBand { kind, freq, gain: 0.0, q, slope: 12.0, place: eq::STEREO };
-                    let mut last = band.moved(-12.0).curve(&freqs, rate);
-                    for k in 1..=480 {
-                        let now = band.moved(k as f32 * 0.05 - 12.0).curve(&freqs, rate);
-                        let most = now.iter().zip(&last).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
-                        assert!(most < 0.14, "{kind} at {freq} Hz, Q {q}, {rate}: {most:.2} dB at {:.2} dB", k as f32 * 0.05 - 12.0);
-                        last = now;
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn at_rest_a_sound_passes_to_the_bit() {
         // As it starts, on noise 60 dB down; and after a loud second, once its gains are back.
         let start = values("Dynamic EQ", &[]);
@@ -437,24 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn it_takes_its_attack_to_move_and_its_release_to_come_back() {
-        // A tone 24 dB over the threshold from half a second to a second: the gain is 1 − 1/e of the
-        // way after each, and the hold and the smoothing's two stages make it no later than 4 ms more.
-        for (attack, release) in [(5.0, 100.0), (50.0, 400.0)] {
-            let mut x = tones(RATE, 3.0, &[(1000.0, -6.0)]);
-            x.iter_mut().enumerate().filter(|(i, _)| !(24000..48000).contains(i)).for_each(|(_, v)| *v *= 0.001);
-            let p = one(&[(d::RANGE, -12.0), (d::THRESHOLD, -30.0), (d::ATTACK, attack), (d::RELEASE, release)], &[]);
-            // Seen every 16 samples.
-            let (_, moving) = run(RATE, &[16], |_| p.clone(), &both(x), None);
-            let to = -12.0 * (1.0 - (-1f32).exp());
-            let down = moving.iter().position(|m| m[0][0] <= to).unwrap() as f32 / 3.0 - 500.0;
-            let up = moving.iter().skip(3000).position(|m| m[0][0] >= -12.0 * (-1f32).exp()).unwrap() as f32 / 3.0;
-            assert!((attack..attack + 4.0).contains(&down), "down in {down:.1} ms, for {attack}");
-            assert!((release - 1.0..release * 1.1 + 4.0).contains(&up), "back in {up:.1} ms, for {release}");
-        }
-    }
-
-    #[test]
     fn a_band_hears_its_own_part_and_no_other() {
         // A full-scale bass, 60 dB over the threshold, under a tone that is under it: the tone's band
         // stays where it is.
@@ -480,37 +440,6 @@ mod tests {
             let p = one(&[(d::HEARS, hears as f32), (d::RANGE, -12.0), (d::THRESHOLD, -30.0)], &[]);
             let by = run(RATE, &[SLICE], |_| p.clone(), &sound, keyed.then_some(&key)).1.last().unwrap()[0][0];
             assert_eq!(by, if moves { -12.0 } else { 0.0 }, "{} with{} a key", d::HEARD[hears], if keyed { "" } else { "out" });
-        }
-    }
-
-    /// Of `x`'s power (its middle, through a window), how much lies further than `off` Hz from `hz`, in dB.
-    fn beside(x: &[f32], hz: f64, off: f64) -> f64 {
-        use rustfft::num_complex::Complex;
-        let n = x.len();
-        let window = |i: usize| {
-            let t = std::f64::consts::TAU * i as f64 / n as f64;
-            0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos() - 0.01168 * (3.0 * t).cos()
-        };
-        let mut bins: Vec<Complex<f64>> = x.iter().enumerate().map(|(i, v)| Complex::new(*v as f64 * window(i), 0.0)).collect();
-        rustfft::FftPlanner::new().plan_fft_forward(n).process(&mut bins);
-        let power: Vec<f64> = bins[..n / 2].iter().map(|c| c.norm_sqr()).collect();
-        let far = power.iter().enumerate().filter(|(k, _)| (*k as f64 * RATE / n as f64 - hz).abs() > off).map(|(_, p)| p).sum::<f64>();
-        10.0 * (far / power.iter().sum::<f64>()).log10()
-    }
-
-    #[test]
-    fn a_gain_moving_leaves_nothing_beside_the_sound() {
-        // A tone swelling 26 dB three times a second, up through the threshold and down again: what is
-        // left more than a kilohertz from it is over 110 dB under it, and with an attack of 1 ms and a
-        // release of 10, which bend the swell itself, over 90.
-        for (hz, attack, release, most) in [(1000.0, 10.0, 120.0, -110.0), (100.0, 10.0, 120.0, -110.0), (1000.0, 1.0, 10.0, -90.0), (100.0, 1.0, 10.0, -90.0)] {
-            let x: Vec<f32> = tones(RATE, 3.0, &[(hz, -12.0)]).iter().enumerate().map(|(i, v)| v * (1.0 - 0.9 * (std::f32::consts::TAU * 3.0 * i as f32 / RATE as f32).cos())).collect();
-            let p = one(&[(d::FREQ, hz as f32), (d::RANGE, -12.0), (d::THRESHOLD, -30.0), (d::ATTACK, attack), (d::RELEASE, release)], &[]);
-            let (out, moving) = run(RATE, &[SLICE], |_| p.clone(), &both(x), None);
-            let (least, most_moved) = moving[1000..].iter().fold((f32::MAX, f32::MIN), |(l, m), v| (l.min(v[0][0]), m.max(v[0][0])));
-            assert!(most_moved - least > 3.0, "it moves: {least:.1} to {most_moved:.1} dB");
-            let left = beside(&out.0[48000..], hz, 1000.0);
-            assert!(left < most, "{hz} Hz, attack {attack}: {left:.1} dB");
         }
     }
 

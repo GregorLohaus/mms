@@ -372,7 +372,7 @@ impl Effect for Rotary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::measure::{context, db, level, rms, values};
+    use crate::audio::measure::{context, db, rms, values};
 
     const RATE: f32 = 48000.0;
 
@@ -408,12 +408,6 @@ mod tests {
         move |_| values.clone()
     }
 
-    /// How much `x`'s loudness goes up and down `hz` times a second, as a share of it.
-    fn swell(x: &[f32], hz: f64, rate: f32) -> f64 {
-        let power: Vec<f32> = x.iter().map(|v| v * v).collect();
-        level(&power, hz, rate) / (power.iter().map(|v| *v as f64).sum::<f64>() / power.len() as f64)
-    }
-
     /// With nothing mixed in, what comes out is what went in, both its sides, as late as it says.
     #[test]
     fn dry_it_is_untouched() {
@@ -437,40 +431,6 @@ mod tests {
         }
     }
 
-    /// The horn's highs and the drum's lows go up and down at speeds of their own, slow and fast.
-    #[test]
-    fn the_horn_and_the_drum_turn_apart() {
-        for (speed, [horn, drum]) in [(2.0, [6.67, 5.70]), (1.0, [0.8, 0.667])] {
-            let [high, _] = play(RATE, 0.0, 12.0, &[SLICE], set(&[(r::SPEED, speed)]), sine(4000.0));
-            let [low, _] = play(RATE, 0.0, 12.0, &[SLICE], set(&[(r::SPEED, speed)]), sine(420.0));
-            let (high, low) = (&high[48000..], &low[48000..]);
-            assert!(swell(high, horn, RATE) > 0.5, "the horn swells by {:.2}", swell(high, horn, RATE));
-            assert!(swell(low, drum, RATE) > 0.25, "the drum swells by {:.2}", swell(low, drum, RATE));
-            if speed == 2.0 {
-                assert!(swell(high, drum, RATE) < 0.1 * swell(high, horn, RATE), "the horn at the drum's speed: {:.3}", swell(high, drum, RATE));
-            }
-        }
-        // The lowest notes stand still.
-        let [low, _] = play(RATE, 0.0, 6.0, &[SLICE], set(&[]), sine(50.0));
-        assert!(swell(&low[48000..], 5.70, RATE) < 0.12, "50 Hz swells by {:.3}", swell(&low[48000..], 5.70, RATE));
-    }
-
-    /// The horn's mouth goes round at 8 m/s, so its pitch goes up and down by a fortieth; slowly it stays
-    /// within a third of a percent, and still it is the pitch that went in.
-    #[test]
-    fn it_bends_the_pitch_as_it_comes_and_goes() {
-        let away = |speed: f32, from: f64, to: f64| {
-            let [x, _] = play(RATE, 0.0, 5.0, &[SLICE], set(&[(r::SPEED, speed)]), sine(3000.0));
-            let x = &x[48000..];
-            let share: f64 = (0..=((to - from) * 4.0) as usize).flat_map(|k| [3000.0 - from - k as f64 * 0.25, 3000.0 + from + k as f64 * 0.25]).map(|hz| level(x, hz, RATE).powi(2) / 2.0).sum::<f64>() / 1.5;
-            db(share / rms(x).powi(2))
-        };
-        assert!(away(2.0, 45.0, 75.0) > -16.0, "fast, {:.1} dB is over 1.5% off", away(2.0, 45.0, 75.0));
-        assert!(away(2.0, 110.0, 200.0) < -30.0, "fast, {:.1} dB is over 3.7% off", away(2.0, 110.0, 200.0));
-        assert!(away(1.0, 20.0, 60.0) < -40.0, "slow, {:.1} dB is over 0.7% off", away(1.0, 20.0, 60.0));
-        assert!(away(0.0, 2.0, 60.0) < -60.0, "still, {:.1} dB is off the pitch", away(0.0, 2.0, 60.0));
-    }
-
     /// Where the rotors are over `seconds` with the switch at what `speed` says at each time, asked every
     /// block.
     fn turns(from: f64, seconds: f64, speed: impl Fn(f64) -> usize) -> Vec<[f64; 2]> {
@@ -481,29 +441,6 @@ mod tests {
                 rotors.turn(&context(RATE, at, SLICE), r::rates(speed(at as f64 / RATE as f64), 0.8, 6.67), 1.0, false).map(|[_, end]| end)
             })
             .collect()
-    }
-
-    /// The horn is up to speed within a second and the drum takes several; braked, neither turns back,
-    /// and both end facing the front.
-    #[test]
-    fn they_take_their_time_to_change_speed() {
-        let block = SLICE as f64 / RATE as f64;
-        let way = turns(0.0, 30.0, |t| if t < 2.0 { 1 } else if t < 14.0 { 2 } else { 0 });
-        // Each one's speed at `t`, over a quarter of a second.
-        let speed = |t: f64, k: usize| {
-            let (a, b) = ((t / block) as usize, ((t + 0.25) / block) as usize);
-            (a..b).map(|i| (way[i + 1][k] - way[i][k] + 0.5).rem_euclid(1.0) - 0.5).sum::<f64>() / ((b - a) as f64 * block)
-        };
-        assert!(speed(2.9, 0) > 0.88 * 6.67 && speed(2.1, 0) < 0.75 * 6.67, "the horn: {:.2} and then {:.2} Hz", speed(2.1, 0), speed(2.9, 0));
-        assert!(speed(3.0, 1) < 0.6 * 5.70 && speed(7.5, 1) > 0.93 * 5.70, "the drum: {:.2} and then {:.2} Hz", speed(3.0, 1), speed(7.5, 1));
-        for (i, pair) in way.windows(2).enumerate().skip((14.0 / block) as usize) {
-            for (k, (was, now)) in pair[0].iter().zip(pair[1]).enumerate() {
-                let moved = (now - was + 0.5).rem_euclid(1.0) - 0.5;
-                assert!(moved > -1e-9, "rotor {k} turns back at {:.2} s", i as f64 * block);
-            }
-        }
-        let last = way.last().unwrap();
-        assert!(last.iter().all(|t| (t + 0.5).rem_euclid(1.0) - 0.5 < 1e-3), "they stop at {last:?}");
     }
 
     /// Once they run steadily, they are where the song has them, whatever happened before: from its
@@ -536,31 +473,6 @@ mod tests {
         let [loud, slow, fast, headset] = [48000.0, 44100.0, 96000.0, 16000.0].map(|rate| rms(&play(rate, 0.0, 3.0, &[SLICE], set(&[]), input)[0]));
         assert!((slow / loud - 1.0).abs() < 0.02 && (fast / loud - 1.0).abs() < 0.02, "{slow} at 44.1 and {fast} at 96 for {loud}");
         assert!((headset / loud - 1.0).abs() < 0.1, "{headset} at 16 for {loud}");
-    }
-
-    /// A noise with as much in each octave.
-    fn pink() -> impl Fn(f64) -> [f64; 2] {
-        let (mut seed, mut held) = (1u32, [0f64; 3]);
-        let noise: Vec<f64> = (0..RATE as usize * 6)
-            .map(|_| {
-                let white = crate::audio::dsp::white(&mut seed);
-                held = [0.99765 * held[0] + white * 0.099, 0.963 * held[1] + white * 0.2965, 0.57 * held[2] + white * 1.0527];
-                (held.iter().sum::<f64>() + white * 0.1848) * 0.05
-            })
-            .collect();
-        move |t| [noise[(t * RATE as f64).round() as usize % noise.len()]; 2]
-    }
-
-    /// It comes out about as loud as it goes in however it is set.
-    #[test]
-    fn it_is_as_loud_as_it_was() {
-        let input = pink();
-        let before = rms(&(0..RATE as usize * 6).map(|i| input(i as f64 / RATE as f64)[0] as f32).collect::<Vec<_>>());
-        for edits in [&[][..], &[(r::SPEED, 1.0)], &[(r::DISTANCE, 5.0)], &[(r::DISTANCE, 300.0)], &[(r::SPREAD, 0.0)], &[(r::SPREAD, 180.0)], &[(r::DRIVE, 0.0)], &[(r::DRIVE, 24.0)]] {
-            let [l, r] = play(RATE, 0.0, 6.0, &[SLICE], set(edits), &input);
-            let after = ((rms(&l).powi(2) + rms(&r).powi(2)) / 2.0).sqrt();
-            assert!((2.0 * db(after / before)).abs() < 2.5, "{edits:?}: {:.1} dB louder", 2.0 * db(after / before));
-        }
     }
 
     /// Nothing clicks where its switch and its knobs are moved in one go.

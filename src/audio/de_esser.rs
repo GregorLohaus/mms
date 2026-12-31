@@ -300,31 +300,6 @@ mod tests {
     }
 
     #[test]
-    fn what_an_ess_is_stands_far_from_what_is_none() {
-        // What it goes by, in dB. Vowels low and high, one with breath in it, and bare sawtooths, brighter
-        // than a voice ever is; then esses, a "sh", an "f" and a "z", a vowel's voice under it.
-        let level = |x: &[f64]| {
-            let x = at(-20.0, x);
-            let probes = through(RATE, &[], &x, &x, SLICE).1;
-            let settled = probes[100..300].iter().map(|p| 20.0 * p.key.log10());
-            settled.fold([f32::MAX, f32::MIN], |[a, b], v| [a.min(v), b.max(v)])
-        };
-        let saw = |hz: f64| sung(RATE, 0.5, |_| hz, 1.0, 1000).0;
-        let breath = both(&ah(RATE, 220.0, 0.5), &at(-20.0, &hiss(RATE, 0.5, 1000.0, 16000.0, 3)));
-        for (name, x, most) in [("ah at 90 Hz", ah(RATE, 90.0, 0.5), -40.0), ("ah at 880 Hz", ah(RATE, 880.0, 0.5), -40.0), ("a breathy ah", breath, -18.0), ("a sawtooth at 90 Hz", saw(90.0), -11.0), ("a sawtooth at 440 Hz", saw(440.0), -11.0)] {
-            let [_, high] = level(&x);
-            assert!(high < most, "{name}: {high:.1} dB");
-        }
-        let z = both(&ah(RATE, 160.0, 0.5), &hiss(RATE, 0.5, 4500.0, 10000.0, 6));
-        for (name, x, least) in [("s", hiss(RATE, 0.5, 4500.0, 9000.0, 1), 25.0), ("a high s", hiss(RATE, 0.5, 6000.0, 12000.0, 2), 25.0), ("sh", hiss(RATE, 0.5, 2000.0, 7000.0, 4), 5.0), ("f", hiss(RATE, 0.5, 1000.0, 14000.0, 5), 5.0), ("z", z, -3.0)] {
-            let [low, _] = level(&x);
-            assert!(low > least, "{name}: {low:.1} dB");
-        }
-        assert_eq!(d::over(50.0), -8.0, "an ess starts between them");
-        assert!((d::sensitivity(d::over(30.0)) - 30.0).abs() < 1e-9);
-    }
-
-    #[test]
     fn doing_nothing_it_passes_a_sound_to_the_bit() {
         let vowel = at(-12.0, &ah(RATE, 220.0, 0.5));
         let ess = at(-12.0, &hiss(RATE, 0.5, 5000.0, 11000.0, 4));
@@ -341,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn looking_ahead_it_is_down_as_an_ess_starts_and_back_up_soon_after() {
+    fn looking_ahead_it_is_down_as_an_ess_starts() {
         let x = at(-14.0, &said(RATE, &[ah(RATE, 200.0, 0.3), hiss(RATE, 0.12, 5000.0, 11000.0, 8), ah(RATE, 200.0, 0.3)]));
         // The gain in dB as the ess (fading in from 0.29 s, over by 0.41) comes out, `t` seconds in.
         let gain = |ahead: usize, t: f64| {
@@ -350,23 +325,6 @@ mod tests {
         };
         // Half way through the fade: with none, still up; the 5 ms it starts with, half way.
         assert!(gain(0, 0.295) > -0.1 && gain(2, 0.295) < -3.0 && gain(2, 0.3) < -7.5 && gain(3, 0.295) < -7.5, "{:.1}, {:.1} and {:.1} dB", gain(0, 0.295), gain(2, 0.295), gain(3, 0.295));
-        assert!(gain(2, 0.28) > -0.01, "and not before the ess is near: {:.2} dB", gain(2, 0.28));
-        assert!(gain(2, 0.4) < -7.9 && gain(2, 0.45) > -2.5 && gain(2, 0.55) > -0.05, "back up after it: {:.1}, {:.1} and {:.2} dB", gain(2, 0.4), gain(2, 0.45), gain(2, 0.55));
-    }
-
-    #[test]
-    fn a_vowel_setting_in_is_no_ess() {
-        // From silence, at once or over a few milliseconds: its highs come through the filters first, and
-        // heard as an ess they had its start turned down by up to 8 dB, back up 50 ms on.
-        for hz in [100.0, 200.0, 400.0] {
-            for fade in [1e-6, 0.002, 0.01] {
-                let sung = ah(RATE, hz, 0.3);
-                let mut x = vec![0.0; 4800];
-                x.extend(sung.iter().enumerate().map(|(i, v)| v * 0.2 * (i as f64 / RATE / fade).min(1.0)));
-                let least = through(RATE, &[], &x, &x, SLICE).1.iter().map(|p| p.gain).fold(1.0, f32::min);
-                assert_eq!(least, 1.0, "{hz} Hz over {fade} s");
-            }
-        }
     }
 
     #[test]

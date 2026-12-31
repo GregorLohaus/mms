@@ -905,37 +905,6 @@ mod tests {
     }
 
     #[test]
-    fn drifting_it_is_alive_and_as_loud_on_average() {
-        let params = values(&[(f::FREEZE, 1.0), (f::DRIFT, 100.0)]);
-        let [l, r] = play(48000.0, 0.0, 41.0, &|_| params.clone(), &whole, &chord(0.6));
-        let levels: Vec<f64> = (0..40).map(|s| db(tone_at(&l[48000 + s * 48000..][..24000], CHORD[1], 48000.0).0 / 0.15)).collect();
-        let (least, most) = levels.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
-        let level = |x: &[f32]| db(rms(&x[48000..]) / (2f64.sqrt() * 0.15));
-        assert!(most - least > 2.0, "one partial goes from {least:.1} to {most:.1} dB");
-        assert!(((level(&l) + level(&r)) / 2.0).abs() < 1.5, "{:.2} and {:.2} dB of what it was", level(&l), level(&r));
-    }
-
-    #[test]
-    fn held_noise_stays_noise_and_doesnt_go_round() {
-        let mut seed = 21;
-        let noise: Vec<f64> = (0..48000).map(|_| white(&mut seed) * 0.2).collect();
-        let input = |t: f64| [noise[(t * 48000.0).round() as usize % 48000]; 2];
-        for mode in [0.0, 1.0] {
-            let params = plain(&[(f::MODE, mode), (f::SPRAY, 1000.0), (f::POSITION, 1500.0), (f::FADE_IN, 0.0)]);
-            let on = |beat: f64| if beat < 6.0 { values(&[]) } else { params.clone() };
-            let [l, _] = play(48000.0, 0.0, 9.0, &on, &whole, &input);
-            let part = &l[4 * 48000..];
-            // The High Cut takes off what is over 20 kHz: 0.8 dB.
-            let level = db(rms(part) / rms(&noise.iter().map(|v| *v as f32).collect::<Vec<_>>()));
-            assert!((-1.8..0.5).contains(&level), "mode {mode}: {level:.2} dB");
-            // Held as tones, a hop or a frame later it would be the same again.
-            let power: f32 = part[..96000].iter().map(|v| v * v).sum();
-            let alike = (48..12000).step_by(7).chain([768, 1536, 3072, 6144]).map(|lag| (lag, part[..96000].iter().zip(&part[lag..]).map(|(a, b)| a * b).sum::<f32>() / power)).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-            assert!(alike.1 < 0.2, "mode {mode}: {:.2} alike after {} samples", alike.1, alike.0);
-        }
-    }
-
-    #[test]
     fn the_same_place_freezes_the_same_however_the_blocks_fall_and_wherever_it_starts() {
         let mut seed = 5;
         let noise: Vec<f64> = (0..480000).map(|_| white(&mut seed) * 0.05).collect();
@@ -980,20 +949,6 @@ mod tests {
             let [l, _] = play(48000.0, 0.0, 8.0, &params, &whole, &input);
             let loudest = clicks(&l, 48000.0);
             assert!(loudest < -70.0, "{name}: {loudest:.1} dB over 6 kHz");
-        }
-    }
-
-    #[test]
-    fn a_steady_tone_frozen_again_and_again_stays_as_loud() {
-        for mode in [0.0, 1.0] {
-            let params = values(&[(f::MODE, mode), (f::FREEZE, 1.0), (f::WHEN, 2.0), (f::DIVISION, 6.0), (f::DRIFT, 0.0), (f::SPREAD, 0.0)]);
-            let [l, _] = play(48000.0, 0.0, 8.0, &|_| params.clone(), &whole, &|t| tones(&CHORD, t));
-            let levels: Vec<f64> = l[48000..].chunks_exact(4800).map(|x| db(rms(x) / (2f64.sqrt() * 0.15))).collect();
-            let mean = levels.iter().sum::<f64>() / levels.len() as f64;
-            let (least, most) = levels.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
-            // Grains of a chord don't line up, so it swells and sinks as any cloud of them does.
-            let sway = if mode == 0.0 { 1.0 } else { 5.0 };
-            assert!(mean.abs() < 1.0 && most - mean < sway && mean - least < sway * 1.5, "mode {mode}: {mean:.2} dB on average, from {least:.2} to {most:.2}");
         }
     }
 

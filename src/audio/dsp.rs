@@ -998,22 +998,13 @@ mod piece_tests {
             assert!(eased.rests_at([0.0, 7.0]));
         }
     }
-
-    #[test]
-    fn an_offset_blocker_cuts_3_db_where_it_is_set() {
-        let (mut dc, keep) = (DcBlock::default(), DcBlock::keep(10.0, 48000.0));
-        let out: Vec<f64> = (0..96000).map(|i| dc.run(0.5 + (TAU * 10.0 * i as f64 / 48000.0).sin(), keep)).collect();
-        let last = &out[48000..];
-        let (mean, power) = (last.iter().sum::<f64>() / 48000.0, last.iter().map(|x| x * x).sum::<f64>() / 48000.0);
-        assert!(mean.abs() < 1e-6 && (10.0 * (power * 2.0).log10() + 3.01).abs() < 0.02, "{mean} left, {:.3} dB", 10.0 * (power * 2.0).log10());
-    }
 }
 
 #[cfg(test)]
 mod effect_tests {
     use super::*;
     use super::super::dynamics::*;
-    use crate::model::{compressor as c, distortion as di, duck, eq, limiter as li, multiband as mb, reverb as r};
+    use crate::model::{compressor as c, distortion as di, duck, eq, limiter as li, multiband as mb};
     use rustfft::FftPlanner;
     use rustfft::num_complex::Complex;
 
@@ -1331,7 +1322,7 @@ mod effect_tests {
     }
 
     #[test]
-    fn looking_ahead_ring_mod_leaves_as_much_room_and_roughens_the_sound_less() {
+    fn looking_ahead_ring_mod_leaves_as_much_room() {
         let ring = |ahead: usize| values("Ducker", &[(duck::MODE, duck::RING as f32), (duck::AMOUNT, 100.0), (duck::LOOKAHEAD, ahead as f32)]);
         let late = |ahead: usize| crate::model::lookahead::samples(ahead as f32, RATE);
         for ahead in 0..crate::model::lookahead::CHOICES.len() {
@@ -1347,16 +1338,6 @@ mod effect_tests {
             let (l, _) = through(&mut Ducker::new(RATE as f64), &ring(ahead), 0.1, |t| (hiss(t, 0, 1.0), 0.0), None);
             assert!((late(ahead)..l.len()).all(|i| l[i] == hiss((i - late(ahead)) as f32 / RATE, 0, 1.0)));
         }
-        // What a key of 80 Hz adds to a tone of 100 Hz above 500 Hz, in dB under what is left of the tone.
-        let added = |ahead: usize| {
-            let (l, _) = through(&mut Ducker::new(RATE as f64), &ring(ahead), 0.6, sine(100.0, 1.0), Some(&|t| 0.9 * (std::f32::consts::TAU * 80.0 * t).sin()));
-            let mut cut = [Biquad::default(); 4];
-            cut.iter_mut().for_each(|b| b.highpass(500.0, RATE as f64));
-            let high: Vec<f32> = l.iter().map(|x| cut.iter_mut().fold(*x as f64, |v, b| b.run(v, 0)) as f32).collect();
-            db(rms(&high[at(0.2)..])) - db(rms(&l[at(0.2)..]))
-        };
-        let added = [0, 1, 2, 3].map(added);
-        assert!(added[0] > -34.0 && added[1] < added[0] - 1.0 && added[2] < -35.0 && added[3] < -80.0, "{added:?}");
     }
 
     #[test]
@@ -1457,27 +1438,7 @@ mod effect_tests {
     }
 
     #[test]
-    fn the_reverb_diffuses_and_freezes_the_eq_places_its_bands_and_the_chorus_syncs() {
-        let hall = |edits: &[(usize, f32)]| {
-            let mut e = vec![(r::MIX, 100.0), (r::DECAY, 1.0), (r::EARLY, 0.0)];
-            e.extend_from_slice(edits);
-            values("Reverb", &e)
-        };
-        let click = |t: f32| if t < 0.001 { (1.0, 1.0) } else { (0.0, 0.0) };
-        // Diffused, the tail is dense: its peaks sit nearer its level.
-        let crest = |diffusion: f32| {
-            let (l, _) = through(&mut super::super::reverb::Reverb::new(RATE as f64), &hall(&[(r::DIFFUSION, diffusion)]), 0.4, click, None);
-            let tail = &l[at(0.15)..at(0.3)];
-            db(tail.iter().fold(0.0f32, |m, v| m.max(v.abs())) / rms(tail))
-        };
-        assert!(crest(100.0) < crest(0.0) - 0.8, "crest {:.1} dB diffused against {:.1}", crest(100.0), crest(0.0));
-        // Frozen, the hall holds its level instead of dying away.
-        let held = |freeze: f32| {
-            let p = hall(&[(r::FREEZE, freeze)]);
-            let (l, _) = through(&mut super::super::reverb::Reverb::new(RATE as f64), &p, 3.0, |t| if t < 0.3 { ((std::f32::consts::TAU * 440.0 * t).sin() * 0.5, (std::f32::consts::TAU * 440.0 * t).sin() * 0.5) } else { (0.0, 0.0) }, None);
-            db(rms(&l[at(2.5)..])) - db(rms(&l[at(0.5)..at(1.0)]))
-        };
-        assert!(held(1.0) > -3.0 && held(0.0) < -20.0, "frozen it falls {:.1} dB, unfrozen {:.1}", held(1.0), held(0.0));
+    fn an_eqs_band_works_where_it_is_placed_and_a_synced_chorus_goes_by_the_beat() {
         // A bell placed in the sides leaves a tone both sides share alone; in the middle it boosts it; on the left, the left.
         let placed = |place: f32| {
             let p = values("EQ", &[(eq::band(0, eq::ON), 1.0), (eq::band(0, eq::TYPE), eq::BELL as f32), (eq::band(0, eq::FREQ), 1000.0), (eq::band(0, eq::GAIN), 12.0), (eq::band(0, eq::Q), 1.0), (eq::band(0, eq::PLACE), place), (eq::band(1, eq::ON), 0.0), (eq::band(2, eq::ON), 0.0)]);

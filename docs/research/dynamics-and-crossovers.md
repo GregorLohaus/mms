@@ -1,9 +1,9 @@
 # Dynamics and crossovers: what the Compressor, Multiband, Limiter, Band Split and De-esser are built on
 
 This is a short annotated bibliography: the papers behind how mms's Compressor, Multiband, Limiter,
-Band Split and De-esser work, and the one finding taken from each. The measurements quoted are mms's own, from the
-tests named in brackets: `src/audio/dsp.rs` (`dynamics_tests`), `src/audio/bands.rs`,
-`src/audio/split.rs` and `src/audio/de_esser.rs` (`tests`).
+Band Split and De-esser work, and the one finding taken from each. The measurements quoted are mms's own. Where
+a test holds one, it is named in brackets: they are in `src/audio/dynamics.rs`, `src/audio/bands.rs`,
+`src/audio/split.rs` and `src/audio/de_esser.rs`.
 Where only an abstract or a summary could be read, it says so.
 
 ## Compressors
@@ -21,8 +21,7 @@ Analysis", *J. Audio Eng. Soc.* 60(6), 399–408, 2012.**
   mms now does this in the Compressor and every Multiband band (`Smooth` in `dsp.rs`). Measured on
   steps of a steady level, threshold −20 dB, 4:1: a 10 ms attack took 5.5 ms on a 40 dB step, 8.7 ms
   on 15 dB and 9.6 ms on 6 dB before; now 10.0 ms on all three. A 100 ms release took 149, 99 and
-  95 ms (after the 25 ms hold) before; now 100.6 ms on all three
-  [`attack_and_release_take_as_long_however_far_it_turns_down`].
+  95 ms (after the 25 ms hold) before; now 100.6 ms on all three.
 - *Detector type.* Of the four peak detectors (decoupled, branching, smooth decoupled, smooth
   branching), they recommend the smooth decoupled one "for the compressor to have smooth performance
   on a wide variety of signals, with minimal artifacts": a release stage with instant attack, then
@@ -31,7 +30,7 @@ Analysis", *J. Audio Eng. Soc.* 60(6), 399–408, 2012.**
   τR − τA (none when the attack is the longer, so the release is never shorter than the attack, as
   the paper notes is usual).
 - *Time constants.* α = exp(−1/(τ·fs)): a step reaches 1 − 1/e (63%) in τ; 10–90% rise is τ·ln 9.
-  mms's Attack and Release are τ, and the tests measure them that way.
+  mms's Attack and Release are τ.
 - *Gain computer.* The soft knee, eq. (4): yG = xG + (1/R − 1)(xG − T + W/2)²/(2W) for 2|xG − T| ≤ W.
   `reduction_db` is exactly this; the static curve on steady 1 kHz tones from −60 to 0 dB matches it
   within 0.001 dB with and without a 12 dB knee
@@ -42,8 +41,7 @@ Analysis", *J. Audio Eng. Soc.* 60(6), 399–408, 2012.**
   release time for steady state compression". mms's Auto Release is that: a second stage fills
   (time constant 0.5 s) while it compresses and releases ten times slower than the Release; the
   deeper of the two is followed. Measured at 100 ms release: back to 37% in 125 ms after a 50 ms hit
-  (as without Auto), 519 ms after 0.3 s, 1114 ms after 2 s
-  [`auto_release_lets_go_quickly_after_a_hit_and_slowly_after_long_compression`].
+  (as without Auto), 519 ms after 0.3 s, 1114 ms after 2 s.
 - *RMS and peak, feedback and feed-forward.* RMS sensing is closer to loudness; feedback designs can't
   look ahead or limit perfectly. mms keeps Peak and RMS and stays feed-forward.
 
@@ -78,8 +76,7 @@ Read the parts on automatic time constants and on make-up gain.
   additions (§1). Checked: a 40 Hz tone at −6 dB through 8:1, 0.1 ms attack, 10 ms release comes out
   with everything else −150 dB under it from peaks, before and after this work. From RMS it was −33 dB
   (2.2%): the 10 ms mean square ripples at twice the tone (a one-pole of 10 ms passes 19% of it at
-  80 Hz), and nothing held it. Now the RMS is held as the peaks are: −150 dB
-  [`a_low_tone_comes_out_a_sine_from_peaks_and_from_rms`]. The price: held, the RMS reads the top of
+  80 Hz), and nothing held it. Now the RMS is held as the peaks are: −150 dB. The price: held, the RMS reads the top of
   its ripple, so a steady low tone is read slightly loud (measured on the static curve, 4:1: 0.03 dB
   at 1 kHz, 0.25 dB at 100 Hz, 0.58 dB at 40 Hz, 1.0 dB at 20 Hz). A midrange of the window (half the
   highest and lowest mean square) would read true, but rises only halfway at a hit for 25 ms; rejected.
@@ -95,11 +92,9 @@ Dropping the hold would bring that back, and the distortion of low tones with it
 - What the Compressor does instead (`Smooth::next_lasting`): the attack goes at its pace while the
   mean square just now (over a quarter of the attack, 2 ms at most) is within 9 dB of the power held,
   as it is for a tone, a voice or steady noise, and slower in proportion under that; and once nothing asks for a peak's reduction any more, it lets go from where it has come to
-  rather than from where the peak asked for. The five now come to 0.1, 1.9, 3.3, 5.9 and 14.5 dB
-  [`a_hit_shorter_than_the_attack_turns_the_sound_down_only_as_far_as_it_lasts`].
+  rather than from where the peak asked for. The five now come to 0.1, 1.9, 3.3, 5.9 and 14.5 dB.
 - Only the pace changes, not how far down it goes: the static curve is what it was for any steady
-  sound, pulses 17 dB over their RMS among them
-  [`how_long_peaks_last_sets_how_soon_they_are_turned_down_not_how_far`], a low tone is as clean, and
+  sound, pulses 17 dB over their RMS among them, a low tone is as clean, and
   steady noise, a pad, a bass line and a voice are turned down as far on average as before within
   0.5 dB at attacks up to 30 ms. The attack takes up to 2% longer on a 1 kHz tone. A drum loop at
   30 ms is turned down 0.7 dB less on average, the snare's body after a crack of 3 ms 2.2 dB rather
@@ -121,8 +116,7 @@ held down 16+ dB linked [`linked_sides_are_turned_down_together_and_unlinked_eac
 ## The Limiter
 
 Its parts, in order: the gain each sample asks for, the least of them over the lookahead, a release, a
-moving average over the lookahead. Tests in `dynamics_tests` and `lookahead_tests` of
-`src/audio/dsp.rs`.
+moving average over the lookahead. It is in `src/audio/dynamics.rs`.
 
 **G. Luff, "Designing a straightforward limiter", Signalsmith Audio, 2022.**
 <https://signalsmith-audio.co.uk/writing/2022/limiter/> (an article, not a paper).
@@ -137,7 +131,7 @@ moving average over the lookahead. Tests in `dynamics_tests` and `lookahead_test
   more pumping on the demo song pushed 12 dB. So it looks back for a peak only over 1.7
   times the longest the last ones were apart (peaks within 2 dB of what it is turned down by), at most
   25 ms: −150 dB on the steady tone, and a 40 Hz tone dying at 20 dB/s has its gain rise without ever
-  being pulled down again (it fell by up to 2.3 dB) [`the_limiter_turns_a_low_tone_down_without_bending_it`].
+  being pulled down again (it fell by up to 2.3 dB).
 
 **FabFilter, *Pro-L 2* help, "Advanced settings".**
 <https://www.fabfilter.com/help/pro-l/using/advancedsettings> (a manufacturer's manual).
@@ -145,8 +139,7 @@ moving average over the lookahead. Tests in `dynamics_tests` and `lookahead_test
 - Apart from its fast transient stage it has "a slower 'release' envelope stage that responds to the
   average dynamics of the incoming audio". That is Giannoulis et al.'s program-dependent release
   (above) with the fast stage quicker still. mms's lets go in half the Release, and in five times it
-  (at most 1.5 s) from a second stage that fills with a time constant of 0.2 s
-  [`the_limiter_lets_go_quickly_after_a_hit_and_slowly_after_holding_down_for_long`].
+  (at most 1.5 s) from a second stage that fills with a time constant of 0.2 s.
 - The half and the five were chosen so that a mix comes out as loud as it did at the same Release (the
   demo song pushed 3, 6 and 12 dB at 100 ms: within 0.05 LU). Pumping (the gain in dB between 0.5 and
   20 Hz, one standard deviation) went from 0.83 to 0.56 dB pushed 6 dB and from 1.79 to 1.39 dB pushed
@@ -183,7 +176,7 @@ Also S. H. Linkwitz, "Active Crossover Networks for Noncoincident Drivers", *J. 
   phase (the Multiband dipped 6.9 dB at 1200 Hz without it, as its old test notes). mms gives each band
   the allpass of every crossover above it, of that crossover's order. Measured: the bands add up to
   the input within 0.01 dB (in fact under 1e-5 dB) from 20 Hz to 20 kHz for 2 to 5 bands at every
-  slope [`the_bands_add_up_to_the_input_at_every_frequency`], as they already did at 24 dB before
+  slope, as they already did at 24 dB before
   this work. The sum is an allpass: its group delay, with crossovers at 200 and 2500 Hz, peaks round
   the low one at about 1.8 ms (12 dB), 3.0 ms (24 dB) and 6.7 ms (48 dB).
 - *Design detail.* Every section is the bilinear transform of its analog prototype, warped at the
@@ -197,7 +190,7 @@ Also S. H. Linkwitz, "Active Crossover Networks for Noncoincident Drivers", *J. 
   and leaves out the side's low half (`stereo::LowMono`). The mid's halves add up to the allpass, which
   turns it as the side's high half is turned, so the two stay in step. Measured on a tone on the left
   alone, from 30 Hz to 9 kHz: mixed to one within 0.02 dB of what went in, the right never turned
-  against the left [`the_lows_go_to_the_middle_in_step_and_mixed_to_one_stay_as_loud`]. A highpass on the
+  against the left. A highpass on the
   side alone, the mid left as it is, would leave the mono sum untouched but be half a turn against it
   at the crossover: the tone comes out at a quarter on the left and three quarters on the right.
 
@@ -263,8 +256,7 @@ the crossovers.
   `(a + b s⁴) / (s² + √2 s + 1)²`. The same size at every frequency, in minimum phase, is
   `((√a + √2 ⁴√(ab) s + √b s²) / (s² + √2 s + 1))²`: two state-variable sections alike, whose poles
   stay at the crossover and whose zeros the gains move. So the bands are as steep, and as loud at every
-  frequency, as they were (within 0.03 dB of the Band Split's with the same gains,
-  [`the_shelves_turn_each_band_as_a_linkwitz_riley_crossover_would`]), and where the gains are alike the
+  frequency, as they were (within 0.03 dB of the Band Split's with the same gains), and where the gains are alike the
   zeros lie on the poles and the sound passes to the bit
   [`where_nothing_is_turned_down_the_multiband_passes_a_sound_as_it_was`].
 - Nothing the gains do reaches the filters' poles, so they may move every sample. The crossovers glide
@@ -292,16 +284,14 @@ too little: at 4:1 it comes out 4.5 dB over one in the middle of a band. Their c
   octave either side: with crossovers at 120 to 200 Hz, the very notes of a bass line.
 - Each band now hears through filters of its own, 4th-order Butterworth (3 dB down at their corner, not
   6), a sixth of an octave past the crossover: 1.5 dB down there, 20 dB an octave past it (24.6 by the
-  crossover's own). The tones are now within 1.7 and 2.1 dB
-  [`a_note_at_a_multibands_crossover_is_turned_down_as_those_beside_it`]. Further past, the bump goes on
+  crossover's own). The tones are now within 1.7 and 2.1 dB. Further past, the bump goes on
   shrinking (0.9 dB at 0.4 of an octave) but a band hears its neighbour 15 dB down an octave away, and a
   kick would press the mids. What is spread over the spectrum is heard a little louder by it: a mix
   comes out about 0.5 dB lower at the same settings.
 - The upper bands hold a level for half a cycle an octave below their crossover, not at it, as they
   still hear a bass there: 100 Hz through 0.1/10 ms had −49 dB beside it, now −130. And they hear
   halfway between samples (a windowed sinc of six), as a tone near a simple fraction of the rate beat
-  against its samples by up to 3 dB: 7990 Hz at 48 kHz had −37 dB beside it, now −50
-  [`the_multibands_upper_bands_leave_a_tone_a_tone`].
+  against its samples by up to 3 dB: 7990 Hz at 48 kHz had −37 dB beside it, now −50.
 
 ## The De-esser
 
@@ -312,7 +302,7 @@ too little: at 4:1 it comes out 4.5 dB over one in the middle of a band. Their c
   A threshold of −10 to −6 dB for the band against all of a voice over 200 Hz. *Taken:* that an ess starts at −8 dB. *Not taken:* the
   whole voice as the rest. An ess is most of the whole, so it can't stand out from it by much; against
   what is more than an octave under the band it stands out by 25 to 40 dB, a vowel stays 40 dB under,
-  and there is room to go down by the whole Amount [`what_an_ess_is_stands_far_from_what_is_none`].
+  and there is room to go down by the whole Amount.
 - **The band** is turned by one shelf wrapped round its middle, the fourth-order Butterworth the
   Multiband's bands are turned with. Parted with Linkwitz-Riley crossovers and added up again, the sound
   would come back with its phase turned even where nothing is turned down; here it comes back to the bit
@@ -342,7 +332,7 @@ them come down less).
 
 The Compressor and Multiband have a Makeup Mode: Manual (the Makeup or Output knob alone) or Auto,
 which brings what they let out back to the loudness of what came in, the knob a trim on top
-(`src/audio/makeup.rs`, `AutoMakeup`). Tests in `dynamics_tests`.
+(`src/audio/makeup.rs`, `AutoMakeup`).
 
 **Source.** Ma et al. 2015 (above), §2.2 and §4: their Assumption 5, "make-up gain should be set so
 that output loudness equals input loudness", set as G(m) = L_in(m) − L_out(m), "the loudness
@@ -390,8 +380,7 @@ the ratio is never under 1 but for rounding, and 24 dB is the Makeup knob's rang
 the devices' latency is still only their lookahead. A makeup that looked ahead (knowing the loudness
 of what is coming) would need a lookahead of the whole window, seconds, and was not considered.
 
-**Measured** [`auto_makeup_brings_it_back_to_the_loudness_it_came_in_at`, `..._holds_through_silence_and_quiet_passages`,
-`..._measures_afresh_once_its_settings_are_changed`, `the_latency_a_compressor_reports_is_how_late_it_is`]:
+**Measured:**
 
 - Pink noise (by its RMS) and a synthesised drum loop (by its peak) at −30, −18 and −6 dBFS through
   three Compressor settings (−20 dB 4:1; −30 dB 8:1 with 1 ms attack and 50 ms release; −12 dB 2:1
@@ -408,4 +397,5 @@ of what is coming) would need a lookahead of the whole window, seconds, and was 
   21.0 dB, within 0.5 dB of what a fresh device finds, in 1.8 s.
 - Latency: at every Lookahead (Off, 1, 5, 10 ms), Manual and Auto, on both devices, a click after
   two seconds of compressed noise comes out exactly the reported latency late, to the sample, and in
-  Auto louder than in Manual by the makeup the probe shows (within 0.01 dB).
+  Auto louder than in Manual by the makeup the probe shows (within 0.01 dB)
+  [`the_latency_a_compressor_reports_is_how_late_it_is`].

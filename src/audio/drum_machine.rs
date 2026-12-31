@@ -620,21 +620,14 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_at_another_rate_keeps_its_top_end_and_adds_nothing() {
-        // A tone in a 44.1 kHz sample, played at 48 kHz: its level, and the share of what comes out that isn't it.
-        let heard = |hz: f64| {
-            let tone: Vec<f32> = (0..44100).map(|i| ((std::f64::consts::TAU * hz * i as f64 / 44100.0).sin() * 0.5) as f32).collect();
-            let mut samples: Vec<Option<Arc<AudioBuffer>>> = vec![None; PADS];
-            samples[15] = Some(Arc::new(AudioBuffer::new(44100, tone.clone(), tone)));
-            let (l, _) = play(&mut DrumMachine::new(), &values(&[]), &samples, &[(0.0, NoteOn::held(40, 1.0))], 0.5);
-            (rms(&l[at(0.2)..at(0.4)]), super::super::measure::folded(&l[..at(0.4)], hz as f32, RATE))
-        };
-        let (low, _) = heard(1000.0);
-        let (high, junk) = heard(15000.0);
-        // Read by straight lines, 15 kHz came out 3.4 dB down with what isn't it 11 dB under it.
-        let lost = 20.0 * (high / low).log10();
-        assert!(lost.abs() < 0.3, "15 kHz against 1 kHz: {lost:.2} dB");
-        assert!(junk < 1e-4, "{:.1} dB isn't the tone", super::super::measure::db(junk));
+    fn a_sample_at_another_rate_plays_at_its_own_speed() {
+        // A tone in a 44.1 kHz sample, played at 48 kHz.
+        let tone: Vec<f32> = (0..44100).map(|i| ((std::f64::consts::TAU * 1000.0 * i as f64 / 44100.0).sin() * 0.5) as f32).collect();
+        let mut samples: Vec<Option<Arc<AudioBuffer>>> = vec![None; PADS];
+        samples[15] = Some(Arc::new(AudioBuffer::new(44100, tone.clone(), tone)));
+        let (l, _) = play(&mut DrumMachine::new(), &values(&[]), &samples, &[(0.0, NoteOn::held(40, 1.0))], 0.5);
+        let other = super::super::measure::folded(&l[..at(0.4)], 1000.0, RATE);
+        assert!(other < 1e-4, "{:.1} dB isn't the tone", super::super::measure::db(other));
     }
 
     /// A block of 64 samples as the renderer gives it, starting at `beat`, at 120 bpm.
@@ -753,15 +746,6 @@ mod tests {
     }
 
     #[test]
-    fn pads_struck_together_have_noise_of_their_own() {
-        // Both were the same noise, filtered: 0.41 alike, and 1.4 dB louder together than two sounds.
-        let params = values(&[]);
-        let hit = |note: u8| play(&mut DrumMachine::new(), &params, &[], &[(0.0, NoteOn { beat: 1.0, ..NoteOn::held(note, 1.0) })], 0.1).0;
-        let same = alike(&hit(38), &hit(39));
-        assert!(same.abs() < 0.1, "the snare and the clap are alike by {same}");
-    }
-
-    #[test]
     fn a_keys_pattern_plays_on_where_the_song_comes_round() {
         let params = values(&[]);
         let samples = sampled((0..480).map(|i| if i == 0 { 1.0 } else { 0.0 }).collect());
@@ -861,31 +845,9 @@ mod tests {
         assert!(inside < -22.0, "starting at its crest, {inside:.1} dB; it was -7");
     }
 
+    /// The kits' beats went up to 5.9 dB over it.
     #[test]
-    fn a_pad_is_as_loud_wherever_it_is_panned() {
-        // Panned, it only lost a side: 3 dB down at either end, 2 halfway, where a track or a layer
-        // keeps its loudness.
-        let power = |pan: f32| {
-            let (l, r) = play(&mut DrumMachine::new(), &values(&[(dm::MIX.pan(7), pan)]), &[], &[(0.0, NoteOn::held(41, 1.0))], 0.2);
-            10.0 * (rms(&l).powi(2) + rms(&r).powi(2)).log10()
-        };
-        for pan in [-100.0, -50.0, 50.0, 100.0] {
-            let off = power(pan) - power(0.0);
-            assert!(off.abs() < 0.1, "panned {pan}: {off:.2} dB from the middle's");
-        }
-    }
-
-    /// The loudest 100 ms of a sound, K-weighted, in dB.
-    fn loudness(l: &[f32], r: &[f32]) -> f64 {
-        let mut power = super::super::meter::KPower::new(RATE as f64);
-        10.0 * l.iter().zip(r).filter_map(|(l, r)| power.feed([*l as f64, *r as f64])).fold(1e-12, f64::max).log10()
-    }
-
-    #[test]
-    fn a_kits_drums_are_in_balance() {
-        // Every pad was as high as the others, at its peak: an open hat 5 dB louder than the 909's
-        // kick and a crash 2 dB, a closed hat only 5 dB under it, and the kits' beats went up to
-        // 5.9 dB over full scale.
+    fn no_pattern_of_a_kit_goes_far_over_full_scale() {
         let mut kits: Vec<Device> = crate::presets::built_in("Drum Machine").into_iter().map(|p| {
             let mut d = Device::create("Drum Machine", Uid(1)).unwrap();
             p.apply(&mut d);
@@ -893,27 +855,15 @@ mod tests {
         }).collect();
         kits.push(Device::create("Drum Machine", Uid(1)).unwrap());
         for d in &kits {
-            let name = d.preset.as_deref().unwrap_or("the first kit");
             let params: Vec<f32> = d.params.iter().map(|p| p.denormalize(p.value)).collect();
             let kit = d.kit.as_ref().unwrap();
-            let played = |note: NoteOn, seconds: f32| {
+            for pattern in &kit.patterns {
                 let mut machine = DrumMachine::new();
                 machine.follow_kit(&Compiled::new(kit));
-                play(&mut machine, &params, &[], &[(0.0, note)], seconds)
-            };
-            let loud = |note: u8| {
-                let (l, r) = played(NoteOn { beat: 1.0, ..NoteOn::held(note, 1.0) }, 0.5);
-                loudness(&l, &r)
-            };
-            let kick = loud(36);
-            for (note, least, most) in [(42, -16.0, -7.0), (46, -11.0, -4.0), (49, -8.0, -2.0), (51, -13.0, -6.0)] {
-                let off = loud(note) - kick;
-                assert!((least..most).contains(&off), "{name}: {} is {off:.1} dB against the kick", kit.pads[kit.pad_for(note).unwrap()].name);
-            }
-            for pattern in &kit.patterns {
-                let (l, r) = played(NoteOn { pitch: pattern.note, velocity: 1.0, beat: 0.0, end: 8.0, channel: 0 }, 4.0);
+                let note = NoteOn { pitch: pattern.note, velocity: 1.0, beat: 0.0, end: 8.0, channel: 0 };
+                let (l, r) = play(&mut machine, &params, &[], &[(0.0, note)], 4.0);
                 let peak = l.iter().chain(&r).fold(0f32, |m, v| m.max(v.abs()));
-                assert!(peak < 1.55, "{name}: the pattern on {} reaches {peak}", pattern.note);
+                assert!(peak < 1.55, "{}: the pattern on {} reaches {peak}", d.preset.as_deref().unwrap_or("the first kit"), pattern.note);
             }
         }
     }

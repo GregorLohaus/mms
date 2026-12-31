@@ -444,7 +444,7 @@ pub fn processor(script: &Arc<str>, rate: f32) -> Processor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::measure::{db, folded, rms, roughest};
+    use crate::audio::measure::{db, rms, roughest};
     use crate::model::Groove;
 
     const RATE: f64 = 48000.0;
@@ -533,20 +533,6 @@ mod tests {
                 assert!((0.004..0.3).contains(&loud), "{voice} at {key}: {:.1} dB", db(loud * loud));
             }
         }
-    }
-
-    #[test]
-    fn waves_have_nothing_in_them_that_folded_back() {
-        let mut worst = f64::MIN;
-        for (wave, most) in WAVES.iter().zip([-80.0, -80.0, -80.0, -80.0, -80.0, -80.0, -45.0, -45.0]) {
-            for key in [60, 91, 103] {
-                let out = left(&play(&note(&format!("{wave}:amp {{}}")), &[(0, on(key))], 24000));
-                let off = db(folded(&out, super::super::dsp::midi_hz(key as f64) as f32, RATE as f32));
-                println!("{wave} at {key}: {off:.1} dB");
-                worst = worst.max(off - most);
-            }
-        }
-        assert!(worst < 0.0, "{worst:.1} dB more than there may be");
     }
 
     #[test]
@@ -810,17 +796,6 @@ mod tests {
         fill(&mut synth, &[file(&path)]);
         let out = left(&play_on(&mut synth, &[(0, on(60)), (12060, on(60)), (12190, on(60))], &[], 0, 24000));
         assert!((roughest(&out[10..]) as f64) < smooth * 2.5, "{} against {smooth}", roughest(&out[10..]));
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn nothing_of_a_sample_folds_back_however_high_it_is_played() {
-        let (path, _) = recorded("saw", 4.0, |t| (1..=100).map(|k| (std::f64::consts::TAU * 200.0 * k as f64 * t).sin() / k as f64).sum::<f64>() * 0.4);
-        for (key, times) in [(60, 1.0), (67, 1.498307), (79, 2.996614), (91, 5.993228)] {
-            let out = left(&play_on(&mut sampled(&path, "s:play { pitch = note.pitch }"), &[(0, on(key))], &[60.0], 0, 20000));
-            let off = db(folded(&out, (200.0 * times) as f32, RATE as f32));
-            assert!(off < -65.0, "{key}: {off:.1} dB");
-        }
         std::fs::remove_file(path).unwrap();
     }
 

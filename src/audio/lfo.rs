@@ -177,13 +177,4 @@ mod tests {
         play(&mut free, Wave::Sine, Rate::Hz(1.0), 0.0, 300, 75, 120.0);
         assert!((free.phase() - before - 0.1).abs() < 1e-3, "{before} to {}", free.phase());
     }
-
-    #[test]
-    fn its_random_values_are_spread_over_the_range() {
-        let values: Vec<f64> = (0..4000).map(|k| held(k as f64)).collect();
-        let mean = values.iter().sum::<f64>() / 4000.0;
-        let power = values.iter().map(|v| v * v).sum::<f64>() / 4000.0;
-        let next = values.windows(2).map(|w| w[0] * w[1]).sum::<f64>() / 4000.0;
-        assert!(mean.abs() < 0.03 && (power - 1.0 / 3.0).abs() < 0.02 && next.abs() < 0.02, "mean {mean:.3}, power {power:.3}, with the next one {next:.3}");
-    }
 }

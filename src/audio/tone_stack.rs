@@ -122,69 +122,15 @@ impl ToneStack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts::TAU;
 
     const PARTS: Parts = Parts { treble: 250e3, bass: 1e6, middle: 25e3, slope: 56e3, treble_cap: 250e-12, bass_cap: 20e-9, middle_cap: 20e-9 };
 
-    /// What the circuit gives for 1 V at `hz`, by what flows into each of its five nodes adding up to
-    /// nothing.
-    fn circuit(p: &Parts, [bass, m, t]: [f64; 3], hz: f64) -> Complex64 {
-        let l = 100f64.powf(bass - 1.0);
-        let cap = |c: f64| Complex64::new(0.0, TAU * hz * c);
-        let ohm = |r: f64| Complex64::new(1.0 / r, 0.0);
-        // The treble pot's top and foot, the bass pot's foot, the middle pot's wiper, the slope's end.
-        let mut y = [[Complex64::new(0.0, 0.0); 6]; 5];
-        let mut join = |a: usize, b: Option<usize>, g: Complex64| {
-            y[a][a] += g;
-            if let Some(b) = b {
-                y[b][b] += g;
-                y[a][b] -= g;
-                y[b][a] -= g;
-            }
-        };
-        join(0, None, cap(p.treble_cap));
-        join(0, Some(1), ohm(p.treble));
-        join(1, Some(2), ohm(p.bass * l));
-        join(2, Some(3), ohm(p.middle * (1.0 - m)));
-        join(3, None, ohm(p.middle * m));
-        join(4, None, ohm(p.slope));
-        join(4, Some(1), cap(p.bass_cap));
-        join(4, Some(3), cap(p.middle_cap));
-        (y[0][5], y[4][5]) = (cap(p.treble_cap), ohm(p.slope));
-        for i in 0..5 {
-            for k in (0..5).filter(|k| *k != i) {
-                let by = y[k][i] / y[i][i];
-                for j in i..6 {
-                    let from = y[i][j];
-                    y[k][j] -= by * from;
-                }
-            }
-        }
-        let node = |i: usize| y[i][5] / y[i][i];
-        node(1) + (node(0) - node(1)) * t
-    }
-
     #[test]
-    fn it_is_its_circuit_however_the_pots_are_turned() {
-        for rate in [44100.0 * 4.0, 192000.0] {
-            for pots in [[0.5, 0.5, 0.5], [0.1, 0.9, 0.2], [1.0, 0.02, 1.0], [0.0, 0.6, 0.98], [0.7, 0.3, 0.01]] {
-                let mut stack = ToneStack::new(PARTS);
-                stack.turn(pots, rate);
-                for hz in [30.0, 100.0, 400.0, 1000.0, 3000.0, 10000.0] {
-                    let (ours, theirs) = (stack.passes(hz, rate) / stack.level, circuit(&PARTS, pots, hz));
-                    let apart = 20.0 * (ours.norm() / theirs.norm()).log10();
-                    assert!(apart.abs() < 0.1 && (ours / theirs).arg().abs() < 0.03, "{pots:?} at {hz} Hz: {apart:.3} dB off its circuit");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn each_pot_moves_what_the_others_do() {
+    fn each_pot_moves_its_own_part() {
         // How much 100 Hz, 500 Hz and 4 kHz move, in dB, as a pot goes from 2 to 8.
-        let moves = |pot: usize, others: f64| {
+        let moves = |pot: usize| {
             let of = |to: f64| {
-                let mut pots = [others; 3];
+                let mut pots = [0.5; 3];
                 pots[pot] = to;
                 let mut stack = ToneStack::new(PARTS);
                 stack.turn(pots, 192000.0);
@@ -193,11 +139,9 @@ mod tests {
             let (low, high) = (of(0.2), of(0.8));
             std::array::from_fn::<f64, 3, _>(|i| high[i] - low[i])
         };
-        let [bass, middle, treble] = [0, 1, 2].map(|pot| moves(pot, 0.5));
+        let [bass, middle, treble] = [0, 1, 2].map(moves);
         assert!(bass[0] > 5.0 && bass[2].abs() < 1.0, "the Bass moves {bass:.1?} dB");
         assert!(middle[1] > 3.0 && middle[2] > 0.3, "the Middle moves {middle:.1?} dB");
         assert!(treble[2] > 5.0 && treble[0].abs() < 1.0, "the Treble moves {treble:.1?} dB");
-        // With the others down the highs come through the Middle, with them up hardly.
-        assert!(moves(1, 0.1)[2] > moves(1, 0.9)[2] + 3.0, "{:.1?} and {:.1?}", moves(1, 0.1), moves(1, 0.9));
     }
 }

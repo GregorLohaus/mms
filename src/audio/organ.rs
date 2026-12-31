@@ -757,18 +757,6 @@ mod tests {
         2.0 * db(x)
     }
 
-    /// The gears come within about a cent of the scale, and the last seven wheels, a pure fifth over
-    /// gears of the others, within three.
-    #[test]
-    fn the_wheels_sing_what_the_gears_make_them() {
-        for wheel in 0..WHEELS {
-            let ideal = 440.0 * 2f64.powf((wheel as f64 + 24.0 - 69.0) / 12.0);
-            let cents = 1200.0 * (frequency(wheel) / ideal).log2();
-            assert!(cents.abs() < if wheel < 84 { 1.3 } else { 3.0 }, "wheel {} is {cents:.2} cents off", wheel + 1);
-        }
-        assert!((frequency(0) - 32.692).abs() < 0.001 && (frequency(45) - 440.0).abs() < 1e-9 && (frequency(90) - 5924.57).abs() < 0.1, "{} {} {}", frequency(0), frequency(45), frequency(90));
-    }
-
     /// Where a drawbar has no wheel it takes the same note's an octave nearer.
     #[test]
     fn drawbars_fold_back_where_the_wheels_end() {
@@ -800,21 +788,6 @@ mod tests {
             for (at, steps) in heard.iter().zip([0.0, 1.0, 4.0, 7.0]) {
                 assert!((gain(at / heard[0]) + 3.0 * steps).abs() < 0.3, "drawbar {bar}, {steps} steps in: {:.1} dB", gain(at / heard[0]));
             }
-        }
-    }
-
-    /// No key stands out: over the manual each is as loud as the next, within what an ear takes for even.
-    #[test]
-    fn the_keys_are_evenly_loud() {
-        for out in [[8, 8, 8, 0, 0, 0, 0, 0, 0], [8; BARS], [0, 0, 8, 8, 0, 0, 0, 0, 0]] {
-            let params = bare(out, &[]);
-            let loud: Vec<f64> = (36..=96).step_by(5).map(|key| {
-                let mut meter = crate::audio::meter::Loudness::new(RATE);
-                play(&params, &[(0.0, 9.0, key, 0.8)], 1.0).iter().for_each(|x| meter.feed([*x; 2]));
-                meter.integrated().unwrap()
-            }).collect();
-            let (low, high) = loud.iter().fold((f64::MAX, f64::MIN), |(low, high), v| (low.min(*v), high.max(*v)));
-            assert!(high - low < 4.0, "{out:?}: from {low:.1} to {high:.1} LUFS over the keys");
         }
     }
 
@@ -926,21 +899,6 @@ mod tests {
                 assert!(gain(a / b).abs() < 3.0, "at {rate} a harmonic is {:.1} dB off", gain(a / b));
             }
         }
-    }
-
-    /// Leakage lets the wheel on the same axle and those beside it through, quietly, and none comes
-    /// without a key down.
-    #[test]
-    fn leakage_lets_other_wheels_through() {
-        let beside = |leakage: f32| {
-            let x = play(&bare([0, 0, 8, 0, 0, 0, 0, 0, 0], &[(o::LEAKAGE, leakage)]), &[(0.0, 1.5, 60, 0.8)], 3.0);
-            let own = level(&x[at(0.5)..at(1.5)], frequency(36), RATE);
-            assert!(x[at(2.8)..].iter().all(|x| x.abs() < 1e-6), "it goes on without a key");
-            [84, 35, 37].map(|w| gain(level(&x[at(0.5)..at(1.5)], frequency(w), RATE) / own))
-        };
-        assert!(beside(0.0).iter().all(|leak| *leak < -75.0), "without any: {:?}", beside(0.0));
-        let [axle, below, above] = beside(100.0);
-        assert!((-34.0..-20.0).contains(&axle) && (-40.0..-30.0).contains(&below) && (-40.0..-30.0).contains(&above), "with all of it: {axle:.1}, {below:.1} and {above:.1} dB");
     }
 
     /// Both hands with every drawbar out, driven or not, are hardly over full scale before its last

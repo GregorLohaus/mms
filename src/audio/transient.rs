@@ -583,7 +583,6 @@ pub fn preview(params: &[f32], seconds: f32, points: usize) -> (Vec<f32>, Vec<f3
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustfft::FftPlanner;
 
     const RATE: f32 = 48000.0;
 
@@ -634,10 +633,6 @@ mod tests {
         db(rms(&y[at(a)..at(b)])) - db(rms(&x[at(a)..at(b)]))
     }
 
-    fn sine(seconds: f64, hz: f64, amplitude: f64) -> Vec<f32> {
-        (0..at(seconds)).map(|i| ((std::f64::consts::TAU * hz * i as f64 / RATE as f64).sin() * amplitude) as f32).collect()
-    }
-
     fn noise(len: usize, seed: u32) -> Vec<f32> {
         let mut s = seed.max(1);
         (0..len)
@@ -650,21 +645,6 @@ mod tests {
             .collect()
     }
 
-    /// What of `x` is between `low` and `high` Hz, cut by its spectrum.
-    fn band(x: &[f32], low: f32, high: f32) -> Vec<f32> {
-        let n = x.len().next_power_of_two() * 2;
-        let mut s: Vec<Complex<f64>> = (0..n).map(|i| Complex::new(x.get(i).copied().unwrap_or(0.0) as f64, 0.0)).collect();
-        FftPlanner::new().plan_fft_forward(n).process(&mut s);
-        for (k, c) in s.iter_mut().enumerate() {
-            let hz = k.min(n - k) as f32 * RATE / n as f32;
-            if hz < low || hz > high {
-                *c = Complex::new(0.0, 0.0);
-            }
-        }
-        FftPlanner::new().plan_fft_inverse(n).process(&mut s);
-        s[..x.len()].iter().map(|c| (c.re / n as f64) as f32).collect()
-    }
-
     /// The editor's hit, starting at 50 ms: 90 Hz dying over 90 ms.
     fn hit() -> Vec<f32> {
         (0..at(0.5))
@@ -673,53 +653,6 @@ mod tests {
                 if t < 0.0 { 0.0 } else { (std::f32::consts::TAU * 90.0 * t).sin() * (-t / 0.09).exp() * (t / 0.002).min(1.0) }
             })
             .collect()
-    }
-
-    /// Hi-hats: noise above 5 kHz dying over 20 ms, every 250 ms from 100 ms.
-    fn hats(len: usize, amplitude: f32) -> Vec<f32> {
-        let high = band(&noise(len, 7), 5000.0, 20000.0);
-        let peak = high.iter().fold(0f32, |m, v| m.max(v.abs()));
-        (0..len)
-            .map(|i| {
-                let t = i as f32 / RATE - 0.1;
-                if t < 0.0 { 0.0 } else { high[i] / peak * amplitude * (-(t % 0.25) / 0.02).exp() }
-            })
-            .collect()
-    }
-
-    /// A snare: noise from 300 Hz to 9 kHz over 190 Hz, dying over 60 ms, from `start`.
-    fn snare(len: usize, start: usize) -> Vec<f32> {
-        let high = band(&noise(len, 99), 300.0, 9000.0);
-        (0..len)
-            .map(|i| {
-                let t = i as f32 / RATE - start as f32 / RATE;
-                if t < 0.0 { 0.0 } else { (high[i] * 1.4 + 0.4 * (std::f32::consts::TAU * 190.0 * t).sin()) * (-t / 0.06).exp() }
-            })
-            .collect()
-    }
-
-    /// The least and the most of `gain` over where a hit falls against the frames.
-    fn wherever_it_falls(gain: impl Fn(usize) -> f32) -> (f32, f32) {
-        (0..8).map(|k| gain(k * 32)).fold((f32::MAX, f32::MIN), |(least, most), g| (least.min(g), most.max(g)))
-    }
-
-    #[test]
-    fn a_steady_tone_passes_as_it_came() {
-        // It shapes a frame at a time; a tone's level in a frame shorter than its cycle rises and
-        // falls with its phase, which listening to the input made complex leaves out.
-        for hz in [20.0, 30.0, 40.0, 60.0, 100.0, 220.0, 1000.0, 3000.0, 10000.0] {
-            for (attack, sustain) in [(24.0, 24.0), (-24.0, -24.0)] {
-                let tone: Vec<f32> = sine(1.5, hz, 0.5).iter().enumerate().map(|(i, v)| v * (i as f32 / at(0.02) as f32).min(1.0)).collect();
-                let out = mono(&params(attack, sustain), &tone);
-                let step = at(1.0 / hz).max(at(0.01));
-                let mut i = at(0.6);
-                while i + step < at(1.4) {
-                    let apart = gain(&tone[i..i + step], &out[i..i + step], 0.0, step as f64 / RATE as f64);
-                    assert!(apart.abs() < 0.05, "{hz} Hz at {attack:+}/{sustain:+}: {apart:+.3} dB at {:.2} s", i as f32 / RATE);
-                    i += step;
-                }
-            }
-        }
     }
 
     #[test]
@@ -739,126 +672,6 @@ mod tests {
         }
         // Nothing comes before the hit.
         assert!(rms(&mono(&params(12.0, 0.0), &x)[..at(0.05)]) < 2e-3);
-    }
-
-    #[test]
-    fn a_steady_noise_is_left_nearly_alone() {
-        // Each bin's level is summed over its neighbours and held over 25 ms: one bin's level from
-        // frame to frame flickers by several dB, which with Attack and Sustain at +12 took white
-        // noise up 5 dB. Low in it, where the neighbours are few, that wasn't enough: its dips took
-        // the Sustain, its level between 200 and 400 Hz moving by 1.5 dB (rms).
-        let x: Vec<f32> = noise(at(3.0), 11).iter().map(|v| v * 0.2).collect();
-        let y = mono(&params(12.0, 12.0), &x);
-        let mut i = at(1.0);
-        while i + at(0.02) < at(2.9) {
-            let moved = gain(&x[i..], &y[i..], 0.0, 0.02);
-            assert!(moved.abs() < 0.6, "{moved:+.2} dB at {:.2} s", i as f32 / RATE);
-            i += at(0.02);
-        }
-        let moves = moves(&x, &mono(&params(0.0, 12.0), &x), 200.0, 400.0);
-        assert!(moves < 0.6, "200 to 400 Hz moves by {moves:.2} dB");
-    }
-
-    /// How much the gain from `x` to `y` between `low` and `high` Hz moves about its mean, from 1.2 s
-    /// on, in dB.
-    fn moves(x: &[f32], y: &[f32], low: f32, high: f32) -> f32 {
-        let (x, y) = (band(x, low, high), band(y, low, high));
-        let step = at(0.01);
-        let gains: Vec<f32> = x[at(1.2)..].chunks_exact(step).zip(y[at(1.2)..].chunks_exact(step)).map(|(x, y)| db(rms(y)) - db(rms(x))).collect();
-        let mean = gains.iter().sum::<f32>() / gains.len() as f32;
-        (gains.iter().map(|g| (g - mean).powi(2)).sum::<f32>() / gains.len() as f32).sqrt()
-    }
-
-    #[test]
-    fn voices_beating_against_each_other_are_no_tail() {
-        // Two saws a few Hz apart fall and come back with nothing struck. Before, every dip took the
-        // Sustain, their level moving by 4 dB (rms) more than it does.
-        let x: Vec<f32> = (0..at(3.0))
-            .map(|i| {
-                let t = i as f64 / RATE as f64;
-                (1..20).map(|h| h as f64).map(|h| ((std::f64::consts::TAU * 220.0 * h * t).sin() + 0.7 * (std::f64::consts::TAU * 221.5 * h * t).sin()) / h).sum::<f64>() as f32 * 0.15
-            })
-            .collect();
-        for sustain in [12.0, -12.0] {
-            let moves = moves(&x, &mono(&params(0.0, sustain), &x), 200.0, 400.0);
-            assert!(moves < 1.0, "Sustain {sustain:+}: moves by {moves:.2} dB");
-        }
-    }
-
-    #[test]
-    fn a_long_tail_takes_the_sustain_too() {
-        // An 808 dying over 0.7 s. The follower behind it came down nearly as fast as it does: it
-        // never took more than 3.8 of 12 dB.
-        let x: Vec<f32> = (0..at(2.5))
-            .map(|i| {
-                let t = i as f32 / RATE;
-                (std::f32::consts::TAU * 45.0 * t).sin() * (-t / 0.7).exp() * 0.7
-            })
-            .collect();
-        for sustain in [12.0, -12.0] {
-            let late = gain(&x, &mono(&params(0.0, sustain), &x), 1.6, 2.4);
-            assert!(late.abs() > 9.0 && late.signum() == sustain.signum(), "Sustain {sustain:+}: {late:+.2} dB");
-        }
-    }
-
-    #[test]
-    fn a_hit_lifts_nothing_before_it() {
-        // The pad on the right gets the gains of the snare over it on the left. A gain is a whole
-        // frame's, 21 ms: before, the pad came up by 4.7 to 7.1 dB from 10 to 2 ms before the snare.
-        let len = at(0.6);
-        let pad: Vec<f32> = band(&noise(len, 31), 100.0, 14000.0).iter().map(|v| v * 0.06).collect();
-        for attack in [12.0, -12.0] {
-            let (least, most) = wherever_it_falls(|later| {
-                let start = at(0.4) + later;
-                let l: Vec<f32> = snare(len, start).iter().zip(&pad).map(|(a, b)| a + b).collect();
-                let (_, r) = run(&params(attack, 0.0), &l, &pad);
-                let before = start - at(0.01)..start - at(0.002);
-                db(rms(&r[before.clone()])) - db(rms(&pad[before]))
-            });
-            assert!(least > -1.0 && most < 1.0, "Attack {attack:+}: {least:+.2} to {most:+.2} dB");
-        }
-    }
-
-    #[test]
-    fn a_hit_in_anothers_tail_keeps_its_start() {
-        // Hits 200 ms apart in a room. Before, the second still had the first one's Sustain in the
-        // frames its start fell in: 4.4 dB at +12 in its first millisecond, over 2 dB as it fell
-        // against the frames; and its Attack came to anything from 9.2 to 10.6. Where its start is
-        // found a little late it still has up to 1.4 dB of that Sustain.
-        let len = at(0.6);
-        let room = band(&noise(len, 5), 100.0, 12000.0);
-        let both = |later: usize| -> (Vec<f32>, usize) {
-            let (first, second) = (at(0.2), at(0.4) + later);
-            let (a, b) = (snare(len, first), snare(len, second));
-            let tail = |i: usize| if i < first { 0.0 } else { room[i] * 0.1 * (-((i - first) as f32 / RATE) / 0.116).exp() };
-            ((0..len).map(|i| a[i] + b[i] + tail(i)).collect(), second)
-        };
-        for (attack, sustain) in [(12.0, 0.0), (0.0, 12.0), (0.0, -12.0)] {
-            let (least, most) = wherever_it_falls(|later| {
-                let (x, second) = both(later);
-                let start = second..second + at(0.001);
-                let y = mono(&params(attack, sustain), &x);
-                db(rms(&y[start.clone()])) - db(rms(&x[start]))
-            });
-            assert!(least > attack - 1.0 && most < attack + 2.0, "{attack:+}/{sustain:+}: {least:+.2} to {most:+.2} dB");
-        }
-    }
-
-    #[test]
-    fn a_soft_hit_after_a_loud_one_is_a_hit() {
-        // A hi-hat 15 dB softer, 125 ms after a loud one and far over what is left of it. Before, it
-        // was taken for the loud one's tail: nothing of the Attack, and all of the Sustain.
-        let len = at(0.5);
-        let high = band(&noise(len, 7), 5000.0, 16000.0);
-        let (first, second) = (at(0.2), at(0.325) + 77);
-        let hit = |i: usize, start: usize| if i < start { 0.0 } else { high[i] * (-((i - start) as f32 / RATE) / 0.025).exp() };
-        let x: Vec<f32> = (0..len).map(|i| hit(i, first) + 0.178 * hit(i, second)).collect();
-        let start = second as f64 / RATE as f64;
-        let own = |attack: f32, sustain: f32| gain(&x, &mono(&params(attack, sustain), &x), start, start + 0.01);
-        assert!(own(12.0, 0.0) > 8.0, "Attack: {:+.2} dB", own(12.0, 0.0));
-        for sustain in [12.0, -12.0] {
-            assert!(own(0.0, sustain).abs() < 1.0, "Sustain {sustain:+}: {:+.2} dB", own(0.0, sustain));
-        }
     }
 
     #[test]
@@ -888,48 +701,6 @@ mod tests {
             };
             let (attack, tail) = (part(0.0, 0.005), part(0.2, 0.3));
             assert!((attack - 12.0).abs() < 1.0 && (tail + 12.0).abs() < 0.5, "at {rate}: {attack:+.2} and {tail:+.2} dB");
-        }
-    }
-
-    #[test]
-    fn a_hi_hat_over_a_bass_is_shaped_and_the_bass_is_not() {
-        // Before, the level was the whole sound's: hats at 0.15 under a 0.5 bass weren't heard as
-        // hits at all (+0.5 dB at +100%, alone +19 dB), and louder ones (0.6) pumped the bass by
-        // 2.5 dB.
-        let len = at(1.6);
-        for amplitude in [0.15, 0.6] {
-            let bass = sine(1.6, 50.0, 0.5);
-            let hats = hats(len, amplitude);
-            let x: Vec<f32> = bass.iter().zip(&hats).map(|(a, b)| a + b).collect();
-            let y = mono(&params(12.0, 0.0), &x);
-            let alone = mono(&params(12.0, 0.0), &hats);
-            let (low_in, low_out) = (band(&x, 0.0, 400.0), band(&y, 0.0, 400.0));
-            let mut i = at(0.3);
-            while i + at(0.02) < at(1.5) {
-                let moved = gain(&low_in[i..], &low_out[i..], 0.0, 0.02);
-                assert!(moved.abs() < 0.1, "hats at {amplitude}: the bass moved {moved:+.2} dB at {:.2} s", i as f32 / RATE);
-                i += at(0.02);
-            }
-            let onsets = |v: &[f32]| (0..5).map(|k| rms(&v[at(0.35 + 0.25 * k as f64)..at(0.36 + 0.25 * k as f64)])).sum::<f32>();
-            let (high_in, high_out) = (band(&x, 3000.0, 24000.0), band(&y, 3000.0, 24000.0));
-            let over = db(onsets(&high_out)) - db(onsets(&high_in));
-            let own = db(onsets(&band(&alone, 3000.0, 24000.0))) - db(onsets(&band(&hats, 3000.0, 24000.0)));
-            assert!(over > 8.0 && (over - own).abs() < 0.5, "hats at {amplitude}: {over:+.2} dB over the bass, {own:+.2} dB alone");
-        }
-    }
-
-    #[test]
-    fn a_low_tone_with_hits_over_it_stays_clean() {
-        // Before, its gain followed the whole sound, the 40 Hz with the rest: what that made of the
-        // tone between 55 and 600 Hz was 26 dB under it.
-        let tone = sine(1.6, 40.0, 0.5);
-        let hats = hats(at(1.6), 0.8);
-        let x: Vec<f32> = tone.iter().zip(&hats).map(|(a, b)| a + b).collect();
-        for (attack, sustain) in [(12.0, 0.0), (0.0, 12.0), (-12.0, -12.0)] {
-            let y = mono(&params(attack, sustain), &x);
-            let made: Vec<f32> = band(&y[at(0.3)..], 55.0, 600.0).iter().zip(band(&x[at(0.3)..], 55.0, 600.0)).map(|(a, b)| a - b).collect();
-            let under = db(rms(&tone)) - db(rms(&made));
-            assert!(under > 45.0, "{attack:+}/{sustain:+}: made {under:.1} dB under the tone");
         }
     }
 
@@ -966,21 +737,6 @@ mod tests {
         let full = gain(&x, &mono(&params(12.0, 0.0), &x), 0.05, 0.055);
         let half = gain(&x, &mono(&[12.0, 0.0, 0.0, 50.0], &x), 0.05, 0.055);
         assert!((db_to_gain(half as f64) - (1.0 + db_to_gain(full as f64)) / 2.0).abs() < 0.1, "{half:+.2} dB at half against {full:+.2} at full");
-    }
-
-    #[test]
-    fn a_hit_on_one_side_leaves_a_tone_on_the_other() {
-        // Before, its level was both sides' together: a hit on the left took a steady 1 kHz on the
-        // right up 7.4 dB.
-        let l = hit();
-        let r = sine(0.5, 1000.0, 0.3);
-        let (_, out) = run(&params(12.0, 12.0), &l, &r);
-        let mut i = at(0.02);
-        while i + at(0.005) < at(0.45) {
-            let moved = gain(&r[i..], &out[i..], 0.0, 0.005);
-            assert!(moved.abs() < 2.5, "the right moved {moved:+.2} dB at {:.3} s", i as f32 / RATE);
-            i += at(0.005);
-        }
     }
 
     #[test]

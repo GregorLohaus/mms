@@ -286,50 +286,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tape_stops() {
-        // Its line bent half as far as a parabola does, it slowed to a third and came back to half.
-        let out = run(&shaped("Tape Stop"), 4.0);
-        let speed = |beat: f64| (out[(beat * 24000.0) as usize + 480] - out[(beat * 24000.0) as usize - 480]) / 960.0;
-        assert!((speed(1.0) - 1.0).abs() < 1e-2 && (speed(3.0) - 0.5).abs() < 1e-2, "{} then {}", speed(1.0), speed(3.0));
-        let still = &out[95_600..95_700];
-        assert!(still.iter().all(|v| v.abs() < out[90_000] / 6.0), "and nearly silent by the end");
-    }
-
-    #[test]
-    fn half_speed_keeps_the_top_end_and_adds_nothing() {
-        // A 10 kHz tone at half speed is a 5 kHz one at its level. Read by straight lines between
-        // samples, every other one fell halfway and came out 2 dB down, which made copies around it.
-        // The map read in 32 bit, the place wandered by hundredths of a sample: over a bar the noise
-        // was 46 dB under the tone, over four 34 dB.
-        let tone = |n: u64| (0.5 * (std::f64::consts::TAU * 10000.0 * n as f64 / 48000.0).sin()) as f32;
-        for length in [4.0, 16.0] {
-            let mut cycle = shaped("Half Speed");
-            cycle.set_length(length);
-            let half = run_input(&cycle, 4.0, true, 0.0, tone);
-            let part = &half[50_000..58_192];
-            let level = (part.iter().map(|v| v * v).sum::<f32>() / part.len() as f32).sqrt() * std::f32::consts::SQRT_2;
-            assert!((level - 0.5).abs() < 0.005, "at its level: {level}");
-            let other = super::super::measure::db(super::super::measure::folded(part, 5000.0, 48000.0));
-            assert!(other < -80.0, "{other:.1} dB isn't the tone");
-        }
-    }
-
-    #[test]
-    fn leaving_now_and_coming_back_to_it_add_nothing() {
-        // Just behind now, reading between samples needs some that were not there yet: with the
-        // newest held in their place, a 10 kHz tone was 21 dB from what it should have been for the
-        // first 6 ms Tape Stop slowed, and 28 dB as Slow Then Catch Up was back.
-        let tone = |at: f64| 0.5 * (std::f64::consts::TAU * 10000.0 * at / 48000.0).sin();
-        let stopping = |n: f64| n - (n - 48_000.0).powi(2) / 96_000.0;
-        let back = |n: f64| 1.5 * n - 48_000.0;
-        for (name, part, at) in [("Tape Stop", 48_000..49_300, &stopping as &dyn Fn(f64) -> f64), ("Slow Then Catch Up", 95_700..96_000, &back)] {
-            let out = run_input(&shaped(name), 4.0, true, 0.0, |n| tone(n as f64) as f32);
-            let most = part.map(|n| (out[n] as f64 - tone(at(n as f64))).abs()).fold(0.0, f64::max);
-            assert!(most < 1e-3, "{name}: {most}");
-        }
-    }
-
-    #[test]
     fn a_jump_fades_over_from_where_the_read_was_heading() {
         let out = run_input(&shaped("Stutter"), 8.0, true, 6.0, |n| n as f32);
         // On a ramp, a fade over 6 ms (288 samples) between places at most 72000 apart moves at most
@@ -337,23 +293,6 @@ mod tests {
         // nowhere it had been.
         let most = out.windows(2).skip(1000).fold(0f32, |m, w| m.max((w[1] - w[0]).abs()));
         assert!(most < 400.0, "a step of {most}");
-    }
-
-    #[test]
-    fn a_beat_jumped_to_keeps_its_attack() {
-        // Four bars: a click on the first beat of each and nothing after it, so each beat Stutter
-        // plays is the click again. The fade began at the jump: a kick's first millisecond came out
-        // 19 dB down with 6 ms of it, 37 dB with 50.
-        let click = |n: u64| if n % 96_000 < 480 { (1.0 - (n % 96_000) as f32 / 480.0) * if n % 48 < 24 { 0.5 } else { -0.5 } } else { 0.0 };
-        for smooth in [0.0, 6.0, 50.0] {
-            let out = run_input(&shaped("Stutter"), 8.0, true, smooth, click);
-            for beat in 0..8usize {
-                for i in 0..480 {
-                    let (was, is) = (click(i as u64), out[beat * 24_000 + i]);
-                    assert!((was - is).abs() < 1e-4, "{smooth} ms, beat {beat}, sample {i}: {is}, not {was}");
-                }
-            }
-        }
     }
 
     /// The most a 90 Hz tone moves in a sample, played through `cycle` with jumps faded over

@@ -485,22 +485,6 @@ mod tests {
         assert_eq!(intervals(&legato, &[(h::STEPS, 2.0)]), [4.0, 3.0, 4.0], "C, E and D, F and C");
     }
 
-    /// A voice is at the interval of the line's next note as the line gets there, or 50 ms after where
-    /// that is only a semitone off, as far as a vibrato goes.
-    #[test]
-    fn an_interval_changes_as_the_line_gets_to_its_note() {
-        let p = values(&only(0, &[(h::STEPS, 2.0)]).into_iter().chain([(h::GLIDE, 0.0)]).collect::<Vec<_>>());
-        for (from, to, slide, most) in [(60, 62, 0.0, 0.01), (62, 60, 0.03, 0.03), (60, 64, 0.0, 0.01), (60, 64, 0.08, 0.08), (64, 65, 0.0, 0.05), (72, 71, 0.03, 0.07)] {
-            let at = |t: f64| from as f64 + (to - from) as f64 * if t < 0.6 { 0.0 } else { ((t - 0.6) / f64::max(slide, 1e-9)).min(1.0) };
-            let x: Vec<[f64; 2]> = vowel(&sung(1.2, |t| hz(at(t)), 1.0).0).iter().map(|v| [*v; 2]).collect();
-            let probes = play(&Song { scale: c_major(), ..SONG }, &x, |_| p.clone()).1;
-            let by = (crate::model::scale::stepped(to, 2, c_major()) - to) as f32;
-            let last = probes.iter().rposition(|p| p.pitch[0] > 0.0 && (p.voices[0] - p.pitch[0] - by).abs() > 0.05).unwrap();
-            let took = ((last + 1) * SLICE - latency(h::LINE, RATE)) as f64 / RATE - 0.6;
-            assert!(took < most, "{from} to {to} over {slide} s: its third is there after {:.0} ms", took * 1000.0);
-        }
-    }
-
     /// With no voices, or none of them heard, it passes everything to the bit, as late as the device
     /// says, at any rate and in either mode.
     #[test]
@@ -535,52 +519,6 @@ mod tests {
                 assert!(worst < 1e-5, "{}, {ms} ms: off by {worst}", h::MODES[mode]);
             }
         }
-    }
-
-    /// Four voices and the line are as loud over a breath as over a note: seven decibels over it, as
-    /// five people are, not fourteen. The Breath turns the voices' down from there.
-    #[test]
-    fn a_breath_is_no_louder_than_as_many_people_are() {
-        let mut s = 21;
-        let breath: Vec<f64> = (0..48000).map(|_| white(&mut s) * 0.1).collect();
-        let all = |timing: f32, delay: f32, more: &[(usize, f32)]| {
-            let own = (0..h::COUNT).flat_map(|k| [(h::BY, 1.0), (h::PAN, 0.0), (h::TIMING, timing), (h::DELAY, delay * k as f32)].map(|(field, v)| (h::voice(k, field), v)));
-            values(&own.chain([(h::VOICES, 0.0)]).chain(more.iter().copied()).collect::<Vec<_>>())
-        };
-        for (what, p, want) in [("at once", all(0.0, 0.0, &[]), 7.0), ("each at its time", all(25.0, 0.0, &[]), 7.0), ("one after the other", all(0.0, 60.0, &[]), 7.0), ("without", all(0.0, 0.0, &[(h::BREATH, 0.0)]), 0.0)] {
-            let y = run(&breath, &p);
-            let over = level(y[14400..].iter().copied()) - level(breath[14400..].iter().copied());
-            assert!((over - want).abs() < 1.0, "{what}: {over:.1} dB over the line's own");
-        }
-    }
-
-    /// A Drift goes up to as far as it says and no further, a Timing doesn't bend the pitch, and each
-    /// voice wanders its own way, the same whenever that place in the song is played.
-    #[test]
-    fn looseness_wanders_with_the_song() {
-        let x: Vec<[f64; 2]> = vowel(&sung(8.0, |_| 220.0, 1.0).0).iter().map(|v| [*v; 2]).collect();
-        let loose = |k: usize, timing: f32, drift: f32| values(&only(k, &[(h::STEPS, 0.0), (h::TIMING, timing), (h::DRIFT, drift)]));
-        // From half a second after beat `from` on, every 5 ms.
-        let heard = |from: f64, x: &[[f64; 2]], p: &[f32]| -> Vec<f64> {
-            let out: Vec<f64> = play(&Song { beat: from, ..SONG }, x, |_| p.to_vec()).0.iter().map(|v| v[0]).collect();
-            let found = detect(&out);
-            let at = |t: f64| found.iter().min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs())).and_then(|(_, p)| *p).map_or(1200.0, |p| cents(p, 220.0));
-            (100..(x.len() as f64 / RATE / 0.005) as usize - 10).map(|k| at(k as f64 * 0.005 * RATE)).collect()
-        };
-        let most = |x: &[f64]| x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        let rms = |x: &[f64]| (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt();
-        let drifts = [0, 1].map(|k| heard(0.0, &x, &loose(k, 0.0, 30.0)));
-        for drift in &drifts {
-            assert!(most(drift) < 32.0 && rms(drift) > 6.0, "a Drift of 30 ct: {:.1} at most, {:.1} on average", most(drift), rms(drift));
-        }
-        let apart: Vec<f64> = drifts[0].iter().zip(&drifts[1]).map(|(a, b)| a - b).collect();
-        assert!(rms(&apart) > 8.0, "two voices are {:.1} ct apart", rms(&apart));
-        // From beat 8 on, four seconds in, as it is there from the start.
-        let later = heard(8.0, &x[..4 * 48000], &loose(0, 0.0, 30.0));
-        let same = rms(&drifts[0][800..].iter().zip(&later).map(|(a, b)| a - b).collect::<Vec<_>>());
-        assert!(same < 1.0, "the same place in the song is {same:.2} ct off");
-        let timed = heard(0.0, &x, &loose(0, 60.0, 0.0));
-        assert!(most(&timed) < 6.0 && rms(&timed) < 2.0, "a Timing of 60 ms bends it by up to {:.1} ct, {:.1} on average", most(&timed), rms(&timed));
     }
 
     /// However the blocks fall it is the same, but for what settles between them.

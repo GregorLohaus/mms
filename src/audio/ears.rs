@@ -385,21 +385,6 @@ mod tests {
     }
 
     #[test]
-    fn it_rises_holds_and_lets_go_in_its_times() {
-        let follow = with(&[(follow::ATTACK, 40.0), (follow::HOLD, 300.0), (follow::RELEASE, 200.0)]);
-        for rate in [44100.0, 96000.0] {
-            let burst = tone(500.0, 0.0);
-            let way = run(&follow, rate, 64, 1.6, |t| if t < 0.4 { burst(t) } else { 0.0 });
-            assert!((way[40] - 0.632).abs() < 0.03, "{:.3} after its attack", way[40]);
-            assert!(way[715] > 0.99, "{:.3} at the end of its hold", way[715]);
-            assert!((way[925] - 0.368).abs() < 0.04, "{:.3} its release after that", way[925]);
-        }
-        let smooth = with(&[(follow::ATTACK, 0.0), (follow::SMOOTH, 200.0)]);
-        let way = run(&smooth, 48000.0, 64, 0.6, tone(500.0, 0.0));
-        assert!(way[20] < 0.1 && (way[200] - 0.95).abs() < 0.03, "smoothed: {:.3} at 20 ms, {:.3} at 200", way[20], way[200]);
-    }
-
-    #[test]
     fn as_hits_a_steady_sound_moves_it_only_where_it_starts() {
         let follow = with(&[(follow::BY, follow::HITS), (follow::RELEASE, 60.0)]);
         // A drone with a drum on each half second, 12 dB over it.

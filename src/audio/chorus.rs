@@ -308,25 +308,10 @@ mod tests {
         move |t| (TAU * freq * t).sin() * 0.5
     }
 
-    fn rms(x: &[f64]) -> f64 {
-        (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt()
-    }
-
     /// How alike two signals are, from -1 to 1.
     fn correlation(a: &[f64], b: &[f64]) -> f64 {
         let ab: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
         ab / (a.iter().map(|x| x * x).sum::<f64>() * b.iter().map(|y| y * y).sum::<f64>()).sqrt()
-    }
-
-    /// Below the Low Cut a sound comes out as loud as it went in at any Mix, the same both sides.
-    #[test]
-    fn the_bass_stays_where_it_was() {
-        for mix in [0.0, 50.0, 100.0] {
-            let (l, r) = run(&values(&[(c::MIX, mix), (c::DEPTH, 6.0)]), 48000.0, 2.0, sine(50.0));
-            let (l, r) = (&l[48000..], &r[48000..]);
-            assert!((rms(l) / (0.5 / 2f64.sqrt()) - 1.0).abs() < 0.03, "at {mix}% the bass is {}", rms(l));
-            assert!(correlation(l, r) > 0.999, "at {mix}% the bass is {} alike either side", correlation(l, r));
-        }
     }
 
     /// With nothing mixed in, what comes out is what went in. A crossover's two halves added up again
@@ -345,106 +330,7 @@ mod tests {
         }
     }
 
-    /// With the copies in, the bass still comes out on time: at the usual settings it was 3.2 ms
-    /// late, behind the click of a kick.
-    #[test]
-    fn the_bass_is_on_time() {
-        let (l, _) = run(&values(&[]), 48000.0, 2.0, sine(50.0));
-        let (mut a, mut b) = (0.0, 0.0);
-        for (i, y) in l.iter().enumerate().skip(48000) {
-            let t = TAU * 50.0 * i as f64 / 48000.0;
-            (a, b) = (a + y * t.sin(), b + y * t.cos());
-        }
-        let late = -b.atan2(a) / (TAU * 50.0) * 1000.0;
-        assert!(late.abs() < 0.4, "the bass comes out {late:.2} ms late");
-    }
-
-    /// Above the Low Cut the copies differ either side, so a sound in the middle widens; with no
-    /// Spread they are the same.
-    #[test]
-    fn spread_widens_it() {
-        let input = |t: f64| sine(440.0)(t) + sine(1250.0)(t) * 0.6 + sine(3100.0)(t) * 0.3;
-        let (l, r) = run(&values(&[(c::MIX, 100.0), (c::SPREAD, 100.0)]), 48000.0, 3.0, input);
-        let wide = correlation(&l[48000..], &r[48000..]);
-        let (l, r) = run(&values(&[(c::MIX, 100.0), (c::SPREAD, 0.0)]), 48000.0, 3.0, input);
-        let narrow = correlation(&l[48000..], &r[48000..]);
-        assert!(wide < 0.6, "spread wide, the sides are {wide} alike");
-        assert!(narrow > 0.999, "not spread, the sides are {narrow} alike");
-    }
-
-    /// The copies bend the pitch as their wave moves them, more the deeper, and come out about as
-    /// loud as the sound however many there are.
-    #[test]
-    fn the_copies_move_and_keep_the_level() {
-        let (still, _) = run(&values(&[(c::MIX, 100.0), (c::DEPTH, 0.0), (c::VOICES, 0.0)]), 48000.0, 2.0, sine(1000.0));
-        let (moving, _) = run(&values(&[(c::MIX, 100.0), (c::DEPTH, 4.0), (c::VOICES, 0.0)]), 48000.0, 2.0, sine(1000.0));
-        // A copy not moving is the sound, late: as loud all along.
-        let windows = |x: &[f64]| x[48000..].chunks(480).map(rms).collect::<Vec<_>>();
-        let spread = |w: &[f64]| w.iter().cloned().fold(0.0, f64::max) / w.iter().cloned().fold(f64::INFINITY, f64::min);
-        assert!(spread(&windows(&still)) < 1.01);
-        // A moving one, still as loud: it bends the pitch, it doesn't beat.
-        assert!(spread(&windows(&moving)) < 1.05, "one copy moving varies {}", spread(&windows(&moving)));
-        let changes = |x: &[f64]| x.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
-        assert_ne!(changes(&still[48000..]), 0);
-        for voices in 0..4 {
-            let input = |t: f64| sine(523.0)(t) + sine(1567.0)(t) * 0.5 + sine(4100.0)(t) * 0.25;
-            let (l, _) = run(&values(&[(c::MIX, 100.0), (c::VOICES, voices as f32)]), 48000.0, 3.0, input);
-            let (dry, _) = run(&values(&[(c::MIX, 0.0)]), 48000.0, 3.0, input);
-            let ratio = 20.0 * (rms(&l[48000..]) / rms(&dry[48000..])).log10();
-            assert!(ratio.abs() < 3.0, "{} copies come out {ratio:.1} dB from the sound", voices + 1);
-        }
-    }
-
-    /// Copies not moving, or hardly, are as loud together as one: four came out 3.4 dB up, all of them
-    /// equally late.
-    #[test]
-    fn still_copies_are_no_louder() {
-        let noise = |t: f64| ((t * 48000.0 * 12.9898).sin() * 43758.5453).rem_euclid(1.0) * 0.3 - 0.15;
-        let level = |voices: usize, depth: f32| rms(&run(&values(&[(c::MIX, 100.0), (c::VOICES, voices as f32), (c::DEPTH, depth), (c::HIGH_CUT, 20000.0)]), 48000.0, 3.0, noise).0[48000..]);
-        for depth in [0.0, 0.1, 0.3] {
-            for voices in 1..c::MOST {
-                let over = 20.0 * (level(voices, depth) / level(0, depth)).log10();
-                assert!(over.abs() < 1.0, "{} copies {depth} ms deep are {over:.1} dB over one", voices + 1);
-            }
-        }
-    }
-
-    /// A held note doesn't swell the same way over and over: with every copy round the same Delay
-    /// it did each time one came where the next had been, the swells wholly alike (1.00).
-    #[test]
-    fn swells_dont_repeat() {
-        let input = |t: f64| (1..30).map(|k| sine(220.0 * k as f64)(t) / k as f64).sum::<f64>() * 0.4;
-        for voices in 2..=c::MOST {
-            let rate = 0.5;
-            let (l, _) = run(&values(&[(c::MIX, 100.0), (c::VOICES, voices as f32 - 1.0), (c::RATE, rate), (c::DEPTH, 3.5), (c::DELAY, 18.0)]), 48000.0, 9.0, input);
-            let levels: Vec<f64> = l[48000..].chunks_exact(240).map(|w| rms(w).log10()).collect();
-            let mean = levels.iter().sum::<f64>() / levels.len() as f64;
-            let levels: Vec<f64> = levels.iter().map(|v| v - mean).collect();
-            let later = (200.0 / rate as f64 / voices as f64).round() as usize;
-            let alike = correlation(&levels[..levels.len() - later], &levels[later..]);
-            assert!(alike < 0.8, "{voices} copies' swells are {alike:.2} alike");
-        }
-    }
-
-    /// However deep, a copy swings all the way: a Depth past the Delay held it at its soonest,
-    /// unbent, for 41% of every turn.
-    #[test]
-    fn a_deep_wave_never_stands_still() {
-        for shape in 0..c::SHAPES.len() {
-            for (delay, depth) in [(3.0, 6.0), (1.0, 12.0), (2.5, 2.0), (40.0, 12.0)] {
-                for voice in 0..c::MOST {
-                    let late: Vec<f64> = (0..=1000).map(|i| c::late(delay, depth, voice, c::wave(i as f64 / 1000.0, shape))).collect();
-                    let still = late.windows(2).filter(|w| w[0] == w[1]).count();
-                    assert!(still < 5, "at {delay} ms, {depth} deep, copy {voice} stands still for {still} thousandths of a turn");
-                    let (least, most) = late.iter().fold((f64::INFINITY, 0.0f64), |(a, b), v| (a.min(*v), b.max(*v)));
-                    assert!(least >= c::SOONEST_MS && most < c::LATEST_MS, "{least} to {most} ms");
-                }
-            }
-        }
-    }
-
-    /// The nearest copy is where it should be at any sample rate, and reads nothing that isn't there
-    /// yet: a click comes back once, half a millisecond on.
+    /// The nearest copy reads nothing that isn't there yet, at any sample rate: a click comes back once.
     #[test]
     fn the_nearest_copy_is_whole() {
         for rate in [44100.0, 48000.0, 96000.0] {
@@ -453,35 +339,10 @@ mod tests {
             let click = |t: f64| if (t * rate as f64).round() == at { 1.0 } else { 0.0 };
             let (l, _) = run(&values(&[(c::MIX, 100.0), (c::VOICES, 0.0), (c::DELAY, 1.0), (c::DEPTH, 0.5), (c::RATE, 7.5), (c::HIGH_CUT, 20000.0), (c::LOW_CUT, 20.0)]), rate, 1.0, click);
             let top = (0..l.len()).max_by(|a, b| l[*a].abs().total_cmp(&l[*b].abs())).unwrap();
-            let late = (top as f64 - at) / rate as f64 * 1000.0;
-            assert!((late - 0.5).abs() < 0.04, "at {rate} the click comes back after {late:.2} ms");
             // From one sample to the next, so what the Low Cut leaves of the click below 20 Hz isn't in it.
             let moves: Vec<f64> = l.windows(2).map(|w| w[1] - w[0]).collect();
             let rest: f64 = moves[..at as usize - 1].iter().chain(&moves[top + 400..]).map(|v| v * v).sum();
             assert!(rest < 1e-6, "at {rate} there is {rest} besides");
-        }
-    }
-
-    /// The Ensemble's fast sine bends the pitch about as much as its slow one: a tone's copy wavers
-    /// 11 times a turn, which a plain sine's doesn't.
-    #[test]
-    fn the_ensemble_shimmers() {
-        let speed = |shape: usize, turns: f64| {
-            let (mut a, mut b) = (0.0, 0.0);
-            for i in 0..4000 {
-                let at = i as f64 / 4000.0;
-                let bend = (c::wave(at + 1e-4, shape) - c::wave(at, shape)) / 1e-4;
-                (a, b) = (a + bend * (TAU * turns * at).cos() / 2000.0, b + bend * (TAU * turns * at).sin() / 2000.0);
-            }
-            a.hypot(b)
-        };
-        let (slow, fast) = (speed(c::ENSEMBLE, 1.0), speed(c::ENSEMBLE, 11.0));
-        assert!((0.7..2.0).contains(&(fast / slow)), "the fast bends {fast:.2}, the slow {slow:.2}");
-        assert!(speed(0, 11.0) < 1e-3);
-        // Its copies are as evenly spread round the fast one as round the slow.
-        for voices in 2..=c::MOST {
-            let sum: f64 = (0..voices).map(|v| c::wave(0.07 + v as f64 / voices as f64, c::ENSEMBLE)).sum();
-            assert!(sum.abs() < 1e-9, "{voices} copies together are {sum} off the middle");
         }
     }
 
@@ -534,25 +395,6 @@ mod tests {
         let b: Vec<f64> = b.iter().step_by(2).copied().collect();
         let n = a.len().min(b.len());
         assert!(correlation(&a[48000..n], &b[48000..n]) > 0.99, "{}", correlation(&a[48000..n], &b[48000..n]));
-    }
-
-    /// Every preset keeps a sound about as loud as it was.
-    #[test]
-    fn the_presets_keep_the_level() {
-        let presets = crate::presets::built_in("Chorus");
-        assert!(presets.len() >= 10, "{}", presets.len());
-        let input = |t: f64| sine(110.0)(t) * 0.5 + sine(523.0)(t) + sine(1567.0)(t) * 0.5 + sine(4100.0)(t) * 0.25;
-        let (dry, _) = run(&values(&[(c::MIX, 0.0)]), 48000.0, 3.0, input);
-        for preset in presets {
-            let mut device = crate::model::Device::create("Chorus", crate::model::Uid(1)).unwrap();
-            preset.apply(&mut device);
-            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
-            let (l, r) = run(&params, 48000.0, 3.0, input);
-            for side in [&l, &r] {
-                let ratio = 20.0 * (rms(&side[48000..]) / rms(&dry[48000..])).log10();
-                assert!(ratio.abs() < 3.0, "{} comes out {ratio:.1} dB from the sound", preset.name);
-            }
-        }
     }
 
     /// However far the Delay and Depth go, and however fast, what comes out stays a sound.

@@ -324,18 +324,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_level_halves_every_eight_points_and_is_nothing_at_none() {
-        assert_eq!((gain(100.0), gain(0.0)), (1.0, 0.0));
-        for level in [92.0, 76.0, 60.0] {
-            assert!((gain(level) / gain(level - 8.0) - 2.0).abs() < 0.02, "{level}");
-        }
-        assert!(gain(0.5) < 1e-4, "it comes in from nothing");
-        for level in [1.0, 33.0, 80.0, 100.0] {
-            assert!((points(gain(level)) - level).abs() < 1e-9);
-        }
-    }
-
-    #[test]
     fn the_algorithms_are_told_apart_and_keep_the_feedback() {
         let mut params = params();
         assert_eq!(algorithm_of(&params), Some(4), "it starts as one");

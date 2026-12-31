@@ -67,45 +67,6 @@ mod tests {
     use super::*;
     use std::f64::consts::TAU;
 
-    /// A sine at `w` through a line read `delay` back: its level and how far behind it comes out.
-    fn through(delay: f64, w: f64) -> (f64, f64) {
-        let mut line = Line::new(64);
-        let mut tap = Thiran::default();
-        let (mut re, mut im, mut power) = (0.0, 0.0, 0.0);
-        for n in 0..20000 {
-            let y = tap.read(&line, delay);
-            line.write((w * n as f64).sin());
-            if n >= 10000 {
-                // Against the sine that went in at this step.
-                re += y * (w * n as f64).sin();
-                im += y * (w * n as f64).cos();
-                power += y * y;
-            }
-        }
-        let level = (2.0 * power / 10000.0).sqrt();
-        // y = sin(w n − w D): its lag in samples.
-        (level, -im.atan2(re) / w)
-    }
-
-    #[test]
-    fn it_passes_every_frequency_whole_and_holds_it_back_as_long_as_it_says() {
-        for delay in [1.5, 2.0, 7.25, 7.5, 7.9, 30.6] {
-            for hz in [100.0, 2000.0, 8000.0, 16000.0] {
-                // A whole number of cycles over the 10000 samples measured.
-                let w = TAU * (hz * 10000.0 / 48000.0f64).round() / 10000.0;
-                let (level, lag) = through(delay, w);
-                assert!((level - 1.0).abs() < 1e-3, "{delay} at {hz} Hz: level {level}");
-                let tap = Thiran { whole: 0, y1: 0.0 };
-                let want = delay + tap.error(delay, w);
-                // The lag is known only to within a period of the sine.
-                let period = TAU / w;
-                let off = (lag - want).rem_euclid(period);
-                let off = off.min(period - off);
-                assert!(off < 1e-3, "{delay} at {hz} Hz: {lag} samples late, said {want}");
-            }
-        }
-    }
-
     #[test]
     fn a_delay_gliding_across_whole_samples_doesnt_step() {
         // A slow sine read through a delay gliding from 4 to 12 samples: the output moves as

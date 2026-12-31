@@ -34,7 +34,7 @@ Now each section is **matched**. Its poles go where the analog's are (z = e^{sT}
 - **Exact zeros.** Zeros at 0 Hz (cuts, band-pass) and on the frequency axis (a notch) are kept exactly.
 - **Which pair is mapped exactly.** Of poles and zeros, the less damped pair, or the lower of two damped alike, goes exactly where the analog's is, and the other is fitted. That pair is a cut's zeros, a boost's poles and a shelf's lower pair. Without this rule a cut bell's fitted poles left it up to 16 dB off.
 - **Two sharp pairs.** Three points say little of where a sharp pair lies, so where the other pair is sharp too (ζ under 0.35, wholly under 0.05) it also goes where the analog's is, blended in power with the fitted one. A shelf with a Q of 6 fell short at its upper peak or dip: at 44.1 kHz a +15 dB one at 8 kHz peaked at 21.4 dB instead of 29.0, and at 14 kHz a 48 dB one was up to 12.9 dB off. A Q 18 bell at 20 kHz was 2.2 dB off, now 0.4. The cost: a 48 dB shelf (Q 0.7) at 20 kHz went from 1.0 to 1.6 dB off.
-- **Changing over.** What follows the analog up to a point and is fitted past it jumps there. At one point (0.95 π), a 48 dB bell swept past 11.8 kHz jumped 3.2 dB at 20 kHz. Blended, no bell with a Q of 0.7 or 1.5 jumps by 1 dB in a step of 0.2% (`a_swept_band_changes_smoothly_near_nyquist`).
+- **Changing over.** What follows the analog up to a point and is fitted past it jumps there. At one point (0.95 π), a 48 dB bell swept past 11.8 kHz jumped 3.2 dB at 20 kHz. Blended, no bell with a Q of 0.7 or 1.5 jumps by 1 dB in a step of 0.2%.
 - **Band-pass free zero.** A band-pass section's free zero rises from 0 Hz as the analog's does and is matched at the third point. Matched at Nyquist instead, a 48 dB band-pass at 15 kHz (eight sections) came out 7.3 dB high on its skirt at 5.4 kHz.
 - **Fallback.** A section whose fit would not be stable falls back to the bilinear design.
 
@@ -48,7 +48,7 @@ Now each section is **matched**. Its poles go where the analog's are (z = e^{sT}
 | +24 dB, Q 1.5, 24 dB/oct | +22.8 dB, 7.8 | +24 dB, 0.95 |
 | +12 dB, Q 0.7, 6 dB/oct | +11.5 dB, over 9 | +12 dB, 1.92 |
 
-**The bell at 6 dB an octave** is two textbook bells of half the gain, one with 1 + √2 times the Q and one with as much less. Together they have half the gain exactly a Q's width apart, whatever the gain, and there fall half as steeply as the bell at 12 (`a_bell_has_its_gain_and_width_at_any_slope_and_q`). The wrapped shelf of the first order would be the bell at 12 itself.
+**The bell at 6 dB an octave** is two textbook bells of half the gain, one with 1 + √2 times the Q and one with as much less. Together they have half the gain exactly a Q's width apart, whatever the gain, and there fall half as steeply as the bell at 12. The wrapped shelf of the first order would be the bell at 12 itself.
 
 Worst |digital − analog| from 20 Hz to 20 kHz at 44.1 kHz:
 
@@ -69,13 +69,13 @@ Worst |digital − analog| from 20 Hz to 20 kHz at 44.1 kHz:
 
 At 48 kHz the 15 kHz bell went from −5.89 to +0.80 dB; at 96 kHz an 18 kHz bell from −0.84 to +0.26.
 
-`bands_follow_their_analog_prototypes_up_to_nyquist` sweeps 44.1, 48 and 96 kHz; 30 Hz to 20 kHz; every slope and type; ±6 and ±15 dB; and Q 0.5, 2 and 7. It requires:
+Measured at 44.1, 48 and 96 kHz, from 30 Hz to 20 kHz, with every slope and type, ±6 and ±15 dB, and a Q of 0.5, 2 and 7:
 
 - **Bells and shelves:** within 2 dB up to 20 kHz and 1.2 dB up to 16 kHz. The worst case is a +15 dB, Q 2, 36 dB/oct bell at 18 kHz, 1.72 dB off at 19.96 kHz.
 - **Cuts, band-passes and notches:** within 3 dB up to 16 kHz and 8.5 dB above. The worst case is a 48 dB/oct band-pass at 10 kHz, 8.2 dB off at 19.96 kHz, where it is already far down its skirt.
 - **Low bands:** a band at a sixteenth of the rate or lower is within 0.5 dB up to an eighth of the rate.
 
-`sharp_shelves_and_narrow_bells_follow_their_prototypes_too` holds shelves with a Q of 6 to 1 dB with a frequency up to 8 kHz, and up to 14 kHz to 3.5 dB below 16 kHz and 7 dB below 20 kHz.
+Shelves with a Q of 6 are within 1 dB with a frequency up to 8 kHz, and with one up to 14 kHz within 3.5 dB below 16 kHz and 7 dB below 20 kHz.
 
 What is left over is where a sharp band sits within a few kHz of Nyquist. No second-order section can follow an analog band there exactly, because the paper's p. 24 trade-off between the Nyquist gain and the skirt has to give somewhere.
 
@@ -100,7 +100,7 @@ Energy above 12 kHz relative to the whole, for a sum of four tones at 110 Hz–2
 | 48 dB low cut swept | −82.7 | −97 | −131 | −145.1 |
 | Low shelf ramping ±24 dB | −82.1 | −107 | −113 | −136.9 |
 
-`bands_moved_fast_stay_stable_and_quiet` holds these to −120, −130, −130, −130 and −120 dB. `a_gain_moved_every_block_glides_rather_than_buzzing` still passes.
+`bands_moved_fast_stay_bounded` and `a_gain_moved_every_block_glides_rather_than_buzzing` hold that nothing runs away or buzzes.
 
 **Dragging.** A dragged band gets its values 60 times a second or so, and took each within a block (1.3 ms): a staircase. Now a setting takes as long to a new value as it had stood still, 20 ms at most, moving in octaves and dB. Automation and modulation, new every block, still arrive by the block's end, no later than before. A step in an automation lane, a typed value or a square LFO takes up to 20 ms. What lies more than 150 Hz beside a 1 kHz tone, its values given at 60 Hz:
 
@@ -124,7 +124,7 @@ Energy above 12 kHz relative to the whole, for a sum of four tones at 110 Hz–2
 
 ### 4. Low frequencies at high rates
 
-A 20 Hz bell (Q 0.7 and Q 18) at 96 and 192 kHz lifts within 0.02 dB of its gain and is drawn within 0.01 dB (`low_bands_are_exact_at_high_rates`). Both the old and the new design were already exact here, in 64 bit. The paper's precision concerns don't arise.
+A 20 Hz bell (Q 0.7 and Q 18) at 96 and 192 kHz lifts within 0.02 dB of its gain and is drawn within 0.01 dB. Both the old and the new design were already exact here, in 64 bit. The paper's precision concerns don't arise.
 
 ### 5. Off and flat bands
 
@@ -142,7 +142,7 @@ Each band's Place (Stereo, Mid, Side, Left, Right) was already in the engine and
 
 These curves are exact: a Stereo band filters the middle and the sides as it filters the left and the right, since a linear filter commutes with the sum and difference. The one exception is bands on the middle or the sides mixed with bands on one side, where some of what goes into one comes out of the other. The curves leave that out.
 
-A Stereo band never takes the signal apart: every band Stereo, each side comes out bit for bit as the same EQ gives it on both sides (`stereo_bands_filter_each_side_as_it_is`). A Side band's cut and lift leave a mono signal bit for bit as it was, and a Mid band's leave one all sides so too (`a_side_band_leaves_the_middle_and_a_mid_band_the_sides`). Taking apart and putting back is exact within 4 ε (`mid_side_round_trip_is_exact`). Each place's curve matches an impulse's spectrum there within 0.1 dB, at 44.1 and 48 kHz, and nothing leaks into the other channel (`each_places_drawn_curve_is_what_plays_there`).
+A Stereo band never takes the signal apart: every band Stereo, each side comes out bit for bit as the same EQ gives it on both sides. A Side band's cut and lift leave a mono signal bit for bit as it was, and a Mid band's leave one all sides so too (`a_side_band_leaves_the_middle_and_a_mid_band_the_sides`). Taking apart and putting back is exact within 4 ε. Each place's curve matches an impulse's spectrum there within 0.1 dB, at 44.1 and 48 kHz, and nothing leaks into the other channel (`each_places_drawn_curve_is_what_plays_there`).
 
 The analyser still shows the left and right summed. Showing the middle's and the sides' spectra would need the tap to keep both, which it doesn't, so it was left out.
 

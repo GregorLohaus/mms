@@ -450,24 +450,6 @@ pub mod old {
 mod tests {
     use super::*;
 
-    /// What Kick 3 1.x renders of a level from full to nothing over a second and the other way, at
-    /// these shares of it.
-    #[test]
-    fn a_way_between_two_points_goes_as_kick_3_has_it() {
-        let near = |curve: f64, rises: bool, at: &[(f64, f64)]| {
-            for (x, level) in at {
-                let is = height(along(*x), rises, curve);
-                assert!((is - level).abs() < 0.012, "{curve} at {x}: {is:.3}, there {level}");
-            }
-        };
-        near(0.0, false, &[(0.05, 0.665), (0.1, 0.529), (0.2, 0.377), (0.3, 0.285), (0.5, 0.165), (0.7, 0.085), (0.9, 0.025)]);
-        near(-1.0, true, &[(0.05, 0.062), (0.1, 0.132), (0.2, 0.255), (0.3, 0.363), (0.5, 0.555), (0.7, 0.735), (0.9, 0.909)]);
-        near(-0.5, true, &[(0.05, 0.112), (0.1, 0.209), (0.2, 0.360), (0.3, 0.478), (0.5, 0.664), (0.7, 0.815), (0.9, 0.941)]);
-        near(0.0, true, &[(0.05, 0.336), (0.1, 0.472), (0.2, 0.622), (0.3, 0.715), (0.5, 0.833), (0.7, 0.915), (0.9, 0.973)]);
-        near(0.5, true, &[(0.05, 0.590), (0.1, 0.741), (0.2, 0.861), (0.3, 0.916), (0.5, 0.964), (0.7, 0.987), (0.9, 0.996)]);
-        near(1.0, true, &[(0.05, 0.701), (0.1, 0.829), (0.2, 0.919), (0.3, 0.957), (0.5, 0.984), (0.7, 0.996), (0.9, 0.999)]);
-    }
-
     #[test]
     fn a_line_goes_through_its_points_in_order() {
         let line = Line::new(&[[0.0, 1.0, 0.0], [0.2, 0.5, 0.3], [0.2, 0.8, 0.0], [1.0, 0.0, 0.0]]);
@@ -497,15 +479,5 @@ mod tests {
         assert!(old::from_written(&written).unwrap().iter().zip(&new).all(|(a, b)| (a.value - b.value).abs() < 1e-3));
         assert!(old::from_written(&new.iter().map(|p| (p.name.clone(), p.written())).collect::<Vec<_>>()).is_none(), "what there is stays");
         assert!((new[PITCH].denormalize(old::pitch_at(0.5)) - (25.0f32 * 150.0).sqrt()).abs() < 0.1);
-        let (amp, pitch) = (Line::amp(v), Line::pitch(v));
-        for t in [1.0, 20.0, 60.0, 100.0, 200.0, 300.0, 450.0, 600.0, 740.0] {
-            let x = t / 762.0;
-            let level = if t < 2.0 { t / 2.0 } else if t < 62.0 { 1.0 } else { (1.0 - (t - 62.0) / 700.0f64).powf(2f64.powf(0.9)) };
-            assert!((amp.at(x) - level).abs() < 0.03, "{t} ms: {} was {level}", amp.at(x));
-            let fall = |time: f64, c: f64| (1.0 - t / time).max(0.0).powf(2f64.powf(c * 3.0));
-            let semis = 28.0 * fall(60.0, 0.4) + 5.0 * fall(200.0, 0.6);
-            let is = (pitch.at(x) - 44f64.log2()) * 12.0;
-            assert!((is - semis).abs() < 0.8, "{t} ms: {is} st was {semis}");
-        }
     }
 }

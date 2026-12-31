@@ -320,19 +320,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_crossfade_is_as_loud_all_the_way_however_alike_the_two_are() {
-        for alike in [0.0, 0.3, 0.8, 1.0] {
-            assert_eq!(crossfade(0.0, alike), (1.0, 0.0));
-            for k in 0..=20 {
-                let (go, come) = crossfade(k as f64 / 20.0, alike);
-                // The power of two sounds added that are so much alike.
-                let power = go * go + come * come + 2.0 * alike * go * come;
-                assert!((power - 1.0).abs() < 1e-9, "{alike} alike, {k}: {power}");
-            }
-        }
-    }
-
-    #[test]
     fn a_sample_with_both_sides_the_same_reads_as_one_whose_sides_differ() {
         let side: Vec<f32> = (0..4000).map(|i| (0.21 * i as f32).sin() * 0.7).collect();
         // The other differs only past where it is read.

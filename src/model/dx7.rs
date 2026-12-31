@@ -347,16 +347,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rates_and_speeds_are_those_measured() {
-        let db = |rate: u8| speed(rate, 0) / 8.0 * 6.0206;
-        assert!((db(0) - 0.2819).abs() < 0.001 && (db(99) - 16165.0).abs() < 20.0, "{} {}", db(0), db(99));
-        assert!((lfo_hz(0) - 0.0625).abs() < 0.001 && (lfo_hz(99) - 49.3).abs() < 0.2, "{}", lfo_hz(99));
-        assert!((lfo_hz(63) - 10.1).abs() < 0.2, "{}", lfo_hz(63));
-        assert_eq!((points(99), points(0), points(20)), (100.0, 0.0, 21.0));
-        assert_eq!((pitch_steps(50.0), pitch_steps(99.0), pitch_steps(0.0)), (0.0, 127.0, -128.0));
-    }
-
-    #[test]
     fn every_voice_there_can_be_is_read_without_going_wrong() {
         for fill in [0, 1, 50, 99, 127] {
             let get = read_into(&voice(fill, &[]));

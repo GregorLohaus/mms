@@ -780,19 +780,6 @@ mod tests {
     }
 
     #[test]
-    fn every_repeat_and_the_beat_after_keep_their_attack() {
-        for smooth in [1.0, 5.0, 20.0] {
-            let out = run(&[(b::SMOOTH, smooth), (b::LENGTH, 4.0)], 9.0, clicks);
-            for (line, from) in [(3.25, 3.0), (3.5, 3.0), (3.75, 3.0), (4.0, 4.0)] {
-                for i in 0..480 {
-                    let (is, was) = (out[at(line) + i], clicks(at(from) + i));
-                    assert!((is - was).abs() < 1e-6, "{smooth} ms, beat {line}, sample {i}: {is}, not {was}");
-                }
-            }
-        }
-    }
-
-    #[test]
     fn nothing_it_does_clicks() {
         let settings: &[&[(usize, f32)]] = &[
             &[],

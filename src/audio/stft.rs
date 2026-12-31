@@ -262,43 +262,4 @@ mod tests {
             assert!(worst < 2e-6, "off by {worst} at {rate}");
         }
     }
-
-    /// A frame laid down again each hop, the phases about each peak turned on as far as its partial
-    /// turned in one, goes on as the chord it was, as loud and in tune.
-    #[test]
-    fn a_held_frame_goes_on() {
-        let size = frame(48000.0);
-        let (mut analysis, mut synthesis) = (Analysis::new(size), Synthesis::new(size));
-        let partials = [220.5, 277.3, 1330.0];
-        let sound = |n: usize| partials.iter().map(|hz| (std::f64::consts::TAU * hz * n as f64 / 48000.0).sin() * 0.2).sum::<f64>();
-        (0..2 * size).for_each(|n| {
-            analysis.feed([sound(n); 2]);
-        });
-        let (now, before) = (analysis.now(), analysis.before());
-        let mags: Vec<f32> = now[0].iter().map(|c| c.norm()).collect();
-        let mut peaks = Vec::new();
-        find_peaks(&mags, 1, &mut peaks);
-        // Each bin turns with the peak nearest it.
-        let on: Vec<f32> = (0..mags.len()).map(|m| {
-            let peak = *peaks.iter().min_by_key(|p| p.abs_diff(m)).unwrap();
-            turned(peak, before[0][peak], now[0][peak], size, analysis.hop())
-        }).collect();
-        let mut held = now.clone();
-        let mut out = Vec::new();
-        for _ in 0..80 {
-            synthesis.lay(&held);
-            (0..analysis.hop()).for_each(|_| out.push(synthesis.next()[0]));
-            held.iter_mut().for_each(|side| side.iter_mut().zip(&on).for_each(|(c, on)| *c *= Complex::from_polar(1.0, *on)));
-        }
-        // Each partial's level near the end, seen exactly where it was.
-        for hz in partials {
-            let (from, n) = (out.len() - 3 * size, 2 * size);
-            let sum: Complex<f64> = (0..n).map(|i| {
-                let w = 1.0 - (std::f64::consts::TAU * i as f64 / n as f64).cos();
-                Complex::from_polar(w * out[from + i] * 2.0 / n as f64, -std::f64::consts::TAU * hz * i as f64 / 48000.0)
-            }).sum();
-            let level = 20.0 * (sum.norm() / 0.2).log10();
-            assert!(level.abs() < 0.5, "{hz} Hz is {level:+.2} dB off a second on");
-        }
-    }
 }

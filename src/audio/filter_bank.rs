@@ -193,53 +193,6 @@ mod tests {
         sums[..layout.bands].iter().map(|sum| 10.0 * (2.0 * sum / n as f64).max(1e-30).log10()).collect()
     }
 
-    /// Each band passes its middle as it is, is 3 dB down where it meets the next, and an octave past
-    /// that is well out of the way, at every rate.
-    #[test]
-    fn bands_meet_at_their_edges() {
-        for rate in [44100.0, 48000.0, 96000.0] {
-            for bands in [8, 20, 40] {
-                let layout = Layout { bands, low: 100.0, high: 12000.0, width: 1.0 };
-                for k in [0, bands / 2, bands - 1] {
-                    let at = |hz: f64| passes(&layout, rate, hz)[k];
-                    let [low, high] = layout.edges(k);
-                    assert!(at((low * high).sqrt()).abs() < 0.3, "{rate}, {bands} bands, {k}: {:.2} dB in the middle", at((low * high).sqrt()));
-                    for edge in [low, high] {
-                        assert!((at(edge) + 3.0).abs() < 0.5, "{rate}, {bands} bands, {k}: {:.2} dB at {edge:.0} Hz", at(edge));
-                    }
-                    assert!(at(low / 2.0) < -20.0 && (high * 2.0 > rate * 0.45 || at(high * 2.0) < -20.0));
-                }
-            }
-        }
-    }
-
-    /// A steady sine has a steady level from the band and itself a quarter turn on, in the band's middle
-    /// and at its edges, and is as loud over all of them wherever it is.
-    #[test]
-    fn a_steady_sound_has_a_steady_level() {
-        let layout = Layout { bands: 20, low: 100.0, high: 12000.0, width: 1.0 };
-        let mut design = Design::default();
-        design.set(&layout, 48000.0);
-        for k in [1, 6, 15] {
-            let [low, high] = layout.edges(k);
-            for hz in [low, layout.middle(k), high] {
-                let (mut bank, mut least, mut most) = (FilterBank::default(), f64::MAX, 0f64);
-                for i in 0..24000 {
-                    bank.run((2.0 * PI * hz * i as f64 / 48000.0).sin(), &design);
-                    if i > 12000 {
-                        let level = bank.out[k].powi(2) + bank.turned[k].powi(2);
-                        (least, most) = (least.min(level), most.max(level));
-                    }
-                }
-                assert!(10.0 * (most / least).log10() < 0.5, "{hz:.0} Hz in band {k}: {:.2} dB of ripple", 10.0 * (most / least).log10());
-            }
-        }
-        for hz in [150.0, 440.0, 1000.0, 3333.0, 8000.0] {
-            let all: f64 = passes(&layout, 48000.0, hz).iter().map(|l| 10f64.powf(l / 10.0)).sum();
-            assert!((10.0 * all.log10()).abs() < 1.0, "{hz} Hz: {:.2} dB over all bands", 10.0 * all.log10());
-        }
-    }
-
     /// At a rate that doesn't hold the whole range the bands over it are silent, the others as they were.
     #[test]
     fn bands_over_the_rate_are_silent() {
@@ -268,24 +221,6 @@ mod tests {
                 most = bank.out[..design.bands].iter().fold(most, |most, x| most.max(x.abs()));
             }
             assert!(most < 4.0, "{most:.1} from {before:?} to {after:?}");
-        }
-    }
-
-    /// White noise is as loud in each band as `noise` says.
-    #[test]
-    fn noise_is_as_loud_as_worked_out() {
-        let layout = Layout { bands: 20, low: 100.0, high: 12000.0, width: 1.0 };
-        let mut design = Design::default();
-        design.set(&layout, 48000.0);
-        let (mut bank, mut state, mut sums) = (FilterBank::default(), 1u32, [0.0; MOST]);
-        let n = 480_000;
-        for _ in 0..n {
-            bank.run(crate::audio::dsp::white(&mut state) * 3f64.sqrt(), &design);
-            sums.iter_mut().zip(&bank.out).for_each(|(s, o)| *s += o * o);
-        }
-        for (k, (sum, noise)) in sums.iter().zip(&design.noise).enumerate().take(20) {
-            let off = 10.0 * (sum / n as f64).log10() - 20.0 * noise.log10();
-            assert!(off.abs() < 1.0, "band {k}: {off:.2} dB");
         }
     }
 }

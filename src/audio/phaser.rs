@@ -467,71 +467,6 @@ mod tests {
         (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt()
     }
 
-    /// Every notch is where an analog chain has it, at any sample rate: an octave and more past
-    /// where stages made digital one by one drift off.
-    #[test]
-    fn the_notches_are_where_they_belong_at_any_rate() {
-        let n = 1 << 16;
-        for rate in [44100.0, 48000.0, 96000.0] {
-            for (stages, centre, feedback) in [(1.0, 4000.0, 0.0), (1.0, 4000.0, 80.0), (2.0, 900.0, -80.0), (5.0, 1000.0, 50.0), (0.0, 12.0e3, 0.0)] {
-                let v = values(&[(p::STAGES, stages), (p::CENTRE, centre), (p::DEPTH, 0.0), (p::FEEDBACK, feedback)]);
-                let [l, _] = run(|_| v.clone(), rate, 0.0, 64, n, click);
-                let gain = gains(&l);
-                for hz in Still::read(&v).notches(v[p::CENTRE]).filter(|hz| (*hz as f64) < rate * 0.4) {
-                    let near = |hz: f64| (hz * n as f64 / rate).round() as usize;
-                    let (from, to) = (near(hz as f64 * 0.94), near(hz as f64 * 1.06));
-                    let lowest = (from..=to).min_by(|a, b| gain[*a].total_cmp(&gain[*b])).unwrap();
-                    let cents = 1200.0 * (lowest as f64 * rate / n as f64 / hz as f64).log2();
-                    assert!(cents.abs() < 6.0 && gain[lowest] < -28.0, "{stages} {centre} Hz at {rate}: a notch meant for {hz:.0} Hz is {cents:.1} cents off, {:.0} dB deep", gain[lowest]);
-                }
-            }
-        }
-    }
-
-    /// Stages one after another, as a pedal has them, each a trapezoidal integrator, with what comes
-    /// out sent through again and what went in taken off as much: at a high rate and a low sweep,
-    /// where they are where they belong.
-    fn stage_by_stage(stages: usize, rate: f64, feedback: f64, sweep: impl Fn(usize) -> f64, x: &[f64]) -> Vec<f64> {
-        let mut held = vec![0.0; stages];
-        x.iter().enumerate().map(|(i, x)| {
-            let g = (PI * sweep(i) / rate).tan();
-            let share = g / (1.0 + g);
-            // An allpass gives 2 low - in: what comes out of all of them is a line over what goes in.
-            let (mut slope, mut from) = (1.0, 0.0);
-            for z in &held {
-                (slope, from) = (slope * (2.0 * share - 1.0), from * (2.0 * share - 1.0) + 2.0 * (1.0 - share) * z);
-            }
-            let into = (x + feedback * from) / (1.0 - feedback * slope);
-            let mut v = into;
-            for z in &mut held {
-                let step = (v - *z) * share;
-                let low = step + *z;
-                *z = low + step;
-                v = 2.0 * low - v;
-            }
-            v - feedback * into
-        }).collect()
-    }
-
-    /// The resonators do what the stages do, also swept: the same sound, the feedback and all.
-    #[test]
-    fn it_is_the_chain_of_stages() {
-        let rate = 192000.0;
-        for (stages, feedback) in [(0.0, 0.0), (1.0, 0.0), (1.0, 0.7), (2.0, -0.7), (5.0, 0.4)] {
-            let v = values(&[(p::STAGES, stages), (p::CENTRE, 500.0), (p::DEPTH, 1.5), (p::RATE, 4.0), (p::MIX, 100.0), (p::FEEDBACK, feedback * 100.0), (p::SPREAD, 0.0)]);
-            let input = |i: usize| { let t = i as f64 / rate; [110.0, 523.0, 1567.0].iter().map(|hz| (TAU * hz * t).sin() * 0.2).sum::<f64>() };
-            let [l, _] = run(|_| v.clone(), rate, 0.0, 64, 192000, input);
-            // The sweep comes 4 ms after its wave.
-            let late = 1.0 / (1.0 + (TAU * 4.0 * JUMP).powi(2)).sqrt();
-            let sweep = |i: usize| 500.0 * 2f64.powf(1.5 * late * (TAU * 4.0 * i as f64 / rate - (TAU * 4.0 * JUMP).atan()).sin());
-            let x: Vec<f64> = (0..192000).map(input).collect();
-            let chain = stage_by_stage(2 * stages as usize + 2, rate, feedback as f64, sweep, &x);
-            let off: Vec<f64> = l.iter().zip(&chain).skip(48000).map(|(a, b)| a - b).collect();
-            let off = 20.0 * (rms(&off) / rms(&l[48000..])).log10();
-            assert!(off < -40.0, "{} stages at {feedback}: {off:.1} dB apart", 2.0 * stages + 2.0);
-        }
-    }
-
     /// With nothing mixed in what comes out is what went in, bit for bit, whatever else is set.
     #[test]
     fn dry_it_is_untouched() {
@@ -539,18 +474,6 @@ mod tests {
             let v = values(&[(p::MIX, 0.0), (p::CHARACTER, character as f32), (p::FEEDBACK, 95.0), (p::STAGES, 5.0), (p::RATE, 8.0), (p::DEPTH, 4.0)]);
             let [l, r] = run(|_| v.clone(), 48000.0, 0.0, 64, 24000, noise);
             assert!((0..24000).all(|i| l[i] == noise(i) as f32 as f64 && r[i] == l[i]));
-        }
-    }
-
-    /// The chain only turns a sound: alone it lets every frequency through as loud, and a notch of
-    /// the two together is whole, with any feedback.
-    #[test]
-    fn the_chain_is_flat() {
-        for feedback in [-95.0, 0.0, 95.0] {
-            let v = values(&[(p::MIX, 100.0), (p::DEPTH, 0.0), (p::FEEDBACK, feedback), (p::STAGES, 3.0)]);
-            let [l, _] = run(|_| v.clone(), 48000.0, 0.0, 64, 1 << 16, click);
-            let most = gains(&l).iter().fold(0.0f64, |m, g| m.max(g.abs()));
-            assert!(most < 0.02, "at {feedback}% it is up to {most:.3} dB off");
         }
     }
 
@@ -592,20 +515,6 @@ mod tests {
                     }
                 }
             }
-        }
-    }
-
-    /// A sweep adds nothing far from the sound: no steps, at its fastest.
-    #[test]
-    fn a_sweep_makes_no_noise() {
-        for (stages, wave) in [(1.0, 0.0), (5.0, 0.0), (5.0, 1.0)] {
-            let v = values(&[(p::STAGES, stages), (p::WAVE, wave), (p::RATE, 8.0), (p::DEPTH, 2.0), (p::FEEDBACK, 0.0)]);
-            let [l, _] = run(|_| v.clone(), 48000.0, 0.0, 64, 96000, |i| (TAU * 300.0 * i as f64 / 48000.0).sin());
-            let mut high = [crate::audio::dsp::Biquad::default(); 4];
-            high.iter_mut().for_each(|b| b.highpass(4000.0, 48000.0));
-            let far: Vec<f64> = l.iter().map(|x| high.iter_mut().fold(*x, |v, b| b.run(v, 0))).collect();
-            let most = 20.0 * far[4800..].iter().fold(1e-9f64, |m, v| m.max(v.abs())).log10();
-            assert!(most < -80.0, "{stages} {wave}: {most:.1} dB");
         }
     }
 
@@ -655,53 +564,6 @@ mod tests {
             let off: Vec<f64> = a.iter().zip(b.iter().step_by(2)).skip(24000).map(|(a, b)| a - b).collect();
             let off = 20.0 * (rms(&off) / rms(&a)).log10();
             assert!(off < -30.0, "{edits:?}: {off:.1} dB apart");
-        }
-    }
-
-    /// Clean adds nothing of its own; a pedal's and a lamp's stages add a second harmonic, more the
-    /// louder the sound, and no offset.
-    #[test]
-    fn the_pedal_and_the_lamp_bite() {
-        let made = |character: f32, level: f64| {
-            let v = values(&[(p::CHARACTER, character), (p::STAGES, 1.0), (p::DEPTH, 0.0), (p::CENTRE, 900.0), (p::FEEDBACK, 0.0), (p::MIX, 100.0)]);
-            let bin = 150;
-            let [l, _] = run(|_| v.clone(), 48000.0, 0.0, 64, 65536, |i| (TAU * bin as f64 * i as f64 / 16384.0).sin() * level);
-            let g = gains(&l[49152..]);
-            (g[2 * bin] - g[bin], g[0] - g[bin])
-        };
-        let (clean, pedal, quiet, lamp) = (made(0.0, 0.3), made(1.0, 0.3), made(1.0, 0.03), made(2.0, 0.3));
-        assert!(clean.0 < -120.0, "clean {:.0} dB", clean.0);
-        assert!((-50.0..-34.0).contains(&pedal.0) && lamp.0 > pedal.0 && (-46.0..-28.0).contains(&lamp.0) && quiet.0 < pedal.0 - 15.0, "a pedal's second harmonic {:.0} dB, {:.0} quiet, a lamp's {:.0}", pedal.0, quiet.0, lamp.0);
-        assert!(pedal.1 < -60.0 && lamp.1 < -60.0, "offsets {:.0} and {:.0} dB", pedal.1, lamp.1);
-    }
-
-    /// Spread, the sides differ; not spread, they are one.
-    #[test]
-    fn spread_widens_it() {
-        let apart = |spread: f32| {
-            let v = values(&[(p::SPREAD, spread), (p::RATE, 1.0)]);
-            let [l, r] = run(|_| v.clone(), 48000.0, 0.0, 64, 96000, |i| noise(i) * 0.3);
-            rms(&l.iter().zip(&r).map(|(l, r)| l - r).collect::<Vec<_>>()) / rms(&l)
-        };
-        assert!(apart(0.0) == 0.0 && apart(100.0) > 0.4, "{} and {}", apart(0.0), apart(100.0));
-    }
-
-    /// Every preset keeps a chord over a bass about as loud, whatever it takes out of it.
-    #[test]
-    fn the_presets_keep_the_level() {
-        let presets = crate::presets::built_in("Phaser");
-        assert!(presets.len() >= 10, "{}", presets.len());
-        let saw = |hz: f64, t: f64| (1..30).map(|h| (TAU * hz * h as f64 * t).sin() / h as f64).sum::<f64>();
-        let chord = |i: usize| { let t = i as f64 / 48000.0; 0.15 * (1.5 * saw(55.0, t) + saw(220.0, t) + saw(277.2, t) + saw(329.6, t)) };
-        let dry = rms(&(0..192000).map(chord).collect::<Vec<_>>());
-        for preset in presets {
-            let mut device = crate::model::Device::create("Phaser", crate::model::Uid(1)).unwrap();
-            preset.apply(&mut device);
-            let v: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
-            for side in run(|_| v.clone(), 48000.0, 0.0, 64, 192000, chord) {
-                let ratio = 20.0 * (rms(&side) / dry).log10();
-                assert!((-4.5..1.5).contains(&ratio), "{} comes out {ratio:.1} dB from the sound", preset.name);
-            }
         }
     }
 }

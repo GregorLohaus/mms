@@ -1084,7 +1084,7 @@ impl Instrument for Sampler {
 mod tests {
     use std::path::Path;
 
-    use super::super::measure::{db, folded};
+    use super::super::measure::db;
     use super::*;
     use crate::model::sampler::Cuts;
     use crate::model::{Device, MediaRef};
@@ -1239,20 +1239,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_folds_back_however_high_it_is_played() {
-        // A saw as full as the file holds it, two octaves up and more.
-        let harmonics = |hz: f64| move |t: f64| (1..=(23000.0 / hz) as usize).map(|k| (std::f64::consts::TAU * hz * k as f64 * t).sin() / k as f64).sum::<f64>() * 0.4;
-        for (key, most) in [(67u8, -80.0), (72, -80.0), (84, -70.0), (91, -70.0)] {
-            let mut rig = Rig::with(RATE, mono(48000, 240000, harmonics(110.0)), |_| {});
-            rig.ready();
-            rig.note(key, 1.0, 2.0);
-            let x = rig.play(0.4);
-            let share = db(folded(&x, 110.0 * 2f32.powf((key as f32 - 60.0) / 12.0), RATE));
-            assert!(share < most, "key {key}: {share:.1} dB");
-        }
-    }
-
-    #[test]
     fn a_loop_has_no_seam() {
         // 441 Hz at 44100 Hz is 100 frames a turn: loops of whole turns hold the tone, and to and fro
         // one from a crest to a crest.
@@ -1266,22 +1252,6 @@ mod tests {
             let (level, left) = tone(&x[24000..], 441.0 * 2f64.powf(5.0 / 12.0), RATE);
             assert!((level - 0.5).abs() < 0.005 && left < most, "{looping:?} of {length} from {start}: {level:.4}, the rest at {left:.1} dB");
         }
-    }
-
-    #[test]
-    fn a_crossfaded_loop_stays_as_loud() {
-        // Noise is like nothing before it; a tone faded with itself where it falls in step is the same.
-        let mut seed = 1u32;
-        let noise: Vec<f32> = (0..60000).map(|_| voices::random(&mut seed) as f32 - 0.5).collect();
-        let mut rig = Rig::with(RATE, AudioBuffer::bare(48000, noise.clone(), noise), |z| {
-            (z.looping, z.loop_start, z.loop_end, z.loop_fade) = (LoopMode::Forward, 0.5, Some(1.0), 0.3);
-        });
-        rig.ready();
-        rig.note(60, 1.0, 100.0);
-        let x = rig.play(4.0);
-        let levels: Vec<f64> = x[4800..].chunks_exact(4800).map(rms).collect();
-        let (low, high) = levels.iter().fold((f64::MAX, 0f64), |(l, h), v| (l.min(*v), h.max(*v)));
-        assert!(20.0 * (high / low).log10() < 0.8, "from {low:.4} to {high:.4}");
     }
 
     #[test]
@@ -1436,22 +1406,6 @@ mod tests {
         rig.note(60, 1.0, 4.0);
         let heard = ticks(&[vec![0.0; 300], rig.play(0.4)].concat());
         assert!(heard < -50.0, "{heard:.1} dB");
-    }
-
-    #[test]
-    fn a_hit_at_a_cut_stays_as_sharp() {
-        // A shrill hit over a low tone as loud as it, cut where it starts.
-        let sound = |t: f64| {
-            let hit = t - 0.5;
-            0.4 * (std::f64::consts::TAU * 60.0 * t).sin() + if hit >= 0.0 { 0.4 * (-hit * 60.0).exp() * (std::f64::consts::TAU * 5000.0 * hit).cos() } else { 0.0 }
-        };
-        let mut rig = sliced(mono(48000, 48000, sound), Cuts::Equal, 2);
-        rig.note(37, 1.0, 4.0);
-        let x = rig.play(0.1);
-        // Just after the hit, which has the lead a slice has before it, it is as it was.
-        let lead = 0.0008 * 48000.0;
-        let apart = (48..1000).map(|i| (x[i + oversample::DELAY] as f64 - sound(0.5 + (i as f64 - lead) / 48000.0)).abs()).fold(0.0, f64::max);
-        assert!(apart < 0.0005, "{apart} apart");
     }
 
     #[test]

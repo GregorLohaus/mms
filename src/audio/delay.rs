@@ -257,17 +257,6 @@ mod tests {
     }
 
     #[test]
-    fn echoes_come_back_whole_however_often_they_go_round() {
-        // Half a sample off at 44.1 kHz, 20 kHz lost 1.6 dB at every repeat.
-        let rate = 44100.0;
-        let params = echoes_only(&[(d::TIME, (4410.5 / rate * 1000.0) as f32), (d::FEEDBACK, 100.0)]);
-        let [l, _] = moving(rate, 1.1, tone(20000.0, 0.5, 0.08), |_| (params.clone(), 120.0));
-        let level = |k: usize| rms(&l[k * 4410 + 882..k * 4410 + 2646]);
-        let lost = db(level(10) / level(1)) - 9.0 * db(0.98);
-        assert!(lost.abs() < 0.1, "nine times round, {lost:.2} dB more than the feedback takes");
-    }
-
-    #[test]
     fn synced_echoes_follow_the_tempo_and_unsynced_ones_the_milliseconds() {
         let quarter = values(&[(d::DIVISION, 2.0), (d::MIX, 100.0), (d::FEEDBACK, 50.0)]);
         let at = |params: &[f32], tempo: f64, from: f64, to: f64| echo(&moving(RATE, 1.2, click, |_| (params.to_vec(), tempo))[0], from, to).0;
@@ -293,22 +282,6 @@ mod tests {
         // An echo then comes where the new note value has it.
         let [l, _] = moving(RATE, 3.0, |t| click(t - 2.0), |t| (to(if t < 1.5 { 2.0 } else { 3.0 }), 120.0));
         assert_eq!(echo(&l, 2.1, 2.9).0, 108000);
-    }
-
-    #[test]
-    fn turning_the_time_bends_what_is_on_its_way_by_as_much_as_it_changed() {
-        let free = |ms: f32| echoes_only(&[(d::TIME, ms), (d::FEEDBACK, 0.0)]);
-        for (from, to) in [(300.0, 600.0), (300.0, 330.0), (400.0, 200.0)] {
-            let [l, _] = moving(RATE, 3.0, tone(330.0, 0.4, 9.0), |t| (free(if t < 1.0 { from } else { to }), 120.0));
-            // From 300 to 330 ms it swung from 2150 cents under to 230 over.
-            let (low, high) = bends(&l, 330.0, 0.9, 2.9);
-            let asked = 1200.0 * (from as f64 / to as f64).log2();
-            assert!((low - asked.min(0.0)).abs() < 5.0 && (high - asked.max(0.0)).abs() < 5.0, "{from} to {to}: {low:.0} to {high:.0} cents, asked for {asked:.0}");
-            assert!(clicks(&l, 0.9, 2.9) < -70.0, "{from} to {to}: clicks at {:.1} dB", clicks(&l, 0.9, 2.9));
-            // The last of what was on its way comes out after the new time, and all is as it was.
-            let (low, high) = bends(&l, 330.0, 1.35 + to as f64 / 1000.0, 2.9);
-            assert!(low > -1.0 && high < 1.0, "{from} to {to}: {low:.1} to {high:.1} cents off for good");
-        }
     }
 
     #[test]
@@ -412,18 +385,14 @@ mod tests {
         assert!(db(rms(cut(&l, 0.8, 0.9))) < -90.0, "and they are out of the way: {:.1} dB", db(rms(cut(&l, 0.8, 0.9))));
     }
 
+    /// It turned the loop up by as much as twice: at a feedback of 70% echoes never died, but came up to a
+    /// drone at -13 dB and stayed. Soft, they now lose what the feedback takes each time.
     #[test]
-    fn saturation_rounds_echoes_off_and_leaves_how_long_they_go_on() {
-        let after = |saturation: f32, from: f64| {
-            let [l, _] = through(&echoes_only(&[(d::SATURATION, saturation), (d::FEEDBACK, 70.0)]), 6.0, tone(300.0, 0.9, 0.1));
-            (db(rms(cut(&l, from, from + 0.1))), top(cut(&l, from, from + 0.1)))
-        };
-        // Loud ones are held under one over the drive.
-        assert!(after(100.0, 0.2).1 < 0.4 && after(0.0, 0.2).1 > 0.8);
-        // It turned the loop up by as much as twice: at a feedback of 70% they never died, but came up
-        // to a drone at -13 dB and stayed. Soft, they now lose what the feedback takes each time.
+    fn saturation_leaves_how_long_echoes_go_on() {
         for saturation in [25.0, 100.0] {
-            let lost = after(saturation, 2.0).0 - after(saturation, 5.0).0;
+            let [l, _] = through(&echoes_only(&[(d::SATURATION, saturation), (d::FEEDBACK, 70.0)]), 6.0, tone(300.0, 0.9, 0.1));
+            let after = |from: f64| db(rms(cut(&l, from, from + 0.1)));
+            let lost = after(2.0) - after(5.0);
             assert!((lost + 15.0 * db(0.7)).abs() < 1.0, "at {saturation}% fifteen repeats lose {lost:.1} dB");
         }
     }

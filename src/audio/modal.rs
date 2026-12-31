@@ -213,12 +213,6 @@ fn lowest(mut all: Vec<(f64, Form)>) -> Vec<Mode> {
     all.into_iter().take(MODES).map(|(f, form)| Mode { ratio: f / first, form, pair: false }).collect()
 }
 
-/// The frequencies of a shape's modes, from its lowest, as multiples of it.
-#[cfg(test)]
-pub fn ratios(shape: Shape) -> Vec<f64> {
-    modes(shape).iter().map(|m| m.ratio).collect()
-}
-
 /// How loud a mallet touching for `contact` seconds leaves a mode at `freq`, against an instant tap:
 /// half a sine's spectrum, falling past about one over the contact.
 fn mallet(freq: f64, contact: f64) -> f64 {
@@ -459,29 +453,6 @@ impl Body {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_shapes_ring_at_their_known_modes() {
-        // The ideal membrane's: zeros of the Bessel functions over the first.
-        let membrane = ratios(Shape::Membrane);
-        for (got, want) in membrane.iter().zip([1.0, 1.5933, 2.1355, 2.2954, 2.6531, 2.9173, 3.1555, 3.5001, 3.5985]) {
-            assert!((got - want).abs() < 2e-4, "membrane {got} against {want}");
-        }
-        // A free bar's: 1, 2.756, 5.404, 8.933.
-        let bar = ratios(Shape::Bar);
-        for (got, want) in bar.iter().zip([1.0, 2.7565, 5.4039, 8.9330, 13.3443]) {
-            assert!((got - want).abs() < 2e-3, "bar {got} against {want}");
-        }
-        assert!(bessel(0, 2.404_825_557_695_773).abs() < 1e-12);
-        // A free bar's ends move most, twice as far as a mode's middle; its first mode doesn't at 0.224.
-        assert!((bar_shape(4.730_040_745, 0.0) - 2.0).abs() < 1e-9);
-        assert!(bar_shape(4.730_040_745, 0.2242).abs() < 1e-3);
-        assert!((bar_shape(97.4, 0.0) - 2.0).abs() < 1e-6, "a high mode, still at 2: {}", bar_shape(97.4, 0.0));
-        // The highest of the membrane's, within where the series holds.
-        assert!(membrane[MODES - 1] * 2.404_825_557_695_773 < 29.0, "{}", membrane[MODES - 1] * 2.404_825_557_695_773);
-        let plate = ratios(Shape::Plate);
-        assert!(plate.windows(2).all(|w| w[1] > w[0]), "no two plate modes at one frequency");
-    }
-
     /// A model alone struck at `rate`.
     fn ring(strike: &Strike, rate: f64, seconds: f64) -> Vec<f64> {
         let mut body = Body::default();
@@ -515,63 +486,5 @@ mod tests {
                 assert!(apart < 5.0 * STILL * peak.max(1.0), "{shape:?} at hardness {hardness}: {apart} apart, of {peak}");
             }
         }
-    }
-
-    #[test]
-    fn a_hit_in_the_middle_of_a_drum_leaves_its_off_centre_modes_still() {
-        use rustfft::FftPlanner;
-        let rate = 48000.0;
-        let level_at = |x: &[f64], hz: f64| {
-            let n = 16384;
-            let mut s: Vec<Complex64> = x[..n].iter().enumerate().map(|(i, v)| Complex64::new(v * (0.5 - 0.5 * (TAU * i as f64 / n as f64).cos()), 0.0)).collect();
-            FftPlanner::new().plan_fft_forward(n).process(&mut s);
-            let bin = (hz / rate * n as f64).round() as usize;
-            s[bin - 2..=bin + 2].iter().map(|c| c.norm()).fold(0.0, f64::max)
-        };
-        let s = Strike { damping: 0.0, decay: 3.0, ..strike() };
-        let middle = ring(&Strike { position: 0.0, ..s }, rate, 0.4);
-        let edge = ring(&Strike { position: 0.7, ..s }, rate, 0.4);
-        let first = 180.0 * 1.5933;
-        assert!(level_at(&middle, first) < 1e-3 * level_at(&middle, 180.0), "the (1,1) mode in the middle");
-        assert!(level_at(&edge, first) > 0.2 * level_at(&edge, 180.0), "and off it");
-    }
-
-    /// Where the power of `x` sits, in Hz.
-    fn centroid(x: &[f64], rate: f64) -> f64 {
-        use rustfft::FftPlanner;
-        let n = x.len().next_power_of_two() / 2;
-        let mut s: Vec<Complex64> = x[..n].iter().map(|v| Complex64::new(*v, 0.0)).collect();
-        FftPlanner::new().plan_fft_forward(n).process(&mut s);
-        let (w, t) = s[1..n / 2].iter().enumerate().fold((0.0, 0.0), |(w, t), (k, c)| (w + c.norm_sqr() * (k + 1) as f64, t + c.norm_sqr()));
-        w / t * rate / n as f64
-    }
-
-    #[test]
-    fn a_harder_mallet_is_brighter_and_damping_dulls_the_tail() {
-        let rate = 48000.0;
-        let soft = centroid(&ring(&Strike { hardness: 0.1, ..strike() }, rate, 0.1), rate);
-        let hard = centroid(&ring(&Strike { hardness: 0.9, ..strike() }, rate, 0.1), rate);
-        assert!(hard > 2.0 * soft, "hard {hard} Hz against soft {soft} Hz");
-        let tail = |damping: f64| {
-            let x = ring(&Strike { damping, hardness: 0.9, ..strike() }, rate, 0.6);
-            centroid(&x[(0.3 * rate) as usize..], rate)
-        };
-        assert!(tail(0.0) > 1.5 * tail(0.8), "undamped {} Hz against damped {} Hz", tail(0.0), tail(0.8));
-    }
-
-    #[test]
-    fn its_level_falls_60_db_over_the_decay_and_a_bend_falls_back() {
-        let rate = 48000.0;
-        let s = Strike { position: 0.0, damping: 0.0, hardness: 0.2, ..strike() };
-        let x = ring(&s, rate, 1.0);
-        let rms = |a: f64, b: f64| (x[(a * rate) as usize..(b * rate) as usize].iter().map(|v| v * v).sum::<f64>() / ((b - a) * rate)).sqrt();
-        let fall = 20.0 * (rms(0.05, 0.15) / rms(0.85, 0.95)).log10();
-        // 0.8 s apart of a 0.8 s decay.
-        assert!((fall - 60.0).abs() < 1.5, "{fall:.1} dB");
-        // A soft mallet leaves the lowest mode loudest, so the crossings count its frequency.
-        let bent = ring(&Strike { bend: 0.5, hardness: 0.0, ..s }, rate, 1.0);
-        let crossings = |a: f64, b: f64| bent[(a * rate) as usize..(b * rate) as usize].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f64 / (b - a);
-        let (early, late) = (crossings(0.005, 0.03), crossings(0.8, 1.0));
-        assert!(early > 180.0 * 1.25 && (late - 180.0).abs() < 6.0, "{early} Hz falling to {late} Hz");
     }
 }

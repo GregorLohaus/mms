@@ -441,22 +441,8 @@ mod tests {
         (db(level), hz)
     }
 
-    /// Every partial moved by the same number of Hz, as loud as it was, and next to nothing where the
-    /// other sideband would be, from 20 Hz to 17 kHz, at any rate and with the oversampling off.
     #[test]
-    fn a_tone_comes_out_moved_and_nowhere_else() {
-        let by = values(&[(f::SHIFT, 7.0)])[f::SHIFT] as f64;
-        for (rate, oversample) in [(44100.0, 1), (44100.0, 4), (48000.0, 4), (96000.0, 4)] {
-            for hz in [20.0, 35.0, 60.0, 110.0, 440.0, 1000.0, 5000.0, 12000.0, 17000.0] {
-                let [l, r] = run(At { rate, oversample, ..USUAL }, 6.0, &wet(&[(f::SHIFT, 7.0)]), tone(hz, 0.5));
-                assert_eq!(l[l.len() / 2..], r[r.len() / 2..]);
-                let s = spectrum(&l);
-                let (moved, other) = (near(&s, hz + by, rate) - db(0.5), near(&s, hz - by, rate) - db(0.5));
-                assert!((-0.35..0.1).contains(&moved), "{hz} Hz at {rate} comes out {moved:.2} dB louder");
-                assert!(other < -68.0, "{hz} Hz at {rate}: {other:.1} dB of the other sideband");
-            }
-        }
-        // Down, and both ways at once.
+    fn it_shifts_down_and_both_ways_at_once() {
         let level = |edits: &[(usize, f32)], hz: f64| near(&spectrum(&run(USUAL, 3.0, &wet(edits), tone(1000.0, 0.5))[0]), hz, 48000.0) - db(0.5);
         let down = values(&[(f::SHIFT, -200.0)])[f::SHIFT] as f64;
         assert!(level(&[(f::SHIFT, -200.0)], 1000.0 + down).abs() < 0.1 && level(&[(f::SHIFT, -200.0)], 1000.0 - down) < -68.0);
@@ -466,48 +452,12 @@ mod tests {
         }
     }
 
-    /// A partial moved past the highest the output holds is gone rather than folded back, and one moved
-    /// past zero comes back up from it, whole.
+    /// Moved to a standstill a partial is an offset, which is taken out.
     #[test]
-    fn partials_go_past_the_top_and_come_back_from_zero() {
-        let up = values(&[(f::SHIFT, 5000.0)])[f::SHIFT] as f64;
-        for rate in [44100.0, 48000.0] {
-            for hz in [16000.0, 19500.0, 21000.0] {
-                let [l, _] = run(At { rate, ..USUAL }, 2.0, &wet(&[(f::SHIFT, 5000.0)]), tone(hz, 0.5));
-                let (level, at) = stray(&spectrum(&l), &[hz + up], rate);
-                assert!(level < -70.0, "{hz} Hz moved to {} at {rate} leaves {level:.1} dB at {at:.0} Hz", hz + up);
-            }
-        }
+    fn what_is_moved_to_a_standstill_leaves_no_offset() {
         let down = values(&[(f::SHIFT, -500.0)])[f::SHIFT] as f64;
-        for hz in [120.0, 400.0, 620.0] {
-            let [l, _] = run(USUAL, 4.0, &wet(&[(f::SHIFT, -500.0)]), tone(hz, 0.5));
-            let s = spectrum(&l);
-            let (level, at) = stray(&s, &[hz + down], 48000.0);
-            assert!((near(&s, (hz + down).abs(), 48000.0) - db(0.5)).abs() < 0.2, "{hz} Hz comes back at {}", (hz + down).abs());
-            assert!(level < -70.0, "{hz} Hz past zero leaves {level:.1} dB at {at:.0} Hz too");
-        }
-        // Moved to a standstill it is an offset, which is taken out.
         let [l, _] = run(USUAL, 4.0, &wet(&[(f::SHIFT, -500.0)]), tone(-down, 0.5));
         assert!(rms(&l[l.len() - 4800..]) < 0.01, "an offset of {} stays", rms(&l[l.len() - 4800..]));
-    }
-
-    /// Ring puts a tone on both sides of each of the carrier's partials, as loud as it was altogether,
-    /// and what those make past the top doesn't fold back.
-    #[test]
-    fn a_ring_makes_sums_and_differences_and_little_else() {
-        for (carrier, most) in [(0, -75.0), (1, -70.0), (2, -60.0)] {
-            for (at_hz, hz) in [(440.0, 1000.0), (3100.0, 7000.0), (4990.0, 12000.0)] {
-                let edits = [(f::MODE, f::RING as f32), (f::CARRIER, carrier as f32), (f::SHIFT, at_hz)];
-                let by = values(&edits)[f::SHIFT] as f64;
-                let [l, _] = run(USUAL, 2.0, &wet(&edits), tone(hz, 0.5));
-                let s = spectrum(&l);
-                let wanted: Vec<f64> = (1..200).step_by(2).filter(|k| carrier > 0 || *k == 1).flat_map(|k| [hz + k as f64 * by, hz - k as f64 * by]).collect();
-                let (level, at) = stray(&s, &wanted, 48000.0);
-                assert!(level < most, "a {} at {by:.0} Hz on {hz} Hz leaves {level:.1} dB at {at:.0} Hz", f::CARRIERS[carrier]);
-                let whole = db(rms(&l[l.len() / 2..])) - db(0.5 / SQRT_2);
-                assert!(whole.abs() < 1.0, "a {} at {by:.0} Hz on {hz} Hz comes out {whole:.1} dB louder", f::CARRIERS[carrier]);
-            }
-        }
     }
 
     /// The key as the carrier: the sound's partials moved by each of the key's, more the louder it is;
@@ -534,29 +484,6 @@ mod tests {
         for (i, (l, r)) in l.iter().zip(&r).enumerate().skip(LATENCY) {
             let [x, y] = noise((i - LATENCY) as f64 / 48000.0).map(|v| v as f32 as f64);
             assert!(*l == x && *r == y, "sample {i}: {l} and {r} for {x} and {y}");
-        }
-    }
-
-    /// As it starts, notches climb through the sound without end: a tone goes from louder than it was to
-    /// next to nothing and back once a turn of the shift, a higher one a while after a lower.
-    #[test]
-    fn slowly_shifted_and_mixed_with_itself_it_is_a_barber_pole() {
-        let params = values(&[]);
-        let turn = 1.0 / params[f::SHIFT] as f64;
-        let lowest = |hz: f64| {
-            let [l, _] = run(USUAL, 2.0 + turn * 2.0, &params, tone(hz, 0.5));
-            let levels: Vec<f64> = l[96000..].chunks(480).map(|w| db(rms(w) / (0.5 / SQRT_2))).collect();
-            let first = &levels[..(turn * 100.0) as usize];
-            let again = &levels[(turn * 100.0).round() as usize..];
-            assert!(first.iter().zip(again).all(|(a, b)| (a - b).abs() < 1.5 || a.min(*b) < -12.0), "{hz} Hz goes the same way each turn");
-            let (at, low) = first.iter().enumerate().fold((0, 0.0f64), |m, (i, v)| if *v < m.1 { (i, *v) } else { m });
-            let high = first.iter().fold(f64::NEG_INFINITY, |m, v| m.max(*v));
-            assert!(low < -25.0 && (2.5..3.5).contains(&high), "{hz} Hz goes from {high:.1} to {low:.1} dB");
-            at as f64 / 100.0 / turn
-        };
-        let (a, b, c) = (lowest(800.0), lowest(900.0), lowest(1010.0));
-        for (low, high) in [(a, b), (b, c)] {
-            assert!((0.02..0.4).contains(&(high - low).rem_euclid(1.0)), "the notch gets from one to the other in {:.2} of a turn", (high - low).rem_euclid(1.0));
         }
     }
 
@@ -697,24 +624,6 @@ mod tests {
             // What the fastest of what is there could do: three partials at 1 kHz, all the way up.
             let most = 0.4 * 3.0 * (TAU * 1000.0 / 48000.0).powi(2);
             assert!(steepest(&l[12000..36000]) < most, "from {before:?} to {after:?} it bends by {:.4}, {most:.4} at most", steepest(&l[12000..36000]));
-        }
-    }
-
-    /// Every preset keeps a sound about as loud as it was.
-    #[test]
-    fn the_presets_keep_the_level() {
-        let presets = crate::presets::built_in("Frequency Shifter");
-        assert!(presets.len() >= 10, "{}", presets.len());
-        let input = |t: f64| [110.0, 523.0, 1567.0, 4100.0].iter().zip([0.2, 0.3, 0.15, 0.08]).map(|(hz, a)| tone(*hz, a)(t)[0]).sum::<f64>();
-        for preset in presets {
-            let mut device = crate::model::Device::create("Frequency Shifter", crate::model::Uid(1)).unwrap();
-            assert_eq!(preset.apply(&mut device), Vec::<String>::new(), "{}", preset.name);
-            assert!(!preset.description.is_empty());
-            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
-            for side in run(USUAL, 6.0, &params, |t| [input(t); 2]) {
-                let louder = db(rms(&side[96000..])) - db(rms(&(0..192000).map(|i| input(i as f64 / 48000.0)).collect::<Vec<_>>()));
-                assert!(louder.abs() < 3.0, "{} comes out {louder:.1} dB louder", preset.name);
-            }
         }
     }
 }

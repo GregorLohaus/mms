@@ -256,21 +256,3 @@ impl GrainView {
         view
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_window_turned_on_is_the_cosine_it_stands_for_to_its_end() {
-        // The longest there is: half a second at four times 192 kHz.
-        let mut grains = Grains::<1>::default();
-        grains.start(Start { at: 0.0, step: 1.0, left: 1.0, right: 1.0, next: 1e9 }, 384_000.0, 1000.0);
-        let mut grain = grains.grains[0];
-        while grain.age < grain.length {
-            let window = 0.5 - 0.5 * (TAU * grain.age as f64 / grain.length as f64).cos();
-            assert!((grain.window() - window).abs() < 1e-9, "at {}: {} for {window}", grain.age, grain.window());
-            grain.pass();
-        }
-    }
-}

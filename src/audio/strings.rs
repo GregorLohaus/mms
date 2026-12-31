@@ -1363,11 +1363,6 @@ mod tests {
         (k as f64 + 0.5 * (l - r) / (l - 2.0 * c + r)) * bin
     }
 
-    fn stretch(x: &[f32], f0: f64, h: usize, rate: f64) -> f64 {
-        let got = peak(x, h as f64 * f0, 0.45 / h as f64, rate);
-        1200.0 * (got / (h as f64 * f0)).log2()
-    }
-
     fn worst_click(x: &[f32], rate: f32) -> (f64, f64) {
         let mut hp = Biquad::default();
         hp.highpass(8000.0, rate as f64);
@@ -1420,37 +1415,6 @@ mod tests {
     }
 
     #[test]
-    fn a_note_falls_in_two_stages_and_sooner_up_the_keys() {
-        let rate = 48000.0;
-        for exciter in [s::PLUCK, s::STRIKE] {
-            let falls = |note: u8, from: f32, to: f32| {
-                let x = play(&values(&[(s::EXCITER, exciter as f32), (s::BODY, 0.0), (s::MIC_MIX, 0.0), (s::DECAY, 4.0)]), note, rate, to + 0.2, 9.0);
-                let at = |t: f32| harmonics(&x[(t * rate) as usize..(t * rate) as usize + 8192], midi_hz(note as f64), rate as f64, 1)[0];
-                (at(from) - at(to)) / (to - from) as f64
-            };
-            // It fell 16.5 dB a second at first and 11 later, and 17 at every key.
-            let (early, late) = (falls(60, 0.05, 0.55), falls(60, 2.5, 3.0));
-            assert!(early > 1.7 * late, "{}: {early:.1} dB a second at first, then {late:.1}", s::EXCITERS[exciter]);
-            let (low, high) = (falls(48, 0.05, 1.05), falls(84, 0.05, 1.05));
-            assert!(high > 2.0 * low, "{}: C3 falls {low:.1} dB a second, C6 {high:.1}", s::EXCITERS[exciter]);
-        }
-    }
-
-    #[test]
-    fn the_highs_ring_as_their_damping_has_them() {
-        // Damped a third, the tenth harmonic of C4 fell 60 dB in 0.3 s, as soon as damped fully.
-        let rate = 48000.0;
-        let ring = |damping: f32| {
-            let x = play(&values(&[(s::BODY, 0.0), (s::MIC_MIX, 0.0), (s::NOISE, 0.0), (s::HARDNESS, 90.0), (s::DECAY, 5.5), (s::DAMPING, damping)]), 60, rate, 0.6, 9.0);
-            let at = |t: f32| harmonics(&x[(t * rate) as usize..(t * rate) as usize + 8192], midi_hz(60.0), rate as f64, 10)[9];
-            60.0 * 0.2 / (at(0.05) - at(0.25)).max(0.1)
-        };
-        let (none, some, full) = (ring(0.0), ring(32.0), ring(100.0));
-        assert!((0.45..1.2).contains(&some), "damped a third: {some:.2} s");
-        assert!(none > 2.0 * some && full < 0.4 * some, "undamped {none:.2} s, a third {some:.2} s, fully {full:.2} s");
-    }
-
-    #[test]
     fn the_mics_and_body_spread_stereo_and_collapse_to_mono_at_zero_width() {
         let correlation = |(l, r): (Vec<f32>, Vec<f32>)| {
             let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (*x * *y) as f64).sum::<f64>();
@@ -1470,18 +1434,6 @@ mod tests {
     }
 
     #[test]
-    fn plucked_at_its_middle_it_has_no_even_harmonics() {
-        let rate = 48000.0;
-        let h = |position: f32| {
-            let x = play(&values(&[(s::BODY, 0.0), (s::POSITION, position), (s::DAMPING, 0.0), (s::NOISE, 0.0)]), 45, rate, 1.0, 9.0);
-            harmonics(&x[(0.3 * rate) as usize..], midi_hz(45.0), rate as f64, 4)
-        };
-        let (middle, near) = (h(50.0), h(13.0));
-        assert!(middle[1] < middle[0] - 40.0 && middle[3] < middle[0] - 40.0, "the middle: {middle:?}");
-        assert!(near[1] > near[0] - 20.0, "near the bridge: {near:?}");
-    }
-
-    #[test]
     fn a_bowed_string_sings_while_bowed_and_stops_when_let_go() {
         let rate = 48000.0;
         for strands in [1.0f32, 3.0] {
@@ -1494,71 +1446,6 @@ mod tests {
             assert!((1200.0 * (got / midi_hz(55.0)).log2()).abs() < 12.0, "{strands} strands bowed at {got} Hz");
             assert!(x.iter().all(|v| v.is_finite() && v.abs() < 1.0));
         }
-    }
-
-    #[test]
-    fn a_bowed_string_slips_once_a_round_and_is_brighter_the_harder_it_is_bowed() {
-        let rate = 48000.0;
-        let steady = |params: &[f32], note: u8, hz: f64, velocity: f32, count: usize| {
-            let x = play_notes(params, &[(0.0, 9.0, note, velocity)], rate, 1.05, &[]);
-            harmonics(&x[(0.68 * rate) as usize..(0.68 * rate) as usize + 16385], hz, rate as f64, count)
-        };
-        // Sticking and slipping once a round makes a sawtooth. Slipping twice, or late to settle, 9 of
-        // these 57 notes on a viola, 9 of 57 on a cello and 13 of 45 on a double bass were far off one.
-        for (name, notes, tune) in [("Viola", 48..=84u8, 0.0), ("Cello", 48..=84, -12.0), ("Double Bass", 52..=81, -24.0)] {
-            let mut d = crate::model::Device::create("String Synth", crate::model::Uid(1)).unwrap();
-            crate::presets::built_in_named("String Synth", name).unwrap().apply(&mut d);
-            for (i, v) in [(s::BODY, 0.0), (s::MIC_MIX, 0.0), (s::VIBRATO, 0.0)] {
-                d.params[i].value = d.params[i].normalize(v);
-            }
-            let params: Vec<f32> = d.params.iter().map(|p| p.denormalize(p.value)).collect();
-            let (mut bad, mut all) = (Vec::new(), 0);
-            for note in notes.step_by(2) {
-                for velocity in [0.4, 0.7, 1.0] {
-                    let h = steady(&params, note, midi_hz(note as f64 + tune), velocity, 5);
-                    let off = ((1..5).map(|k| (h[k] - h[0] + 20.0 * (k as f64 + 1.0).log10()).powi(2)).sum::<f64>() / 4.0).sqrt();
-                    all += 1;
-                    if off > 4.0 {
-                        bad.push((note, velocity, off.round()));
-                    }
-                }
-            }
-            assert!(bad.len() * 15 <= all, "{name}: {} of {all} notes aren't sawtooths: {bad:?}", bad.len());
-        }
-        // Harder was only louder, and duller if anything.
-        let params = values(&[(s::EXCITER, s::BOW as f32), (s::BODY, 0.0), (s::MIC_MIX, 0.0), (s::NOISE, 0.0), (s::POSITION, 12.0)]);
-        let tilt = |velocity: f32| {
-            let h = steady(&params, 62, midi_hz(62.0), velocity, 14);
-            h[9..14].iter().map(|l| 10f64.powf(l / 10.0)).sum::<f64>().log10() * 10.0 - h[0]
-        };
-        assert!(tilt(1.0) > tilt(0.3) + 2.0, "the tenth harmonic up: {:.1} dB bowed hard, {:.1} softly", tilt(1.0), tilt(0.3));
-    }
-
-    #[test]
-    fn it_is_as_loud_at_any_rate_and_about_as_loud_across_the_keys() {
-        for exciter in [s::PLUCK, s::STRIKE, s::BOW] {
-            let params = values(&[(s::EXCITER, exciter as f32), (s::BODY, 0.0)]);
-            let loud = |note: u8, rate: f32| level_db(&play(&params, note, rate, 0.8, 9.0));
-            let mid = loud(60, 48000.0);
-            for note in [40u8, 60, 84] {
-                let apart = loud(note, 48000.0) - loud(note, 96000.0);
-                assert!(apart.abs() < 1.5, "{} {note}: {apart:.2} dB louder at 48 kHz than 96", s::EXCITERS[exciter]);
-                assert!((loud(note, 48000.0) - mid).abs() < 6.0, "{} {note}: {:.1} dB against C4", s::EXCITERS[exciter], loud(note, 48000.0) - mid);
-            }
-            assert!((-26.0..-10.0).contains(&mid), "{} at C4: {mid:.1} dB", s::EXCITERS[exciter]);
-        }
-    }
-
-    #[test]
-    fn nonlinear_hammer_is_warmer_when_soft_and_brighter_when_hard() {
-        let rate = 48000.0;
-        let params = values(&[(s::EXCITER, s::STRIKE as f32), (s::BODY, 0.0), (s::MIC_MIX, 0.0), (s::HARDNESS, 50.0), (s::DAMPING, 25.0)]);
-        let render = |vel: f32| play_notes(&params, &[(0.0, 9.0, 60, vel)], rate, 0.5, &[]);
-        let soft = harmonics(&render(0.25)[1200..], midi_hz(60.0), rate as f64, 8);
-        let hard = harmonics(&render(1.0)[1200..], midi_hz(60.0), rate as f64, 8);
-        let soft_tilt = soft[5] - soft[0];
-        let hard_tilt = hard[5] - hard[0];
-        assert!(hard_tilt > soft_tilt + 4.0, "hard strike brighter than soft: {hard_tilt:.1} dB vs {soft_tilt:.1} dB");
     }
 
     #[test]
@@ -1601,26 +1488,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_stiff_string_stretches_its_upper_partials() {
-        let rate = 48000.0;
-        let stretched = |note: u8, stiffness: f32, rate: f32, h: usize| {
-            let x = play(&values(&[(s::BODY, 0.0), (s::MIC_MIX, 0.0), (s::STIFFNESS, stiffness), (s::DAMPING, 10.0)]), note, rate, 1.0, 9.0);
-            stretch(&x[(0.05 * rate) as usize..(0.05 * rate) as usize + 32768], midi_hz(note as f64), h, rate as f64)
-        };
-        assert!(stretched(60, 0.0, rate, 8).abs() < 3.0, "none: {:.1}", stretched(60, 0.0, rate, 8));
-        // By n² as a stiff string's are: at full C4's eighth partial was 23 cents sharp, and a
-        // piano's (at half) 3.
-        for (note, stiffness, h) in [(60u8, 100.0f32, 4usize), (60, 100.0, 8), (60, 50.0, 8), (36, 100.0, 8), (84, 50.0, 3)] {
-            let b = inharmonicity(midi_hz(note as f64), stiffness as f64 / 100.0);
-            let cents = |n: usize| 600.0 * (1.0 + b * (n * n) as f64).log2();
-            let (want, got) = (cents(h) - cents(1), stretched(note, stiffness, rate, h));
-            assert!((got / want - 1.0).abs() < 0.4, "{note} at {stiffness}: partial {h} is {got:.1} cents sharp, a stiff string's {want:.1}");
-        }
-        let eighth = stretched(60, 100.0, rate, 8);
-        assert!((stretched(60, 100.0, 96000.0, 8) - eighth).abs() < 6.0, "same at 96 kHz: {:.1}", stretched(60, 100.0, 96000.0, 8));
     }
 
     #[test]

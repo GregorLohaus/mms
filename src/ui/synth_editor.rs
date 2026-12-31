@@ -715,7 +715,7 @@ pub(super) fn mpe(table: &mut Table<'_>, track: &mut Track, device: Uid, session
 }
 
 pub fn has_editor(device: &crate::model::Device) -> bool {
-    device.plugin.is_none() && (device.kind == crate::model::DeviceKind::NoteFx || matches!(device.name.as_str(), "Polysynth" | "FM Synth" | "Sampler" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Organ" | "Drum Machine" | "Acid Synth" | "Instrument Script" | "Ducker" | "Time" | "Beat Repeat" | "Pitch Correct" | "Harmonizer" | "Utility" | "Glow" | "Vocoder" | "Mask" | "Displace" | "Visualizer") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
+    device.plugin.is_none() && (device.kind == crate::model::DeviceKind::NoteFx || matches!(device.name.as_str(), "Polysynth" | "FM Synth" | "Sampler" | "Kick Synth" | "Drum Synth" | "String Synth" | "Wind Synth" | "Organ" | "Drum Machine" | "Acid Synth" | "Instrument Script" | "Ducker" | "Time" | "Beat Repeat" | "Shaper" | "Pitch Correct" | "Harmonizer" | "Utility" | "Glow" | "Vocoder" | "Mask" | "Displace" | "Visualizer") || super::fx_editor::EFFECTS.contains(&device.name.as_str()))
 }
 
 pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, media: &mut MediaCache) {
@@ -772,6 +772,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                     session.people.place(ui, On::Window(device), shown, shown, |p| ((p.x - top_left.x) as f64, p.y - top_left.y), |x, y| top_left + vec2(x as f32, y));
                     match name.as_str() {
                         "Time" => super::time_editor::body(table, track, device, session, &time, beats_per_bar),
+                        "Shaper" => super::shaper_editor::body(table, track, device, session, &time, beats_per_bar),
                         "Beat Repeat" => super::repeat_editor::body(table, track, device, session, &time),
                         "Pitch Correct" => super::pitch_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),
                         "Harmonizer" => super::harmonizer_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),

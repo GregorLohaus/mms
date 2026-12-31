@@ -141,6 +141,7 @@ fn name(el: &Element) -> String {
         "point" | "frame" => by("beat"),
         "section" | "comp" => by("start"),
         "param" | "extra" => by("name"),
+        "shape" => by("of"),
         "sample" => by("slot"),
         "row" => by("pad"),
         "drumPattern" => by("note"),

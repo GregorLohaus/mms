@@ -333,6 +333,20 @@ fn an_agent_draws_a_duckers_curve_and_it_is_undone_as_the_users() {
 }
 
 #[test]
+fn an_agent_draws_each_of_a_shapers_shapes_apart() {
+    let mut mms = Quiet::new();
+    let track = mms.app.project.tracks[0].id.0;
+    let shaper = mms.get("devices", json!({ "action": "add", "track": track, "name": "Shaper" }))["device"].clone();
+    let shape = |mms: &mut Quiet, part: &str| mms.get("get_device", json!({ "action": "cycle", "device": shaper }))[part].clone();
+    let (pan, volume) = (shape(&mut mms, "pan"), shape(&mut mms, "volume"));
+    mms.step("device_content", json!({ "action": "cycle_length", "device": shaper, "part": "pan", "length": "1/4" }), "Shape Length");
+    mms.step("device_content", json!({ "action": "add_cycle_point", "device": shaper, "part": "pan", "beat": 0.9, "value": 0.25 }), "Edit Shape");
+    assert_ne!(shape(&mut mms, "pan"), pan);
+    assert_eq!(shape(&mut mms, "volume"), volume);
+    assert!(mms.call("device_content", json!({ "action": "remove_cycle_point", "device": shaper, "point": 0 })).unwrap_err().contains("part"));
+}
+
+#[test]
 fn notes_are_expressed_and_layers_set() {
     let mut mms = Quiet::new();
     let track = mms.app.project.tracks[0].id.0;

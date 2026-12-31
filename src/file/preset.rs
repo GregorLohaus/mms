@@ -136,6 +136,7 @@ fn to_element(preset: &Preset) -> Element {
         .children(preset.extras.iter().map(super::extra_element))
         .children(preset.samples.iter().map(|(slot, sample)| sample_element(*slot, sample)))
         .children(preset.cycle.iter().map(super::cycle_element))
+        .children(super::shape_elements(&preset.shapes))
         .children(preset.tuning.iter().map(super::tuning_element))
         .children(preset.pattern.iter().map(super::pattern_element))
         .children(preset.script.iter().map(super::script_element))
@@ -169,6 +170,16 @@ fn from_element(root: &Element) -> Result<Preset, String> {
         params: el.all("param").map(|p| read_param(p).map(|(name, value)| (name.to_string(), value.to_string()))).collect::<Result<_, _>>()?,
         samples: el.all("sample").map(|s| Ok((s.parse("slot")?, Sample { id: s.get("media").map(str::to_string), file: PathBuf::from(s.req("file")?) }))).collect::<Result<_, String>>()?,
         cycle: el.find("cycle").map(super::read_cycle).transpose()?,
+        shapes: {
+            let mut shapes = Vec::new();
+            for (part, shape) in super::read_shapes(el)? {
+                if shapes.is_empty() {
+                    shapes = crate::model::shaper::starters();
+                }
+                shapes[part as usize] = shape;
+            }
+            shapes
+        },
         tuning: el.find("tuning").and_then(super::read_tuning),
         pattern: el.find("pattern").map(super::read_pattern).transpose()?,
         script: el.find("script").zip(crate::script::Language::of(el.req("device")?)).map(|(s, language)| super::read_script(s, language)).transpose()?,

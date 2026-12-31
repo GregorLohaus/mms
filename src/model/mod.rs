@@ -47,6 +47,7 @@ pub mod scale;
 mod script;
 mod source;
 mod settings;
+pub mod shaper;
 mod slices;
 pub mod strum;
 mod time_ranges;

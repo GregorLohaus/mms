@@ -8,6 +8,7 @@ use serde_json::json;
 use super::arrange::{HANDLES, POINT_BEAT, POINT_VALUE, SHAPE, TENSION};
 use super::{App, DEVICE, Did, ON, PARAM, PATH, Reply, Run, TARGET, TARGET_DEVICE, TARGET_RETURN, ANY_TRACK, changes, done, edit_point, loses, new_point, no_param, remove_point, something, told};
 use crate::mcp::tool::{Args, Kind, Param, Tool};
+use crate::model::shaper::Part;
 use crate::model::drum_machine::{self, Kit, Source};
 use crate::model::pattern::{Play, Row, note_name, parse_note};
 use crate::model::sampler::{Cuts, LoopMode, MOST_SLICES, Play as ZonePlay, Sampler};
@@ -1005,6 +1006,7 @@ const OSCILLATOR: Param = Param::new("oscillator", Kind::count(0, poly::OSC_COUN
 const TABLE: Param = Param::new("table", Kind::Choice(|| poly::TABLES.to_vec()), "Which wavetable").needed();
 const ALGORITHM: Param = Param::new("algorithm", Kind::count(1, crate::model::fm::ALGORITHMS.len() as i64), "Which of the DX7's, from 1").needed();
 const VOICE: Param = Param::new("voice", Kind::count(1, 32), "Which voice in the file, from 1 (get_library dx7_voices)").needed();
+const PART: Param = Param::new("part", Kind::Choice(|| Part::ALL.into_iter().map(|p| p.key()).collect()), "Which of a Shaper's");
 const MASK_POINT: Param = Param::new("number", Kind::count(1, mask::MOST as i64), "Which point of the path, from 1").needed();
 const X: Param = Param::new("x", Kind::within(-150.0, 150.0), "How far right of the mask's middle, in percent of half the picture").needed();
 const Y: Param = Param::new("y", Kind::within(-150.0, 150.0), "How far above the mask's middle, in percent of half the picture").needed();
@@ -1013,7 +1015,7 @@ const ROUND: Param = Param::new("curve", Kind::within(0.0, 100.0), "How round th
 pub static CONTENT: Tool<Run> = Tool {
     name: "device_content",
     title: "What devices are loaded with",
-    about: "Loads samples, wavetables, voices and impulse responses into mms's own devices, draws a Mask's path, the Time device's cycle and a Ducker's curve.",
+    about: "Loads sounds, voices and impulse responses into mms's own devices, draws a Mask's path and the curves of a Time, a Shaper and a Ducker.",
     open: false,
     actions: &[
         changes("wavetable", "has an oscillator of a Polysynth play a wavetable", &[DEVICE, OSCILLATOR, TABLE], |app, _, args| {
@@ -1057,22 +1059,22 @@ pub static CONTENT: Tool<Run> = Tool {
             device.load_impulse(file(args)?);
             app.did("Load Impulse Response")
         }),
-        changes("cycle_length", "sets how long the Time device's cycle is", &[DEVICE, MOD_LENGTH.needed()], |app, _, args| {
+        changes("cycle_length", "sets how long a Time's cycle or a Shaper's shape is", &[DEVICE, PART, MOD_LENGTH.needed()], |app, _, args| {
             let length = length(app, args)?.ok_or("`length` is missing")?;
-            if app.device_at(args)?.1.name != "Time" {
-                return Err("only the Time device's cycle has a length of its own: a Ducker's curve is as long as its Length".into());
+            if app.device_at(args)?.1.name == "Ducker" {
+                return Err("only the Time device's cycle and a Shaper's shapes have a length of their own: a Ducker's curve is as long as its Length".into());
             }
             cycle_mut(app, args)?.set_length(length);
-            app.did("Time Length")
+            app.did(if app.device_at(args)?.1.name == "Shaper" { "Shape Length" } else { "Time Length" })
         }),
-        changes("add_cycle_point", "adds a point to the Time device's cycle (`value` 1 plays the input as it comes, 0.5 from a cycle back, 0 from two) or to a Ducker's curve (`beat` from 0, the hit, to 1, the end of its Length; `value` 1 is the sound as it comes, 0 down by the Amount); gives its index", &[DEVICE, POINT_BEAT.needed(), POINT_VALUE.needed()], |app, _, args| {
+        changes("add_cycle_point", "adds a point to a Time's cycle (`value` 1 plays the input as it comes, 0.5 a cycle back, 0 two), a Shaper's shape of `part` (0 to 1) or a Ducker's curve (`beat` from 0, the hit, to 1; `value` 1 as it comes, 0 down by the Amount); gives its index", &[DEVICE, PART, POINT_BEAT.needed(), POINT_VALUE.needed()], |app, _, args| {
             let (cycle, mut point) = (cycle_mut(app, args)?, new_point(args)?);
             point.beat = point.beat.min(cycle.length);
             let at = crate::model::insert_point(&mut cycle.points, point);
             app.step(cycle_step(app, args)?);
             Ok(json!({ "point": at }).into())
         }),
-        changes("set_cycle_point", "changes what is given of a point of the cycle or curve", &[DEVICE, POINT, POINT_BEAT, POINT_VALUE, SHAPE, TENSION, HANDLES], |app, _, args| {
+        changes("set_cycle_point", "changes what is given of a point there", &[DEVICE, PART, POINT, POINT_BEAT, POINT_VALUE, SHAPE, TENSION, HANDLES], |app, _, args| {
             let cycle = cycle_mut(app, args)?;
             let point = super::point_mut(&mut cycle.points, args)?;
             edit_point(point, args)?;
@@ -1080,7 +1082,7 @@ pub static CONTENT: Tool<Run> = Tool {
             crate::model::sort_points(&mut cycle.points);
             app.did(cycle_step(app, args)?)
         }),
-        changes("remove_cycle_point", "takes a point of the cycle or curve away", &[DEVICE, POINT], |app, _, args| {
+        changes("remove_cycle_point", "takes a point there away", &[DEVICE, PART, POINT], |app, _, args| {
             remove_point(&mut cycle_mut(app, args)?.points, args)?;
             app.did(cycle_step(app, args)?)
         }),
@@ -1126,13 +1128,26 @@ pub static CONTENT: Tool<Run> = Tool {
     ],
 };
 
+fn part(args: &Args) -> Result<usize, String> {
+    let key = args.get::<String>("part").ok_or("`part` is missing: a Shaper has a shape for each")?;
+    Part::from_key(&key).map(|p| p as usize).ok_or_else(|| "it has no such part".into())
+}
+
 fn cycle_mut<'a>(app: &'a mut App, args: &Args) -> Result<&'a mut crate::model::Cycle, String> {
-    app.device_mut(args)?.cycle.as_mut().ok_or_else(|| "only the Time device has a cycle and a Ducker a curve".into())
+    let device = app.device_mut(args)?;
+    if !device.shapes.is_empty() {
+        return device.shapes.get_mut(part(args)?).ok_or_else(|| "it has no such part".into());
+    }
+    device.cycle.as_mut().ok_or_else(|| "only the Time device has a cycle, a Shaper shapes and a Ducker a curve".into())
 }
 
 /// What a change of a device's cycle is called in the history, as where the user draws it.
 fn cycle_step(app: &App, args: &Args) -> Result<&'static str, String> {
-    Ok(if app.device_at(args)?.1.name == "Ducker" { "Edit Ducker Curve" } else { "Edit Time" })
+    Ok(match app.device_at(args)?.1.name.as_str() {
+        "Ducker" => "Edit Ducker Curve",
+        "Shaper" => "Edit Shape",
+        _ => "Edit Time",
+    })
 }
 
 /// Where the Mask given is, and which point of its path is given.

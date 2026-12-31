@@ -714,6 +714,7 @@ impl PluginHost {
             extras: Vec::new(),
             modulators: Vec::new(),
             cycle: None,
+            shapes: Vec::new(),
             tuning: None,
             pattern: None,
             kit: None,

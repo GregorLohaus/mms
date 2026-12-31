@@ -52,7 +52,9 @@ impl SlipDrag {
             let Some(c) = project.clip_mut(*id) else { continue };
             match slice {
                 Some(slice) => {
-                    c.content.slices_mut().slip(*slice, was - by);
+                    let slices = c.content.slices_mut();
+                    let by = if slices.get(*slice).is_some_and(|s| s.reversed) { -by } else { by };
+                    slices.slip(*slice, was - by);
                 }
                 None => {
                     let end = c.file().and_then(|f| seconds(&f));
@@ -61,5 +63,31 @@ impl SlipDrag {
             }
         }
         if self.of_slices() { "Slip Slice" } else { "Slip Clip" }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ClipKind;
+
+    #[test]
+    fn what_a_slice_plays_goes_the_way_it_is_dragged_forwards_or_backwards() {
+        for reversed in [false, true] {
+            let mut project = Project::demo();
+            let mut clip = project.new_clip(ClipKind::Audio, 0.0, 8.0);
+            let id = clip.id;
+            clip.content.slices_mut().cut(2.0, (0.0, 8.0));
+            let slice = clip.content.slices().at(1.0).unwrap().id;
+            clip.content.slices_mut().slip(slice, 3.0);
+            if reversed {
+                clip.content.slices_mut().flip(slice);
+            }
+            project.tracks[0].clips.push(clip);
+            let heard = |project: &Project| project.clip(id).unwrap().content.slices().get(slice).unwrap().content_of(4.0);
+            let was = heard(&project);
+            SlipDrag::start(&project, &Session::default(), id, Some(slice), 1.0).drag(&mut project, 0.5, &mut |_| None);
+            assert!((heard(&project) - was - 0.5).abs() < 1e-9, "reversed {reversed}: {was} then {}", heard(&project));
+        }
     }
 }

@@ -746,6 +746,7 @@ impl Effects<'_> {
                     if let Some(cycle) = &slot.cycle {
                         fx.follow(cycle);
                     }
+                    fx.follow_shapes(&slot.shapes);
                     fx.process_with(ctx, &slot.values, block, slot.sidechain.map(|_| &slot.key), &slot.samples);
                     slot.rest.ran(dsp::peak(block, len), len);
                 }

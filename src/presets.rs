@@ -113,6 +113,7 @@ pub struct Preset {
     /// By the device's slots.
     pub(crate) samples: Vec<(usize, Sample)>,
     pub(crate) cycle: Option<Cycle>,
+    pub(crate) shapes: Vec<Cycle>,
     /// A Polysynth's tuning from a scale file: its name and its degrees in cents.
     pub(crate) tuning: Option<Tuning>,
     pub(crate) pattern: Option<Pattern>,
@@ -293,6 +294,7 @@ impl Preset {
             params: device.params.iter().filter(|_| told).map(|p| (p.name.clone(), p.written())).collect(),
             samples: device.media().into_iter().enumerate().filter_map(|(slot, media)| Some((slot, Sample::of(media?)?))).collect(),
             cycle: device.cycle.clone(),
+            shapes: device.shapes.clone(),
             tuning: device.tuning.clone(),
             pattern: device.pattern,
             script: device.script.clone(),
@@ -320,6 +322,7 @@ impl Preset {
             params: Vec::new(),
             samples: Vec::new(),
             cycle: None,
+            shapes: Vec::new(),
             tuning: None,
             pattern: None,
             script: None,
@@ -436,6 +439,9 @@ impl Preset {
         }
         if device.cycle.is_some() {
             device.cycle = self.cycle.clone().or_else(|| new()?.cycle);
+        }
+        if !device.shapes.is_empty() {
+            device.shapes = if self.shapes.len() == device.shapes.len() { self.shapes.clone() } else { new().map(|d| d.shapes).unwrap_or_default() };
         }
         if let Some(wanted) = &self.expressions {
             set_expressions(device, wanted);
@@ -669,7 +675,7 @@ mod tests {
 
     /// A preset of `device` that says nothing.
     fn bare(device: &str) -> Preset {
-        Preset { name: "Bare".into(), device: device.into(), plugin: None, state: None, origin: None, group: String::new(), extras: Vec::new(), description: String::new(), params: Vec::new(), samples: Vec::new(), cycle: None, tuning: None, pattern: None, script: None, kit: None, sampler: None, expressions: None, followers: Vec::new(), path: None, built_in: None }
+        Preset { name: "Bare".into(), device: device.into(), plugin: None, state: None, origin: None, group: String::new(), extras: Vec::new(), description: String::new(), params: Vec::new(), samples: Vec::new(), cycle: None, shapes: Vec::new(), tuning: None, pattern: None, script: None, kit: None, sampler: None, expressions: None, followers: Vec::new(), path: None, built_in: None }
     }
 
     fn bytes(preset: &Preset) -> Vec<u8> {
@@ -723,6 +729,9 @@ mod tests {
         }
         for (slot, sample) in d.samples.iter_mut().enumerate().skip(name.len() % 2) {
             *sample = media(&folder.file(&format!("{name} {slot}.wav"), format!("{name}'s sample {slot}").as_bytes()));
+        }
+        for (k, shape) in d.shapes.iter_mut().enumerate() {
+            *shape = Cycle { length: 1.0 + k as f64, points: vec![AutomationPoint::new(0.0, 0.1 * k as f32), AutomationPoint::new(0.5, 0.9)] };
         }
         if let Some(cycle) = &mut d.cycle {
             let bent = AutomationPoint { shape: AutomationShape::Bezier, handles: [[0.2, 0.3], [0.8, -0.1]], ..AutomationPoint::new(1.1, 0.7) };
@@ -787,7 +796,7 @@ mod tests {
             for (a, b) in d.params.iter().zip(&other.params) {
                 assert!(a.same(a.value, b.value), "{name} {}: {} then {}", a.name, a.format(a.value), b.format(b.value));
             }
-            assert_eq!((&d.cycle, &d.tuning, &d.pattern), (&other.cycle, &other.tuning, &other.pattern), "{name}");
+            assert_eq!((&d.cycle, &d.shapes, &d.tuning, &d.pattern), (&other.cycle, &other.shapes, &other.tuning, &other.pattern), "{name}");
             assert_eq!(expressions(&d), expressions(&other), "{name}");
             for (a, b) in followers(&d).iter().zip(&followers(&other)) {
                 assert_eq!(a.targets, b.targets, "{name}");

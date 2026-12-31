@@ -358,6 +358,7 @@ pub struct Device {
     /// A built-in device's own shape over a cycle repeating with the song: the Time device's map
     /// from the cycle to the moment of its input it plays.
     pub cycle: Option<Cycle>,
+    pub shapes: Vec<Cycle>,
     /// A tuning loaded from a file, for a Polysynth tuned to one.
     pub tuning: Option<Tuning>,
     /// A built-in device's step sequence: the Acid Synth's bass line, the Arpeggiator's steps.
@@ -2127,6 +2128,7 @@ impl Device {
                 "Time" => return crate::audio::time::LATENCY as u32,
                 "Rotary" => return crate::audio::rotary::EFFECT_LATENCY as u32,
                 "Organ" => return crate::audio::organ::LATENCY as u32,
+                "Shaper" => return crate::audio::shaper::LATENCY as u32,
                 "Beat Repeat" => return crate::audio::beat_repeat::LATENCY as u32,
                 // Only Ring Mod looks ahead.
                 "Ducker" if self.choice(duck::MODE) != duck::RING => return 0,
@@ -2286,7 +2288,7 @@ impl Device {
         match kind {
             DeviceKind::Instrument => &["Polysynth", "FM Synth", "Kick Synth", "Drum Synth", "String Synth", "Wind Synth", "Organ", "Sampler", "Drum Machine", "Acid Synth", "Instrument Script", "Instrument Layer"],
             DeviceKind::NoteFx => &["Arpeggiator", "Chord", "Humanize", "Key Filter", "Note Echo", "Quantize", "Script", "Strum", "Transpose", "Velocity"],
-            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder", "Audio Script"],
+            DeviceKind::AudioFx => &["Utility", "EQ", "Dynamic EQ", "Compressor", "Multiband", "Limiter", "De-esser", "Gate", "Transient Shaper", "Scope", "Band Split", "Audio Layer", "Ducker", "Distortion", "Saturator", "Amp", "Auto Filter", "Chorus", "Rotary", "Phaser", "Frequency Shifter", "Delay", "Reverb", "Freeze", "Time", "Beat Repeat", "Shaper", "Pitch Correct", "Harmonizer", "Pitch Shifter", "Vocoder", "Audio Script"],
             DeviceKind::VideoFx => &["Transform", "Color", "Blur", "Glow", "Chroma Key", "Mask", "Displace", "Visualizer"],
         }
     }
@@ -2515,6 +2517,7 @@ impl Device {
                 ],
             ),
             "Pitch Shifter" => (DeviceKind::AudioFx, pitch_shifter_params()),
+            "Shaper" => (DeviceKind::AudioFx, super::shaper::params()),
             "Beat Repeat" => (DeviceKind::AudioFx, super::beat_repeat::params()),
             "Pitch Correct" => (
                 DeviceKind::AudioFx,
@@ -2625,6 +2628,7 @@ impl Device {
                 "Polysynth" => Some(Cycle { length: poly::PARTIALS as f64, points: (1..=poly::PARTIALS).map(|k| super::AutomationPoint::new(k as f64 - 0.5, 1.0 / k as f32)).collect() }),
                 _ => None,
             },
+            shapes: if name == "Shaper" { super::shaper::starters() } else { Vec::new() },
             tuning: None,
             pattern: match name {
                 "Acid Synth" => Some(super::Pattern::starter()),

@@ -10,6 +10,7 @@ use eframe::egui::Color32;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::model::shaper;
 use crate::model::drum_machine::{DrumPattern, LINE, PADS, PATTERNS, Source};
 use crate::model::{
     AutomationLane, AutomationPoint, AutomationShape, Clip, ClipContent, ClipKind, Cycle, Device, DeviceKind, MIN_LAUNCHER_ROWS, MediaRef, Note,
@@ -89,6 +90,14 @@ fn read_cycle(el: &Element) -> Result<Cycle, String> {
     let mut points: Vec<AutomationPoint> = el.all("point").map(read_point).collect::<Result<_, _>>()?;
     crate::model::sort_points(&mut points);
     Ok(Cycle { length: el.parse::<f64>("length")?.max(1e-3), points })
+}
+
+fn shape_elements(shapes: &[Cycle]) -> impl Iterator<Item = Element> + '_ {
+    shaper::Part::ALL.into_iter().zip(shapes).map(|(part, c)| Element::new("shape").attr("of", part.key()).attr("length", c.length).children(c.points.iter().map(point_element)))
+}
+
+fn read_shapes(el: &Element) -> Result<Vec<(shaper::Part, Cycle)>, String> {
+    el.all("shape").filter_map(|s| shaper::Part::from_key(s.get("of")?).map(|part| Ok((part, read_cycle(s)?)))).collect()
 }
 
 fn tuning_element(t: &Tuning) -> Element {
@@ -230,6 +239,7 @@ fn device_element(d: &Device, with_state: bool) -> Element {
         }))
         .children(d.extras.iter().map(extra_element))
         .children(d.cycle.iter().map(cycle_element))
+        .children(shape_elements(&d.shapes))
         .children(d.tuning.iter().map(tuning_element))
         .children(d.kit.iter().map(|kit| {
             let values = |v: &[f32]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" ");
@@ -337,6 +347,11 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         if let (Some(cycle), Some(c)) = (device.cycle.as_mut(), d.find("cycle")) {
             *cycle = read_cycle(c)?;
         }
+        for (part, shape) in read_shapes(d)? {
+            if let Some(mine) = device.shapes.get_mut(part as usize) {
+                *mine = shape;
+            }
+        }
         device.tuning = d.find("tuning").and_then(read_tuning);
         if let (Some(kit), Some(k)) = (device.kit.as_mut(), d.find("kit")) {
             let values = |el: &Element, key: &str, into: &mut Vec<f32>| {
@@ -404,6 +419,7 @@ fn read_device(d: &Element, ids: &mut Ids, blobs: &mut dyn FnMut(&str) -> Option
         extras,
         modulators: Vec::new(),
         cycle: None,
+        shapes: Vec::new(),
         tuning: None,
         pattern: None,
         kit: None,
@@ -1631,6 +1647,7 @@ mod tests {
             extras: Vec::new(),
             modulators: Vec::new(),
             cycle: None,
+            shapes: Vec::new(),
         tuning: None,
             pattern: None,
             kit: None,
@@ -1676,6 +1693,9 @@ mod tests {
         crate::presets::built_in("Time").into_iter().find(|p| p.name == "Tape Stop").unwrap().apply(&mut time);
         time.cycle.as_mut().unwrap().set_length(2.0);
         project.tracks[1].devices.push(time);
+        let mut shaper = Device::create("Shaper", project.new_id()).unwrap();
+        crate::presets::built_in("Shaper").into_iter().find(|p| p.name == "Everything Moves").unwrap().apply(&mut shaper);
+        project.tracks[1].devices.push(shaper);
         // A bass line changed from the one it starts with, its steps past the length kept.
         let mut acid = Device::create("Acid Synth", project.new_id()).unwrap();
         let pattern = acid.pattern.as_mut().unwrap();

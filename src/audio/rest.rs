@@ -187,6 +187,7 @@ mod tests {
                         if let Some(cycle) = &device.cycle {
                             fx.follow(cycle);
                         }
+                        fx.follow_shapes(&device.shapes);
                         fx.process_with(&ctx, &values, &mut block, None, &[]);
                         rest.ran(dsp::peak(&block, SLICE), SLICE);
                     }

@@ -112,7 +112,7 @@ Tells of one device of a track, by its id.
 | `notes device [start] [end]` | the notes a note effect plays over a stretch of the song: each one's start, pitch, length and velocity |
 | `kit device` | the Drum Machine's pads and patterns |
 | `zones device` | the Sampler's zones and the slices of its loop |
-| `cycle device` | the Time device's cycle, or a Ducker's curve: `beat` from 0, the hit, to 1, the end of its Length, `value` 1 the sound as it comes, 0 down by the Amount |
+| `cycle device` | a Time's cycle, a Shaper's shapes or a Ducker's curve |
 | `mask device` | the points of a Mask's path at the playhead, as move_mask_point takes them |
 | `inputs device` | the pictures an effect takes, and the settings of an OFX one that aren't numbers |
 
@@ -797,7 +797,7 @@ Lays samples out over the keys and velocities of a Sampler, or cuts one loop int
 
 ### `device_content`
 
-Loads samples, wavetables, voices and impulse responses into mms's own devices, draws a Mask's path, the Time device's cycle and a Ducker's curve.
+Loads sounds, voices and impulse responses into mms's own devices, draws a Mask's path and the curves of a Time, a Shaper and a Ducker.
 
 | Action | What it does |
 | --- | --- |
@@ -807,10 +807,10 @@ Loads samples, wavetables, voices and impulse responses into mms's own devices, 
 | `fm_algorithm device algorithm` | joins the operators of an FM Synth as one of the DX7's algorithms does |
 | `fm_voice device path voice` | has an FM Synth sound as a voice from a DX7's file (.syx); gives its name |
 | `impulse device path` | gives a Reverb, or an Amp as its cabinet, a sound file as its impulse response |
-| `cycle_length device length` | sets how long the Time device's cycle is |
-| `add_cycle_point device beat value` | adds a point to the Time device's cycle (`value` 1 plays the input as it comes, 0.5 from a cycle back, 0 from two) or to a Ducker's curve (`beat` from 0, the hit, to 1, the end of its Length; `value` 1 is the sound as it comes, 0 down by the Amount); gives its index |
-| `set_cycle_point device point [beat] [value] [shape] [tension] [handles]` | changes what is given of a point of the cycle or curve |
-| `remove_cycle_point device point` | takes a point of the cycle or curve away |
+| `cycle_length device [part] length` | sets how long a Time's cycle or a Shaper's shape is |
+| `add_cycle_point device [part] beat value` | adds a point to a Time's cycle (`value` 1 plays the input as it comes, 0.5 a cycle back, 0 two), a Shaper's shape of `part` (0 to 1) or a Ducker's curve (`beat` from 0, the hit, to 1; `value` 1 as it comes, 0 down by the Amount); gives its index |
+| `set_cycle_point device [part] point [beat] [value] [shape] [tension] [handles]` | changes what is given of a point there |
+| `remove_cycle_point device [part] point` | takes a point there away |
 | `add_mask_point device number x y [curve]` | adds a point to a Mask's path after that one; gives its number |
 | `move_mask_point device number x y [curve]` | moves a point of a Mask's path |
 | `remove_mask_point device number` | takes a point of a Mask's path away |
@@ -823,6 +823,7 @@ Loads samples, wavetables, voices and impulse responses into mms's own devices, 
 - `path`: A file's whole path
 - `algorithm`: Which of the DX7's, from 1
 - `voice`: Which voice in the file, from 1 (get_library dx7_voices)
+- `part`: Which of a Shaper's
 - `length`: How long its curve is: a note value (1/16, 1/4T), bars (2 bars) or a number of beats
 - `beat`: Where the point goes (in beats)
 - `value`: The value there, from the lowest to the highest

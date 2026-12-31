@@ -128,7 +128,7 @@ struct Voice {
 
 /// The filter the repeats go through, none or one of `filter::KINDS` after it: another fades in over
 /// the one before, which has states of its own.
-struct Tone {
+pub(super) struct Tone {
     kind: usize,
     filter: Filter,
     states: [FilterState; 2],
@@ -140,7 +140,7 @@ struct Tone {
 }
 
 impl Tone {
-    fn new(rate: f64) -> Self {
+    pub(super) fn new(rate: f64) -> Self {
         let states = || {
             let mut states = [FilterState::default(), FilterState::default()];
             states.iter_mut().for_each(|s| s.room(rate));
@@ -149,14 +149,14 @@ impl Tone {
         Self { kind: 0, filter: Filter::default(), states: states(), was: None, old: states(), fade: Swap::at(1.0), begun: false }
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.states.iter_mut().for_each(FilterState::clear);
         (self.was, self.fade, self.begun) = (None, Swap::at(1.0), false);
     }
 
     /// To `kind` at `hz` with `resonance` (0 to 1), there after `STRETCH`
     /// samples; another kind within `fade`.
-    fn aim(&mut self, kind: usize, hz: f64, resonance: f64, rate: f64, fade: f64) {
+    pub(super) fn aim(&mut self, kind: usize, hz: f64, resonance: f64, rate: f64, fade: f64) {
         if kind != self.kind && self.was.is_none() {
             if self.begun {
                 self.was = Some((self.kind, self.filter));
@@ -173,7 +173,7 @@ impl Tone {
         self.begun = true;
     }
 
-    fn run(&mut self, x: [f64; 2]) -> [f64; 2] {
+    pub(super) fn run(&mut self, x: [f64; 2]) -> [f64; 2] {
         let through = |kind: usize, filter: &mut Filter, states: &mut [FilterState; 2]| {
             if kind == 0 {
                 return x;

@@ -130,6 +130,7 @@ pub struct DeviceSlot {
     pub apart: bool,
     pub samples: Vec<Option<std::sync::Arc<crate::audio_data::AudioBuffer>>>,
     pub cycle: Option<crate::model::Cycle>,
+    pub shapes: Vec<crate::model::Cycle>,
     /// Its tuning from a scale file, for a Polysynth.
     pub tuning: Option<std::sync::Arc<Vec<f64>>>,
     pub pattern: Option<crate::model::Pattern>,
@@ -793,6 +794,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                     })
                     .collect(),
                 cycle: d.cycle.clone(),
+                shapes: d.shapes.clone(),
                 tuning: d.tuning.as_ref().map(|t| std::sync::Arc::new(t.cents.clone())),
                 pattern: d.pattern,
                 kit: d.kit.as_ref().map(super::drum_machine::Compiled::new),

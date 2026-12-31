@@ -335,6 +335,7 @@ fn plugins_run_where_their_track_and_settings_put_them() {
         extras: Vec::new(),
         modulators: Vec::new(),
         cycle: None,
+        shapes: Vec::new(),
         tuning: None,
         pattern: None,
         kit: None,

@@ -87,6 +87,7 @@ pub mod sample;
 pub mod sampler;
 pub mod saturator;
 pub mod scope;
+pub mod shaper;
 pub mod shaping;
 pub mod shift;
 mod snapshot;

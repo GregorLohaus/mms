@@ -365,6 +365,7 @@ pub trait Effect: Send {
     fn rested(&mut self, _samples: u32) {}
     /// The device's cycle, for an effect shaped by one; given before each block.
     fn follow(&mut self, _cycle: &crate::model::Cycle) {}
+    fn follow_shapes(&mut self, _shapes: &[crate::model::Cycle]) {}
     /// How many samples late what reaches it is, by the devices before it, for an effect that keeps to
     /// the song; given before each block.
     fn comes_late(&mut self, _samples: u32) {}
@@ -610,6 +611,7 @@ pub fn create(name: &str, sample_rate: f32) -> Option<Processor> {
         "Reverb" => Processor::Effect(Box::new(super::reverb::Reverb::new(sample_rate as f64))),
         "Rotary" => Processor::Effect(Box::new(super::rotary::Rotary::new(sample_rate as f64))),
         "Time" => Processor::Effect(Box::new(super::time::Time::new(sample_rate as f64))),
+        "Shaper" => Processor::Effect(Box::new(super::shaper::Shaper::new(sample_rate as f64))),
         "Beat Repeat" => Processor::Effect(Box::new(super::beat_repeat::BeatRepeat::new(sample_rate as f64))),
         "Pitch Correct" => Processor::Effect(Box::new(super::pitch_correct::PitchCorrect::new(sample_rate as f64))),
         "Harmonizer" => Processor::Effect(Box::new(super::harmonizer::Harmonizer::new(sample_rate as f64))),

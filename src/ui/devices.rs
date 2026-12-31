@@ -271,6 +271,7 @@ fn in_use(device: &Device, param: usize) -> bool {
     match device.name.as_str() {
         _ if device.plugin.is_some() => true,
         _ if device.output_mix().is_some_and(|mix| mix.holds(param)) => false,
+        "Shaper" => crate::model::shaper::Part::of(param).is_none_or(|part| param == part.on() || device.choice(part.on()) == 1),
         "Band Split" => param == split::BANDS || param < split::crossover(device.bands() - 1),
         "Visualizer" => visualizer::used(|index| device.choice(index), param),
         "Ducker" => duck::in_use(device.choice(duck::MODE), device.choice(duck::SYNC) == 1, param),

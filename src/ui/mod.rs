@@ -90,6 +90,7 @@ pub mod time_tools;
 pub mod clip_drop;
 pub mod fades;
 pub mod gain_drag;
+pub mod shaper_editor;
 pub mod slip_drag;
 pub mod clip_editor;
 pub mod takes_lane;

@@ -1029,6 +1029,7 @@ pub fn create_device(id: Uid, info: &PluginInfo) -> Result<Device, String> {
         extras: description.extras.clone(),
         modulators: Vec::new(),
         cycle: None,
+        shapes: Vec::new(),
         tuning: None,
         pattern: None,
         kit: None,

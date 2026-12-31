@@ -1100,6 +1100,29 @@ fn the_nebula_is_filtered_zoomed_and_moved_and_follows_the_folders() {
 }
 
 #[test]
+fn the_picture_fits_its_panel_wherever_the_line_under_it_is_dragged() {
+    let mut desk = Desk::new(View::Editor);
+    desk.app.session.layouts.current_mut().right = [View::Preview, View::Browser].map(|v| crate::ui::layout::Slot { panel: Panel::View(v), share: 0.5 }).to_vec();
+    let name = "Line between Preview and Browser";
+    for to in [180.0, 700.0, 330.0] {
+        let line = desk.find(name).center();
+        desk.press(line);
+        for _ in 0..2 {
+            desk.frame(vec![Event::PointerMoved(pos2(line.x, to))]);
+        }
+        desk.release(pos2(line.x, to));
+        desk.rest();
+        let (line, picture) = (desk.find(name), desk.find("Picture"));
+        assert!((line.center().y - to).abs() < 3.0, "the line is at {line} and not {to}");
+        assert!((picture.bottom() - line.center().y).abs() < 3.0, "{picture} to the line at {line}");
+        let canvas = crate::ui::preview::canvas(picture);
+        assert!(picture.expand(0.5).contains_rect(canvas));
+        let browser = desk.find("Browser");
+        assert!((browser.top() - line.center().y).abs() < 3.0, "the browser starts at {browser}");
+    }
+}
+
+#[test]
 fn a_dragged_slice_plays_where_it_is_while_it_is_dragged() {
     let file = tone("slice-drag");
     let mut desk = Desk::new(View::Editor);

@@ -380,6 +380,8 @@ fn notice(painter: &egui::Painter, canvas: Rect, text: &str) {
     painter.galley(at, galley, theme::arm());
 }
 
+const LEAST_PICTURE: f32 = 40.0;
+
 pub fn canvas(rect: Rect) -> Rect {
     let aspect = 16.0 / 9.0;
     let size = if rect.aspect_ratio() > aspect {
@@ -730,7 +732,7 @@ fn file_panel(table: &mut Table<'_>, session: &mut Session, media: &mut MediaCac
     })
     .on_hover_text(path.display().to_string());
     // Leaves room under the picture for the rows of controls.
-    let height = (table.width() * 9.0 / 16.0).min(table.room() - widgets::rows_height(2)).max(40.0);
+    let height = (table.room() - widgets::rows_height(2)).max(LEAST_PICTURE);
     let (painter, graph) = table.graph("Picture", height, Sense::hover());
     let canvas = graph.rect;
     painter.rect_filled(canvas, 0.0, Color32::BLACK);
@@ -928,7 +930,11 @@ fn song_panel(table: &mut Table<'_>, edited: &mut Project, heard: Option<&Projec
     table.title_with("Preview", "", |ui| {
         widgets::readout_cell(ui, super::axis::format_time(seconds));
     });
-    let (painter, response) = table.graph("Picture", table.width() * 9.0 / 16.0, if session.placing.is_some() { Sense::click_and_drag() } else { Sense::click() });
+    let tracks: Vec<&Track> = project.tracks.iter().filter(|t| t.clips.iter().any(|c| c.kind().is_picture())).collect();
+    let fit = ((table.room() - table.width() * 9.0 / 16.0) / widgets::rows_height(1)).max(0.0) as usize;
+    let rows = tracks.len().min(fit);
+    let height = (table.room() - widgets::rows_height(rows)).max(LEAST_PICTURE);
+    let (painter, response) = table.graph("Picture", height, if session.placing.is_some() { Sense::click_and_drag() } else { Sense::click() });
     let (ui, rect) = (table.ui(), response.rect);
     // Black to the panel's edges, the picture letterboxed in it.
     painter.rect_filled(rect, 0.0, Color32::BLACK);
@@ -938,10 +944,9 @@ fn song_panel(table: &mut Table<'_>, edited: &mut Project, heard: Option<&Projec
     if let Some(device) = session.key_pick {
         pick_key(ui, &response, rect, project, session, device, &shown);
     }
-    for track in &project.tracks {
-        for clip in track.clips.iter().filter(|c| c.kind().is_picture() && playhead >= c.start && playhead < c.end()) {
-            table.note(format!("{} · {}", track.name, clip.name));
-        }
+    for track in &tracks[..rows] {
+        let clip = track.clips.iter().find(|c| c.kind().is_picture() && playhead >= c.start && playhead < c.end());
+        table.text(&track.name, clip.map_or("", |c| &c.name));
     }
     if let Some(device) = session.placing.filter(|_| session.key_pick.is_none()) {
         place(table.ui(), &response, rect, edited, session, device, &shown);

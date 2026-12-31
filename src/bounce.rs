@@ -951,8 +951,12 @@ mod tests {
 
     fn film(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("mms-bounced-{}-{name}.mov", std::process::id()));
+        let heard = path.with_extension("wav");
+        let sine: Vec<f32> = (0..2 * RATE as usize).map(|i| (std::f32::consts::TAU * 300.0 * i as f32 / RATE as f32).sin() * 0.125).collect();
+        crate::audio_data::write_wav(&heard, RATE, &sine, &sine).unwrap();
         let ok = crate::platform::command("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=duration=2:size=160x90:rate=10", "-f", "lavfi", "-i", "sine=frequency=300:duration=2:sample_rate=48000"])
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=duration=2:size=160x90:rate=10", "-i"])
+            .arg(&heard)
             .args(["-c:v", "prores_ks", "-c:a", "pcm_s16le"])
             .arg(&path)
             .status()

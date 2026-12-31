@@ -1,6 +1,6 @@
 //! What a tool is: its name, what it does, what it takes and the code that does it, in one place.
-//! What an agent is told of it (its description and JSON schema), the check of what the agent passes,
-//! and its part of the README are all made from that, so none of them can say anything else.
+//! What an agent is told of it (its description and JSON schema) and the check of what the agent
+//! passes are both made from that, so neither can say anything else.
 //!
 //! A tool holds the actions that are about one thing, as agents do worse the more tools there are to
 //! pick from: `clips` adds, slices and joins, by the `action` it is called with. A tool of one action
@@ -127,16 +127,6 @@ impl Kind {
                     "additionalProperties": false,
                 })
             }
-        }
-    }
-
-    /// What each of its values has, by name.
-    #[cfg(test)]
-    fn fields(&self) -> &'static [Param] {
-        match self {
-            Self::Fields(fields) => fields,
-            Self::List(of) => of.fields(),
-            _ => &[],
         }
     }
 
@@ -406,37 +396,6 @@ pub fn noted<R>(tool: &Tool<R>, action: &Action<R>, args: &Args) -> String {
     let shown = |p: &&Param| args.raw(p.name).map(|v| if p.secret { format!("{}=(not kept)", p.name) } else { format!("{}={v}", p.name) });
     let words = [tool.name, action.name].into_iter().filter(|w| !w.is_empty()).map(String::from);
     words.chain(action.takes.iter().filter_map(|p| shown(&p))).collect::<Vec<_>>().join(" ")
-}
-
-/// The tools as the README lists them.
-#[cfg(test)]
-pub fn readme<R>(tools: &[&Tool<R>]) -> String {
-    let cell = |text: &str| text.replace('|', "\\|").replace('\n', " ");
-    let mut out = String::new();
-    for tool in tools {
-        let _ = write!(out, "### `{}`\n\n{}\n\n", tool.name, tool.about);
-        if let Some(only) = tool.only() {
-            if !only.about.is_empty() {
-                let _ = write!(out, "{}\n\n", only.about);
-            }
-        } else {
-            let _ = writeln!(out, "| Action | What it does |\n| --- | --- |");
-            for action in tool.actions {
-                let _ = writeln!(out, "| `{}` | {} |", usage(action.name, action.takes), cell(action.about));
-            }
-            out.push('\n');
-        }
-        let params = tool.params();
-        if !params.is_empty() {
-            for (name, _, told) in params {
-                let fields = tool.actions.iter().flat_map(|a| a.takes).find(|p| p.name == name).map_or(&[][..], |p| p.kind.fields());
-                let each = if fields.is_empty() { String::new() } else { format!(": `{}` each", usage("", fields)) };
-                let _ = writeln!(out, "- `{name}`: {told}{each}");
-            }
-            out.push('\n');
-        }
-    }
-    out.trim_end().to_string()
 }
 
 #[cfg(test)]

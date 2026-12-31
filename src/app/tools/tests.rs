@@ -10,7 +10,6 @@ use super::*;
 use crate::history::History;
 use crate::mcp::server::{Address, listed};
 use crate::mcp::tests::{ask, call, found};
-use crate::mcp::tool::readme;
 use crate::plugin::PluginEvent;
 
 /// An app with a new project, which makes no sound and shows nothing.
@@ -139,24 +138,6 @@ fn the_list_of_tools_is_short_enough_to_keep_in_mind() {
     let size = serde_json::to_string(&tools).unwrap().len();
     println!("{} tools, {} actions, {size} bytes", tools.len(), TOOLS.iter().map(|t| t.actions.len()).sum::<usize>());
     assert!(tools.len() <= 40 && size < 100_000, "{} tools in {size} bytes", tools.len());
-}
-
-const LIST: (&str, &str) = ("<!-- The tools: written by a test, see src/app/tools/mod.rs -->\n", "\n<!-- The end of the tools -->");
-
-#[test]
-fn readme_lists_the_tools() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/README.md");
-    let text = std::fs::read_to_string(path).unwrap();
-    let start = text.find(LIST.0).expect("the README has a place for them") + LIST.0.len();
-    let end = start + text[start..].find(LIST.1).unwrap();
-    let list = readme(TOOLS);
-    if text[start..end] != list {
-        if std::env::var_os("MMS_WRITE_README").is_some() {
-            std::fs::write(path, [&text[..start], &list, &text[end..]].concat()).unwrap();
-        } else {
-            panic!("The README's list of tools is another: run this test with MMS_WRITE_README=1");
-        }
-    }
 }
 
 #[test]

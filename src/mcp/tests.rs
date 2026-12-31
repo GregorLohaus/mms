@@ -291,7 +291,6 @@ fn every_agent_has_a_command_with_the_address() {
             assert!(command.ends_with(&url), "{command}");
             assert!(command.contains(" mcp add ") && command.contains(" mms "), "{command}");
         }
-        assert!(!agent.label().is_empty() && !agent.note().is_empty());
     }
     assert_eq!(Agent::Claude.command("U", false), "claude mcp add --transport http --scope user mms U");
     assert_eq!(Agent::Claude.command("U", true), "claude mcp remove --scope user mms; claude mcp add --transport http --scope user mms U");

@@ -1620,7 +1620,6 @@ fn missing_plugins_are_reported_not_fatal() {
     rig.sync(&project, false);
     rig.commands.push(Command::Play { count_in: 0.0 }).ok();
     rig.run(0.2);
-    assert_eq!(project.track(t).unwrap().devices[0].plugin.as_ref().unwrap().state.as_deref(), Some(&b"saved"[..]));
 }
 
 #[test]

@@ -17,6 +17,7 @@ use super::convolve::level;
 use super::dsp::{Biquad, Eased, Ramp, SLICE, STRETCH, db_to_gain};
 use super::filter::Pole;
 use super::line::Line;
+use crate::model::amp::{self, LOADED};
 
 /// How fast sound is, in metres a second.
 const SPEED: f64 = 343.0;
@@ -59,7 +60,7 @@ struct Speakers {
 }
 
 /// Those of `model::amp::SPEAKERS`, but for the loaded one.
-const SPEAKERS: [Speakers; 8] = [
+const SPEAKERS: [Speakers; LOADED] = [
     // 1x12 open: clear and round, little under 100 Hz, a bright middle of the cone.
     Speakers { low: (82.0, 0.8), cabinet: [Bell(190.0, 2.0, 1.2), Bell(620.0, 2.5, 1.2)], cone: [Bell(1150.0, -1.5, 1.4), Bell(2300.0, 4.0, 1.5), Bell(3400.0, -3.0, 4.0), Bell(4600.0, 4.5, 3.0), Bell(6400.0, -4.0, 4.0)], high: 6000.0, back: Some((0.48, 0.6)), others: &[] },
     // 2x12 open: chiming, forward from 2 kHz up.
@@ -89,7 +90,7 @@ struct Microphone {
 }
 
 /// Those of `model::amp::MICROPHONES`.
-const MICROPHONES: [Microphone; 3] = [
+const MICROPHONES: [Microphone; amp::MICROPHONES.len()] = [
     // Dynamic: its lows fall, a lift at 5.5 kHz.
     Microphone { low: (85.0, 0.6), tone: [Bell(300.0, -1.5, 0.7), Bell(5500.0, 5.0, 1.1)], high: (13000.0, 0.8), near: 0.5 },
     // Ribbon: smooth and dark, its lows heavy close up.
@@ -300,17 +301,12 @@ impl Cabinet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::amp::{LOADED, MICROPHONES as KINDS, SPEAKERS as NAMES};
+    use crate::model::amp::SPEAKERS as NAMES;
 
     fn at(speakers: usize, microphone: usize, place: Place) -> impl Fn(f64) -> f64 {
         let mut cabinet = Cabinet::new(48000.0);
         cabinet.set(Chosen { speakers, microphone }, place);
         move |hz| 20.0 * cabinet.passes(hz).log10()
-    }
-
-    #[test]
-    fn there_is_one_of_each_name() {
-        assert_eq!((SPEAKERS.len(), LOADED, MICROPHONES.len()), (NAMES.len() - 1, NAMES.len() - 1, KINDS.len()));
     }
 
     #[test]

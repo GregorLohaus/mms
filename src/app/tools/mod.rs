@@ -1,9 +1,8 @@
 //! What agents can do with mms: every tool with the actions it has, what they take and the code that
 //! does it (see `crate::mcp::tool`). A tool is in the file that is about its part of mms.
 //!
-//! To add an action, add it to its tool's list: the schema agents get, the check of what they pass
-//! and the README come from there. (The README's list is written by the test `readme_lists_the_tools`
-//! when it is run with `MMS_WRITE_README=1`.)
+//! To add an action, add it to its tool's list: the schema agents get and the check of what they pass
+//! come from there.
 
 mod arrange;
 mod files;

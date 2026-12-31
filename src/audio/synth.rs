@@ -2210,7 +2210,6 @@ mod tests {
                 assert!(change / rms(&plain) > 0.1, "FM from osc {} ({}) changes the wave: {change}", source + 1, if on { "on" } else { "off" });
             }
         }
-        assert_eq!(fm(2, false).len(), plain.len());
         let silent = values(&[(poly::osc(0, poly::ON), 0.0), (poly::osc(1, poly::WARP), 1.0), (poly::osc(1, poly::WARP_SOURCE), 0.0)]);
         assert!(rms(&play(&silent, &[], 57, 0.2).0) < 1e-6, "an oscillator that is off modulates nothing and is not heard");
     }

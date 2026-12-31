@@ -44,7 +44,7 @@ pub const EDGE: usize = 1;
 
 /// The loudspeakers there are, and the last: an impulse response of the user's own.
 pub const SPEAKERS: [&str; 9] = ["1x12 Open", "2x12 Open", "2x12 Closed", "4x12 Vintage", "4x12 Modern", "8x10", "1x15", "Radio", "IR"];
-pub const LOADED: usize = 8;
+pub const LOADED: usize = SPEAKERS.len() - 1;
 pub const MICROPHONES: [&str; 3] = ["Dynamic", "Ribbon", "Condenser"];
 pub const INPUTS: [&str; 4] = ["Stereo", "Mono", "Left", "Right"];
 pub const STEREO: usize = 0;

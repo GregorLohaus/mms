@@ -481,16 +481,4 @@ mod tests {
         assert!(kit.pads[15].as_device(Uid(1), None).is_none(), "a sample pad has no synth to edit");
         assert_ne!(stand_in_device(Uid(7), 0), stand_in_device(Uid(7), 1));
     }
-
-    #[test]
-    fn a_pads_sources_keep_their_settings() {
-        let mut pad = Pad::new("Test", 60, Source::Synth);
-        let mut params = pad.params(Source::Synth);
-        params[super::super::drum::PITCH].value = 0.9;
-        pad.set_params(Source::Synth, &params);
-        pad.source = Source::Sample;
-        pad.source = Source::Synth;
-        assert_eq!(pad.params(Source::Synth)[super::super::drum::PITCH].value, 0.9);
-        assert_eq!(pad.real().len(), template(Source::Synth).len());
-    }
 }

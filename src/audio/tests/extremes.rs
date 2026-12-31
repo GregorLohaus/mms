@@ -1,6 +1,6 @@
 //! What could hurt ears and speakers: a built-in device that gives what isn't a number or runs away,
-//! whatever its settings are and however they jump; a preset far louder than what goes into it; and
-//! anything over full scale that reaches the speakers, a plugin's sound too.
+//! whatever its settings are and however they jump; a preset far louder than what goes into it, or
+//! silent; and anything over full scale that reaches the speakers, a plugin's sound too.
 
 use std::f64::consts::TAU;
 
@@ -160,7 +160,7 @@ fn no_device_runs_away_whatever_its_settings_are_and_however_they_jump() {
 }
 
 #[test]
-fn no_effects_preset_is_far_louder_than_what_goes_into_it() {
+fn no_effects_preset_is_silent_or_far_louder_than_what_goes_into_it() {
     let presets: Vec<_> = Device::catalog(DeviceKind::AudioFx).iter().flat_map(|name| crate::presets::built_in(name)).collect();
     let wrong = side_by_side(&presets, |preset| {
         let mut device = Device::create(&preset.device, Uid(1)).unwrap();
@@ -168,15 +168,16 @@ fn no_effects_preset_is_far_louder_than_what_goes_into_it() {
         // A script's are tried in `audio_script`.
         let Processor::Effect(mut fx) = dsp::create(&device.name, SR)? else { unreachable!("an effect") };
         let values: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
-        let (mut dice, mut loudest) = (Dice(1), 0f32);
-        for slice in 0..SR as usize / SLICE {
+        let (mut dice, mut loudest, slices) = (Dice(1), 0f32, SR as usize / SLICE);
+        for slice in 0..slices {
             let ctx = context(SR, slice * SLICE, SLICE);
-            let mut block = loud(&mut dice, &ctx, false);
+            // The sides alike, then one turned over: some let only the one or the other through.
+            let mut block = loud(&mut dice, &ctx, slice > slices / 2);
             let key = block.clone();
             through(fx.as_mut(), &device, &ctx, &values, &mut block, Some(&key));
             loudest = loudest.max(dsp::peak(&block, SLICE));
         }
-        (loudest > 10.0).then(|| format!("{} ({}) gets to {loudest}", preset.name, preset.device))
+        (!(0.1..=10.0).contains(&loudest)).then(|| format!("{} ({}) gets to {loudest}", preset.name, preset.device))
     });
     let wrong: Vec<_> = wrong.into_iter().flatten().collect();
     assert!(wrong.is_empty(), "{wrong:#?}");

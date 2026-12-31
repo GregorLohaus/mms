@@ -1299,7 +1299,7 @@ impl App {
             .synth_editors
             .iter()
             .copied()
-            .filter(|id| self.project.with_master().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || matches!(d.name.as_str(), "Polysynth" | "Sampler" | "Vocoder") || d.kind == crate::model::DeviceKind::NoteFx)))
+            .filter(|id| self.project.with_master().flat_map(|t| &t.devices).any(|d| d.id == *id && d.plugin.is_none() && (crate::ui::spectrum::shown_for(&d.name) || matches!(d.name.as_str(), "Polysynth" | "Sampler" | "Vocoder" | "Shaper") || d.kind == crate::model::DeviceKind::NoteFx)))
             .collect();
         self.audio.watch(&watched);
         self.session.taps.retain(|id, _| watched.contains(id));

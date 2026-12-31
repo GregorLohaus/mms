@@ -300,7 +300,13 @@ pub struct Probe {
 pub const TAPS: usize = 8;
 
 /// A sample of what a device takes in and one of what it gives out, both sides of each.
-pub type Tapped = (Uid, [f32; 2], [f32; 2]);
+pub struct Tapped {
+    pub device: Uid,
+    pub input: [f32; 2],
+    pub output: [f32; 2],
+    /// Where in the song, as written, the two are; none with it stopped.
+    pub at: Option<[f64; 2]>,
+}
 
 /// A device's recent input and output, both sides of each, while it hears anything.
 #[derive(Default)]
@@ -309,6 +315,8 @@ pub struct Tap {
     pub output: std::collections::VecDeque<[f32; 2]>,
     /// When it last got any.
     pub heard: Option<std::time::Instant>,
+    /// The same over a stretch of the song that repeats, where its editor asks for one.
+    pub round: scope::Round,
 }
 
 #[derive(Default)]
@@ -1046,8 +1054,11 @@ impl AudioEngine {
 
     pub fn take_taps(&mut self, out: &mut HashMap<Uid, Tap>, keep: usize) {
         if let Some(running) = &mut self.running {
-            while let Ok((id, input, output)) = running.taps.pop() {
-                let tap = out.entry(id).or_default();
+            while let Ok(Tapped { device, input, output, at }) = running.taps.pop() {
+                let tap = out.entry(device).or_default();
+                if let Some(at) = at {
+                    tap.round.take(at, [input, output]);
+                }
                 tap.input.push_back(input);
                 tap.output.push_back(output);
                 tap.heard = Some(std::time::Instant::now());

@@ -772,7 +772,7 @@ pub fn show(ctx: &egui::Context, project: &mut Project, session: &mut Session, m
                     session.people.place(ui, On::Window(device), shown, shown, |p| ((p.x - top_left.x) as f64, p.y - top_left.y), |x, y| top_left + vec2(x as f32, y));
                     match name.as_str() {
                         "Time" => super::time_editor::body(table, track, device, session, &time, beats_per_bar),
-                        "Shaper" => super::shaper_editor::body(table, track, device, session, &time, beats_per_bar),
+                        "Shaper" => super::shaper_editor::body(table, track, device, session, &time, beats_per_bar, tempo),
                         "Beat Repeat" => super::repeat_editor::body(table, track, device, session, &time),
                         "Pitch Correct" => super::pitch_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),
                         "Harmonizer" => super::harmonizer_editor::body(table, track, device, session, scale.map_or(0, |s| s.mask())),

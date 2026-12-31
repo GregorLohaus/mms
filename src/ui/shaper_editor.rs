@@ -2,18 +2,20 @@ use eframe::egui::{Align2, Color32, FontId, Id, Rect, Sense, Shape, Stroke, pos2
 
 use super::automation::Span;
 use super::axis::SongTime;
-use super::duck_editor::scope;
 use super::synth_editor::{combo, knobs, value};
+use super::waveform::{self, Column, Tint};
 use super::widgets::{Table, on_off};
 use super::{theme, widgets};
 use crate::model::shaper::{self as s, Part};
+use crate::audio::scope::Trace;
 use crate::model::{Param, ParamTarget, Track, Uid, automation_value, mod_length_label, mod_lengths};
 use crate::session::Session;
 
 const WIDTH: f32 = 720.0;
-const SCOPE_H: f32 = 90.0;
-const MAP_H: f32 = 200.0;
+const MAP_H: f32 = 260.0;
 const GUTTER: f32 = 74.0;
+/// Sound that gets no further than this is drawn small.
+const QUIET: f32 = 0.05;
 
 fn color(part: Part) -> Color32 {
     match part {
@@ -24,7 +26,7 @@ fn color(part: Part) -> Color32 {
     }
 }
 
-pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, beats_per_bar: u32) {
+pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut Session, time: &SongTime, beats_per_bar: u32, tempo: f64) {
     table.set_width(WIDTH);
     let id = Id::new(("shaper_part", device));
     let first = Part::ALL.into_iter().find(|p| value(track, device, p.on(), 0.0) >= 0.5).unwrap_or(Part::Volume);
@@ -74,11 +76,10 @@ pub fn body(table: &mut Table<'_>, track: &mut Track, device: Uid, session: &mut
             }
         }
     });
-    map(table, track, device, part, session, time);
+    map(table, track, device, part, session, time, tempo);
     let mut list = part.knobs().to_vec();
     list.extend([(s::SMOOTH, "Smooth"), (s::MIX, "Mix")]);
     knobs(table, track, device, session, color(part), &list);
-    scope(table, device, session, SCOPE_H, false, false);
     table.explain("Each part has a shape of its own that repeats with the song, and those that are on play one after another: Time, Drive, Crush, Filter, Volume, Pan, Width. Smooth is how long a jump in a shape takes, before it jumps there: what starts at a jump keeps its attack.");
 }
 
@@ -100,7 +101,7 @@ fn said(track: &Track, device: Uid, part: Part, playhead: f64) -> [String; 3] {
     }
 }
 
-fn map(table: &mut Table<'_>, track: &mut Track, device: Uid, part: Part, session: &mut Session, time: &SongTime) {
+fn map(table: &mut Table<'_>, track: &mut Track, device: Uid, part: Part, session: &mut Session, time: &SongTime, tempo: f64) {
     let playhead = session.transport.playhead;
     let on = value(track, device, part.on(), playhead) >= 0.5;
     let labels = said(track, device, part, playhead);
@@ -116,6 +117,22 @@ fn map(table: &mut Table<'_>, track: &mut Track, device: Uid, part: Part, sessio
     super::axis::draw_grid(&painter, rect, &span.axis, &time.bars, span.snap);
     for k in 1..8 {
         painter.hline(rect.x_range(), y(k as f32 / 8.0).round() + 0.5, Stroke::new(1.0_f32, if k == 4 { theme::grid_beat() } else { theme::grid_sub() }));
+    }
+    let rate = session.tap_rate as f64;
+    if let Some(tap) = session.taps.get_mut(&device) {
+        tap.round.show(length, crate::model::beats_to_seconds(length, tempo), rate);
+        if let Some([input, output]) = tap.round.sides() {
+            // Both as large as fits.
+            let level = 0.96 / input.peak().max(output.peak()).max(QUIET);
+            let wave = |trace: &Trace, color: Color32| {
+                waveform::trace(&painter, rect, Tint::Flat(color), |across| {
+                    let share = |x: f32| span.axis.written(x) / length;
+                    (0..across.count).map(|k| Column::of(trace.columns([share(across.x(k)), share(across.x(k + 1))], 1)[0].map(|v| v * level))).collect()
+                });
+            };
+            wave(input, theme::text_dim().gamma_multiply(0.35));
+            wave(output, theme::solo().gamma_multiply(0.45));
+        }
     }
     let rests_at = part.rests_at();
     painter.add(Shape::dashed_line(&[span.at(0.0, rests_at), span.at(length, rests_at)], Stroke::new(1.0_f32, theme::text_dim().gamma_multiply(0.7)), 5.0, 4.0));

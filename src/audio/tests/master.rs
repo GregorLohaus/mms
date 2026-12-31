@@ -99,8 +99,8 @@ fn a_watched_device_on_the_master_gives_its_sound() {
         rig.shared.taps[0].store(id.0, Ordering::Relaxed);
         capture(&mut rig, 2.0);
         let (mut before, mut after) = (Vec::new(), Vec::new());
-        while let Ok((from, [input, _], [output, _])) = taps.pop() {
-            assert_eq!(from, id);
+        while let Ok(super::super::Tapped { device, input: [input, _], output: [output, _], at }) = taps.pop() {
+            assert_eq!((device, at.is_some()), (id, true));
             before.push(input);
             after.push(output);
         }

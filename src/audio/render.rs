@@ -759,9 +759,11 @@ impl Effects<'_> {
                 if watched && live {
                     let frame = |b: &Block, i: usize| [b.l[i], b.r[i]];
                     let shown = fx.shown().unwrap_or(block);
+                    let at = |i: usize, late: u32| ctx.swing.written(ctx.beat + (i as f64 - late as f64) * ctx.beats_per_sample);
                     self.sinks.taps.with(|tx| {
                         for i in 0..len {
-                            if tx.push((slot.id, frame(self.tap_input, i), frame(shown, i))).is_err() {
+                            let at = ctx.playing.then(|| [at(i, slot.late), at(i, slot.late + slot.latency)]);
+                            if tx.push(Tapped { device: slot.id, input: frame(self.tap_input, i), output: frame(shown, i), at }).is_err() {
                                 break;
                             }
                         }

@@ -121,6 +121,8 @@ pub struct DeviceSlot {
     pub meets: DelayLine,
     /// How many samples late what reaches this device is: by the devices before it.
     pub late: u32,
+    /// And how many it makes it later itself.
+    pub latency: u32,
     /// For an instrument, which plays its notes as they come: holds its sound back by `late`, each
     /// of its outputs, to line up with what it plays beside; none where that comes on time.
     pub own: Vec<DelayLine>,
@@ -746,6 +748,7 @@ fn track(track: &Track, with_notes: bool, b: &mut Builder) -> TrackSnapshot {
                 key_delay: DelayLine::default(),
                 meets: DelayLine::default(),
                 late: 0,
+                latency: b.latency(d),
                 own: Vec::new(),
                 beside: DelayLine::default(),
                 apart: false,

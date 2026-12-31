@@ -57,16 +57,16 @@ struct Trail {
 impl Trail {
     /// Sends `x` for stretch `bucket` of `buckets`, and a straight line to it for those skipped since
     /// the last.
-    fn take(&mut self, id: Uid, x: f32, bucket: usize, buckets: usize, tx: &mut Producer<Point>) {
+    fn take(&mut self, id: Uid, x: f32, bucket: usize, buckets: usize, mut put: impl FnMut(Point)) {
         if let Some((last, from)) = self.last {
             let on = (bucket + buckets - last % buckets) % buckets;
             if on <= SKIPS {
                 for k in 1..on {
-                    let _ = tx.push(Point { id, bucket: ((last + k) % buckets) as u32, x: from + (x - from) * k as f32 / on as f32 });
+                    put(Point { id, bucket: ((last + k) % buckets) as u32, x: from + (x - from) * k as f32 / on as f32 });
                 }
             }
         }
-        let _ = tx.push(Point { id, bucket: bucket as u32, x });
+        put(Point { id, bucket: bucket as u32, x });
         self.last = Some((bucket, x));
     }
 }
@@ -88,6 +88,11 @@ pub struct Tap {
     /// How loud what the song played may still ring on, falling from the loudest there was; 0 once that
     /// has died away.
     ringing: f32,
+}
+
+/// Which of the `buckets` stretches of a window of `window` beats that repeats with the song `beat` is in.
+fn stretch(beat: f64, window: f64, buckets: usize) -> usize {
+    (((beat / window).rem_euclid(1.0) * buckets as f64) as usize).min(buckets - 1)
 }
 
 /// What is quieter than this is silence.
@@ -120,7 +125,7 @@ impl Tap {
     fn bucket(&self, ctx: &Context, i: usize) -> usize {
         let i = i as f64 - self.late as f64;
         let beat = if ctx.playing { ctx.beat + i * ctx.beats_per_sample } else { crate::model::seconds_to_beats((ctx.frame as f64 + i) / ctx.sample_rate as f64, ctx.tempo) };
-        (((beat / self.window).rem_euclid(1.0) * self.buckets as f64) as usize).min(self.buckets - 1)
+        stretch(beat, self.window, self.buckets)
     }
 
     /// Whether the block goes out: with the song stopped, what was played stays to be looked at until
@@ -142,7 +147,9 @@ impl Tap {
             let x = (block.l[i] + block.r[i]) * 0.5;
             let bucket = self.bucket(ctx, i);
             if shows && let Some(tx) = &mut self.tx {
-                gather.trail.take(id, x, bucket, self.buckets, tx);
+                gather.trail.take(id, x, bucket, self.buckets, |p| {
+                    let _ = tx.push(p);
+                });
             }
         }
         self.fed = true;
@@ -264,6 +271,11 @@ impl Trace {
                 column
             })
             .collect()
+    }
+
+    /// How far from silence it gets.
+    pub fn peak(&self) -> f32 {
+        self.spans.iter().flatten().fold(0.0, |most, x| most.max(x.abs()))
     }
 
     /// How far it swings, from its lowest to its highest.
@@ -406,6 +418,42 @@ impl Traces {
             }
             line.settle(band, self.buckets as f64 / seconds);
         }
+    }
+}
+
+/// What goes into a device and what comes out of it over a window that repeats with the song, for its
+/// editor to draw behind what repeats with it: each where it is heard, however late the device is.
+#[derive(Default)]
+pub struct Round {
+    traces: Traces,
+    trails: [Trail; 2],
+}
+
+impl Round {
+    /// Its input and its output are kept under these.
+    const SIDES: [Uid; 2] = [Uid(1), Uid(2)];
+
+    /// Keeps `window` beats, `seconds` long at `rate`, starting over if it was another.
+    pub fn show(&mut self, window: f64, seconds: f64, rate: f64) {
+        self.traces.set_window(window, ((seconds * rate).round() as usize).clamp(1, MOST));
+        self.traces.settle(Band::Full, seconds);
+    }
+
+    /// Takes a sample of each, `at` their beats as written.
+    pub fn take(&mut self, at: [f64; 2], sides: [[f32; 2]; 2]) {
+        let Traces { window, buckets, .. } = self.traces;
+        if window <= 0.0 {
+            return;
+        }
+        for (k, [l, r]) in sides.into_iter().enumerate() {
+            self.trails[k].take(Self::SIDES[k], (l + r) * 0.5, stretch(at[k], window, buckets), buckets, |p| self.traces.take(p));
+        }
+    }
+
+    /// The input and the output, once anything was heard.
+    pub fn sides(&self) -> Option<[&Trace; 2]> {
+        let [input, output] = Self::SIDES.map(|id| self.traces.lines.get(&id));
+        Some([input?, output?])
     }
 }
 
@@ -556,11 +604,36 @@ mod tests {
         let (mut trail, mut traces) = (Trail::default(), Traces::default());
         traces.set_window(1.0, 1000);
         for k in 0..700 {
-            trail.take(Uid(1), 1.0, (k * 3 / 2) % 1000, 1000, &mut tx);
+            trail.take(Uid(1), 1.0, (k * 3 / 2) % 1000, 1000, |p| tx.push(p).unwrap());
         }
         while let Ok(p) = rx.pop() {
             traces.take(p);
         }
         assert!(traces.lines[&Uid(1)].wave.iter().all(|x| *x == 1.0));
+    }
+
+    /// An editor has what goes in and what comes out later at the same place, round after round.
+    #[test]
+    fn a_round_has_both_sides_of_a_device_where_they_are_heard() {
+        let (beat, late) = (24000.0, 3000.0);
+        let mut round = Round::default();
+        round.take([0.0; 2], [[1.0; 2]; 2]);
+        assert!(round.sides().is_none(), "nothing is kept before it is asked for");
+        round.show(0.5, 0.25, RATE);
+        // A hit half way through each half beat, halved by a device `late` samples late.
+        let hit = |k: f64, level: f32| if (6000.0..6100.0).contains(&k.rem_euclid(12000.0)) { [level; 2] } else { [0.0; 2] };
+        for k in 0..60000 {
+            let k = k as f64;
+            round.take([k / beat, (k - late) / beat], [hit(k, 0.8), hit(k - late, 0.4)]);
+        }
+        round.show(0.5, 0.25, RATE);
+        let [input, output] = round.sides().unwrap();
+        assert_eq!((input.peak(), output.peak()), (0.8, 0.4));
+        for (side, level) in [(input, 0.8), (output, 0.4)] {
+            // A sample either way is rounding.
+            assert!(side.wave[..5998].iter().chain(&side.wave[6102..]).all(|x| *x == 0.0) && side.wave[6002..6098].iter().all(|x| *x == level));
+        }
+        round.show(1.0, 0.5, RATE);
+        assert!(round.sides().is_none(), "another length starts over");
     }
 }

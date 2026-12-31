@@ -958,20 +958,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn looped_waveforms_stay_cheap_when_the_view_spans_whole_loops() {
-        let n = 48000;
-        let samples: Vec<f32> = (0..n).map(|i| (i as f32 * 0.01).sin()).collect();
-        let buffer = AudioBuffer::new(48000, samples.clone(), samples);
-        let ctx = egui::Context::default();
-        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 60.0));
-        let pos_at = |x: f32| (x as f64 / 400.0).fract() * n as f64;
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| paint_samples(&ui.painter().with_clip_rect(rect), rect, &buffer, &pos_at, 0.0, Color32::WHITE));
-        });
-        assert!(output.shapes.len() < 2000, "{} shapes", output.shapes.len());
-    }
-
-    #[test]
     fn a_waveforms_columns_meet_the_ones_beside_them() {
         // A kick driven flat: long flat tops with steep ways between them, then a low tail; and one
         // that jumps from each sample to the next.

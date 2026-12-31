@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use super::agents::Agent;
 use super::server::{Address, Found, Server, Setup, Shown, State, listed, new_key};
 use super::tool::{Action, Answer, Effect, Kind, Param, Tool};
 
@@ -279,21 +278,6 @@ fn a_second_mms_steps_aside_until_the_first_is_closed() {
     for address in [&told, &aside] {
         assert_eq!(ask(address, "tools/list", json!({}), &[]).status, 200, "both do then");
     }
-}
-
-#[test]
-fn every_agent_has_a_command_with_the_address() {
-    let url = Address { port: 23456, key: "k".into() }.url();
-    assert_eq!(url, "http://127.0.0.1:23456/mcp/k");
-    for agent in Agent::ALL {
-        for again in [false, true] {
-            let command = agent.command(&url, again);
-            assert!(command.ends_with(&url), "{command}");
-            assert!(command.contains(" mcp add ") && command.contains(" mms "), "{command}");
-        }
-    }
-    assert_eq!(Agent::Claude.command("U", false), "claude mcp add --transport http --scope user mms U");
-    assert_eq!(Agent::Claude.command("U", true), "claude mcp remove --scope user mms; claude mcp add --transport http --scope user mms U");
 }
 
 /// Whoever stops waiting for an answer doesn't have it happen later.

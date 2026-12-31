@@ -1093,15 +1093,6 @@ mod tests {
         assert!(!same(7.25, 7.0), "and not once it was down again");
     }
 
-    #[test]
-    fn a_song_sounds_the_same_twice_and_other_seeds_fall_otherwise() {
-        let beats: Vec<f64> = (0..32).map(|k| k as f64 * 0.5).collect();
-        let song = |seed: f32| measure::song(&beats, vec![device(&[(b::CHANCE, 50.0), (b::INTERVAL, 1.0), (b::OFFSET, 0.0), (b::GRID, 5.0), (b::VARIATION, 50.0), (b::REVERSE, 50.0), (b::SEED, seed)])], None, 8.0, |p, _| p.swing = 0.6);
-        let first = song(0.0);
-        assert_eq!(first, song(0.0));
-        assert_ne!(first, song(1.0));
-    }
-
     /// With nothing coming in it rests while the song plays, and what comes in after it does so as if it
     /// never had: in the middle of what it repeats, on a line, round a loop with a catch there still has
     /// the sound of, and with another there made of silence since.

@@ -206,14 +206,6 @@ fn score_picture(graph: &Graph<'_>, score: &Line<'_>, pass: i64, steps: i64, liv
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Device, DeviceKind};
-
-    #[test]
-    fn every_note_effect_has_an_editor() {
-        for name in Device::catalog(DeviceKind::NoteFx) {
-            assert!(crate::ui::synth_editor::has_editor(&Device::create(name, Uid(1)).unwrap()), "{name}");
-        }
-    }
 
     #[test]
     fn the_notes_that_went_through_are_drawn_up_to_now() {

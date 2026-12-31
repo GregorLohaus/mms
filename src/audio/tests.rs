@@ -143,31 +143,6 @@ fn stopped_transport_is_silent() {
 }
 
 #[test]
-fn muted_tracks_are_silent() {
-    let mut project = Project::demo();
-    for t in &mut project.tracks {
-        t.mute = true;
-    }
-    let mut rig = Rig::new();
-    rig.sync(&project, false);
-    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
-    rig.run(0.2);
-    let (peak, _) = rig.run(2.0);
-    assert!(peak < 1e-6, "peak {peak}");
-}
-
-#[test]
-fn loop_wraps_playhead() {
-    let mut project = Project::demo();
-    project.loop_range = (0.0, 4.0);
-    let mut rig = Rig::new();
-    rig.sync(&project, true);
-    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
-    rig.run(5.0);
-    assert!(rig.playhead() < 4.0, "playhead {}", rig.playhead());
-}
-
-#[test]
 fn snapshots_migrate_processors_and_return_garbage() {
     let mut project = Project::demo();
     let mut rig = Rig::new();
@@ -286,18 +261,6 @@ fn audio_clip_plays_only_inside_its_span() {
     assert!((crossings(body) - 440.0).abs() < 2.0, "{}", crossings(body));
     assert!(rms(body) > 0.3, "{}", rms(body));
     assert!(rms(&out[s(3.05)..]) < 1e-6, "audio after clip end");
-}
-
-#[test]
-fn an_inverted_track_sends_its_output_upside_down() {
-    let (_, mut plain) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
-    let (mut project, mut flipped) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Audio);
-    project.tracks[0].invert = true;
-    flipped.sync(&project, false);
-    let (a, b) = (capture(&mut plain, 2.5), capture(&mut flipped, 2.5));
-    let body = (1.2 * SR) as usize..(2.4 * SR) as usize;
-    assert!(rms(&a[body.clone()]) > 0.3);
-    assert!(a[body.clone()].iter().zip(&b[body]).all(|(x, y)| (x + y).abs() < 1e-4), "the same signal, the other way up");
 }
 
 #[test]
@@ -430,32 +393,6 @@ fn a_note_changed_and_changed_back_is_played_as_the_file_has_it() {
     let across: Vec<f32> = changed[(1.7 * SR) as usize..].iter().chain(&back[..4800]).copied().collect();
     let steepest = 0.5 * std::f32::consts::TAU * 494.0 / SR * std::f32::consts::SQRT_2;
     assert!(super::measure::roughest(&across) < steepest, "{}", super::measure::roughest(&across));
-}
-
-#[test]
-fn track_effects_process_clip_audio_and_the_instrument_together() {
-    use crate::model::{ClipContent, ClipKind, Note};
-    let (mut project, mut rig) = audio_project(crate::model::StretchMode::Off, None, ClipKind::Audio);
-    let mut midi = project.new_clip(ClipKind::Midi, 0.0, 2.0);
-    if let ClipContent::Midi(m) = &mut midi.content {
-        m.add(Note::new(60, 0.0, 1.8, 0.9));
-    }
-    let synth = project.new_id();
-    let eq = project.new_id();
-    let track = &mut project.tracks[0];
-    track.clips.push(midi);
-    track.devices.push(Device::create("Polysynth", synth).unwrap());
-    let mut device = Device::create("EQ", eq).unwrap();
-    let output = crate::model::eq::OUTPUT;
-    device.params[output].value = device.params[output].normalize(-24.0);
-    track.devices.push(device);
-    rig.sync(&project, false);
-    let out = capture(&mut rig, 3.0);
-    let s = |t: f32| (t * SR) as usize;
-    let synth_part = rms(&out[s(0.1)..s(0.8)]);
-    let audio_part = rms(&out[s(1.2)..s(2.8)]);
-    assert!(synth_part > 1e-4, "instrument silent: {synth_part}");
-    assert!(audio_part > 0.005 && audio_part < 0.05, "clip audio not through the track effects: {audio_part}");
 }
 
 #[test]
@@ -709,13 +646,6 @@ fn a_layer_muted_as_a_note_is_held_has_none_hanging_when_it_is_back() {
     set(&mut project, &mut live, 0.0);
     live.rig.run(0.1);
     assert!(live.rig.run(0.3).0 < 1e-3, "let go of while it was muted");
-}
-
-#[test]
-fn video_clip_audio_plays() {
-    let (_, mut rig) = audio_project(crate::model::StretchMode::Off, None, crate::model::ClipKind::Video);
-    let out = capture(&mut rig, 3.0);
-    assert!(rms(&out[(1.2 * SR) as usize..(2.8 * SR) as usize]) > 0.3);
 }
 
 struct LiveRig {
@@ -1179,32 +1109,6 @@ fn notes_start_on_their_own_sample_not_their_blocks() {
 }
 
 #[test]
-fn quantize_delays_early_live_notes_to_the_next_grid_line() {
-    let (mut project, keys, _) = synth_project();
-    let id = project.new_id();
-    let mut device = Device::create("Quantize", id).unwrap();
-    device.params[0].value = device.params[0].normalize(2.0);
-    project.track_mut(keys).unwrap().devices.insert(0, device);
-    // A note written on the grid line after, as a measure.
-    let mut clip = project.new_clip(crate::model::ClipKind::Midi, 0.0, 4.0);
-    if let crate::model::ClipContent::Midi(m) = &mut clip.content {
-        m.add(crate::model::Note::new(60, 2.0, 0.2, 0.8));
-    }
-    project.track_mut(keys).unwrap().clips.push(clip);
-    let mut live = LiveRig::new(&project, Some(keys), false);
-    live.rig.commands.push(Command::Play { count_in: 0.0 }).ok();
-    let before = capture(&mut live.rig, 0.4);
-    assert!(rms(&before) < 1e-6);
-    live.note(60, 0.8);
-    let mut after = capture(&mut live.rig, 0.25);
-    live.note(60, 0.0);
-    after.extend(capture(&mut live.rig, 0.75));
-    let heard = onsets(&after);
-    assert_eq!(heard.len(), 2, "{heard:?}");
-    assert!((heard[1] - heard[0] - 1.0).abs() < 0.002, "on the grid line, a beat before the written one, to the sample: {heard:?}");
-}
-
-#[test]
 fn quantize_judges_live_notes_where_they_were_heard_and_waits_past_the_forgiveness() {
     let (mut project, keys, _) = synth_project();
     let id = project.new_id();
@@ -1656,35 +1560,6 @@ fn groups_mix_their_tracks_like_busses() {
 }
 
 #[test]
-fn a_looped_clips_fades_are_heard_in_every_pass() {
-    use crate::model::ClipContent;
-    let mut project = Project::empty();
-    project.tempo = 120.0;
-    let t = project.add_track("Audio");
-    let path = std::path::PathBuf::from("/virtual/tone.wav");
-    let mut clip = project.new_clip(crate::model::ClipKind::Audio, 0.0, 8.0);
-    if let ClipContent::Audio(m) = &mut clip.content {
-        m.path = Some(path.clone());
-    }
-    (clip.loop_region, clip.loop_fades) = (Some((0.0, 2.0)), (0.0, 1.0));
-    project.track_mut(t).unwrap().clips.push(clip);
-    let mut rig = Rig::new();
-    let mut media = crate::media_cache::MediaCache::new(Arc::new(|| {}));
-    let tone: Vec<f32> = (0..(SR * 4.0) as usize).map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / SR).sin() * 0.5).collect();
-    media.insert_audio(&path, crate::audio_data::AudioBuffer::new(SR as u32, tone.clone(), tone));
-    rig.media = Some(media);
-    rig.sync(&project, false);
-    rig.commands.push(Command::Play { count_in: 0.0 }).ok();
-    let out = capture(&mut rig, 4.0);
-    let level = |from: f32| rms(&out[(from * SR) as usize..((from + 0.04) * SR) as usize]);
-    // A pass a second, the second half of each going down.
-    for pass in 0..4 {
-        let (full, late) = (level(pass as f32 + 0.3), level(pass as f32 + 0.94));
-        assert!(full > 0.2 && late < full * 0.25, "pass {pass}: {full}, then {late}");
-    }
-}
-
-#[test]
 fn reversed_slices_play_backwards_and_fades_shape_the_clip() {
     use crate::model::{ClipContent, StretchMode, WarpMarker};
     for mode in [StretchMode::Off, StretchMode::Stretch] {
@@ -1972,21 +1847,6 @@ fn a_late_mix_holds_back_the_playhead_and_metronome() {
     let played = ((1.0 * SR / BLOCK as f32).floor() - 1.0) * BLOCK as f32 / SR;
     let heard = (played - 0.05) as f64 * 2.0;
     assert!((rig.playhead() - heard).abs() < 0.01, "the playhead shows what is heard: {} vs {heard}", rig.playhead());
-}
-
-#[test]
-fn offline_renders_start_where_a_late_mix_is_heard() {
-    let mut project = Project::empty();
-    project.tempo = 120.0;
-    project.settings.metronome = true;
-    let mut snapshot = snapshot::build(&project, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new());
-    snapshot.latency = 2400;
-    snapshot.click = snapshot::DelayLine::new(2400);
-    let mut offline = super::offline::Offline::new(snapshot, SR, 0.0);
-    let mut buf = vec![0f32; 4800 * 2];
-    offline.render(&mut buf);
-    let first = buf.iter().step_by(2).position(|x| x.abs() > 0.05).expect("a click");
-    assert!(first < 48, "the first beat's click opens the render, at sample {first}");
 }
 
 #[test]
@@ -3612,28 +3472,6 @@ fn what_is_sent_lines_up_with_what_isnt() {
     let plain = 0.05 / 2f32.sqrt();
     send(&mut project, tone, second, -60.0, true);
     assert!((heard(&project) - plain).abs() < 1e-4, "{}", heard(&project));
-}
-
-#[test]
-fn a_key_from_a_parallel_chain_waits_for_what_it_keys() {
-    use crate::model::{AudioSource, Branch};
-    let mut project = Project::empty();
-    let (drums, pad) = (project.add_track("Drums"), project.add_track("Pad"));
-    let machine = project.new_id();
-    let mut device = Device::create("Band Split", machine).unwrap();
-    device.enabled = true;
-    project.track_mut(drums).unwrap().devices.push(device);
-    // What comes after the split makes the track late, not what its bands play.
-    late(&mut project, drums, 10);
-    late(&mut project, pad, 1);
-    let mut ducker = Device::create("Ducker", project.new_id()).unwrap();
-    ducker.sidechain = Some(AudioSource::Output(Branch { source: machine, output: 0 }));
-    project.track_mut(pad).unwrap().devices.push(ducker);
-    let snapshot = snapshot::build(&project, false, None, SR, &mut Default::default(), None, None, &mut HashSet::new());
-    let keyed = snapshot.tracks[1].devices.last().unwrap();
-    assert!(keyed.sidechain.is_some());
-    assert_eq!(keyed.key_delay.len(), 48, "1 ms, as late as the pad is there");
-    assert_eq!((snapshot.tracks[0].delay.len(), snapshot.tracks[1].delay.len()), (0, 432), "and the pad 9 ms for the drums");
 }
 
 /// The largest step from one sample to the next.

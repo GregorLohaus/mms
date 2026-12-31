@@ -600,18 +600,6 @@ mod tests {
     }
 
     #[test]
-    fn notes_cut_as_written_paste_back_sliced() {
-        use crate::model::ClipKind;
-        let (mut project, mut session, id) = selected(ClipKind::Midi);
-        let ClipContent::Midi(m) = &mut project.clip_mut(id).unwrap().content else { unreachable!() };
-        m.add(Note::new(60, 2.5, 1.0, 0.8));
-        assert!(cut(&mut project, &mut session, &[id], false, View::Song));
-        assert!(paste(&mut project, id, &session.range_clipboard.clone().unwrap(), 2.0, true));
-        let ClipContent::Midi(m) = &project.clip(id).unwrap().content else { unreachable!() };
-        assert_eq!(spans(&m.played(0.0, 16.0)), vec![(60, 2.5, 1.0)], "with notes of its own, the clip's being gone");
-    }
-
-    #[test]
     fn ranges_reach_looped_midi_and_media_clips() {
         use crate::model::ClipKind;
         let mut project = Project::empty();

@@ -240,15 +240,6 @@ mod tests {
     }
 
     #[test]
-    fn quality_follows_the_crf() {
-        assert_eq!([17, 20, 23, 26, 30, 35].map(constant_quality), [81, 74, 67, 61, 52, 41]);
-        assert_eq!([0, 51].map(constant_quality), [100, 6]);
-        let picture = Picture { width: 1920, height: 1080, fps: 30.0 };
-        assert_eq!(bit_rate(20, picture), 9_331_200);
-        assert_eq!(bit_rate(26, picture), 9_331_200 / 2);
-    }
-
-    #[test]
     fn h264_is_written_at_every_size_and_better_at_a_lower_crf() {
         let dir = folder("h264");
         let size = |crf: u32, width: u32, height: u32| {

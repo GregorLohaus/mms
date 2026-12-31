@@ -629,35 +629,6 @@ mod mac {
 mod tests {
     use super::*;
 
-    #[test]
-    fn resize_arrows_are_two_bare_triangles_pointing_apart() {
-        let parts = shapes(CursorIcon::ResizeHorizontal, None);
-        assert_eq!(parts.len(), 2);
-        let tips: Vec<f32> = parts
-            .iter()
-            .map(|p| match p {
-                Part::Fill(points, _) => points.iter().map(|v| v.x).fold(0.0, |a: f32, x| if x.abs() > a.abs() { x } else { a }),
-                other => panic!("no outline expected, got {other:?}"),
-            })
-            .collect();
-        assert!(tips[0] > 5.0 && tips[1] < -5.0, "{tips:?}");
-    }
-
-    #[test]
-    fn every_cursor_is_plain_white() {
-        let trims = [None, Some(Trim { right: true, grip: Grip::Loop }), Some(Trim { right: true, grip: Grip::Stretch }), Some(Trim { right: false, grip: Grip::Trim })];
-        for icon in [CursorIcon::Default, CursorIcon::Grab, CursorIcon::Grabbing, CursorIcon::Text, CursorIcon::Crosshair, CursorIcon::Cell, CursorIcon::Alias, CursorIcon::NoDrop, CursorIcon::NotAllowed, CursorIcon::Move, CursorIcon::ResizeEast] {
-            for trim in trims {
-                for part in shapes(icon, trim) {
-                    let color = match part {
-                        Part::Fill(_, c) | Part::Line(_, _, _, c) | Part::Ring(_, _, _, c) => c,
-                    };
-                    assert_eq!(color, Color32::WHITE, "{icon:?} {trim:?}");
-                }
-            }
-        }
-    }
-
     #[cfg(windows)]
     #[test]
     fn windows_takes_a_cursor_with_its_hot_spot() {

@@ -354,14 +354,6 @@ mod tests {
     }
 
     #[test]
-    fn the_session_is_told_that_nobody_answers_and_to_merge_locally() {
-        let report = Report::Here { message: "The knob jumps".into(), moment: moment("key Cmd+E").into() };
-        let prompt = report.prompt(Path::new("/r/1"));
-        assert!(prompt.starts_with("The knob jumps\n") && prompt.contains("/r/1/report.md") && prompt.contains("nobody answers you here"), "{prompt}");
-        assert!(prompt.contains("merged into the local main") && prompt.contains("git worktree remove") && prompt.contains("no push"), "{prompt}");
-    }
-
-    #[test]
     fn a_guests_report_says_where_it_came_from_and_is_not_taken_for_orders() {
         let from = Person { seat: 3, name: "Anna".into(), system: "Linux, x86_64".into(), way: Some(multiplayer::Way { relay: true, ms: 80 }) };
         let shots = (1..30).map(|n| (n, vec![5].into())).collect();

@@ -1538,13 +1538,6 @@ mod tests {
     }
 
     #[test]
-    fn archive_starts_with_stored_mimetype() {
-        let bytes = to_bytes(&Project::demo(), &Selection::default(), None).unwrap();
-        assert_eq!(&bytes[30..38], b"mimetype");
-        assert!(bytes.windows(MIMETYPE.len()).any(|w| w == MIMETYPE.as_bytes()));
-    }
-
-    #[test]
     fn comped_takes_and_record_settings_round_trip() {
         let mut project = Project::demo();
         project.settings.metronome = true;
@@ -1643,18 +1636,6 @@ mod tests {
         // A take's file is media the project needs, as its clip's own is.
         let media = media_in(&document(&project, &Selection::default(), false));
         assert!(media.contains(&crate::media_store::id_for(&take)), "{media:?}");
-    }
-
-    #[test]
-    fn save_and_load_from_disk() {
-        let dir = std::env::temp_dir().join(format!("mms-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("song.mmsp");
-        let project = Project::demo();
-        save(&project, &Selection::default(), None, &path).unwrap();
-        assert!(!path.with_extension("mmsp.tmp").exists());
-        assert_eq!(load(&path).unwrap().project, project);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

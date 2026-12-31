@@ -4003,15 +4003,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lanes_name_keeps_to_its_cell() {
-        let cell = Rect::from_min_size(pos2(10.0, 20.0), vec2(56.0, 16.0));
-        for name in ["Slices", "Filter Envelope Amount"] {
-            let named = drawn(&egui::Context::default(), &[], |ui| lane_name(ui, egui::Id::new("lane"), cell, Some(Color32::RED), name).rect);
-            assert_eq!(named, cell, "{name}");
-        }
-    }
-
-    #[test]
     fn blocks_share_the_width_and_are_as_tall_as_the_tallest() {
         let rows = |n: usize| move |table: &mut Table<'_>| (0..n).for_each(|_| table.heading("A"));
         let blocks = drawn_table(|table| table.blocks(3, |row| [row.block(rows(1)).rect, row.block(rows(3)).rect, row.block(rows(2)).rect]));

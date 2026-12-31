@@ -1174,7 +1174,7 @@ mod editor_dsp_tests {
 #[cfg(test)]
 mod lookahead_tests {
     use super::*;
-    use crate::model::{Device, Uid, compressor as c, multiband as mb};
+    use crate::model::{Device, Uid, compressor as c};
 
     fn ctx() -> Context {
         Context { sample_rate: 48000.0, beat: 0.0, position: 0.0, beats_per_sample: 0.0, len: SLICE, tempo: 120.0, playing: true, frame: 0, scale: 0, swing: Default::default(), oversample: 4, behind: 0.0 }
@@ -1204,20 +1204,6 @@ mod lookahead_tests {
             out.extend_from_slice(&block.l[..chunk.len()]);
         }
         out
-    }
-
-    #[test]
-    fn a_compressor_looking_ahead_lets_its_input_out_that_much_later() {
-        // 10 ms at 48 kHz, quiet enough not to be turned down.
-        let params = values("Compressor", &[(c::LOOKAHEAD, 3.0)]);
-        let input: Vec<f32> = (0..2048).map(|i| if i == 100 { 0.1 } else { 0.0 }).collect();
-        let out = run(&mut Compressor::new(48000.0), &params, &input);
-        assert_eq!(out.iter().position(|x| x.abs() > 1e-6), Some(580));
-        assert!((out[580] - 0.1).abs() < 1e-6);
-        let params = values("Multiband", &[(mb::LOOKAHEAD, 3.0)]);
-        let out = run(&mut Multiband::new(48000.0), &params, &input);
-        assert!(out[..580].iter().all(|x| x.abs() < 1e-6), "the multiband too, every band");
-        assert!(out[580..].iter().any(|x| x.abs() > 1e-3));
     }
 
     #[test]

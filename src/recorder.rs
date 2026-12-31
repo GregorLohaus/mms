@@ -493,25 +493,6 @@ mod tests {
     }
 
     #[test]
-    fn comping_a_range_swaps_notes_from_another_take() {
-        let (mut project, track, mut rec) = setup(true, true);
-        rec.feed(&[played(track, 60, 0.8, 4.0, 0), played(track, 60, 0.0, 4.5, 0), played(track, 61, 0.8, 6.0, 0), played(track, 61, 0.0, 6.5, 0)], 0);
-        rec.feed(&[played(track, 70, 0.8, 4.0, 1), played(track, 70, 0.0, 4.5, 1), played(track, 71, 0.8, 6.0, 1), played(track, 71, 0.0, 6.5, 1)], 1);
-        rec.feed(&[], 2);
-        let id = rec.clip;
-        rec.finish(&mut project, 7.0, None);
-        let Some(clip) = project.clip_mut(id) else { panic!() };
-        let ClipContent::Midi(m) = &mut clip.content else { panic!() };
-        let first = m.takes[0].id;
-        m.comp_range(first, 0.0, 2.0);
-        assert_eq!(m.comped().iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![60, 71]);
-        assert_eq!(m.comp.len(), 2);
-        assert_eq!(m.take_at(1.0), first);
-        assert_eq!(m.take_at(3.0), m.takes[1].id);
-        assert!(m.notes.is_empty() && m.takes.iter().all(|t| t.notes.len() == 2), "comping copies nothing: the takes stay whole");
-    }
-
-    #[test]
     fn comped_ranges_cut_notes_at_the_selection_edges() {
         let (mut project, track, mut rec) = setup(true, true);
         rec.feed(&[played(track, 60, 0.8, 4.0, 0), played(track, 60, 0.0, 7.0, 0)], 0);

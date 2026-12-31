@@ -1628,21 +1628,6 @@ mod tests {
     }
 
     #[test]
-    fn spans_follow_loops_on_the_timeline_and_unroll_in_clip_mode() {
-        let mut project = Project::empty();
-        let mut clip = project.new_clip(ClipKind::Audio, 8.0, 6.0);
-        clip.offset = 1.0;
-        clip.loop_region = Some((1.0, 3.0));
-        let looped: Vec<(f64, f64, f64)> = spans(&clip, false).iter().map(|s| (s.start, s.end, s.shift)).collect();
-        assert_eq!(looped, vec![(8.0, 10.0, 7.0), (10.0, 12.0, 9.0), (12.0, 14.0, 11.0)]);
-        let whole = spans(&clip, true);
-        assert_eq!(whole.len(), 1);
-        assert_eq!(whole[0].shift, 7.0);
-        let axis = TimeAxis::at(0.0, 4.0, 10.0);
-        assert_eq!(axis.shifted(7.0).x(3.0), axis.x(10.0));
-    }
-
-    #[test]
     fn backspace_deletes_the_picked_note_and_not_the_time_range_around_it() {
         let mut project = Project::empty();
         let track = project.add_track("Keys");

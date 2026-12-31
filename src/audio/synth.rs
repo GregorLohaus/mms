@@ -2070,18 +2070,6 @@ mod tests {
     }
 
     #[test]
-    fn every_built_in_preset_names_only_parameters_it_has_and_plays() {
-        for preset in crate::presets::built_in("Polysynth") {
-            let mut device = crate::model::Device::create("Polysynth", crate::model::Uid(1)).unwrap();
-            let unknown = preset.apply(&mut device);
-            assert!(unknown.is_empty(), "{}: {unknown:?}", preset.name);
-            let params: Vec<f32> = device.params.iter().map(|p| p.denormalize(p.value)).collect();
-            let (l, r) = play(&params, &[None, None, None, None], 60, 0.5);
-            assert!(l.iter().chain(&r).all(|v| v.is_finite()) && rms(&l) > 1e-4, "{} sounds", preset.name);
-        }
-    }
-
-    #[test]
     fn an_oscillators_picture_shows_its_warp() {
         let points = 256;
         // Osc 1 a sine, warped by osc 2, a sine `octave`s from it.

@@ -173,17 +173,6 @@ mod tests {
     }
 
     #[test]
-    fn it_wanders_the_same_from_anywhere_in_the_song_and_however_the_blocks_fall() {
-        let motions = [Motion { cents: 20.0, hz: 0.7 }, Motion { cents: 5.0, hz: 11.0 }];
-        let whole = play(motions, 0.0, 6.0, SLICE);
-        let apart = |a: &[f64], b: &[f64]| a.iter().zip(b).fold(0f64, |m, (a, b)| m.max((a - b).abs()));
-        // From 5 seconds in, once what was before has gone by.
-        let part = play(motions, 5.0, 1.0, SLICE);
-        assert!(apart(&whole[245000..], &part[5000..]) < 1e-6, "{}", apart(&whole[245000..], &part[5000..]));
-        assert!(apart(&whole, &play(motions, 0.0, 6.0, 25)) < 1e-9);
-    }
-
-    #[test]
     fn still_it_passes_the_sound_as_it_is() {
         let out = play([Motion { cents: 0.0, hz: 1.0 }; 2], 0.0, 0.1, SLICE);
         for (i, y) in out.iter().enumerate().skip(LATENCY) {

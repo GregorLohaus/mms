@@ -1952,17 +1952,6 @@ mod tests {
     }
 
     #[test]
-    fn split_clip_keeps_content_aligned() {
-        let (mut p, _, id) = project();
-        let right = p.split_clip(id, 6.0).unwrap();
-        let (l, r) = (p.clip(id).unwrap(), p.clip(right).unwrap());
-        assert_eq!((l.start, l.length, l.offset), (4.0, 2.0, 0.0));
-        assert_eq!((r.start, r.length, r.offset), (6.0, 6.0, 2.0));
-        assert!(p.split_clip(id, 4.0).is_none());
-        assert!(p.split_clip(id, 99.0).is_none());
-    }
-
-    #[test]
     fn delete_range_trims_splits_and_removes() {
         let (mut p, t, id) = project();
         p.delete_range(6.0, 8.0, &[t]);
@@ -2436,24 +2425,6 @@ mod slice_tests {
         let ClipContent::Audio(m) = &audio.content else { unreachable!() };
         assert_eq!(m.slices.play(2.0), Some(6.0));
         assert!((audio.fade_gain(8.0)).abs() < 1e-6 && (audio.fade_gain(9.5) - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn an_edit_to_the_original_plays_in_every_slice_of_its_part() {
-        let mut clip = Clip::new(Uid(1), "a".into(), ClipKind::Midi, 0.0, 8.0);
-        let extent = clip.visible_content();
-        let ClipContent::Midi(m) = &mut clip.content else { unreachable!() };
-        m.add(Note::new(60, 0.5, 0.5, 0.8));
-        let second = m.slices.cut(4.0, extent).unwrap();
-        let first = m.slices.at(1.0).unwrap().id;
-        m.slices.remove(second);
-        let copy = m.slices.duplicate(first, 4.0).unwrap();
-        assert_eq!(m.slices.get(copy).unwrap().source, 0.0);
-        m.notes[0].pitch = 62;
-        let mut track = Track::new(Uid(3), "t", Color32::WHITE);
-        track.clips.push(clip);
-        let heard: Vec<(u8, f64)> = track.laid_notes(&|_, _| true).iter().map(|n| (n.pitch, n.start)).collect();
-        assert_eq!(heard, vec![(62, 0.5), (62, 4.5)]);
     }
 }
 

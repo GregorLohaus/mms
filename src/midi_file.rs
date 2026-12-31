@@ -204,6 +204,6 @@ mod tests {
 
     #[test]
     fn rejects_non_midi() {
-        assert!(read(b"RIFF....").is_err());
+        assert!(read(b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0").is_err());
     }
 }

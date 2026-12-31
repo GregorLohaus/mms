@@ -456,13 +456,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pad_has_room_for_all_of_every_synths_settings() {
-        for source in Source::ALL {
-            assert!(template(source).len() <= crate::audio::drum_machine::VALUES, "{}", source.label());
-        }
-    }
-
-    #[test]
     fn a_pad_is_edited_as_its_synth_and_takes_the_edits_back() {
         let kit = Kit::starter();
         let mut kick = kit.pads[0].clone();

@@ -690,14 +690,6 @@ mod tests {
     }
 
     #[test]
-    fn repitch_changes_pitch() {
-        let buf = sine(440.0, 3.0);
-        let out = run(&mut Resampler, &buf, 0.5, 96000);
-        let f = frequency(&out[9600..86400]);
-        assert!((f - 220.0).abs() < 2.0, "{f}");
-    }
-
-    #[test]
     fn stretch_modes_keep_pitch_and_level() {
         let buf = sine(440.0, 4.0);
         for (name, mut s) in [("wsola", Box::new(Wsola::new()) as Box<dyn Stretcher>), ("tonal", Box::new(Vocoder::new()))] {

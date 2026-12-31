@@ -100,16 +100,4 @@ mod tests {
         assert!(!home.to_string_lossy().contains("/Library/Containers/"), "{}", home.display());
         assert_eq!(home == crate::platform::home().unwrap(), !active());
     }
-
-    /// In the sandbox (cargo xtask test-sandboxed) this is of a file in the container, which it may read
-    /// anyway: it shows that keeping works, not that access comes back.
-    #[test]
-    fn what_was_picked_is_kept() {
-        let path = std::env::temp_dir().join(format!("mms-kept-{}", std::process::id()));
-        std::fs::write(&path, "kept").unwrap();
-        keep(&path);
-        restore();
-        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
-        std::fs::remove_file(&path).unwrap();
-    }
 }

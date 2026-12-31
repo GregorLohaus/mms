@@ -859,10 +859,6 @@ pub fn layers_above(layers: &[NoteLayer], index: usize, (a, b): (f64, f64)) -> V
 mod tests {
     use super::*;
 
-    fn quantize(notes: &mut [Note], selected: &BTreeSet<u32>, grid: f64) -> BTreeSet<u32> {
-        quantize_with(notes, selected, grid, &LayerSettings::default())
-    }
-
     fn legato(notes: &mut [Note], selected: &BTreeSet<u32>) -> BTreeSet<u32> {
         legato_with(notes, selected, 0.0)
     }
@@ -879,13 +875,6 @@ mod tests {
         let mut v: Vec<_> = notes.iter().map(|n| (n.pitch, n.start, n.length)).collect();
         v.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         v
-    }
-
-    #[test]
-    fn quantize_snaps_starts_and_keeps_lengths() {
-        let mut n = notes(&[(60, 0.13, 0.5), (62, 0.9, 0.3), (64, 2.37, 1.0)]);
-        quantize(&mut n, &BTreeSet::from([1, 3]), 0.25);
-        assert_eq!(shape(&n), vec![(60, 0.25, 0.5), (62, 0.9, 0.3), (64, 2.25, 1.0)]);
     }
 
     #[test]

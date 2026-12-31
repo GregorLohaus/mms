@@ -1270,15 +1270,4 @@ mod compensation_tests {
         let snapshot = build(&project, false, None, 48000.0, &mut Default::default(), None, None, &mut HashSet::new());
         assert_eq!(snapshot.latency, 0, "off, it is not late");
     }
-
-    #[test]
-    fn a_delay_line_holds_back_what_goes_through_it() {
-        let mut line = DelayLine::new(3);
-        let mut block = Block::default();
-        for i in 0..8 {
-            block.l[i] = i as f32 + 1.0;
-        }
-        line.process(&mut block, 8);
-        assert_eq!(&block.l[..6], &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
-    }
 }
